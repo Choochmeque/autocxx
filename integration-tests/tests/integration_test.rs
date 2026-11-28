@@ -47169,3 +47169,54 @@ fn test_returns_borrow_from_parameter_through_an_alias_chain() {
         None,
     );
 }
+
+/// The `volatile` alias shapes which take more than one of the fixes beside
+/// this to bind: an alias for a pointer or a reference to a `volatile` alias,
+/// a `volatile` alias beneath a `const` pointer on a free function, and a
+/// pointer alias over a second alias hiding the `volatile` on a free function.
+#[test]
+fn test_volatile_alias_chains_on_free_functions() {
+    let hdr = indoc! {"
+        typedef volatile int fx_VInt;
+        typedef fx_VInt* fx_VP;
+        typedef fx_VInt& fx_VR;
+        inline void fx_poke_ptr(fx_VP reg) { *reg = 7; }
+        inline void fx_poke_ref(fx_VR reg) { reg = 8; }
+        inline int fx_read_beneath(fx_VInt* const* p) { return **p; }
+        typedef volatile int* fx_Reg;
+        typedef fx_Reg const* fx_Regs;
+        inline int fx_read_regs(fx_Regs p) { return **p; }
+        typedef fx_VP const& fx_Slot;
+        inline int fx_read_slot(fx_Slot p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut cell = autocxx::c_int(0);
+        let p: autocxx::VolatilePtr<autocxx::c_int> =
+            autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_int);
+        unsafe { ffi::fx_poke_ptr(p) };
+        assert_eq!(cell, autocxx::c_int(7));
+        unsafe { ffi::fx_poke_ref(p) };
+        assert_eq!(cell, autocxx::c_int(8));
+        let raw = std::ptr::addr_of_mut!(cell);
+        assert_eq!(
+            unsafe { ffi::fx_read_beneath(std::ptr::addr_of!(raw)) },
+            autocxx::c_int(8)
+        );
+        assert_eq!(
+            unsafe { ffi::fx_read_regs(std::ptr::addr_of!(raw)) },
+            autocxx::c_int(8)
+        );
+        assert_eq!(unsafe { ffi::fx_read_slot(&raw) }, autocxx::c_int(8));
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &[
+            "fx_poke_ptr",
+            "fx_poke_ref",
+            "fx_read_beneath",
+            "fx_read_regs",
+            "fx_read_slot",
+        ],
+    );
+}
