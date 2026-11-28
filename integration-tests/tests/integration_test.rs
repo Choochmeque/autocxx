@@ -23700,8 +23700,8 @@ fn test_subclass_skips_virtual_method_with_ambiguous_reference_return() {
         Observer() {}
         virtual uint32_t foo() const = 0;
         virtual uint32_t bar() const { return 2; }
-        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t& b) const { return a; }
-        virtual uint32_t& fx_pick_mut(uint32_t& a, uint32_t& b) { return b; }
+        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t&) const { return a; }
+        virtual uint32_t& fx_pick_mut(uint32_t&, uint32_t& b) { return b; }
         virtual const uint32_t& fx_mixed(const uint32_t& a, uint32_t) const { return a; }
         static const uint32_t& fx_first(const uint32_t& a, const uint32_t&) { return a; }
         uint32_t via_hidden(uint32_t a, uint32_t b) const { return fx_hidden(a, b); }
@@ -23779,7 +23779,7 @@ fn test_subclass_cannot_override_virtual_method_with_ambiguous_reference_return(
     public:
         Observer() {}
         virtual uint32_t foo() const { return 1; }
-        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t& b) const { return a; }
+        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t&) const { return a; }
         virtual ~Observer() {}
     };
     inline void bar() {}
