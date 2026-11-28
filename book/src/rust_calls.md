@@ -89,7 +89,7 @@ fn main() {
 )
 ```
 
-A virtual method which returns a reference and takes more than one - `this` counts as one - can't be overridden from Rust, because nothing says which of them the result borrows from; `autocxx` gives such a method no binding for the same reason. Where the superclass implements the method, your subclass inherits that implementation. Where it's pure virtual there is no subclass to be had, and the `subclass!` directive is refused with an error naming the method. A pure virtual method of this shape can still be overridden under `safety!(unsafe_references_wrapped)`, where references carry no lifetime.
+A virtual method which returns a reference and takes more than one - `this` counts as one - can't be overridden from Rust, because nothing says which of them the result borrows from; `autocxx` gives such a method no binding for the same reason. Where the superclass implements the method, your subclass inherits that implementation. Where it's pure virtual there is no subclass to be had, and the `subclass!` directive is refused with an error naming the method. A [`returns_borrow_from!`](references_etc.md#saying-which-parameter-a-returned-reference-borrows-from) directive doesn't change either outcome yet: the method your subclass would implement has nowhere to carry what the directive says. A pure virtual method of this shape can still be overridden under `safety!(unsafe_references_wrapped)`, where references carry no lifetime.
 
 ## Subclass ownership
 

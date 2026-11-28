@@ -185,6 +185,10 @@ pub(crate) struct FnAnalysis {
     pub(crate) ret_type: crate::minisyn::ReturnType,
     pub(crate) param_details: Vec<ArgumentAnalysis>,
     pub(crate) ret_conversion: Option<TypeConversionPolicy>,
+    /// Why nothing says which input the reference this returns borrows from,
+    /// where nothing does: the references in the signature leave it open, and
+    /// no `returns_borrow_from!` directive settled it.
+    pub(crate) unsettled_reference_return: Option<ConvertErrorFromCpp>,
     pub(crate) requires_unsafe: UnsafetyNeeded,
     pub(crate) vis: Visibility,
     pub(crate) cpp_wrapper: Option<CppFunction>,
@@ -1318,32 +1322,23 @@ impl<'a> FnAnalyzer<'a> {
         // are the ones which cannot carry the promise, see
         // `Self::borrow_source_on_subclassed_virtual`.
         //
-        // Nor for a method refused over the arrangement of its references.
-        // The override has the same references in the same places - the
-        // receiver, each parameter and the return - so whatever stopped Rust
-        // being given a signature to call stops it being given one to
-        // implement: nothing says which input the result borrows from. A
-        // method the superclass implements is simply left to the superclass.
-        // A pure virtual one cannot be: see `unoverridable_pure_virtuals`.
+        // Nor for a method whose references leave open which input the result
+        // borrows from. The override has the same references in the same
+        // places - the receiver, each parameter and the return - so what
+        // stopped Rust being given a signature to call stops it being given
+        // one to implement. A method the superclass implements is simply left
+        // to the superclass. A pure virtual one cannot be: see
+        // `unoverridable_pure_virtuals`.
         //
         // Only where a C++ reference is a Rust reference, though. Under
         // `ReferencesWrappedAllFunctionsSafe` the override deals in `CppRef`s,
         // which have no lifetime to be in doubt about.
-        let reference_refusal = match &analysis.ignore_reason {
-            Err(ConvertErrorWithContext(
-                err @ (ConvertErrorFromCpp::MultipleInputReferences(_)
-                | ConvertErrorFromCpp::NoMutableInputReference(_)
-                | ConvertErrorFromCpp::MultipleMutableInputReferences(_)),
-                _,
-            )) if !matches!(
+        let reference_refusal = analysis.unsettled_reference_return.as_ref().filter(|_| {
+            !matches!(
                 self.unsafe_policy,
                 UnsafePolicy::ReferencesWrappedAllFunctionsSafe
-            ) =>
-            {
-                Some(err)
-            }
-            _ => None,
-        };
+            )
+        });
         if let (
             FnKind::Method {
                 impl_for: sup,
@@ -3297,19 +3292,34 @@ impl<'a> FnAnalyzer<'a> {
         // is asked only where the return really is a reference, so a directive
         // naming a function which returns anything else has nothing to promise
         // about and leaves that function exactly as it was.
+        //
+        // `unsettled_reference_return` is what this decides, kept apart from
+        // the reason the function is ignored for because a later refusal can
+        // replace that, and a subclass override is ruled out by this one
+        // whatever else is wrong: see `analyze_foreign_fn_and_subclasses`.
+        let mut unsettled_reference_return = None;
         if return_analysis.was_reference && !is_assignment_operator {
+            let undirected = undirected_reference_refusal(
+                &param_details,
+                &rust_name,
+                return_analysis.was_mutable_reference,
+            );
+            // Told apart from a directive which settles the question and is
+            // refused for another reason, which has a diagnostic of its own.
+            let mut directive_settles_nothing = |err: ConvertErrorFromCpp| {
+                if undirected.is_some() {
+                    unsettled_reference_return = Some(err.clone());
+                }
+                set_ignore_reason(err);
+            };
             match self.borrow_source_by_directive(&kind, &diagnostic_name) {
                 BorrowSourceMatch::None => {
-                    if let Some(err) = undirected_reference_refusal(
-                        &param_details,
-                        &rust_name,
-                        return_analysis.was_mutable_reference,
-                    ) {
-                        set_ignore_reason(err);
+                    if let Some(err) = undirected.clone() {
+                        directive_settles_nothing(err);
                     }
                 }
                 BorrowSourceMatch::Conflict(first, second) => {
-                    set_ignore_reason(ConvertErrorFromCpp::ConflictingBorrowSources {
+                    directive_settles_nothing(ConvertErrorFromCpp::ConflictingBorrowSources {
                         function: directive_name_for(&kind, &diagnostic_name),
                         first: first.to_string(),
                         second: second.to_string(),
@@ -3348,17 +3358,11 @@ impl<'a> FnAnalyzer<'a> {
                                 ConvertErrorFromCpp::BorrowSourceHasNoReceiver { .. }
                             ) && !matches!(kind, FnKind::Function)) =>
                     {
-                        if undirected_reference_refusal(
-                            &param_details,
-                            &rust_name,
-                            return_analysis.was_mutable_reference,
-                        )
-                        .is_some()
-                        {
-                            set_ignore_reason(err);
+                        if undirected.is_some() {
+                            directive_settles_nothing(err);
                         }
                     }
-                    Err(err) => set_ignore_reason(err),
+                    Err(err) => directive_settles_nothing(err),
                 },
             }
         }
@@ -3706,6 +3710,7 @@ impl<'a> FnAnalyzer<'a> {
             rust_rename_strategy,
             params,
             ret_conversion: ret_type_conversion,
+            unsettled_reference_return,
             kind,
             ret_type: ret_type.into(),
             param_details,

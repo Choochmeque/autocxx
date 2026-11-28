@@ -151,7 +151,8 @@ stay declined.
 The directive is not yet supported on a virtual method of a class named in
 `subclass!`: such a method gets neither a binding nor an override, with a stub
 saying so, and a pure virtual one, which a Rust subclass has to override, is a
-build error.
+build error. That is what becomes of such a method without the directive too:
+see [Subclasses](rust_calls.md#subclasses).
 
 ## [`cxx::UniquePtr`](https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html)s tips
 
