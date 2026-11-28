@@ -14365,18 +14365,22 @@ fn test_vec_and_up_of_primitives() {
 
 #[test]
 fn test_pointer_to_pointer() {
-    // Just ensures the troublesome API is ignored
+    // The pointee's pointee is only forward-declared where the method is.
     let hdr = indoc! {"
         namespace operations_research {
         class a;
         class Solver {
         public:
-          struct b c(a **);
+          bool c(a **p) { return *p == nullptr; }
         };
         class a {};
         } // namespace operations_research
     "};
-    let rs = quote! {};
+    let rs = quote! {
+        let mut solver = ffi::operations_research::Solver::new().within_unique_ptr();
+        let mut p: *mut ffi::operations_research::a = std::ptr::null_mut();
+        assert!(unsafe { solver.pin_mut().c(&mut p) });
+    };
     run_test("", hdr, rs, &["operations_research::Solver"], &[]);
 }
 
@@ -14422,22 +14426,22 @@ fn test_pod_with_typedef_pointer_to_pointer_field() {
 #[test]
 fn test_typedef_pointer_to_pointer_in_signature() {
     // The alias survives its own definition - which the explicit `generate!`
-    // for it insists on, since a directive yielding nothing usable is an error,
-    // and which the Rust body then uses. A signature still can't take one, so
-    // the method goes, leaving behind the documented stub which says why. That
-    // reason is the point: before, the method went too, but for the second-hand
-    // reason that a type it mentioned had been ignored.
+    // for it insists on, since a directive yielding nothing usable is an error
+    // - and a signature takes it as the pointer to a pointer it names.
     // https://github.com/google/autocxx/issues/1278
     let hdr = indoc! {"
         typedef float** Matrix;
         class Bob {
         public:
-            void take_matrix(Matrix m);
+            float take_matrix(Matrix m) { return **m; }
         };
     "};
     let rs = quote! {
-        let m: ffi::Matrix = std::ptr::null_mut();
-        assert!(m.is_null());
+        let mut cell: f32 = 3.0;
+        let mut row: *mut f32 = &mut cell;
+        let m: ffi::Matrix = &mut row;
+        let mut bob = ffi::Bob::new().within_unique_ptr();
+        assert_eq!(unsafe { bob.pin_mut().take_matrix(m) }, 3.0);
     };
     run_test_ex(
         "",
@@ -14448,9 +14452,7 @@ fn test_typedef_pointer_to_pointer_in_signature() {
             generate!("Matrix")
         },
         None,
-        Some(make_string_finder(vec![
-            "Pointer pointed to another pointer".to_string(),
-        ])),
+        None,
         None,
     );
 }
@@ -14500,10 +14502,7 @@ fn test_pod_with_using_alias_pointer_to_pointer_field() {
 
 #[test]
 fn test_pod_with_typedef_triple_pointer_field() {
-    // One level of nesting and no more. The outer pointer of a typedef target
-    // is not judged where it is written, but its pointee is converted as
-    // though behind a reference, exactly as a struct field's is, so `Cube` is
-    // still refused with `InvalidPointerPointee` and `Bob` cannot be POD.
+    // Any depth: a pointer is data whatever it points at.
     // https://github.com/google/autocxx/issues/1278
     let hdr = indoc! {"
         #include <cstdint>
@@ -14513,37 +14512,34 @@ fn test_pod_with_typedef_triple_pointer_field() {
             Cube data;
         };
     "};
-    let rs = quote! {};
-    run_test_expect_fail_with_error(
-        "",
-        hdr,
-        rs,
-        &[],
-        &["Bob"],
-        "dependent type Cube isn't known",
-    );
+    let rs = quote! {
+        let mut cell: f32 = 3.0;
+        let mut row: *mut f32 = &mut cell;
+        let mut plane: *mut *mut f32 = &mut row;
+        let b = ffi::Bob { a: 12, data: &mut plane };
+        assert_eq!(b.a, 12);
+        assert_eq!(unsafe { ***b.data }, 3.0);
+    };
+    run_test("", hdr, rs, &[], &["Bob"]);
 }
 
 #[test]
 fn test_typedef_to_pointer_to_pointer_to_pointer_alias() {
-    // `Deep` is `float***` however it is spelled, and is refused as such.
-    //
-    // It used to depend on the spelling. While `Matrix` was thrown away at its
-    // own definition, `Deep` inherited the failure and became an opaque
-    // stand-in - and `take` generated against that, taking a reference to a
-    // type cxx knew nothing about but could pass along. The same C++ type
-    // written `typedef float*** Deep` got no such treatment: it was refused
-    // outright and `take` was dropped. Now that `Matrix` survives, `Deep`
-    // resolves through it and both spellings are refused alike, which is worth
-    // the one binding the inconsistency was handing out.
+    // `Deep` is `float***` however it is spelled, and is bound as such.
     // https://github.com/google/autocxx/issues/1278
     let hdr = indoc! {"
         typedef float** Matrix;
         typedef Matrix* Deep;
-        inline void take(const Deep& d) { (void)d; }
+        inline float take(const Deep& d) { return ***d; }
     "};
-    let rs = quote! {};
-    run_test_expect_fail_with_error("", hdr, rs, &["take"], &[], "InvalidPointerPointee");
+    let rs = quote! {
+        let mut cell: f32 = 3.0;
+        let mut row: *mut f32 = &mut cell;
+        let mut plane: *mut *mut f32 = &mut row;
+        let deep: *mut *mut *mut f32 = &mut plane;
+        assert_eq!(unsafe { ffi::take(&deep) }, 3.0);
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["take"]);
 }
 
 #[test]
@@ -34035,6 +34031,459 @@ fn test_static_method_with_pointer_to_const_pointer_to_const_pointer_argument() 
     );
 }
 
+/// A pointer to a pointer with no `const` anywhere, which is the bridge's
+/// `*mut *mut T` and C++'s `T**`.
+#[test]
+fn test_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        inline int fx_sum_through(int** items, int n) {
+            int total = 0;
+            for (int i = 0; i < n; i++) total += *items[i];
+            return total;
+        }
+        struct fx_PtrSummer {
+            static int sum(int** items, int n) { return fx_sum_through(items, n); }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(3);
+            let mut b = autocxx::c_int(4);
+            let mut items = [std::ptr::addr_of_mut!(a), std::ptr::addr_of_mut!(b)];
+            assert_eq!(
+                unsafe { ffi::fx_sum_through(items.as_mut_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(7)
+            );
+            assert_eq!(
+                unsafe { ffi::fx_PtrSummer::sum(items.as_mut_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(7)
+            );
+        },
+        &["fx_sum_through", "fx_PtrSummer"],
+        &[],
+    );
+}
+
+/// The same parameter on a virtual member function of a class Rust holds
+/// behind a pointer.
+#[test]
+fn test_method_with_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        class fx_PtrOffset {
+        public:
+            fx_PtrOffset(int base) : base(base) {}
+            virtual ~fx_PtrOffset() {}
+            virtual int sum(int** items, int n) const {
+                int total = base;
+                for (int i = 0; i < n; i++) total += *items[i];
+                return total;
+            }
+        private:
+            int base;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let offset = ffi::fx_PtrOffset::new(autocxx::c_int(10)).within_unique_ptr();
+            let mut a = autocxx::c_int(3);
+            let mut b = autocxx::c_int(4);
+            let mut items = [std::ptr::addr_of_mut!(a), std::ptr::addr_of_mut!(b)];
+            assert_eq!(
+                unsafe { offset.sum(items.as_mut_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(17)
+            );
+        },
+        &["fx_PtrOffset"],
+        &[],
+    );
+}
+
+/// A pointer to a pointer coming back, written through from Rust and read
+/// again in C++.
+#[test]
+fn test_function_returning_pointer_to_pointer() {
+    let hdr = indoc! {"
+        struct fx_PtrTable {
+            static int** slots() {
+                static int a = 5;
+                static int b = 6;
+                static int* table[2] = { &a, &b };
+                return table;
+            }
+            static int second() { return *slots()[1]; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let slots = ffi::fx_PtrTable::slots();
+            assert_eq!(unsafe { **slots }, autocxx::c_int(5));
+            unsafe { **slots.add(1) = autocxx::c_int(9) };
+            assert_eq!(ffi::fx_PtrTable::second(), autocxx::c_int(9));
+        },
+        &["fx_PtrTable"],
+        &[],
+    );
+}
+
+/// `const` at one level and not at another, in each of the places it can sit.
+#[test]
+fn test_pointer_to_pointer_argument_with_mixed_constness() {
+    let hdr = indoc! {"
+        struct fx_MixedConst {
+            static int innermost(const int** p) { return **p; }
+            static int outermost(int** const* p) { return ***p; }
+            static int middle(int* const** p) { return ***p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(9);
+            let mut to_const: *const autocxx::c_int = std::ptr::addr_of!(a);
+            assert_eq!(
+                unsafe { ffi::fx_MixedConst::innermost(std::ptr::addr_of_mut!(to_const)) },
+                autocxx::c_int(9)
+            );
+            let mut p = std::ptr::addr_of_mut!(a);
+            let pp = std::ptr::addr_of_mut!(p);
+            assert_eq!(
+                unsafe { ffi::fx_MixedConst::outermost(std::ptr::addr_of!(pp)) },
+                autocxx::c_int(9)
+            );
+            let mut pp_const: *const *mut autocxx::c_int = std::ptr::addr_of!(p);
+            assert_eq!(
+                unsafe { ffi::fx_MixedConst::middle(std::ptr::addr_of_mut!(pp_const)) },
+                autocxx::c_int(9)
+            );
+        },
+        &["fx_MixedConst"],
+        &[],
+    );
+}
+
+/// Three levels, which no position used to admit.
+#[test]
+fn test_pointer_to_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_ThreeDeep {
+            static void set(int*** p, int v) { ***p = v; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(1);
+            let mut p = std::ptr::addr_of_mut!(a);
+            let mut pp = std::ptr::addr_of_mut!(p);
+            unsafe { ffi::fx_ThreeDeep::set(std::ptr::addr_of_mut!(pp), autocxx::c_int(8)) };
+            assert_eq!(a, autocxx::c_int(8));
+        },
+        &["fx_ThreeDeep"],
+        &[],
+    );
+}
+
+/// `main`'s own signature, called with the pair `ArgvHolder` builds.
+#[test]
+fn test_argc_argv_argument() {
+    let hdr = indoc! {"
+        struct fx_Args {
+            static int total_length(int argc, char** argv) {
+                int total = 0;
+                for (int i = 0; i < argc; i++)
+                    for (const char* c = argv[i]; *c; c++) total++;
+                return argv[argc] == nullptr ? total : -1;
+            }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut args = autocxx::ArgvHolder::new(["engine", "--headless"]).unwrap();
+            assert_eq!(
+                unsafe {
+                    ffi::fx_Args::total_length(autocxx::c_int(args.argc()), args.argv())
+                },
+                autocxx::c_int(16)
+            );
+        },
+        &["fx_Args"],
+        &[],
+    );
+}
+
+/// A `void**` out-parameter.
+#[test]
+fn test_pointer_to_void_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_VoidOut {
+            static void lend(void** out) { static int x = 4; *out = &x; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut out: *mut autocxx::c_void = std::ptr::null_mut();
+            unsafe { ffi::fx_VoidOut::lend(std::ptr::addr_of_mut!(out)) };
+            assert_eq!(unsafe { *(out as *mut autocxx::c_int) }, autocxx::c_int(4));
+        },
+        &["fx_VoidOut"],
+        &[],
+    );
+}
+
+/// An out-parameter of class type: C++ allocates, and writes the address
+/// through the pointer Rust lent it.
+#[test]
+fn test_pointer_to_pointer_to_class_out_parameter() {
+    let hdr = indoc! {"
+        #include <string>
+        class fx_Widget {
+        public:
+            fx_Widget(int v) : v(v), name(\"widget\") {}
+            int get() const { return v; }
+            static void make(fx_Widget** out, int v) { *out = new fx_Widget(v); }
+            static void destroy(fx_Widget* w) { delete w; }
+        private:
+            int v;
+            std::string name;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut widget: *mut ffi::fx_Widget = std::ptr::null_mut();
+            unsafe { ffi::fx_Widget::make(std::ptr::addr_of_mut!(widget), autocxx::c_int(11)) };
+            assert_eq!(unsafe { &*widget }.get(), autocxx::c_int(11));
+            unsafe { ffi::fx_Widget::destroy(widget) };
+        },
+        &["fx_Widget"],
+        &[],
+    );
+}
+
+/// A mutable reference to a pointer, which C++ uses to move the caller's
+/// pointer along.
+#[test]
+fn test_mutable_reference_to_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_Cursor {
+            static void advance(int*& p) { ++p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut items = [autocxx::c_int(1), autocxx::c_int(2)];
+            let mut p = items.as_mut_ptr();
+            unsafe { ffi::fx_Cursor::advance(std::pin::Pin::new(&mut p)) };
+            assert_eq!(unsafe { *p }, autocxx::c_int(2));
+        },
+        &["fx_Cursor"],
+        &[],
+    );
+}
+
+/// The other direction: C++ calls a virtual function taking a pointer to a
+/// pointer, and a Rust subclass answers it.
+#[test]
+fn test_subclass_method_with_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        class fx_PtrObserver {
+        public:
+            fx_PtrObserver() {}
+            virtual ~fx_PtrObserver() {}
+            virtual int total(int** items, int n) const {
+                int sum = 0;
+                for (int i = 0; i < n; i++) sum += *items[i];
+                return sum;
+            }
+        };
+        inline int fx_ask_total(const fx_PtrObserver& o) {
+            int a = 3;
+            int b = 4;
+            int* items[2] = { &a, &b };
+            return o.total(items, 2);
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = FxObserver::new_rust_owned(FxObserver { extra: 100, cpp_peer: Default::default() });
+            assert_eq!(ffi::fx_ask_total(o.borrow().as_ref()), autocxx::c_int(107));
+        },
+        quote! {
+            generate!("fx_ask_total")
+            subclass!("fx_PtrObserver",FxObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::fx_PtrObserver_methods;
+            #[autocxx::subclass::subclass]
+            pub struct FxObserver {
+                extra: i32
+            }
+            impl fx_PtrObserver_methods for FxObserver {
+                unsafe fn total(&self, items: *mut *mut autocxx::c_int, n: autocxx::c_int) -> autocxx::c_int {
+                    use ffi::fx_PtrObserver_supers;
+                    autocxx::c_int(self.extra + self.total_super(items, n).0)
+                }
+            }
+        }),
+    );
+}
+
+/// A `std::vector` whose elements are pointers to pointers, read through the
+/// holder a vector of pointers is lowered to.
+#[test]
+fn test_vector_of_pointers_to_pointers() {
+    let hdr = indoc! {"
+        #include <vector>
+        struct fx_Rows {
+            static std::vector<int**> make() {
+                static int a = 5;
+                static int* row = &a;
+                return { &row, nullptr };
+            }
+            static int first(const std::vector<int**>& rows) { return **rows[0]; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let rows = ffi::fx_Rows::make();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(unsafe { **rows.get(0).unwrap() }, autocxx::c_int(5));
+            assert!(rows.get(1).unwrap().is_null());
+            assert_eq!(ffi::fx_Rows::first(&rows), autocxx::c_int(5));
+        },
+        &["fx_Rows"],
+        &[],
+    );
+}
+
+/// An rvalue reference to a pointer is the one pointee still turned down. It
+/// would be a safe function, the argument being an `impl RValueParam`, handing
+/// C++ a pointer nobody vouched for. Neither a qualifier on the pointer nor an
+/// alias gets it past.
+#[test]
+fn test_rvalue_reference_to_pointer_is_refused() {
+    for declaration in [
+        "static int read(int*&& p) { return *p; }",
+        "static int read(int* const&& p) { return *p; }",
+        "static int read(int* volatile&& p) { return *p; }",
+        "static int read(int* const volatile&& p) { return *p; }",
+        "typedef int*&& Slot; static int read(Slot p) { return *p; }",
+        "typedef int* const&& Slot; static int read(Slot p) { return *p; }",
+        "typedef int* volatile&& Slot; static int read(Slot p) { return *p; }",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "rvalue reference to a pointer".to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// A `volatile` more than one level in is bound where C++ will convert the
+/// unqualified type the wrapper takes into the one the function declared,
+/// which is where every level above the qualifier is `const`.
+#[test]
+fn test_volatile_beneath_pointer_to_const_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_Buried {
+            static int read(volatile int* const* p) { return **p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(4);
+            let p = std::ptr::addr_of_mut!(a);
+            assert_eq!(
+                unsafe { ffi::fx_Buried::read(std::ptr::addr_of!(p)) },
+                autocxx::c_int(4)
+            );
+        },
+        &["fx_Buried"],
+        &[],
+    );
+}
+
+/// A field is exempt at any depth: it is data, and nothing converts it.
+#[test]
+fn test_pod_with_volatile_beneath_pointer_field() {
+    let hdr = indoc! {"
+        struct fx_Registers {
+            volatile int** bank;
+            volatile int*** banks;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let r = ffi::fx_Registers { bank: std::ptr::null_mut(), banks: std::ptr::null_mut() };
+            assert!(r.bank.is_null());
+            assert!(r.banks.is_null());
+        },
+        &[],
+        &["fx_Registers"],
+    );
+}
+
+/// And refused where C++ will not: beneath a level which is not `const`, in a
+/// return, and whichever of those an alias was hiding.
+#[test]
+fn test_volatile_beneath_pointer_is_refused() {
+    for declaration in [
+        "static int read(volatile int** p) { return **p; }",
+        "static int read(int* volatile** p) { return ***p; }",
+        "static int read(volatile int*& p) { return *p; }",
+        "static volatile int** lend() { return nullptr; }",
+        "static volatile int* const* lend() { return nullptr; }",
+        "typedef volatile int* Reg; static int read(Reg* p) { return **p; }",
+        "typedef volatile int** Regs; static int read(Regs p) { return **p; }",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
 /// `std::unique_ptr<const T>` is lowered to the same opaque holder the shared
 /// pointer gets, without the accessors - so a class payload, which used to be
 /// invisible, now round-trips through Rust and back into C++.
@@ -36403,6 +36852,505 @@ fn test_typedef_chain_to_rvalue_reference_parameter() {
         ffi::fx_take2(a);
     };
     run_test("", hdr, rs, &["fx_Movable2", "fx_take2"], &[]);
+}
+
+/// A typedef to a reference whose referent is itself an alias, here for a
+/// pointer. The typedefs are analysed before any of them can be resolved, so
+/// the outer one is stored as a reference to the inner one's *name*, and that
+/// name used to reach cxx, which has never heard of it: the whole build
+/// stopped at `unsupported type: fx_IntPtr`. Covers `&` and `const&`, `using`
+/// as well as `typedef`, and an alias for the reference alias.
+///
+/// Each of them hands C++ a pointer, so each is `unsafe` as the reference
+/// written out is - see `test_mut_reference_to_pointer_param_is_unsafe` - and
+/// `unused_unsafe` is denied so that the `unsafe` blocks say so.
+#[test]
+fn test_typedef_chain_to_reference_to_pointer_parameter() {
+    let hdr = indoc! {"
+        typedef int* fx_IntPtr;
+        typedef fx_IntPtr& fx_IntPtrRef;
+        typedef const fx_IntPtr& fx_IntPtrConstRef;
+        using fx_UsingPtr = int*;
+        using fx_UsingPtrRef = fx_UsingPtr&;
+        typedef fx_IntPtrRef fx_IntPtrRefAgain;
+        inline int fx_read(fx_IntPtrRef p) { return *p; }
+        inline int fx_read_const(fx_IntPtrConstRef p) { return *p; }
+        inline int fx_read_using(fx_UsingPtrRef p) { return *p; }
+        inline void fx_clear(fx_IntPtrRefAgain p) { p = nullptr; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_read_const(&p) }, autocxx::c_int(7));
+        assert_eq!(
+            unsafe { ffi::fx_read_using(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        unsafe { ffi::fx_clear(std::pin::Pin::new(&mut p)) };
+        assert!(p.is_null());
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &["fx_read", "fx_read_const", "fx_read_using", "fx_clear"],
+    );
+}
+
+/// The same with a built-in behind the inner alias, two aliases deep and
+/// three, and from inside a namespace.
+#[test]
+fn test_typedef_chain_to_reference_to_builtin_parameter() {
+    let hdr = indoc! {"
+        typedef int fx_Int;
+        typedef fx_Int& fx_IntRef;
+        typedef const fx_Int& fx_IntConstRef;
+        typedef fx_Int fx_Int2;
+        typedef fx_Int2& fx_Int2Ref;
+        inline void fx_set(fx_IntRef r) { r = 42; }
+        inline int fx_get(fx_IntConstRef r) { return r; }
+        inline void fx_set2(fx_Int2Ref r) { r = 43; }
+        namespace fx_ns {
+            namespace inner { typedef int Int; }
+            typedef inner::Int& IntRef;
+            inline void set(IntRef r) { r = 44; }
+        }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(0);
+        ffi::fx_set(std::pin::Pin::new(&mut v));
+        assert_eq!(v, autocxx::c_int(42));
+        assert_eq!(ffi::fx_get(&v), autocxx::c_int(42));
+        ffi::fx_set2(std::pin::Pin::new(&mut v));
+        assert_eq!(v, autocxx::c_int(43));
+        ffi::fx_ns::set(std::pin::Pin::new(&mut v));
+        assert_eq!(v, autocxx::c_int(44));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["fx_set", "fx_get", "fx_set2", "fx_ns::set"],
+        &[],
+    );
+}
+
+/// The same with a class behind the inner alias - a POD one and one which is
+/// not - and with an enum.
+#[test]
+fn test_typedef_chain_to_reference_to_class_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_Pod { uint32_t a; };
+        typedef fx_Pod fx_PodAlias;
+        typedef fx_PodAlias& fx_PodRef;
+        typedef fx_PodAlias fx_PodAlias2;
+        typedef const fx_PodAlias2& fx_PodConstRef;
+        struct fx_NonPod { std::string s; uint32_t a = 0; };
+        typedef fx_NonPod fx_NonPodAlias;
+        typedef fx_NonPodAlias& fx_NonPodRef;
+        typedef const fx_NonPodAlias& fx_NonPodConstRef;
+        enum class fx_Colour { Red, Green };
+        typedef fx_Colour fx_ColourAlias;
+        typedef const fx_ColourAlias& fx_ColourRef;
+        inline void fx_fill(fx_PodRef r) { r.a = 42; }
+        inline uint32_t fx_peek(fx_PodConstRef r) { return r.a; }
+        inline void fx_fill_non_pod(fx_NonPodRef r) { r.a = 43; }
+        inline uint32_t fx_peek_non_pod(fx_NonPodConstRef r) { return r.a; }
+        inline int fx_ordinal(fx_ColourRef c) { return static_cast<int>(c); }
+    "};
+    let rs = quote! {
+        let mut pod = ffi::fx_Pod { a: 0 };
+        ffi::fx_fill(std::pin::Pin::new(&mut pod));
+        assert_eq!(ffi::fx_peek(&pod), 42);
+        let mut non_pod = ffi::fx_NonPod::new().within_unique_ptr();
+        ffi::fx_fill_non_pod(non_pod.pin_mut());
+        assert_eq!(ffi::fx_peek_non_pod(&non_pod), 43);
+        assert_eq!(ffi::fx_ordinal(&ffi::fx_Colour::Green), autocxx::c_int(1));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_fill",
+            "fx_peek",
+            "fx_NonPod",
+            "fx_fill_non_pod",
+            "fx_peek_non_pod",
+            "fx_Colour",
+            "fx_ordinal",
+        ],
+        &["fx_Pod"],
+    );
+}
+
+/// The same where the inner alias names a type cxx has its own spelling for,
+/// which the referent has to come out as however it is reached.
+#[test]
+fn test_typedef_chain_to_reference_to_cxx_type_parameter() {
+    let hdr = indoc! {"
+        #include <array>
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <vector>
+        typedef std::string fx_String;
+        typedef const fx_String& fx_StringRef;
+        typedef std::vector<uint32_t> fx_Numbers;
+        typedef const fx_Numbers& fx_NumbersRef;
+        struct fx_Item { uint32_t a; };
+        typedef fx_Item fx_ItemAlias;
+        typedef std::unique_ptr<fx_ItemAlias> fx_ItemPtr;
+        typedef const fx_ItemPtr& fx_ItemPtrRef;
+        typedef std::array<uint8_t, 3> fx_Triple;
+        typedef const fx_Triple& fx_TripleRef;
+        inline std::vector<uint32_t> fx_numbers() { return {1, 2, 3}; }
+        inline std::unique_ptr<fx_Item> fx_item() { return std::unique_ptr<fx_Item>(new fx_Item{42}); }
+        inline size_t fx_length(fx_StringRef s) { return s.size(); }
+        inline size_t fx_count(fx_NumbersRef v) { return v.size(); }
+        inline uint32_t fx_item_value(fx_ItemPtrRef p) { return p->a; }
+        inline uint8_t fx_last(fx_TripleRef a) { return a[2]; }
+    "};
+    let rs = quote! {
+        cxx::let_cxx_string!(s = "abc");
+        assert_eq!(ffi::fx_length(&s), 3);
+        assert_eq!(ffi::fx_count(&ffi::fx_numbers()), 3);
+        assert_eq!(ffi::fx_item_value(&ffi::fx_item()), 42);
+        let triple = [1u8, 2, 42];
+        assert_eq!(ffi::fx_last(&triple), 42);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_numbers",
+            "fx_item",
+            "fx_length",
+            "fx_count",
+            "fx_item_value",
+            "fx_last",
+        ],
+        &["fx_Item"],
+    );
+}
+
+/// The same on a constructor, a static method and a method, which reach the
+/// function through a wrapper where a free function does not.
+#[test]
+fn test_typedef_chain_to_reference_method_parameter() {
+    let hdr = indoc! {"
+        typedef int fx_Int;
+        typedef const fx_Int& fx_IntConstRef;
+        typedef fx_Int& fx_IntRef;
+        class fx_Adder {
+        public:
+            fx_Adder(fx_IntConstRef r) : v(r) {}
+            static int fx_twice(fx_IntConstRef r) { return r * 2; }
+            int fx_add(fx_IntConstRef r) const { return v + r; }
+            void fx_store(fx_IntRef r) const { r = v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let seven = autocxx::c_int(7);
+        assert_eq!(ffi::fx_Adder::fx_twice(&seven), autocxx::c_int(14));
+        let adder = ffi::fx_Adder::new(&seven).within_unique_ptr();
+        assert_eq!(adder.fx_add(&seven), autocxx::c_int(14));
+        let mut out = autocxx::c_int(0);
+        adder.fx_store(std::pin::Pin::new(&mut out));
+        assert_eq!(out, autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["fx_Adder"], &[]);
+}
+
+/// The same in return position, from a method and borrowed from a parameter
+/// spelled with the same alias.
+#[test]
+fn test_typedef_chain_to_reference_return() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Pod { uint32_t a; };
+        typedef fx_Pod fx_PodAlias;
+        typedef fx_PodAlias& fx_PodRef;
+        typedef int fx_Int;
+        typedef const fx_Int& fx_IntConstRef;
+        class fx_Holder {
+        public:
+            fx_Holder() : v(42) { pod.a = 43; }
+            fx_PodRef fx_pod() { return pod; }
+            fx_IntConstRef fx_value() const { return v; }
+        private:
+            fx_Pod pod;
+            int v;
+        };
+        inline fx_IntConstRef fx_same(fx_IntConstRef r) { return r; }
+    "};
+    let rs = quote! {
+        let mut h = ffi::fx_Holder::new().within_unique_ptr();
+        assert_eq!(h.pin_mut().fx_pod().a, 43);
+        assert_eq!(*h.fx_value(), autocxx::c_int(42));
+        assert_eq!(*ffi::fx_same(&autocxx::c_int(7)), autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["fx_Holder", "fx_same"], &["fx_Pod"]);
+}
+
+/// The same as a field, which always worked: a struct with a reference member
+/// is opaque, so nothing names the field's type. Here so that it stays so.
+#[test]
+fn test_typedef_chain_to_reference_field() {
+    let hdr = indoc! {"
+        typedef int fx_Int;
+        typedef const fx_Int& fx_IntConstRef;
+        struct fx_View {
+            fx_View(const int& i) : r(i) {}
+            fx_IntConstRef r;
+        };
+        inline int fx_look(const fx_View& v) { return v.r; }
+    "};
+    let rs = quote! {
+        let v = autocxx::c_int(42);
+        let view = ffi::fx_View::new(&v).within_unique_ptr();
+        assert_eq!(ffi::fx_look(&view), autocxx::c_int(42));
+    };
+    run_test("", hdr, rs, &["fx_View", "fx_look"], &[]);
+}
+
+/// The chains whose outer alias is a pointer or an rvalue reference, which
+/// always worked - a use of such an alias converts the pointee again. Here so
+/// that the two kinds of chain are pinned side by side.
+#[test]
+fn test_typedef_chain_to_pointer_and_rvalue_reference_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        typedef int fx_Int;
+        typedef fx_Int* fx_IntPtr;
+        typedef fx_Int* const fx_IntConstPtr;
+        typedef fx_IntPtr* fx_IntPtrPtr;
+        struct fx_Pod { uint32_t a; };
+        typedef fx_Pod fx_PodAlias;
+        typedef fx_PodAlias* fx_PodPtr;
+        struct fx_NonPod { std::string s; uint32_t a = 42; };
+        typedef fx_NonPod fx_NonPodAlias;
+        typedef fx_NonPodAlias&& fx_NonPodRvalue;
+        inline int fx_read(fx_IntPtr p) { return *p; }
+        inline int fx_read_const(fx_IntConstPtr p) { return *p; }
+        inline int fx_read_twice(fx_IntPtrPtr p) { return **p; }
+        inline uint32_t fx_read_pod(fx_PodPtr p) { return p->a; }
+        inline uint32_t fx_take(fx_NonPodRvalue r) { return r.a; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(p) }, autocxx::c_int(7));
+        assert_eq!(unsafe { ffi::fx_read_const(p) }, autocxx::c_int(7));
+        assert_eq!(unsafe { ffi::fx_read_twice(&mut p) }, autocxx::c_int(7));
+        let mut pod = ffi::fx_Pod { a: 42 };
+        assert_eq!(unsafe { ffi::fx_read_pod(&mut pod) }, 42);
+        assert_eq!(ffi::fx_take(ffi::fx_NonPod::new().within_unique_ptr()), 42);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_read",
+            "fx_read_const",
+            "fx_read_twice",
+            "fx_read_pod",
+            "fx_NonPod",
+            "fx_take",
+        ],
+        &["fx_Pod"],
+    );
+}
+
+/// A typedef to a reference to `rust::Str`, whose referent is the one
+/// converted type which is itself written as a reference: `rust::Str` is
+/// `&str`, so the alias is `&&str`, and converting the referent again where
+/// the alias is used has to leave it at that.
+#[test]
+fn test_typedef_to_const_rust_str_reference_parameter() {
+    let hdr = indoc! {"
+        #include <cxx.h>
+        #include <cstddef>
+        typedef const rust::Str& fx_StrRef;
+        inline size_t fx_len(fx_StrRef s) { return s.size(); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_len(&"abc"), 3);
+    };
+    run_test("", hdr, rs, &["fx_len"], &[]);
+}
+
+/// The same with a pointer to a pointer behind the inner alias, and `unsafe`
+/// for the same reason.
+#[test]
+fn test_typedef_chain_to_reference_to_pointer_to_pointer_parameter() {
+    let hdr = indoc! {"
+        typedef int** fx_Rows;
+        typedef fx_Rows& fx_RowsRef;
+        typedef const fx_Rows& fx_RowsConstRef;
+        inline int fx_first(fx_RowsRef rows) { return **rows; }
+        inline int fx_first_const(fx_RowsConstRef rows) { return **rows; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut row: *mut autocxx::c_int = &mut v;
+        let mut rows: *mut *mut autocxx::c_int = &mut row;
+        assert_eq!(
+            unsafe { ffi::fx_first(std::pin::Pin::new(&mut rows)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_first_const(&rows) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_first", "fx_first_const"]);
+}
+
+/// A `volatile` beneath the referent is turned down through a reference
+/// alias as it is beneath a reference written out - see
+/// `test_volatile_beneath_pointer_is_refused` - whether an alias for the
+/// referent was hiding it or the reference alias holds it itself, and in a
+/// return as in a parameter.
+#[test]
+fn test_typedef_to_reference_over_buried_volatile_is_refused() {
+    for declaration in [
+        "typedef volatile int* Reg; typedef Reg& Slot; static int read(Slot p) { return *p; }",
+        "typedef volatile int*& Slot; static int read(Slot p) { return *p; }",
+        "typedef volatile int* Reg; typedef const Reg& Slot; static Slot lend(const int& anchor);",
+        "typedef volatile int* const& Slot; static Slot lend(const int& anchor);",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// And bound where C++ will add the qualifier, which is where the reference
+/// is a `const` one - see
+/// `test_volatile_beneath_pointer_to_const_pointer_argument`.
+#[test]
+fn test_typedef_to_const_reference_over_buried_volatile_argument() {
+    let hdr = indoc! {"
+        struct fx_Buried {
+            typedef volatile int* Reg;
+            typedef const Reg& Slot;
+            typedef volatile int* const& DirectSlot;
+            static int read(Slot p) { return *p; }
+            static int read_direct(DirectSlot p) { return *p; }
+        };
+    "};
+    run_test_denying_unused_unsafe(
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(4);
+            let p = std::ptr::addr_of_mut!(a);
+            assert_eq!(unsafe { ffi::fx_Buried::read(&p) }, autocxx::c_int(4));
+            assert_eq!(
+                unsafe { ffi::fx_Buried::read_direct(&p) },
+                autocxx::c_int(4)
+            );
+        },
+        &["fx_Buried"],
+    );
+}
+
+/// An rvalue reference to a pointer is turned down where the pointer is
+/// behind an alias too, written out and through an alias for the reference:
+/// see `test_rvalue_reference_to_pointer_is_refused`.
+#[test]
+fn test_rvalue_reference_to_aliased_pointer_is_refused() {
+    for declaration in [
+        "typedef int* Ptr; static int read(Ptr&& p) { return *p; }",
+        "typedef int* Ptr; typedef Ptr&& Slot; static int read(Slot p) { return *p; }",
+        "typedef int* Ptr; typedef Ptr&& Slot; typedef Slot Again; static int read(Again p) { return *p; }",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "rvalue reference to a pointer".to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// A reference alias is held to what a reference written out is held to,
+/// where what it refers to only turns out at the use to be something a
+/// reference may not have. Here a C array, reached through an alias for it:
+/// the reference alias was analysed before `fx_Row` could be resolved, so
+/// nothing was refused there, and the function taking it has to be - by name,
+/// with the rest of the bindings left standing.
+#[test]
+fn test_typedef_chain_to_reference_to_c_array_is_refused() {
+    let hdr = indoc! {"
+        typedef int fx_Row[3];
+        typedef const fx_Row& fx_RowRef;
+        inline int fx_first(fx_RowRef r) { return r[0]; }
+        inline int fx_three() { return 3; }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["fx_first", "fx_three"],
+        &[],
+        &["fx_first", "takes or returns a reference to a C array"],
+    );
+    // Not asked for by name, it is left out and nothing else is disturbed.
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_three(), autocxx::c_int(3));
+        },
+        quote! { generate_all!() },
+        None,
+        None,
+        None,
+    );
+}
+
+/// And a mutable reference to `rust::Str`, reached the same way. See
+/// `test_pass_rust_str_by_mut_ref_refused`.
+#[test]
+fn test_typedef_chain_to_mutable_rust_str_reference_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <cxx.h>
+        typedef rust::Str fx_Str;
+        typedef fx_Str& fx_StrRef;
+        uint32_t fx_measure(fx_StrRef z);
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["fx_measure"],
+        &[],
+        &["fx_measure", "MutableReferenceToRustStr"],
+    );
 }
 
 /// A typedef to an rvalue reference in *return* position, which the refusal
@@ -43186,6 +44134,311 @@ fn test_volatile_reference_to_unqualified_typedef_parameter() {
         assert_eq!(cell, 7);
     };
     run_test("", hdr, rs, &["fx_poke_u"], &[]);
+}
+
+/// Builds `rs` against `hdr` under `safety!(unsafe_ffi)` with `unused_unsafe`
+/// denied, so an `unsafe` block around a call only builds if the function
+/// called really is `unsafe`.
+fn run_test_denying_unused_unsafe(hdr: &str, rs: TokenStream, generate: &[&str]) {
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(generate, &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .unwrap()
+}
+
+/// The baseline the reference-to-pointer tests below are held to: under
+/// `safety!(unsafe_ffi)` a raw pointer parameter makes a free function, a
+/// static method, a method and a constructor `unsafe`.
+#[test]
+fn test_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        inline int fx_read(int* p) { return *p; }
+        class Reader {
+        public:
+            Reader(int* p) : v(*p) {}
+            static int read_static(int* p) { return *p; }
+            int read(int* p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(p) }, autocxx::c_int(7));
+        assert_eq!(unsafe { ffi::Reader::read_static(p) }, autocxx::c_int(7));
+        let r = unsafe { ffi::Reader::new(p) }.within_unique_ptr();
+        assert_eq!(r.get(), autocxx::c_int(7));
+        assert_eq!(unsafe { r.read(p) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "Reader"]);
+}
+
+/// `int*&` hands C++ a pointer it may dereference exactly as `int*` does, so
+/// the function is `unsafe` on the same terms.
+#[test]
+fn test_mut_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        inline int fx_read(int*& p) { return *p; }
+        inline int fx_read_const_pointee(const int*& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        let mut cp: *const autocxx::c_int = &v;
+        assert_eq!(
+            unsafe { ffi::fx_read_const_pointee(std::pin::Pin::new(&mut cp)) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "fx_read_const_pointee"]);
+}
+
+/// `int* const&`, where bindgen's `const` marker sits between the reference
+/// and the pointer.
+#[test]
+fn test_const_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        inline int fx_read(int* const& p) { return *p; }
+        inline int fx_read_const_pointee(const int* const& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(7));
+        let cp: *const autocxx::c_int = &v;
+        assert_eq!(
+            unsafe { ffi::fx_read_const_pointee(&cp) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "fx_read_const_pointee"]);
+}
+
+/// The pointer named through an alias.
+#[test]
+fn test_reference_to_typedefd_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        typedef int* IntPtr;
+        using ConstIntPtr = const int*;
+        inline int fx_read_mut(IntPtr& p) { return *p; }
+        inline int fx_read_const(const IntPtr& p) { return *p; }
+        inline int fx_read_const_pointee(ConstIntPtr& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read_mut(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_read_const(&p) }, autocxx::c_int(7));
+        let mut cp: *const autocxx::c_int = &v;
+        assert_eq!(
+            unsafe { ffi::fx_read_const_pointee(std::pin::Pin::new(&mut cp)) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &["fx_read_mut", "fx_read_const", "fx_read_const_pointee"],
+    );
+}
+
+/// The reference itself named through an alias.
+#[test]
+fn test_typedefd_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        typedef int*& IntPtrRef;
+        typedef int* const& IntPtrConstRef;
+        inline int fx_read_mut(IntPtrRef p) { return *p; }
+        inline int fx_read_const(IntPtrConstRef p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read_mut(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_read_const(&p) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read_mut", "fx_read_const"]);
+}
+
+/// The same for every kind of function, as
+/// [`test_pointer_param_is_unsafe`] has it for a plain pointer.
+#[test]
+fn test_reference_to_pointer_param_is_unsafe_on_methods() {
+    let hdr = indoc! {"
+        class Reader {
+        public:
+            Reader(int*& p) : v(*p) {}
+            static int read_static(int*& p) { return *p; }
+            int read(int*& p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+        class ConstRefReader {
+        public:
+            ConstRefReader(int* const& p) : v(*p) {}
+            static int read_static(int* const& p) { return *p; }
+            int read(int* const& p) const { return *p; }
+            int read_const_pointee(const int* const& p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::Reader::read_static(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        let r = unsafe { ffi::Reader::new(std::pin::Pin::new(&mut p)) }.within_unique_ptr();
+        assert_eq!(r.get(), autocxx::c_int(7));
+        assert_eq!(
+            unsafe { r.read(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+
+        assert_eq!(
+            unsafe { ffi::ConstRefReader::read_static(&p) },
+            autocxx::c_int(7)
+        );
+        let r = unsafe { ffi::ConstRefReader::new(&p) }.within_unique_ptr();
+        assert_eq!(r.get(), autocxx::c_int(7));
+        assert_eq!(unsafe { r.read(&p) }, autocxx::c_int(7));
+        let cp: *const autocxx::c_int = p;
+        assert_eq!(unsafe { r.read_const_pointee(&cp) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["Reader", "ConstRefReader"]);
+}
+
+/// The other half of the tests above: safe Rust cannot make the call at all.
+#[test]
+fn test_reference_to_pointer_param_is_not_callable_from_safe_code() {
+    let hdr = indoc! {"
+        inline int fx_read(int* const& p) { return *p; }
+    "};
+    let rs = quote! {
+        let p: *mut autocxx::c_int = std::ptr::null_mut();
+        ffi::fx_read(&p);
+    };
+    run_test_expect_fail_with_error("", hdr, rs, &["fx_read"], &[], "E0133");
+}
+
+/// A virtual method taking a reference to a pointer is an `unsafe fn` in the
+/// subclass's trait, as one taking a pointer is - see
+/// `test_superclass_implements_its_own_methods_trait_unsafely`.
+#[test]
+fn test_subclass_method_with_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+    class Observer {
+    public:
+        Observer() {}
+        virtual void foo(int*&) const {}
+        virtual void bar(int* const&) const {}
+        virtual ~Observer() {}
+    };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+        },
+        quote! {
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl Observer_methods for MyObserver {
+                unsafe fn foo(&self, _p: std::pin::Pin<&mut *mut autocxx::c_int>) {}
+                unsafe fn bar(&self, _p: &*mut autocxx::c_int) {}
+            }
+        }),
+    );
+}
+
+/// Without a `safety!` directive everything is `unsafe` already, and a
+/// reference to a pointer changes nothing about that.
+#[test]
+fn test_reference_to_pointer_param_no_safety() {
+    let hdr = indoc! {"
+        inline int fx_read(int* const& p) { return *p; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let unexpanded_rust = quote! {
+        #![deny(unused_unsafe)]
+
+        use autocxx::prelude::*;
+
+        include_cpp!(
+            #hexathorpe include "input.h"
+            generate!("fx_read")
+        );
+
+        fn main() {
+            let mut v = autocxx::c_int(7);
+            let p: *mut autocxx::c_int = &mut v;
+            assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(7));
+        }
+    };
+    do_run_test_manual("", hdr, unexpanded_rust, None, None).unwrap();
+}
+
+/// Returning a reference to a pointer makes nothing `unsafe`, as returning a
+/// pointer does not: Rust receives the pointer, and dereferencing it is where
+/// the `unsafe` goes.
+#[test]
+fn test_reference_to_pointer_return_is_safe() {
+    let hdr = indoc! {"
+        class Holder {
+        public:
+            Holder() : value(7), slot(&value) {}
+            int* give() { return slot; }
+            int*& give_mut_ref() { return slot; }
+            int* const& give_const_ref() const { return slot; }
+        private:
+            int value;
+            int* slot;
+        };
+    "};
+    let rs = quote! {
+        let mut h = ffi::Holder::new().within_unique_ptr();
+        let p = h.pin_mut().give();
+        assert_eq!(unsafe { *p }, autocxx::c_int(7));
+        let p = *h.pin_mut().give_mut_ref();
+        assert_eq!(unsafe { *p }, autocxx::c_int(7));
+        let p = *h.give_const_ref();
+        assert_eq!(unsafe { *p }, autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["Holder"], &[]);
 }
 
 /// The two ways a header can leave a class incomplete: declaring it on a line

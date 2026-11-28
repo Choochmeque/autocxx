@@ -16,11 +16,11 @@ use crate::{
         codegen_cpp::type_to_cpp::CppNameMap,
         inner_type_traits::inner_types_required_of_params,
         type_helpers::{
-            extract_pinned_mutable_reference_type, is_volatile_qualified, mentions_cpp_array,
-            mentions_float128, mentions_long_double, mentions_volatile, ptr_is_mut,
-            unqualified_array_element_type, unwrap_bitfield, unwrap_const, unwrap_float128,
-            unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double, unwrap_reference,
-            unwrap_std_array, unwrap_volatile,
+            extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
+            mentions_cpp_array, mentions_float128, mentions_long_double, mentions_volatile,
+            ptr_is_mut, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
+            unwrap_float128, unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double,
+            unwrap_reference, unwrap_std_array, unwrap_volatile,
         },
         ConvertErrorFromCpp,
     },
@@ -35,6 +35,7 @@ use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 use proc_macro2::Ident;
 use quote::ToTokens;
+use std::borrow::Borrow;
 use syn::{
     parse_quote, punctuated::Punctuated, token::Comma, GenericArgument, PathArguments, PathSegment,
     Type, TypePath, TypePtr,
@@ -74,6 +75,24 @@ pub(crate) struct TypedefTargetInfo {
     /// Same reason again: the converted type is a bare `[T; N]`, which is what
     /// a C array is written as too.
     is_std_array: bool,
+    /// Any `volatile` the target points at. Same reason again.
+    unwritten_volatile: UnwrittenVolatile,
+}
+
+/// A `volatile` inside a pointer or reference which nothing else about its
+/// conversion records. The bridge cannot spell the qualifier, so the C++
+/// autocxx generates names the type without it, and whether C++ will convert
+/// that back to the type the function declared depends on how deep the
+/// qualifier is. See [`TypeConverter::bury_volatile`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum UnwrittenVolatile {
+    #[default]
+    Nowhere,
+    /// On the pointee, where [`Annotated::has_volatile_pointee`] would have
+    /// said so had an alias not been in the way: `typedef volatile T* P`.
+    Pointee,
+    /// Further in than the pointee: `volatile T**`.
+    Deeper,
 }
 
 /// What a typedef's target was, beyond what its converted type can say.
@@ -108,6 +127,9 @@ pub(crate) struct Annotated<T> {
     /// and there is no Rust pointer type which carries the other qualifier, so
     /// conversion is where the fact would otherwise be lost for good.
     pub(crate) has_volatile_pointee: bool,
+    /// Any `volatile` C++ wrote inside this type which `has_volatile_pointee`
+    /// does not report.
+    pub(crate) unwritten_volatile: UnwrittenVolatile,
     /// Whether this type is the array a C++ `std::array<T, N>` was lowered to.
     /// Kept beside the type for the reason [`Self::is_const`] is: `ty` is the
     /// bare `[T; N]`, and bindgen writes the C array `T[N]` as that too, so the
@@ -131,6 +153,7 @@ impl<T> Annotated<T> {
             kind,
             is_const: false,
             has_volatile_pointee: false,
+            unwritten_volatile: UnwrittenVolatile::Nowhere,
             is_std_array: false,
         }
     }
@@ -140,6 +163,16 @@ impl<T> Annotated<T> {
     fn marked_volatile_pointee_if(mut self, has_volatile_pointee: bool) -> Self {
         self.has_volatile_pointee = has_volatile_pointee;
         self
+    }
+
+    /// Every `volatile` this type points at which its converted form does not
+    /// show, for a typedef to remember on behalf of its uses.
+    pub(crate) fn volatile_lost_to_an_alias(&self) -> UnwrittenVolatile {
+        if self.has_volatile_pointee {
+            UnwrittenVolatile::Pointee
+        } else {
+            self.unwritten_volatile
+        }
     }
 
     /// Records that C++ qualified this `const`. See [`Self::is_const`].
@@ -190,8 +223,41 @@ impl<T> Annotated<T> {
             // re-box - the lvalue reference below - overwrites it with the
             // answer for the type it built.
             has_volatile_pointee: self.has_volatile_pointee,
+            unwritten_volatile: self.unwritten_volatile,
             is_std_array: self.is_std_array,
         }
+    }
+}
+
+impl Annotated<Box<Type>> {
+    /// Whether an argument of this type puts a raw pointer in C++'s hands:
+    /// an address C++ may dereference, and whose validity nothing but the
+    /// caller's word stands behind. A function with such a parameter is
+    /// `unsafe` to call.
+    ///
+    /// A pointer is one. So is a reference to a pointer, of any of the three
+    /// kinds - `T*&`, `T* const&`, `T*&&`. The reference itself is as good as
+    /// any other, but all it guarantees is that a pointer is there to be
+    /// read, and safe Rust can make a dangling or a null one; C++ reads it
+    /// and dereferences it exactly as it would have had it been passed by
+    /// value. And so is a `volatile` referent, which is handed over as an
+    /// address whichever of these C++ wrote it as.
+    ///
+    /// Asked of the converted type, so that an alias for the pointer or for
+    /// the reference, and bindgen's `const` marker between the two, have all
+    /// been resolved by the time it looks. One level only: a pointer inside
+    /// a struct or a container which is passed by reference is not this.
+    pub(crate) fn exposes_raw_pointer_to_cpp(&self) -> bool {
+        let referent = match (&self.kind, self.ty.as_ref()) {
+            (TypeKind::Pointer, _) => return true,
+            (TypeKind::Reference, Type::Reference(r)) => Some(r.elem.as_ref()),
+            (TypeKind::MutableReference, Type::Path(typ)) => {
+                extract_pinned_mutable_reference_type(typ)
+            }
+            (TypeKind::RValueReference, Type::Ptr(ptr)) => Some(ptr.elem.as_ref()),
+            _ => None,
+        };
+        self.has_volatile_pointee || matches!(referent, Some(Type::Ptr(_)))
     }
 }
 
@@ -224,12 +290,13 @@ pub(crate) enum TypeConversionContext {
     /// gave when it stood in for this. Those are not a by-value parameter's
     /// answers, which differ in one place: a typedef may name a type only
     /// forward-declared, where an `OuterType` may not. The single change is
-    /// that the one thing which can go wrong with a pointer target and depends
-    /// on where it is - the target being a pointer to a pointer - is not
-    /// decided here, but wherever the alias is converted, where it can be. The
-    /// rest of what makes a pointee valid still is decided here. See
-    /// `ensure_pointee_is_valid` and the `Type::Ptr` arm of
-    /// `convert_type_path_which_is_not_a_reference`.
+    /// that the things which can go wrong with a pointer target and depend on
+    /// where it is - an rvalue reference to a pointer, and a `volatile` buried
+    /// under a pointer which is not `const` - are not decided here, but
+    /// wherever the alias is converted, where they can be. The rest of what
+    /// makes a pointee valid still is decided here. See
+    /// `ensure_rvalue_referent_is_valid`, `bury_volatile` and the `Type::Ptr`
+    /// arm of `convert_type_path_which_is_not_a_reference`.
     WithinTypedef,
     OuterType,
 }
@@ -237,6 +304,14 @@ pub(crate) enum TypeConversionContext {
 impl TypeConversionContext {
     fn allow_instantiation_of_forward_declaration(&self) -> bool {
         matches!(self, Self::WithinReference { .. } | Self::WithinTypedef)
+    }
+
+    /// Whether a pointer here is data whose pointee nothing has to hand over
+    /// the bridge yet: a struct field or something inside one, which Rust only
+    /// ever sees as a raw pointer, or a typedef target, which has no place of
+    /// use so far.
+    fn pointee_is_only_data(&self) -> bool {
+        self.within_struct_field() || matches!(self, Self::WithinTypedef)
     }
 
     /// Whether the type being converted is a struct field, or sits inside one
@@ -335,6 +410,16 @@ pub(crate) struct UndestroyableMember {
     pub(crate) held: String,
     /// The type nothing in this header defines.
     pub(crate) argument: QualifiedName,
+}
+
+/// What a typedef to an lvalue reference stored about the reference, beyond
+/// the type it refers to. See [`TypeConverter::convert_reference_target`].
+struct StoredReference {
+    /// Whether it was built as a reference C++ may write through.
+    mutable: bool,
+    /// Any `volatile` the first conversion took out of the referent.
+    unwritten_volatile: UnwrittenVolatile,
+    target: TargetFacts,
 }
 
 /// What resolving a typedef left [`TypeConverter::resolve_typedef_target`]
@@ -778,6 +863,7 @@ impl<'a> TypeConverter<'a> {
             None => ResolvedTypedef::Path(typ, original_tn),
             Some(TypedefTargetInfo {
                 ty: Type::Path(resolved_tp),
+                unwritten_volatile,
                 ..
             }) => {
                 // The typedef may resolve to a C function pointer - see
@@ -796,17 +882,18 @@ impl<'a> TypeConverter<'a> {
                 }
                 // `Pin<&mut T>` is not a name to go looking for: it is what
                 // analysing the typedef already made of a C++ mutable
-                // reference, and it is finished. Read as a name it is the
-                // generic `core::pin::Pin`, which cxx knows nothing about, so
-                // autocxx would invent a concrete type for it and write
-                // `T&*` into the generated C++. See google/autocxx#1363.
-                if extract_pinned_mutable_reference_type(resolved_tp).is_some() {
-                    return Ok(ResolvedTypedef::Converted(Box::new(Annotated::new(
-                        Type::Path(resolved_tp.clone()),
-                        std::mem::take(deps),
-                        ApiVec::new(),
-                        TypeKind::MutableReference,
-                    ))));
+                // reference. Read as a name it is the generic
+                // `core::pin::Pin`, which cxx knows nothing about, so autocxx
+                // would invent a concrete type for it and write `T&*` into
+                // the generated C++. See google/autocxx#1363.
+                if let Some(referent) = extract_pinned_mutable_reference_type(resolved_tp) {
+                    let referent = referent.clone();
+                    let stored = StoredReference {
+                        mutable: true,
+                        unwritten_volatile: *unwritten_volatile,
+                        target,
+                    };
+                    return self.convert_reference_target(referent, stored, ns, ctx, deps);
                 }
                 let resolved_tn = QualifiedName::from_type_path(resolved_tp);
                 deps.insert(resolved_tn.clone());
@@ -815,6 +902,7 @@ impl<'a> TypeConverter<'a> {
             Some(TypedefTargetInfo {
                 ty: Type::Ptr(resolved_tp),
                 kind,
+                unwritten_volatile,
                 ..
             }) => {
                 // The typedef resolves to a pointer. Its pointee may
@@ -825,8 +913,25 @@ impl<'a> TypeConverter<'a> {
                 // reaches cxx and generation fails with
                 // "unsupported type". See google/autocxx#1368.
                 let is_rvalue_reference = matches!(kind, TypeKind::RValueReference);
+                // The stored target has been converted once already, which
+                // took any `volatile` out of it, so what `convert_ptr` would
+                // have asked about one buried in there is asked here.
+                let unwritten_volatile = *unwritten_volatile;
+                if unwritten_volatile == UnwrittenVolatile::Deeper {
+                    Self::ensure_buried_volatile_converts(
+                        ptr_is_mut(&resolved_tp.mutability),
+                        ctx,
+                    )?;
+                }
                 let mut annotated = self.convert_ptr(resolved_tp.clone(), ns, ctx)?;
+                annotated.unwritten_volatile = unwritten_volatile;
                 annotated.types_encountered.extend(std::mem::take(deps));
+                // Asked once the referent has been converted, as it is where
+                // the reference is written out: only then is an alias for a
+                // pointer the pointer it names.
+                if let (true, Type::Ptr(converted)) = (is_rvalue_reference, &annotated.ty) {
+                    Self::ensure_rvalue_referent_is_valid(&converted.elem, ctx)?;
+                }
                 // A C++ rvalue reference converts to a pointer as well, so
                 // which of the two this alias names cannot be read back off
                 // the type; that is why the typedef's analysis recorded it.
@@ -842,24 +947,36 @@ impl<'a> TypeConverter<'a> {
                     annotated.marked_const_if(target.is_const),
                 )));
             }
-            Some(TypedefTargetInfo { ty: other, .. }) => {
-                // Anything else the typedef resolved to was converted when the
-                // typedef itself was analysed, so take it as it stands - but
-                // say what kind it is. A typedef to a C++ reference lands here
-                // as `&T`, and calling that `Regular` costs the caller the one
-                // fact it needs: whether the value borrows, which decides
-                // lifetimes on a returned reference and how a parameter
-                // crosses the bridge. Here the type says which it is, so read
-                // it; what the typedef recorded is only needed where two
-                // different C++ constructs converge on one Rust type, which is
-                // the pointer arm above. See google/autocxx#1363.
+            Some(TypedefTargetInfo {
+                ty: other,
+                unwritten_volatile,
+                ..
+            }) => {
+                // A typedef to a C++ `const` reference lands here as `&T`,
+                // and calling that `Regular` costs the caller the one fact it
+                // needs: whether the value borrows, which decides lifetimes on
+                // a returned reference and how a parameter crosses the bridge.
+                // Here the type says which it is, so read it; what the typedef
+                // recorded is only needed where two different C++ constructs
+                // converge on one Rust type, which is the pointer arm above.
+                // See google/autocxx#1363.
                 let kind = match other {
-                    Type::Reference(reference) if reference.mutability.is_some() => {
-                        TypeKind::MutableReference
+                    Type::Reference(reference) if !Self::is_rust_str_reference(reference) => {
+                        let referent = (*reference.elem).clone();
+                        let stored = StoredReference {
+                            mutable: reference.mutability.is_some(),
+                            unwritten_volatile: *unwritten_volatile,
+                            target,
+                        };
+                        return self.convert_reference_target(referent, stored, ns, ctx, deps);
                     }
+                    // `&str`, which is a `rust::Str` *value* and no reference
+                    // to anything C++ wrote.
                     Type::Reference(_) => TypeKind::Reference,
                     _ => TypeKind::Regular,
                 };
+                // Anything else the typedef resolved to was converted when the
+                // typedef itself was analysed, so take it as it stands.
                 return Ok(ResolvedTypedef::Converted(Box::new(
                     // `typedef std::array<T, N> A` lands here, the target
                     // having been converted to the bare `[T; N]` when the
@@ -872,6 +989,103 @@ impl<'a> TypeConverter<'a> {
             }
         };
         Ok(resolved)
+    }
+
+    /// A typedef whose target is an lvalue reference, with what it refers to
+    /// converted afresh at the alias's place of use.
+    ///
+    /// The target a typedef stores was converted while the typedefs were being
+    /// analysed, which is before any of them could be resolved: a referent
+    /// which is itself an alias - `typedef int* P; typedef P& R;` - is stored
+    /// under the alias's name, as `Pin<&mut P>`. cxx is never told about
+    /// aliases, so that name has to be gone by the time the type reaches the
+    /// bridge, and a use is the first point at which it can be. The pointer
+    /// arm of [`Self::resolve_typedef_target`] converts a pointee again for
+    /// the same reason.
+    ///
+    /// The reference is built again by [`Self::lvalue_reference_to`], which
+    /// is what builds one where it is written out, so that the alias and the
+    /// reference written in its place are one type and are turned down for
+    /// the same reasons.
+    ///
+    /// What the first conversion found and the stored type cannot say is in
+    /// `stored`. A `volatile` is the one such fact a reference has: converting
+    /// took it out of the referent, so converting the referent again cannot
+    /// find it, and what [`Self::lvalue_reference_to`] would have asked about
+    /// one buried in there is asked here, as the pointer arm asks it.
+    fn convert_reference_target(
+        &mut self,
+        referent: Type,
+        stored: StoredReference,
+        ns: &Namespace,
+        ctx: &TypeConversionContext,
+        deps: &mut HashSet<QualifiedName>,
+    ) -> Result<ResolvedTypedef, ConvertErrorFromCpp> {
+        // An array which is stored as one - rather than under an alias's
+        // name - was a `std::array` when the typedef was analysed, or the
+        // reference would have been refused there. The marker which said so
+        // went when it was converted, so say it again.
+        let stored_as_array = matches!(referent, Type::Array(_));
+        let mut referent = self
+            .convert_type(referent, ns, &ctx.behind_reference())?
+            .marked_std_array_if(stored_as_array);
+        referent.types_encountered.extend(std::mem::take(deps));
+        if stored.unwritten_volatile == UnwrittenVolatile::Deeper {
+            Self::ensure_buried_volatile_converts(stored.mutable, ctx)?;
+        }
+        let mut reference = self.lvalue_reference_to(referent, stored.mutable, ctx)?;
+        // What this use found is a `volatile` an alias for the referent was
+        // hiding from the typedef's own analysis, and is always the deeper
+        // of the two when it is there at all.
+        if reference.unwritten_volatile == UnwrittenVolatile::Nowhere {
+            reference.unwritten_volatile = stored.unwritten_volatile;
+        }
+        Ok(ResolvedTypedef::Converted(Box::new(
+            reference.marked_from(stored.target),
+        )))
+    }
+
+    /// The Rust type for a C++ lvalue reference to `referent`: `&T`, or
+    /// `Pin<&mut T>` where C++ may write through it. Refuses the referents a
+    /// reference in this position may not have.
+    fn lvalue_reference_to<T: ToTokens + Borrow<Type>>(
+        &self,
+        referent: Annotated<T>,
+        mutable: bool,
+        ctx: &TypeConversionContext,
+    ) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
+        // See `convert_lvalue_reference` for why a mutable `rust::Str&` is
+        // turned down, and where it is not.
+        if mutable
+            && !ctx.within_struct_field()
+            && Self::is_rust_str(referent.ty.borrow())
+            && !self.config.unsafe_policy.requires_cpprefs()
+        {
+            return Err(ConvertErrorFromCpp::MutableReferenceToRustStr);
+        }
+        Self::check_array_referent(&referent, ctx)?;
+        let unwritten_volatile = Self::bury_volatile(&referent, mutable, ctx)?;
+        let mut outer = referent.map(|referent| {
+            if mutable {
+                Type::Path(parse_quote! {
+                    ::core::pin::Pin < & mut #referent >
+                })
+            } else {
+                Type::Reference(parse_quote! {
+                    & #referent
+                })
+            }
+        });
+        outer.kind = if mutable {
+            TypeKind::MutableReference
+        } else {
+            TypeKind::Reference
+        };
+        outer.has_volatile_pointee = false;
+        outer.unwritten_volatile = unwritten_volatile;
+        // A reference to a `std::array` is not itself one.
+        outer.is_std_array = false;
+        Ok(outer)
     }
 
     /// The `T&` arm of [`Self::convert_type`].
@@ -888,6 +1102,18 @@ impl<'a> TypeConverter<'a> {
         ns: &Namespace,
         ctx: &TypeConversionContext,
     ) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
+        // Only a type which has been converted already is written this way,
+        // and `&str` is what a `rust::Str` *value* converts to. There is no
+        // referent in it to convert again: `str` read as a C++ name is
+        // `rust::Str` itself, and would come back as a second `&`.
+        if Self::is_rust_str_reference(&r) {
+            return Ok(Annotated::new(
+                Type::Reference(r),
+                HashSet::new(),
+                ApiVec::new(),
+                TypeKind::Reference,
+            ));
+        }
         let innerty = self.convert_boxed_type(r.elem, ns, &ctx.behind_reference())?;
         // As for the reference bindgen writes with a marker; see
         // `check_array_referent`.
@@ -998,34 +1224,13 @@ impl<'a> TypeConverter<'a> {
         // fine, because the struct was going to be opaque either way.
         // `test_rust_str_reference_field_is_left_alone` covers the field
         // spelt both ways.
-        if mutable
-            && !ctx.within_struct_field()
-            && Self::is_rust_str(&elem.ty)
-            && !self.config.unsafe_policy.requires_cpprefs()
-        {
-            return Err(ConvertErrorFromCpp::MutableReferenceToRustStr);
-        }
-        Self::check_array_referent(&elem, ctx)?;
-        let mut outer = elem.map(|elem| {
-            if mutable {
-                Type::Path(parse_quote! {
-                    ::core::pin::Pin < & mut #elem >
-                })
-            } else {
-                Type::Reference(parse_quote! {
-                    & #elem
-                })
-            }
-        });
-        outer.kind = if mutable {
-            TypeKind::MutableReference
-        } else {
-            TypeKind::Reference
-        };
-        outer.has_volatile_pointee = referent_is_volatile;
-        // A reference to a `std::array` is not itself one.
-        outer.is_std_array = false;
-        Ok(outer)
+        //
+        // The check itself is in `lvalue_reference_to`, with the ones on an
+        // array referent and on a buried `volatile`, so that a typedef to a
+        // reference meets all three where it is used.
+        Ok(self
+            .lvalue_reference_to(elem, mutable, ctx)?
+            .marked_volatile_pointee_if(referent_is_volatile))
     }
 
     /// Turn down a reference to an array C++ wrote as `T[N]`.
@@ -1043,13 +1248,14 @@ impl<'a> TypeConverter<'a> {
     /// bytes nobody names - and refusing the field would instead lose autocxx
     /// the knowledge that the member is there, which is what tells it C++ has
     /// deleted the default constructor.
-    fn check_array_referent(
-        elem: &Annotated<Box<Type>>,
+    fn check_array_referent<T: Borrow<Type>>(
+        elem: &Annotated<T>,
         ctx: &TypeConversionContext,
     ) -> Result<(), ConvertErrorFromCpp> {
-        if matches!(*elem.ty, Type::Array(_)) && !elem.is_std_array && !ctx.within_struct_field() {
+        let ty = elem.ty.borrow();
+        if matches!(ty, Type::Array(_)) && !elem.is_std_array && !ctx.within_struct_field() {
             return Err(ConvertErrorFromCpp::CppArrayReferenceInSignature(
-                elem.ty.to_token_stream().to_string(),
+                ty.to_token_stream().to_string(),
             ));
         }
         Ok(())
@@ -1070,18 +1276,22 @@ impl<'a> TypeConverter<'a> {
         ctx: &TypeConversionContext,
     ) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
         // RValue reference
-        Self::ensure_pointee_is_valid(ptr, ctx)?;
+        Self::ensure_pointee_is_valid(ptr)?;
         let pointee_is_volatile = is_volatile_qualified(&ptr.elem);
         let innerty = self.convert_boxed_type(ptr.elem.clone(), ns, &ctx.behind_reference())?;
+        Self::ensure_rvalue_referent_is_valid(&innerty.ty, ctx)?;
+        let unwritten_volatile = Self::bury_volatile(&innerty, ptr_is_mut(&ptr.mutability), ctx)?;
         let mut ptr = ptr.clone();
         ptr.elem = innerty.ty;
-        Ok(Annotated::new(
+        let mut annotated = Annotated::new(
             Type::Ptr(ptr),
             innerty.types_encountered,
             innerty.extra_apis,
             TypeKind::RValueReference,
         )
-        .marked_volatile_pointee_if(pointee_is_volatile))
+        .marked_volatile_pointee_if(pointee_is_volatile);
+        annotated.unwritten_volatile = unwritten_volatile;
+        Ok(annotated)
     }
 
     /// The plain-path case of [`Self::convert_type_path`].
@@ -1158,10 +1368,14 @@ impl<'a> TypeConverter<'a> {
     /// reference to a reference - so `&str` here means `rust::Str` and
     /// nothing else.
     fn is_rust_str(ty: &Type) -> bool {
-        matches!(ty, Type::Reference(r)
-            if r.mutability.is_none()
-                && matches!(&*r.elem, Type::Path(p)
-                    if p.qself.is_none() && p.path.is_ident("str")))
+        matches!(ty, Type::Reference(r) if Self::is_rust_str_reference(r))
+    }
+
+    /// [`Self::is_rust_str`], of a type already known to be a reference.
+    fn is_rust_str_reference(r: &syn::TypeReference) -> bool {
+        r.mutability.is_none()
+            && matches!(&*r.elem, Type::Path(p)
+                if p.qself.is_none() && p.path.is_ident("str"))
     }
 
     fn convert_type_path_which_is_not_a_reference(
@@ -1347,7 +1561,7 @@ impl<'a> TypeConverter<'a> {
             if let Some(element) = sole_pointer_generic_arg(&typ) {
                 // Conversion is what turns bindgen's spelling of the pointee
                 // into the bridge's, and what turns down a pointee the bridge
-                // could not name - a pointer to a pointer, above all.
+                // could not name.
                 //
                 // The names it met go onto the holder, for the reason the
                 // smart-pointer branch above gives: the accessors are what
@@ -1727,78 +1941,100 @@ impl<'a> TypeConverter<'a> {
         ns: &Namespace,
         ctx: &TypeConversionContext,
     ) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
-        Self::ensure_pointee_is_valid(&ptr, ctx)?;
+        Self::ensure_pointee_is_valid(&ptr)?;
         // Read before conversion, which peels the marker off the pointee.
         let pointee_is_volatile = is_volatile_qualified(&ptr.elem);
+        let mutable = ptr_is_mut(&ptr.mutability);
         let innerty = self.convert_boxed_type(ptr.elem, ns, &ctx.behind_reference())?;
+        let unwritten_volatile = Self::bury_volatile(&innerty, mutable, ctx)?;
         ptr.elem = innerty.ty;
-        Ok(Annotated::new(
+        let mut annotated = Annotated::new(
             Type::Ptr(ptr),
             innerty.types_encountered,
             innerty.extra_apis,
             TypeKind::Pointer,
         )
-        .marked_volatile_pointee_if(pointee_is_volatile))
+        .marked_volatile_pointee_if(pointee_is_volatile);
+        annotated.unwritten_volatile = unwritten_volatile;
+        Ok(annotated)
     }
 
-    fn ensure_pointee_is_valid(
-        ptr: &TypePtr,
-        ctx: &TypeConversionContext,
-    ) -> Result<(), ConvertErrorFromCpp> {
+    /// A pointer may point at a named type or at another pointer, to any
+    /// depth: cxx passes `*mut *mut T` as the `T**` it is, and what each level
+    /// means is the caller's business, as it is for any raw pointer.
+    fn ensure_pointee_is_valid(ptr: &TypePtr) -> Result<(), ConvertErrorFromCpp> {
         match *ptr.elem {
-            Type::Path(..) => Ok(()),
+            Type::Path(..) | Type::Ptr(..) => Ok(()),
             Type::Array(..) => Err(ConvertErrorFromCpp::InvalidArrayPointee),
-            // A pointer to a pointer is refused nearly everywhere because
-            // there is no good way to hand one across the bridge: autocxx
-            // would have to decide what the outer pointer's referent means
-            // in Rust, and it has no way to know. Inside a struct field it
-            // never has to decide - the field is data whose layout we copy
-            // and whose contents Rust only ever sees as a raw pointer - so
-            // the rejection would only stop the whole struct being generated
-            // over a field nobody was going to dereference. See
-            // https://github.com/google/autocxx/issues/1278. This permits one
-            // level of nesting: the pointee is converted as
-            // `WithinReference`, so `float***` is still refused.
-            //
-            // A typedef target is let through for a different reason: the
-            // alias has no place of use yet, so there is nothing here to
-            // decide. Whether `typedef float** M` is usable depends on where
-            // `M` turns up, and every position which converts a type asks
-            // again when it does, because the typedef arm of
-            // `convert_type_path_which_is_not_a_reference` re-converts a
-            // pointer target against that position's own context. The readers
-            // which take the stored target without converting it want less
-            // than that: the by-value checker only asks whether the outermost
-            // thing is a pointer, dependency collection and
-            // `replace_hopeless_typedef_targets` read the names it mentions,
-            // and codegen emits a `pub use` of the alias. None of them puts the
-            // pointer type into the [cxx::bridge]: a typedef is not declared
-            // there, and the one route by which an alias reaches it - being
-            // replaced by an opaque type, when a name it depends on was ignored
-            // - carries the name and nothing of the target. Refusing it here
-            // would instead throw the alias away at its definition and take
-            // every use down with it, field or not.
-            //
-            // The other caller is the rvalue-reference arm of
-            // `convert_type_path`, so `typedef float*&& R` is now stored rather
-            // than refused. That is the same layout - one pointer to a `float*`
-            // - which a field written `float*&& x` already gets through the
-            // struct-field arm, and a use of the alias in a signature still
-            // goes through `convert_ptr` and is still turned down.
-            Type::Ptr(..)
-                if matches!(
-                    ctx,
-                    TypeConversionContext::WithinStructField { .. }
-                        | TypeConversionContext::WithinTypedef
-                ) =>
-            {
-                Ok(())
-            }
-            Type::Ptr(..) => Err(ConvertErrorFromCpp::InvalidPointerPointee),
             _ => Err(ConvertErrorFromCpp::InvalidPointee(
                 ptr.elem.to_token_stream().to_string(),
             )),
         }
+    }
+
+    /// Turn down an rvalue reference to a pointer, `T*&&`.
+    ///
+    /// An rvalue reference parameter is handed over as an
+    /// `impl RValueParam<T>`, which is something safe code can build, and the
+    /// function taking it is safe to call for that reason. With a pointer for
+    /// `T` that would be a safe function handing C++ an address nobody
+    /// vouched for.
+    ///
+    /// Not asked of a struct field or of a typedef target. A field is data
+    /// whose layout we copy; refusing it would only stop the whole struct
+    /// being generated. A typedef has no place of use yet, and every position
+    /// which converts the alias asks again: the typedef arm of
+    /// `convert_type_path_which_is_not_a_reference` re-converts a pointer
+    /// target against that position's own context. See
+    /// https://github.com/google/autocxx/issues/1278.
+    ///
+    /// Asked of the referent as converted, so that a pointer behind an alias -
+    /// `typedef int* P; void f(P&&)` - is the pointer it names.
+    fn ensure_rvalue_referent_is_valid(
+        referent: &Type,
+        ctx: &TypeConversionContext,
+    ) -> Result<(), ConvertErrorFromCpp> {
+        if is_pointer(referent) && !ctx.pointee_is_only_data() {
+            return Err(ConvertErrorFromCpp::RValueReferenceToPointer);
+        }
+        Ok(())
+    }
+
+    /// Whether the pointer or reference being built over `pointee` has a
+    /// `volatile` somewhere beneath its own pointee, and whether C++ will
+    /// still take it.
+    ///
+    /// The bridge cannot spell `volatile`, so the wrapper is declared without
+    /// it and C++ has to convert what it is handed to what the function
+    /// wants. Adding a qualifier that deep is a conversion C++ makes only
+    /// where every level above it is `const`: `T* const*` becomes
+    /// `volatile T* const*`, and `T**` does not become `volatile T**`. The
+    /// second is refused here, where the alternative is generated C++ which
+    /// does not compile. A return goes the other way, taking the qualifier
+    /// off, which C++ never does; `convert_return_type` refuses those.
+    ///
+    /// Not refused for a struct field or a typedef target, for the reasons
+    /// [`Self::ensure_rvalue_referent_is_valid`] gives.
+    fn bury_volatile<T>(
+        pointee: &Annotated<T>,
+        mutable: bool,
+        ctx: &TypeConversionContext,
+    ) -> Result<UnwrittenVolatile, ConvertErrorFromCpp> {
+        if pointee.volatile_lost_to_an_alias() == UnwrittenVolatile::Nowhere {
+            return Ok(UnwrittenVolatile::Nowhere);
+        }
+        Self::ensure_buried_volatile_converts(mutable, ctx)?;
+        Ok(UnwrittenVolatile::Deeper)
+    }
+
+    fn ensure_buried_volatile_converts(
+        mutable: bool,
+        ctx: &TypeConversionContext,
+    ) -> Result<(), ConvertErrorFromCpp> {
+        if mutable && !ctx.pointee_is_only_data() {
+            return Err(ConvertErrorFromCpp::BuriedVolatile);
+        }
+        Ok(())
     }
 
     /// Whether any of `typ`'s template arguments is `const`-qualified in its
@@ -2741,6 +2977,7 @@ impl TypedefTarget for TypedefAnalysis {
             kind: self.target_kind.clone(),
             is_const: self.target_is_const,
             is_std_array: self.target_is_std_array,
+            unwritten_volatile: self.target_unwritten_volatile,
         })
     }
 }

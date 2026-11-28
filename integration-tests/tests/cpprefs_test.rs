@@ -194,6 +194,25 @@ fn test_typedef_to_mutable_reference_parameter_cpprefs() {
     run_cpprefs_test("", hdr, rs, &["fx_fill"], &["fx_Sink"]);
 }
 
+/// The same where what the alias refers to is itself an alias. Plain mode
+/// covers it in `test_typedef_chain_to_reference_to_class_parameter`.
+#[test]
+fn test_typedef_chain_to_mutable_reference_parameter_cpprefs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Sink3 { uint32_t a; };
+        typedef fx_Sink3 fx_Sink3Alias;
+        typedef fx_Sink3Alias& fx_Sink3Ref;
+        inline void fx_fill3(fx_Sink3Ref sink) { sink.a = 42; }
+    "};
+    let rs = quote! {
+        let mut sink = CppPin::new(ffi::fx_Sink3 { a: 0 });
+        ffi::fx_fill3(sink.as_cpp_mut_ref());
+        assert_eq!(unsafe { sink.as_ref() }.a, 42);
+    };
+    run_cpprefs_test("", hdr, rs, &["fx_fill3"], &["fx_Sink3"]);
+}
+
 /// The same header with the reference written out, so that the two spellings
 /// are pinned to agree in this mode as well as in the plain one. They agree on
 /// `CppMutRef`: every C++ reference which crosses the bridge in this mode is a
@@ -1348,6 +1367,57 @@ fn test_std_array_certificate_element_reference_cpprefs() {
         assert_eq!(ffi::fx_total(a.as_cpp_ref()), autocxx::c_int(7));
     };
     run_cpprefs_test("", hdr, rs, &["fx_total"], &[]);
+}
+
+/// A reference to a pointer is a wrapper in this mode like any other
+/// reference, and what it wraps is still a pointer C++ may dereference: the
+/// function is `unsafe`, as it is with the pointer passed by value, and as
+/// `test_mut_reference_to_pointer_param_is_unsafe` has it in plain mode.
+/// `unused_unsafe` is denied so that each `unsafe` block is the assertion.
+#[test]
+fn test_reference_to_pointer_param_is_unsafe_cpprefs() {
+    if !arbitrary_self_types_supported() {
+        // "unsafe_references_wrapped" requires arbitrary_self_types, which requires nightly.
+        return;
+    }
+    let hdr = indoc! {"
+        inline int fx_read_ptr(int* p) { return *p; }
+        inline int fx_read_mut_ref(int*& p) { return *p; }
+        inline int fx_read_const_ref(int* const& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read_ptr(p) }, autocxx::c_int(7));
+        let mut slot = CppPin::new(p);
+        assert_eq!(
+            unsafe { ffi::fx_read_mut_ref(slot.as_cpp_mut_ref()) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(
+            unsafe { ffi::fx_read_const_ref(slot.as_cpp_ref()) },
+            autocxx::c_int(7)
+        );
+    };
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["fx_read_ptr", "fx_read_mut_ref", "fx_read_const_ref"],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .unwrap()
 }
 
 /// `returns_borrow_from!` does nothing under `unsafe_references_wrapped`:
