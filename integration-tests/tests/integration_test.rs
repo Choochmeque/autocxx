@@ -34484,6 +34484,109 @@ fn test_volatile_beneath_pointer_is_refused() {
     }
 }
 
+/// The conversion which adds the qualifier is made by a call, so it needs a
+/// wrapper to make it in, and a free function or a plain method has none
+/// unless it is asked for: left to cxx, the bridge's own check of the
+/// function's type met `volatile int* const&` with `int* const&` and C++
+/// refused the whole crate. So this is bound for every kind of function, and
+/// not only for the two - a static method and a virtual one - which always
+/// have a wrapper.
+#[test]
+fn test_volatile_beneath_const_pointer_argument_on_every_kind_of_function() {
+    let hdr = indoc! {"
+        inline int fx_read(volatile int* const& p) { return *p; }
+        inline int fx_read_ptr(volatile int* const* p) { return **p; }
+        typedef volatile int* fx_Reg;
+        typedef const fx_Reg& fx_Slot;
+        typedef volatile int* const& fx_DirectSlot;
+        inline int fx_read_slot(fx_Slot p) { return *p; }
+        inline int fx_read_direct_slot(fx_DirectSlot p) { return *p; }
+        class fx_Buried {
+        public:
+            fx_Buried(volatile int* const& p) : v(*p) {}
+            virtual ~fx_Buried() {}
+            static int read_static(volatile int* const& p) { return *p; }
+            int read(volatile int* const& p) const { return *p; }
+            int read_ptr(volatile int* const* p) { return **p; }
+            virtual int read_virtual(volatile int* const& p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let mut a = autocxx::c_int(4);
+        let p = std::ptr::addr_of_mut!(a);
+        let pp = std::ptr::addr_of!(p);
+        assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { ffi::fx_read_ptr(pp) }, autocxx::c_int(4));
+        assert_eq!(unsafe { ffi::fx_read_slot(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { ffi::fx_read_direct_slot(&p) }, autocxx::c_int(4));
+        assert_eq!(
+            unsafe { ffi::fx_Buried::read_static(&p) },
+            autocxx::c_int(4)
+        );
+        let mut b = unsafe { ffi::fx_Buried::new(&p) }.within_unique_ptr();
+        assert_eq!(b.get(), autocxx::c_int(4));
+        assert_eq!(unsafe { b.read(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { b.read_virtual(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { b.pin_mut().read_ptr(pp) }, autocxx::c_int(4));
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &[
+            "fx_read",
+            "fx_read_ptr",
+            "fx_read_slot",
+            "fx_read_direct_slot",
+            "fx_Buried",
+        ],
+    );
+}
+
+/// A return has no such conversion to make - C++ takes no qualifier off - so
+/// it is turned down for a free function and a plain method as
+/// `test_volatile_beneath_pointer_is_refused` has it for a static one, by
+/// name and with the rest of the bindings left standing.
+#[test]
+fn test_volatile_beneath_const_pointer_return_is_refused_on_every_kind_of_function() {
+    let hdr = indoc! {"
+        inline volatile int* const& fx_lend(volatile int* const& slot) { return slot; }
+        inline volatile int* const* fx_lend_ptr() { return nullptr; }
+        inline int fx_three() { return 3; }
+        struct fx_Lender {
+            volatile int* slot;
+            volatile int* const& lend() const { return slot; }
+            virtual volatile int* const* lend_virtual() const { return &slot; }
+            virtual ~fx_Lender() {}
+        };
+    "};
+    for refused in ["fx_lend", "fx_lend_ptr"] {
+        run_test_expect_fail_with_errors(
+            "",
+            hdr,
+            quote! {},
+            &[refused, "fx_three"],
+            &[],
+            &[refused, "more than one pointer or reference deep"],
+        );
+    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_three(), autocxx::c_int(3));
+        },
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "more than one pointer or reference deep".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// `std::unique_ptr<const T>` is lowered to the same opaque holder the shared
 /// pointer gets, without the accessors - so a class payload, which used to be
 /// invisible, now round-trips through Rust and back into C++.
