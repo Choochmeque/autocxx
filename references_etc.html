@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-637da273.js";
+            window.path_to_searchindex_js = "searchindex-5cbc3f89.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -227,6 +227,80 @@ an unsafety policy, <em>all</em> C++ APIs require <code>unsafe</code> so the dis
 you’ll need to figure out the guarantees attached to the C++ object - most
 notably its lifetime. To see some of the decision making process involved
 see the <a href="https://github.com/Choochmeque/autocxx/tree/main/examples/steam-mini/src/main.rs">Steam example</a>.</p>
+<h2 id="saying-which-parameter-a-returned-reference-borrows-from"><a class="header" href="#saying-which-parameter-a-returned-reference-borrows-from">Saying which parameter a returned reference borrows from</a></h2>
+<p>“Ambiguous lifetime” above means: more than one input reference. A returned
+reference borrows from one of the inputs, and where there are several, nothing
+in the C++ declaration says which - so <code>autocxx</code> declines the function rather
+than guess.</p>
+<p>The receiver counts as an input reference, which is why the chainable setter
+gets no binding at all:</p>
+<pre><code class="language-cpp">class Settings {
+public:
+    Settings&amp; set(const Key&amp; key, const Value&amp; value);  // returns *this
+};
+</code></pre>
+<p>Three input references - <code>this</code>, <code>key</code> and <code>value</code> - so <code>set</code> is declined, and
+so is every other setter on the class. The builder idiom runs into this in
+general.</p>
+<p>You know which one it is. Say so:</p>
+<pre><code class="language-rust ignore">returns_borrow_from!("Settings::set", "self")</code></pre>
+<p>and the setter binds, with the lifetime it should have:</p>
+<pre><code class="language-rust ignore">pub fn set&lt;'a&gt;(self: Pin&lt;&amp;'a mut Settings&gt;, key: &amp;Key, value: &amp;Value)
+    -&gt; Pin&lt;&amp;'a mut Settings&gt;;</code></pre>
+<p>Only the receiver’s lifetime comes back out. The key and the value are lent for
+the call alone, so a chain can be written over temporaries, and the reference
+the chain ends with cannot outlive the <code>Settings</code> it came from - which is what
+the C++ means.</p>
+<p>The parameter is named as <code>"self"</code> (or <code>"this"</code>) for the receiver, by the name
+C++ gives it, or by position - <code>"#0"</code> for the first declared parameter, not
+counting the receiver. Positions are there for the parameter C++ declared
+without a name: such a parameter does reach Rust, as <code>arg1</code> or <code>arg2</code>, but that
+number counts the unnamed parameters rather than the declared ones, so it is
+not the position and must not be written as though it were.</p>
+<h3 id="it-is-a-promise-not-a-deduction"><a class="header" href="#it-is-a-promise-not-a-deduction">It is a promise, not a deduction</a></h3>
+<p><code>autocxx</code> cannot read the C++ body. This directive is your word about what the
+function does, and it carries the same weight as
+<a href="safety.html"><code>safety!(unsafe_ffi)</code></a>: if the reference actually points into the
+<em>other</em> parameter, then safe Rust - with no <code>unsafe</code> block anywhere near the
+call - is holding a reference which may already dangle, and the compiler has
+been told that is fine. Where the reference is mutable - <code>T&amp; f(T&amp; a, T&amp; b)</code>
+promised out of <code>a</code> and really returning <code>b</code> - safe Rust can also end up
+holding two live mutable references to one object.</p>
+<p>So write it for a function you have read, or whose documentation says where the
+returned reference points. What <code>autocxx</code> does check is whether the promise is
+expressible at all, and it refuses rather than emit a signature which lies:</p>
+<ul>
+<li>the named parameter has to be a reference itself - one passed by value, as a
+pointer, or as an rvalue reference has no lifetime to give away;</li>
+<li>it has to reach C++ as the caller’s own borrow. A parameter <code>autocxx</code>
+rebuilds for the call - a <code>const std::string_view&amp;</code>, which arrives as
+anything viewable as bytes and lends C++ a temporary view over them - has
+no lifetime that outlives the call for the returned reference to take;</li>
+<li>a returned mutable reference may not be promised out of a <code>const</code> parameter,
+which would be a <code>&amp;mut</code> derived from a <code>&amp;</code>.</li>
+</ul>
+<p>The directive claims the whole overload set of the name, as <code>block_functions!</code>
+does, and it is monotone: an overload with no parameter answering to the name
+is analysed exactly as if the directive were not written, so one that bound on
+its own still binds, and one still declined gets a stub saying the directive
+didn’t cover it. <code>"self"</code> resolves on nothing a static member overload has, so
+such an overload is likewise left alone - but naming <code>"self"</code> for a free
+function is refused outright, since no overload of one could ever have a
+receiver. An overload returning something other than a reference has no
+lifetime for the directive to be about, and is bound as it would have been
+without one.</p>
+<p>A directive which reaches no reference-returning function at all is a build
+error - whether the name matched nothing, or nothing it matched returns a
+reference.</p>
+<p>Under <code>safety!(unsafe_references_wrapped)</code> the directive does nothing. That mode
+hands a returned reference back as a <code>CppLtRef</code> with a lifetime of its own and
+passes reference parameters as the lifetime-free <code>CppRef</code>, so there is no
+parameter lifetime for a promise to name, and the functions that mode declines
+stay declined.</p>
+<p>The directive is not yet supported on a virtual method of a class named in
+<code>subclass!</code>: such a method gets neither a binding nor an override, with a stub
+saying so, and a pure virtual one, which a Rust subclass has to override, is a
+build error.</p>
 <h2 id="cxxuniqueptrs-tips"><a class="header" href="#cxxuniqueptrs-tips"><a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a>s tips</a></h2>
 <p>We use <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a> in completely the normal way, but there are a few
 quirks which you’re more likely to run into with <code>autocxx</code>.</p>
