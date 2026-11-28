@@ -46091,3 +46091,150 @@ fn test_returns_borrow_from_keyword_named_parameter_by_position() {
         None,
     );
 }
+
+/// A reference to a pointer is a reference, so it can be what the result
+/// borrows from, and it is still a pointer C++ may dereference, so the
+/// function is `unsafe` to call. Both hold at once: `unused_unsafe` is denied,
+/// so each `unsafe` block below builds only because the call needs it, and
+/// each result outlives the other slot, which it could not if that one's
+/// lifetime were tied in too.
+#[test]
+fn test_returns_borrow_from_a_reference_to_a_pointer() {
+    let hdr = indoc! {"
+        namespace rbf_ns {
+            inline int* const& rbf_slot(int* const& chosen, int* const& other) {
+                (void)other;
+                return chosen;
+            }
+            inline int*& rbf_slot_mut(int*& chosen, int*& other) {
+                (void)other;
+                return chosen;
+            }
+        }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let mut v = autocxx::c_int(7);
+            let p: *mut autocxx::c_int = &mut v;
+            let picked = {
+                let other: *mut autocxx::c_int = core::ptr::null_mut();
+                unsafe { ffi::rbf_ns::rbf_slot(&p, &other) }
+            };
+            assert_eq!(*picked, p);
+
+            let mut q: *mut autocxx::c_int = &mut v;
+            let picked_mut = {
+                let mut other: *mut autocxx::c_int = core::ptr::null_mut();
+                unsafe {
+                    ffi::rbf_ns::rbf_slot_mut(
+                        std::pin::Pin::new(&mut q),
+                        std::pin::Pin::new(&mut other),
+                    )
+                }
+            };
+            assert!(!picked_mut.is_null());
+        },
+        quote! {
+            generate!("rbf_ns::rbf_slot")
+            generate!("rbf_ns::rbf_slot_mut")
+            returns_borrow_from!("rbf_ns::rbf_slot", "chosen")
+            returns_borrow_from!("rbf_ns::rbf_slot_mut", "chosen")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .unwrap()
+}
+
+/// An rvalue reference to a pointer is refused before the directive is ever
+/// asked: autocxx binds no signature with a `T*&&` in it, so that refusal is
+/// the one the stub carries, not the directive's own about a parameter which
+/// is no reference. The directive still named a function which returns a
+/// reference, so it is not reported as matching nothing either.
+#[test]
+fn test_returns_borrow_from_rvalue_reference_to_pointer_parameter_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class RvPtr {
+            public:
+                const uint32_t& through(uint32_t*&& target) const { return *target; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::RvPtr::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::RvPtr")
+            returns_borrow_from!("rbf_ns::RvPtr::through", "target")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn through(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["rvalue reference to a pointer".into()]),
+            make_string_absence_finder(vec!["rather than as a Rust reference".into()]),
+        ])),
+        None,
+    );
+}
+
+/// The reference may sit behind a chain of aliases - a typedef of a reference
+/// to a typedef - and the parameter declared through it is as good a source
+/// as one spelled out. The result outlives the other parameter.
+#[test]
+fn test_returns_borrow_from_parameter_through_an_alias_chain() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            typedef uint32_t Key;
+            typedef const Key& KeyRef;
+            class Chained {
+            public:
+                KeyRef echo(KeyRef key, KeyRef other) const {
+                    (void)other;
+                    return key;
+                }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::rbf_ns::Chained::new().within_unique_ptr();
+            let key = 8u32;
+            let echoed = {
+                let other = 9u32;
+                c.echo(&key, &other)
+            };
+            assert_eq!(*echoed, 8);
+        },
+        quote! {
+            generate!("rbf_ns::Chained")
+            returns_borrow_from!("rbf_ns::Chained::echo", "key")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                &Chained, key: &'a u32, other: &u32
+            },
+            quote! {
+                -> &'a u32
+            },
+        ])),
+        None,
+    );
+}
