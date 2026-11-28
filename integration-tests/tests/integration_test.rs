@@ -10832,6 +10832,79 @@ fn test_array_pointer_through_alias_refused() {
     );
 }
 
+/// The array spelled out is refused by `ensure_pointee_is_valid` whatever
+/// qualifies it. `const int (*)[3]` reaches that check with bindgen's `const`
+/// marker round the array, which made the pointee a path and let it past, to
+/// be turned down later and for another reason by the check an alias needs -
+/// or, as a struct's field, not to be turned down at all.
+#[test]
+fn test_array_pointer_refused_whatever_qualifies_the_array() {
+    for declaration in [
+        "inline int fx_first(int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(volatile int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const volatile int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(int (* const p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const int (* const p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const int (**p)[3]) { return (**p)[0]; }",
+        "inline int fx_first(const int (* const& p)[3]) { return (*p)[0]; }",
+        "int (*fx_first())[3];",
+        "const int (*fx_first())[3];",
+        "typedef const int (*fx_Rows)[3]; fx_Rows fx_first();",
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            declaration,
+            quote! {},
+            &["fx_first"],
+            &[],
+            "Pointer pointed to an array",
+        );
+    }
+}
+
+/// The same on a method, where the refusal is of the one member.
+#[test]
+fn test_array_pointer_refused_on_methods_whatever_qualifies_the_array() {
+    for declaration in [
+        "static int first(int (*p)[3]) { return (*p)[0]; }",
+        "static int first(const int (*p)[3]) { return (*p)[0]; }",
+        "int first(const int (*p)[3]) const { return (*p)[0]; }",
+        "virtual int first(const int (*p)[3]) const { return (*p)[0]; } virtual ~fx_Taker() {}",
+        "const int (*first() const)[3] { return nullptr; }",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "Pointer pointed to an array".to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// And as a field, where a struct holding one cannot be POD whichever way
+/// the array is qualified.
+#[test]
+fn test_array_pointer_field_is_not_pod_whatever_qualifies_the_array() {
+    for field in ["int (*rows)[3];", "const int (*rows)[3];"] {
+        let hdr = format!("struct fx_Table {{ {field} int count; }};");
+        run_test_expect_fail_with_error(
+            "",
+            &hdr,
+            quote! {},
+            &[],
+            &["fx_Table"],
+            "Pointer pointed to an array",
+        );
+    }
+}
+
 /// `std::array<T, N>` by value: the shape reported upstream as
 /// google/autocxx#266, which asks for arrays and gets this half of them.
 ///
