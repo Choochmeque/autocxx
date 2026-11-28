@@ -4278,15 +4278,20 @@ impl<'a> FnAnalyzer<'a> {
                 // autocxx does not handle at all, and a wrapper would not
                 // rescue it, since the pointer type itself would still differ.
                 let was_volatile = is_volatile_qualified(boxed_type);
-                // A qualifier one level in, on what is pointed or referred to,
-                // is the position Rust would perform the access through. Asked
-                // here for the same reason as the one above: conversion peels
-                // the marker and no Rust pointer type carries it on.
-                // Asked of the raw type, because conversion makes an rvalue
-                // reference the same pointer a `T&` becomes and nothing
-                // downstream could tell them apart.
-                let was_rvalue_reference_spelling = type_is_reference(boxed_type, true);
                 let annotated_type = self.convert_boxed_type(boxed_type.clone(), ns)?;
+                // Asked of the kind the type converter reports, because
+                // conversion makes an rvalue reference the same pointer a
+                // `T&` becomes, and of nothing earlier, because an alias for
+                // one is an ordinary path until it is resolved.
+                let returns_rvalue_reference = matches!(
+                    annotated_type.kind,
+                    type_converter::TypeKind::RValueReference
+                );
+                // A qualifier one level in, on what is pointed or referred to,
+                // is the position Rust would perform the access through. The
+                // type converter says so, for the same reason as the one
+                // above: conversion peels the marker and no Rust pointer type
+                // carries it on.
                 let pointee_was_volatile = annotated_type.has_volatile_pointee;
                 // One deeper than that has no wrapper to cast it away, and
                 // C++ will not drop the qualifier by itself.
@@ -4294,7 +4299,7 @@ impl<'a> FnAnalyzer<'a> {
                     return Err(ConvertErrorFromCpp::BuriedVolatile);
                 }
                 let pointee_was_volatile_rvalue_reference =
-                    pointee_was_volatile && was_rvalue_reference_spelling;
+                    pointee_was_volatile && returns_rvalue_reference;
                 let was_const = annotated_type.is_const;
                 let boxed_type = annotated_type.ty;
                 let ty: &Type = boxed_type.as_ref();
