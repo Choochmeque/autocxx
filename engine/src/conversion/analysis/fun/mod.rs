@@ -280,6 +280,19 @@ pub(crate) struct SubclassAnalysis {
     /// which is where inherited virtualness is worked out; this pass leaves it
     /// `false`.
     pub(crate) superclass_destructor_virtual: bool,
+    /// A pure virtual method of the superclass which autocxx cannot generate
+    /// an override for, if there is one. C++ will not create an object of a
+    /// class which leaves a pure virtual method unimplemented, so there is no
+    /// subclass to be had and the directive is refused.
+    pub(crate) unoverridable_pure_virtual: Option<UnoverridablePureVirtual>,
+}
+
+/// A pure virtual method no Rust subclass can override, and why not.
+#[derive(Clone, std::fmt::Debug)]
+pub(crate) struct UnoverridablePureVirtual {
+    /// What C++ calls the method.
+    pub(crate) method: String,
+    pub(crate) err: ConvertErrorFromCpp,
 }
 
 /// An analysis phase where we've analyzed each function, but
@@ -437,6 +450,11 @@ pub(crate) struct FnAnalyzer<'a> {
     types_in_anonymous_namespace: HashSet<QualifiedName>,
     existing_superclass_trait_api_names: HashSet<QualifiedName>,
     cpp_names_taken_on_peer_classes: HashSet<String>,
+    /// For each class, the first pure virtual method it declares which a Rust
+    /// subclass could not be given an override for. Recorded for every class,
+    /// subclassed or not, and handed to each `subclass!` of one by
+    /// [`Self::add_subclass_constructors`].
+    unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
     /// For each class named as the source of a `using Base::foo;`, the classes
     /// which wrote one and the name each imported. Keyed on the base because
     /// that is where the member's signature is, and a member is only visible
@@ -553,6 +571,7 @@ impl<'a> FnAnalyzer<'a> {
             instantiable_concrete_types: instantiable_concrete_types(&apis, config),
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
+            unoverridable_pure_virtuals: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             ancestry,
@@ -1131,6 +1150,10 @@ impl<'a> FnAnalyzer<'a> {
                             .get(&superclass)
                             .copied(),
                         superclass_destructor_virtual: false,
+                        unoverridable_pure_virtual: self
+                            .unoverridable_pure_virtuals
+                            .get(&superclass)
+                            .cloned(),
                     },
                     superclass,
                 })))
@@ -1159,6 +1182,49 @@ impl<'a> FnAnalyzer<'a> {
         // subclass would implement, and the `_super` helper which calls the
         // superclass's own implementation, are both ways of reaching the very
         // function the user asked to have withheld.
+        //
+        // Nor for a method refused over the arrangement of its references.
+        // The override has the same references in the same places - the
+        // receiver, each parameter and the return - so whatever stopped Rust
+        // being given a signature to call stops it being given one to
+        // implement: nothing says which input the result borrows from. A
+        // method the superclass implements is simply left to the superclass.
+        // A pure virtual one cannot be: see `unoverridable_pure_virtuals`.
+        //
+        // Only where a C++ reference is a Rust reference, though. Under
+        // `ReferencesWrappedAllFunctionsSafe` the override deals in `CppRef`s,
+        // which have no lifetime to be in doubt about.
+        let reference_refusal = match &analysis.ignore_reason {
+            Err(ConvertErrorWithContext(
+                err @ (ConvertErrorFromCpp::MultipleInputReferences(_)
+                | ConvertErrorFromCpp::NoMutableInputReference(_)
+                | ConvertErrorFromCpp::MultipleMutableInputReferences(_)),
+                _,
+            )) if !matches!(
+                self.unsafe_policy,
+                UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+            ) =>
+            {
+                Some(err)
+            }
+            _ => None,
+        };
+        if let (
+            FnKind::Method {
+                impl_for: sup,
+                method_kind: MethodKind::PureVirtual(_),
+                ..
+            },
+            Some(err),
+        ) = (&analysis.kind, reference_refusal)
+        {
+            self.unoverridable_pure_virtuals
+                .entry(sup.clone())
+                .or_insert_with(|| UnoverridablePureVirtual {
+                    method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                    err: err.clone(),
+                });
+        }
         let subclass_source = match &analysis.kind {
             FnKind::Method {
                 impl_for: sup,
@@ -1172,7 +1238,7 @@ impl<'a> FnAnalyzer<'a> {
                     ConvertErrorFromCpp::FunctionBlocked,
                     _
                 ))
-            ) =>
+            ) && reference_refusal.is_none() =>
             {
                 Some((sup, receiver_mutability))
             }
