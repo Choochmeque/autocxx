@@ -306,11 +306,18 @@ Three things do not cross:
   `std::array` is bound. An array parameter written without a reference is
   unaffected: C++ decays it to a pointer before `autocxx` sees it, and it is
   bound as that pointer.
-* Either of them behind a pointer.
+* Either of them behind a pointer, whatever qualifies the array: `int (*)[3]`
+  and `const int (*)[3]` are refused alike.
 
 Each gets a refusal which says so. `std::array<T, 0>` gets one too: C++ gives
 the empty array a size and Rust's `[T; 0]` has none, so they are not the same
 object.
+
+The pointer rule covers data members as well as signatures. A struct with a
+field such as `const int (*rows)[3]` cannot be `generate_pod!`, and the
+directive naming it fails the build. The `const` form of such a field used to
+be accepted while the unqualified one was refused. `generate!` still binds the
+struct, as an opaque type.
 
 ## Forward declarations
 

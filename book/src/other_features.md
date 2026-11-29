@@ -240,23 +240,61 @@ Any other pointee is left exactly as it was rather than turned down, because
 where C++ performs the access, handing it the address is already right - a copy
 constructor taking `const volatile T&` binds as it always did.
 
+A pointee named through a type alias is read as what the alias stands for.
+With `typedef volatile uint32_t Reg;`, a `Reg*` or a `Reg&` is handed over as
+the `VolatilePtr<u32>` the written-out form gets, and so is a parameter of type
+`P` where `using P = volatile uint32_t*;`. `const` is read the same way: with
+`typedef const int CInt;`, a `CInt&` is a `&c_int`.
+
+**Refused - a `volatile` further down.** The handle covers one level: the
+pointer or reference whose own pointee is `volatile`. A qualifier beneath that,
+as in `volatile uint32_t**` or `volatile uint32_t*&`, is refused, written out
+or reached through an alias, and so is every return type which has one. `cxx`
+cannot write the qualifier at that depth, so the generated C++ would declare
+the type without it, and C++ does not convert a `T**` to a `volatile T**`.
+Bind a C++ function which goes down the levels itself and deals in the
+one-level `volatile T*`:
+
+```cpp
+volatile uint32_t** register_bank();
+inline volatile uint32_t* register_at(int i) { return register_bank()[i]; }
+```
+
+A field of a POD struct is not a signature, and `volatile uint32_t** bank;`
+binds there as the pointer it is.
+
+One shape of parameter does bind: one in which every level above the qualifier
+is `const`, such as `volatile uint32_t* const*` or `volatile uint32_t* const&`.
+That is the conversion C++ does make, and `autocxx` generates a wrapper which
+relies on it. The parameter arrives as a plain `*const *mut u32` or `&*mut u32`,
+with no handle and nothing in the Rust type to say what the innermost pointee
+is. C++ reading through it performs volatile accesses as it always did. Rust
+reading through it has to wrap the inner pointer in `VolatilePtr::new` first.
+
+That wrapper has a limitation. It calls the function with the unqualified type,
+so where one name is overloaded on the buried `volatile` alone,
+
+```cpp
+int f(int* const& p);
+int f(volatile int* const& p);
+```
+
+the bindings for both - `f` and `f1` in Rust - call the first, and nothing
+reaches the second. Give the `volatile` overload a name of its own in C++, and
+bind that instead of `f1`:
+
+```cpp
+inline int f_volatile(volatile int* const& p) { return f(p); }
+```
+
 **Not yet handled.** A volatile-qualified *method* (`void f() volatile`).
 `libclang` exposes no way to ask, so where a class has both a plain and a
 volatile-qualified overload of one name, both bind to the plain one.
 
-A qualifier which reaches a signature through a type alias - `typedef volatile
-uint32_t vu32;`, or `using P = volatile uint32_t*;` - is also not seen.
-`bindgen` resolves an alias to its target before recording the qualifier, so
-nothing downstream knows the type was `volatile`, and the same is true of
-`const`. Such a signature fails to build inside the generated C++ rather than
-being reported against the function you asked for; it is never bound as though
-the qualifier were absent. Writing the qualifier at the point of use rather
-than in the alias is the way round it.
-
-`volatile` nested deeper than the immediately pointed-at type - `volatile
-uint32_t*&`, a reference to a pointer to something volatile - is likewise not
-handled, and fails the same loud way. The handle covers one level, which is the
-level register code is written at.
+A `generate_pod!` field which gets its `volatile` from a type alias is not seen
+either. With `typedef volatile uint32_t Reg;`, a member `Reg status;` is bound
+as an ordinary `u32` field, which Rust reads with ordinary loads, where
+`volatile uint32_t status;` is refused. Write the qualifier on the member.
 
 ## String constants
 
