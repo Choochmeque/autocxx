@@ -112,6 +112,31 @@ fn main() {
 )
 ```
 
+### Layout checks
+
+Building an object on the Rust heap or the Rust stack means Rust allocates the space and C++
+constructs the object in it, so the two have to agree on how big the object is and how it is
+aligned. `autocxx` takes both numbers from clang when it reads your headers, and checks them twice
+at build time for every class it generates. An [abstract class](#abstract-types) gets only the
+first check, because Rust never stores one.
+
+* The generated C++ has a `static_assert` on `sizeof` and `alignof`. It fails when your C++ compiler
+  lays the class out differently from the clang which read the header. The two read the same
+  declarations, so they were told different things about them: a different `-std`, a `-D` one of
+  them did not get, another target or another standard library. Give `autocxx` the flags your
+  compiler has, with
+  [`Builder::extra_clang_args`](https://docs.rs/autocxx-engine/latest/autocxx_engine/struct.Builder.html#method.extra_clang_args);
+  [the chapter on building](building.md) has the details.
+* The generated Rust has the same check against the Rust type. It fails when `autocxx` wrote a Rust
+  type of the wrong size or alignment, and the error names the class and both numbers:
+  ``the Rust type autocxx generated for `Goldfish` is ... bytes and the C++ type is ...``. That is a
+  bug in `autocxx`, not in your code. Please [report it](reporting_bugs.md) with the declaration of
+  the class. Until it is fixed, [`block!`](https://docs.rs/autocxx/latest/autocxx/macro.block.html)
+  keeps the class out of your bindings; functions which name a blocked class are not generated
+  either.
+
+Neither check looks at where the fields of a class are, only at the whole.
+
 ## Enums
 
 A C++ `enum` becomes a native Rust `enum` by default. That's the right shape

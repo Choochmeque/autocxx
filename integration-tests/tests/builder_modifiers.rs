@@ -189,3 +189,22 @@ impl BuilderModifierFns for EnableAutodiscover {
         builder.auto_allowlist(true)
     }
 }
+
+/// Lets a GNU-style compiler's warnings through, for a fixture whose point is
+/// what happens after one: the suite otherwise builds with them fatal.
+#[cfg(not(target_env = "msvc"))]
+pub(crate) struct WarningsAreNotErrors;
+
+#[cfg(not(target_env = "msvc"))]
+impl BuilderModifierFns for WarningsAreNotErrors {
+    fn modify_autocxx_builder<'a>(
+        &self,
+        builder: Builder<'a, TestBuilderContext>,
+    ) -> Builder<'a, TestBuilderContext> {
+        builder
+    }
+
+    fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
+        builder.flag("-Wno-error")
+    }
+}

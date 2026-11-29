@@ -2315,27 +2315,16 @@ impl<'a> RsCodeGenerator<'a> {
         let cpp_name = name.to_cpp_name();
         let size = assertion.size;
         let align = assertion.align;
-        let size_message = format!(
-            "autocxx sized {cpp_name} at {size} bytes, from what clang measured \
-             when it read the header, and the Rust rendering of it came to \
-             something else. C++ constructs one of these in Rust storage of \
-             this type's size."
-        );
-        let align_message = format!(
-            "autocxx aligned {cpp_name} to {align} bytes, from what clang \
-             measured when it read the header, and the Rust rendering of it \
-             came to something else."
-        );
-        // `::std::assert!` rather than `assert!`: these bindings are
-        // `include!`d into a file the user wrote, where a `macro_rules! assert`
-        // of theirs is in scope and would take the call - and a definition
-        // which expands to nothing would leave both checks silently absent.
-        // `std` rather than `core` because it is the crate an edition-2015
-        // caller has without writing an `extern crate` for it.
+        // Calls rather than an `assert!` written out here: the message says
+        // what the Rust type came to as well as what it should have, and only
+        // a function can put a number into a `const` panic. By path, so that
+        // nothing in scope where these bindings are `include!`d - a
+        // `macro_rules! assert` of the user's, say - can take the check's
+        // place and leave it silently absent.
         Item::Verbatim(quote! {
             const _: () = {
-                ::std::assert!(::std::mem::size_of::<#id>() == #size, #size_message);
-                ::std::assert!(::std::mem::align_of::<#id>() == #align, #align_message);
+                autocxx::layout::assert_size(#cpp_name, ::std::mem::size_of::<#id>(), #size);
+                autocxx::layout::assert_align(#cpp_name, ::std::mem::align_of::<#id>(), #align);
             };
         })
     }

@@ -58,6 +58,16 @@ static GENERATED_FILE_HEADER: &str =
 /// [`CppCodeGenerator::assert_wchar_t_width`].
 static WCHAR_T: &str = "wchar_t";
 
+/// What the C++ half of a layout assertion tells whoever it fails for to do.
+///
+/// The compiler and clang read the same declarations, so where they lay a
+/// class out differently it is over something one of them was told and the
+/// other was not.
+static LAYOUT_REMEDY: &str = "Both read the same declarations, so they were told \
+    different things about them: check that the C++ standard, the defines, the \
+    target and the standard library autocxx was given for clang are the ones \
+    this compiler is building with.";
+
 /// Bracket generated C++ which names a declaration C++ marked `[[deprecated]]`
 /// with a pragma silencing `-Wdeprecated-declarations` for it, and nothing
 /// else.
@@ -496,12 +506,12 @@ impl<'a> CppCodeGenerator<'a> {
                 "autocxx sized {cpp_name} at {size} bytes, which is what clang \
                  measured when it read this header. This compiler makes it \
                  something else, and Rust owns storage of the size autocxx \
-                 recorded."
+                 recorded. {LAYOUT_REMEDY}"
             );
             let align_message = format!(
                 "autocxx aligned {cpp_name} to {align} bytes, which is what \
                  clang measured when it read this header. This compiler makes \
-                 it something else."
+                 it something else. {LAYOUT_REMEDY}"
             );
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!(
