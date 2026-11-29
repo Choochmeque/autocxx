@@ -226,6 +226,12 @@ pub(crate) struct ArgumentAnalysis {
     pub(crate) deps: HashSet<QualifiedName>,
     pub(crate) requires_unsafe: UnsafetyNeeded,
     pub(crate) is_placement_return_destination: bool,
+    /// Whether C++ wrote a `volatile` further in than this parameter's
+    /// pointee - `volatile T* const*`, `volatile T* const&` - which the
+    /// bridge's type for it leaves out. The type converter lets one through
+    /// only where C++ will add the qualifier back by itself, and that is a
+    /// conversion a call makes: it needs our own wrapper to be made in.
+    has_buried_volatile: bool,
 }
 
 pub(crate) struct ReturnTypeAnalysis {
@@ -3377,6 +3383,7 @@ impl<'a> FnAnalyzer<'a> {
         let any_param_pointee_was_volatile = param_details
             .iter()
             .any(|b| b.conversion.pointee_was_volatile());
+        let any_param_has_buried_volatile = param_details.iter().any(|b| b.has_buried_volatile);
         let ret_type_conversion_needed = ret_type_conversion
             .as_ref()
             .is_some_and(|x| x.cpp_work_needed());
@@ -3530,6 +3537,14 @@ impl<'a> FnAnalyzer<'a> {
             // own C++ parameter is unqualified and the call adds the qualifier
             // back - so nothing else here asks for the wrapper this needs.
             _ if any_param_pointee_was_volatile => true,
+            // A `volatile` deeper than the pointee is part of the function's
+            // type as well, with nothing on the Rust side to convert: the
+            // bridge names `T* const*` for a `volatile T* const*`, cxx's
+            // `void (*f$)(T* const*) = ::f;` is rejected, and the call our
+            // wrapper makes is what adds the qualifier. A static or a virtual
+            // method got that wrapper for other reasons, which is the only
+            // reason this shape ever worked.
+            _ if any_param_has_buried_volatile => true,
             // cxx names the C++ function in the shim it generates, and a
             // deprecated function drawn from a file autocxx does not write is
             // a `-Wdeprecated-declarations` nobody can silence. Our own
@@ -4088,6 +4103,8 @@ impl<'a> FnAnalyzer<'a> {
                     is_placement_return_destination,
                 )?;
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
+                let has_buried_volatile =
+                    annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
                 let new_ty = annotated_type.ty;
                 pt.pat = Box::new(new_pat.clone());
                 pt.ty = new_ty;
@@ -4119,6 +4136,7 @@ impl<'a> FnAnalyzer<'a> {
                         deps: annotated_type.types_encountered,
                         requires_unsafe,
                         is_placement_return_destination,
+                        has_buried_volatile,
                     },
                 )
             }
