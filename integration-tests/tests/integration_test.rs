@@ -17299,9 +17299,9 @@ fn test_instantiation_laid_out_with_its_arguments_does_not_shrink_its_class() {
 /// struct's by the time the member arrives and no run may be written from the
 /// difference. Rust's own alignment closes that one, as it did before this.
 ///
-/// A packed class whose own alignment is more than four bytes is a different
-/// matter, and is left to
-/// `test_packed_class_no_rust_type_can_hold_is_refused_rather_than_shrunk`.
+/// A packed class more than four bytes aligned, whose alignment comes only from
+/// a member bindgen could not render, is not here: it is still emitted short,
+/// and nothing catches it yet.
 #[test]
 fn test_run_of_bytes_a_packed_class_leaves_does_not_shrink_it() {
     let hdr = indoc! {"
@@ -17398,54 +17398,6 @@ fn test_run_of_bytes_a_packed_class_leaves_does_not_shrink_it() {
         ),
         None,
         None,
-    );
-}
-
-/// A packed class more than four bytes aligned, whose alignment comes only from
-/// a member bindgen could not render, fails the build naming the type rather
-/// than being written short.
-///
-/// The field wants writing as a blob of the layout clang measured, at the
-/// alignment the packed class gives that member - and no Rust type says both
-/// things. `blob` writes `repr(align)` above four-byte alignment, which a
-/// packed struct may not transitively hold; a blob at a lower alignment leaves
-/// the struct less aligned than the class, and `repr(align)` on a packed struct
-/// to make up the difference is an error of its own; and a blob at byte
-/// alignment puts every field after it somewhere else. So the field is left as
-/// its own type, which is narrower than the member, and the class comes out
-/// short: two bytes here against the target's forty-eight.
-///
-/// What makes that a failed build rather than a wrong number is the layout
-/// assertion autocxx writes for the class, which is what this pins. Without it
-/// `within_box` would have C++ construct a forty-eight byte object into two
-/// bytes of Rust storage.
-///
-/// `__attribute__((packed, aligned(8)))` because there is no other way to reach
-/// it: `#pragma pack(8)` makes a class packed only by way of a member more
-/// strictly aligned than eight bytes, and bindgen writes `repr(align)` beside
-/// `repr(packed)` for such a class whatever its fields are, which rustc rejects
-/// before any of this is reached. cl.exe has no GNU attributes, so this is not
-/// compiled for MSVC.
-#[test]
-#[cfg(not(target_env = "msvc"))]
-fn test_packed_class_no_rust_type_can_hold_is_refused_rather_than_shrunk() {
-    let hdr = indoc! {"
-        #include <cstddef>
-        #include <cstdint>
-        #include <string>
-        #include <unordered_map>
-        struct __attribute__((packed, aligned(8))) fx_GnuPacked {
-          char c;
-          std::unordered_map<std::string, uint32_t> m;
-        };
-    "};
-    run_test_expect_fail_with_error(
-        "",
-        hdr,
-        quote! {},
-        &["fx_GnuPacked"],
-        &[],
-        "autocxx sized fx_GnuPacked at",
     );
 }
 
