@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-de8f8878.js";
+            window.path_to_searchindex_js = "searchindex-b8161923.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -682,6 +682,29 @@ fn main() {
     assert_eq!(another_heap_obj.get(), 42);
 }
 </code></pre>
+<h3 id="layout-checks"><a class="header" href="#layout-checks">Layout checks</a></h3>
+<p>Building an object on the Rust heap or the Rust stack means Rust allocates the space and C++
+constructs the object in it, so the two have to agree on how big the object is and how it is
+aligned. <code>autocxx</code> takes both numbers from clang when it reads your headers, and checks them twice
+at build time for every class it generates. An <a href="#abstract-types">abstract class</a> gets only the
+first check, because Rust never stores one.</p>
+<ul>
+<li>The generated C++ has a <code>static_assert</code> on <code>sizeof</code> and <code>alignof</code>. It fails when your C++ compiler
+lays the class out differently from the clang which read the header. The two read the same
+declarations, so they were told different things about them: a different <code>-std</code>, a <code>-D</code> one of
+them did not get, another target or another standard library. Give <code>autocxx</code> the flags your
+compiler has, with
+<a href="https://docs.rs/autocxx-engine/latest/autocxx_engine/struct.Builder.html#method.extra_clang_args"><code>Builder::extra_clang_args</code></a>;
+<a href="#building">the chapter on building</a> has the details.</li>
+<li>The generated Rust has the same check against the Rust type. It fails when <code>autocxx</code> wrote a Rust
+type of the wrong size or alignment, and the error names the class and both numbers:
+<code>the Rust type autocxx generated for `Goldfish` is ... bytes and the C++ type is ...</code>. That is a
+bug in <code>autocxx</code>, not in your code. Please <a href="#reporting-bugs-2">report it</a> with the declaration of
+the class. Until it is fixed, <a href="https://docs.rs/autocxx/latest/autocxx/macro.block.html"><code>block!</code></a>
+keeps the class out of your bindings; functions which name a blocked class are not generated
+either.</li>
+</ul>
+<p>Neither check looks at where the fields of a class are, only at the whole.</p>
 <h2 id="enums"><a class="header" href="#enums">Enums</a></h2>
 <p>A C++ <code>enum</code> becomes a native Rust <code>enum</code> by default. That’s the right shape
 for an enumeration whose values are a closed set - a colour, a state, an error
