@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4d54cb0c.js";
+            window.path_to_searchindex_js = "searchindex-de8f8878.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -2673,11 +2673,13 @@ qualifiers in front.</p>
 <p>Any other pointee is left exactly as it was rather than turned down, because
 where C++ performs the access, handing it the address is already right - a copy
 constructor taking <code>const volatile T&amp;</code> binds as it always did.</p>
-<p>A pointee named through a type alias is read as what the alias stands for.
+<p>A qualifier written on a type alias is read as if it were written at the use.
 With <code>typedef volatile uint32_t Reg;</code>, a <code>Reg*</code> or a <code>Reg&amp;</code> is handed over as
 the <code>VolatilePtr&lt;u32&gt;</code> the written-out form gets, and so is a parameter of type
-<code>P</code> where <code>using P = volatile uint32_t*;</code>. <code>const</code> is read the same way: with
-<code>typedef const int CInt;</code>, a <code>CInt&amp;</code> is a <code>&amp;c_int</code>.</p>
+<code>P</code> where <code>using P = volatile uint32_t*;</code>. A data member declared <code>Reg status;</code>
+is a <code>volatile</code> member: its struct cannot be <code>generate_pod!</code>, and under
+<code>generate!</code> it gets the getter or the refusal described above. <code>const</code> is read
+the same way: with <code>typedef const int CInt;</code>, a <code>CInt&amp;</code> is a <code>&amp;c_int</code>.</p>
 <p><strong>Refused - a <code>volatile</code> further down.</strong> The handle covers one level: the
 pointer or reference whose own pointee is <code>volatile</code>. A qualifier beneath that,
 as in <code>volatile uint32_t**</code> or <code>volatile uint32_t*&amp;</code>, is refused, written out
@@ -2711,10 +2713,6 @@ bind that instead of <code>f1</code>:</p>
 <p><strong>Not yet handled.</strong> A volatile-qualified <em>method</em> (<code>void f() volatile</code>).
 <code>libclang</code> exposes no way to ask, so where a class has both a plain and a
 volatile-qualified overload of one name, both bind to the plain one.</p>
-<p>A <code>generate_pod!</code> field which gets its <code>volatile</code> from a type alias is not seen
-either. With <code>typedef volatile uint32_t Reg;</code>, a member <code>Reg status;</code> is bound
-as an ordinary <code>u32</code> field, which Rust reads with ordinary loads, where
-<code>volatile uint32_t status;</code> is refused. Write the qualifier on the member.</p>
 <h2 id="string-constants"><a class="header" href="#string-constants">String constants</a></h2>
 <p>Whether from a preprocessor symbol or from a C++ <code>char*</code> constant,
 strings appear as <code>[u8]</code> with a null terminator. To get a Rust string,
