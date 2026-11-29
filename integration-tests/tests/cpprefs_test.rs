@@ -834,6 +834,60 @@ fn test_subclass_mut_ref_return_cpprefs() {
     );
 }
 
+/// A reference return beside reference parameters, which is the arrangement
+/// a subclass is refused for when references are Rust references: nothing says
+/// which input the result borrows from. A `CppRef` carries no lifetime, so
+/// there is nothing to say and the override is generated as usual.
+#[test]
+fn test_subclass_ref_return_with_ref_params_cpprefs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Sample { uint32_t a; };
+        class fx_Chooser {
+        public:
+            fx_Chooser() {}
+            virtual const fx_Sample& fx_choose(const fx_Sample& first, const fx_Sample& second) const = 0;
+            virtual ~fx_Chooser() {}
+        };
+        inline uint32_t fx_chosen(const fx_Chooser& c) {
+            fx_Sample first{1};
+            fx_Sample second{2};
+            return c.fx_choose(first, second).a;
+        }
+    "};
+    let rs = quote! {
+        let chooser = MyChooser::new_rust_owned(MyChooser { cpp_peer: Default::default() });
+        let chooser = chooser.borrow();
+        let sup: &ffi::fx_Chooser = chooser.as_ref();
+        assert_eq!(ffi::fx_chosen(autocxx::CppRef::from_ptr(sup)), 2);
+    };
+    run_cpprefs_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("fx_chosen")
+            generate_pod!("fx_Sample")
+            subclass!("fx_Chooser",MyChooser)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::fx_Chooser_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyChooser {}
+            impl fx_Chooser_methods for MyChooser {
+                fn fx_choose(
+                    &self,
+                    _first: autocxx::CppRef<ffi::fx_Sample>,
+                    second: autocxx::CppRef<ffi::fx_Sample>,
+                ) -> autocxx::CppRef<ffi::fx_Sample> {
+                    second
+                }
+            }
+        }),
+    );
+}
+
 /// A non-pure virtual method returning a const reference, so the peer gets a
 /// `_super` helper the Rust override can call. The `_supers` trait item
 /// returns the same `CppRef` the `_methods` one does, so the override passes

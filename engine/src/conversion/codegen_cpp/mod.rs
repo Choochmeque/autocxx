@@ -371,6 +371,7 @@ impl<'a> CppCodeGenerator<'a> {
                         SubclassAnalysis {
                             superclass_destructor_visibility,
                             superclass_destructor_virtual,
+                            ..
                         },
                 } => self.generate_subclass(
                     superclass,

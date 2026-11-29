@@ -955,6 +955,7 @@ impl<'a> RsCodeGenerator<'a> {
                     SubclassAnalysis {
                         superclass_destructor_visibility,
                         superclass_destructor_virtual,
+                        ..
                     },
             } => {
                 let methods = associated_methods.get(&superclass).map(|c| &c.methods);

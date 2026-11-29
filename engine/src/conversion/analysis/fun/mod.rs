@@ -185,6 +185,10 @@ pub(crate) struct FnAnalysis {
     pub(crate) ret_type: crate::minisyn::ReturnType,
     pub(crate) param_details: Vec<ArgumentAnalysis>,
     pub(crate) ret_conversion: Option<TypeConversionPolicy>,
+    /// Why nothing says which input the reference this returns borrows from,
+    /// where nothing does: the references in the signature leave it open, and
+    /// no `returns_borrow_from!` directive settled it.
+    pub(crate) unsettled_reference_return: Option<ConvertErrorFromCpp>,
     pub(crate) requires_unsafe: UnsafetyNeeded,
     pub(crate) vis: Visibility,
     pub(crate) cpp_wrapper: Option<CppFunction>,
@@ -287,6 +291,19 @@ pub(crate) struct SubclassAnalysis {
     /// which is where inherited virtualness is worked out; this pass leaves it
     /// `false`.
     pub(crate) superclass_destructor_virtual: bool,
+    /// A pure virtual method of the superclass which autocxx cannot generate
+    /// an override for, if there is one. C++ will not create an object of a
+    /// class which leaves a pure virtual method unimplemented, so there is no
+    /// subclass to be had and the directive is refused.
+    pub(crate) unoverridable_pure_virtual: Option<UnoverridablePureVirtual>,
+}
+
+/// A pure virtual method no Rust subclass can override, and why not.
+#[derive(Clone, std::fmt::Debug)]
+pub(crate) struct UnoverridablePureVirtual {
+    /// What C++ calls the method.
+    pub(crate) method: String,
+    pub(crate) err: ConvertErrorFromCpp,
 }
 
 /// An analysis phase where we've analyzed each function, but
@@ -444,6 +461,11 @@ pub(crate) struct FnAnalyzer<'a> {
     types_in_anonymous_namespace: HashSet<QualifiedName>,
     existing_superclass_trait_api_names: HashSet<QualifiedName>,
     cpp_names_taken_on_peer_classes: HashSet<String>,
+    /// For each class, the first pure virtual method it declares which a Rust
+    /// subclass could not be given an override for. Recorded for every class,
+    /// subclassed or not, and handed to each `subclass!` of one by
+    /// [`Self::add_subclass_constructors`].
+    unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
     /// For each class named as the source of a `using Base::foo;`, the classes
     /// which wrote one and the name each imported. Keyed on the base because
     /// that is where the member's signature is, and a member is only visible
@@ -560,6 +582,7 @@ impl<'a> FnAnalyzer<'a> {
             instantiable_concrete_types: instantiable_concrete_types(&apis, config),
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
+            unoverridable_pure_virtuals: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             ancestry,
@@ -1263,6 +1286,10 @@ impl<'a> FnAnalyzer<'a> {
                             .get(&superclass)
                             .copied(),
                         superclass_destructor_virtual: false,
+                        unoverridable_pure_virtual: self
+                            .unoverridable_pure_virtuals
+                            .get(&superclass)
+                            .cloned(),
                     },
                     superclass,
                 })))
@@ -1294,6 +1321,40 @@ impl<'a> FnAnalyzer<'a> {
         // because a `returns_borrow_from!` directive covers it: those items
         // are the ones which cannot carry the promise, see
         // `Self::borrow_source_on_subclassed_virtual`.
+        //
+        // Nor for a method whose references leave open which input the result
+        // borrows from. The override has the same references in the same
+        // places - the receiver, each parameter and the return - so what
+        // stopped Rust being given a signature to call stops it being given
+        // one to implement. A method the superclass implements is simply left
+        // to the superclass. A pure virtual one cannot be: see
+        // `unoverridable_pure_virtuals`.
+        //
+        // Only where a C++ reference is a Rust reference, though. Under
+        // `ReferencesWrappedAllFunctionsSafe` the override deals in `CppRef`s,
+        // which have no lifetime to be in doubt about.
+        let reference_refusal = analysis.unsettled_reference_return.as_ref().filter(|_| {
+            !matches!(
+                self.unsafe_policy,
+                UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+            )
+        });
+        if let (
+            FnKind::Method {
+                impl_for: sup,
+                method_kind: MethodKind::PureVirtual(_),
+                ..
+            },
+            Some(err),
+        ) = (&analysis.kind, reference_refusal)
+        {
+            self.unoverridable_pure_virtuals
+                .entry(sup.clone())
+                .or_insert_with(|| UnoverridablePureVirtual {
+                    method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                    err: err.clone(),
+                });
+        }
         let subclass_source = match &analysis.kind {
             FnKind::Method {
                 impl_for: sup,
@@ -1309,7 +1370,7 @@ impl<'a> FnAnalyzer<'a> {
                         | ConvertErrorFromCpp::BorrowSourceOnSubclassPureVirtual { .. },
                     _
                 ))
-            ) =>
+            ) && reference_refusal.is_none() =>
             {
                 Some((sup, receiver_mutability))
             }
@@ -3231,19 +3292,34 @@ impl<'a> FnAnalyzer<'a> {
         // is asked only where the return really is a reference, so a directive
         // naming a function which returns anything else has nothing to promise
         // about and leaves that function exactly as it was.
+        //
+        // `unsettled_reference_return` is what this decides, kept apart from
+        // the reason the function is ignored for because a later refusal can
+        // replace that, and a subclass override is ruled out by this one
+        // whatever else is wrong: see `analyze_foreign_fn_and_subclasses`.
+        let mut unsettled_reference_return = None;
         if return_analysis.was_reference && !is_assignment_operator {
+            let undirected = undirected_reference_refusal(
+                &param_details,
+                &rust_name,
+                return_analysis.was_mutable_reference,
+            );
+            // Told apart from a directive which settles the question and is
+            // refused for another reason, which has a diagnostic of its own.
+            let mut directive_settles_nothing = |err: ConvertErrorFromCpp| {
+                if undirected.is_some() {
+                    unsettled_reference_return = Some(err.clone());
+                }
+                set_ignore_reason(err);
+            };
             match self.borrow_source_by_directive(&kind, &diagnostic_name) {
                 BorrowSourceMatch::None => {
-                    if let Some(err) = undirected_reference_refusal(
-                        &param_details,
-                        &rust_name,
-                        return_analysis.was_mutable_reference,
-                    ) {
-                        set_ignore_reason(err);
+                    if let Some(err) = undirected.clone() {
+                        directive_settles_nothing(err);
                     }
                 }
                 BorrowSourceMatch::Conflict(first, second) => {
-                    set_ignore_reason(ConvertErrorFromCpp::ConflictingBorrowSources {
+                    directive_settles_nothing(ConvertErrorFromCpp::ConflictingBorrowSources {
                         function: directive_name_for(&kind, &diagnostic_name),
                         first: first.to_string(),
                         second: second.to_string(),
@@ -3282,17 +3358,11 @@ impl<'a> FnAnalyzer<'a> {
                                 ConvertErrorFromCpp::BorrowSourceHasNoReceiver { .. }
                             ) && !matches!(kind, FnKind::Function)) =>
                     {
-                        if undirected_reference_refusal(
-                            &param_details,
-                            &rust_name,
-                            return_analysis.was_mutable_reference,
-                        )
-                        .is_some()
-                        {
-                            set_ignore_reason(err);
+                        if undirected.is_some() {
+                            directive_settles_nothing(err);
                         }
                     }
-                    Err(err) => set_ignore_reason(err),
+                    Err(err) => directive_settles_nothing(err),
                 },
             }
         }
@@ -3640,6 +3710,7 @@ impl<'a> FnAnalyzer<'a> {
             rust_rename_strategy,
             params,
             ret_conversion: ret_type_conversion,
+            unsettled_reference_return,
             kind,
             ret_type: ret_type.into(),
             param_details,

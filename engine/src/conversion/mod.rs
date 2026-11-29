@@ -53,7 +53,9 @@ use self::{
         constructor_deps::decorate_types_with_constructor_deps,
         destructibility::remove_ownership_of_non_destructible_types,
         field_accessors::add_field_accessors,
-        fun::{instantiated_template, FnPhase, FnPrePhase3},
+        fun::{
+            instantiated_template, FnPhase, FnPrePhase3, SubclassAnalysis, UnoverridablePureVirtual,
+        },
         gc::filter_apis_by_following_edges_from_allowlist,
         pod::analyze_pod_apis,
         remove_ignored::filter_apis_by_ignored_dependents,
@@ -253,6 +255,10 @@ impl<'a> BridgeConverter<'a> {
                 // error instead of a silent failure. See google/autocxx#1269.
                 confirm_all_generate_directives_still_obeyed(self.config, &analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
+                // `subclass!` likewise: the pure virtual method which rules a
+                // subclass out is found during function analysis, and this is
+                // the first place a directive can be refused over it.
+                confirm_subclass_directives_obeyed(&analyzed_apis).map_err(ConvertError::Cpp)?;
                 // `smart_pointer!` is settled here for the same reason: the
                 // holders it asked for are made during function analysis and
                 // may be collected after it, so this is where what the user
@@ -486,6 +492,37 @@ fn confirm_all_generate_directives_still_obeyed(
                     Box::new((*err).clone()),
                 ),
                 None => ConvertErrorFromCpp::DidNotGenerateAnything(generate_directive),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Confirm that each `subclass!` directive names a superclass a Rust subclass
+/// can actually be made of.
+///
+/// One thing rules that out here. A pure virtual method has to be overridden
+/// before C++ will create an object of the subclass, and autocxx generates no
+/// override for a method whose references it cannot give lifetimes to. Left
+/// alone the peer class would be abstract, and the user would hear about it
+/// from the C++ compiler, in terms of a class they never wrote.
+fn confirm_subclass_directives_obeyed(apis: &ApiVec<FnPhase>) -> Result<(), ConvertErrorFromCpp> {
+    for api in apis.iter() {
+        if let Api::Subclass {
+            name,
+            superclass,
+            analysis:
+                SubclassAnalysis {
+                    unoverridable_pure_virtual: Some(UnoverridablePureVirtual { method, err }),
+                    ..
+                },
+        } = api
+        {
+            return Err(ConvertErrorFromCpp::SubclassCannotOverridePureVirtual {
+                subclass: name.0.name.get_final_item().to_string(),
+                superclass: superclass.clone(),
+                method: method.clone(),
+                err: Box::new(err.clone()),
             });
         }
     }

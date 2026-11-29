@@ -23678,6 +23678,344 @@ fn test_pv_subclass_types() {
     );
 }
 
+/// A virtual method which returns a reference and takes more than one - the
+/// receiver counts - is one autocxx gives no binding, because nothing says
+/// which of them the result borrows from. Overriding it from Rust would need
+/// the same answer, so a subclass gets no trait method for it, no `_super`
+/// helper and no C++ override. Where the superclass implements the method
+/// that is all there is to it: the rest of the subclass works, and C++ calls
+/// reach the superclass.
+///
+/// `fx_hidden` is the one which used to stop the whole module building. A
+/// `private` method has no `_super` helper, so nothing took its override away
+/// and that was generated with a return type whose lifetime Rust could not
+/// elide.
+#[test]
+fn test_subclass_skips_virtual_method_with_ambiguous_reference_return() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const = 0;
+        virtual uint32_t bar() const { return 2; }
+        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t&) const { return a; }
+        virtual uint32_t& fx_pick_mut(uint32_t&, uint32_t& b) { return b; }
+        virtual const uint32_t& fx_mixed(const uint32_t& a, uint32_t) const { return a; }
+        static const uint32_t& fx_first(const uint32_t& a, const uint32_t&) { return a; }
+        uint32_t via_hidden(uint32_t a, uint32_t b) const { return fx_hidden(a, b); }
+        virtual ~Observer() {}
+    private:
+        virtual const uint32_t& fx_hidden(const uint32_t&, const uint32_t& b) const { return b; }
+    };
+    inline uint32_t call_foo(const Observer& o) { return o.foo(); }
+    inline uint32_t call_bar(const Observer& o) { return o.bar(); }
+    inline uint32_t call_pick(const Observer& o, uint32_t a, uint32_t b) { return o.fx_pick(a, b); }
+    inline uint32_t call_pick_mut(Observer& o, uint32_t a, uint32_t b) { return o.fx_pick_mut(a, b); }
+    inline uint32_t call_mixed(const Observer& o, uint32_t a) { return o.fx_mixed(a, 0); }
+    inline uint32_t call_hidden(const Observer& o, uint32_t a, uint32_t b) { return o.via_hidden(a, b); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_foo(obs.borrow().as_ref()), 7);
+            assert_eq!(ffi::call_bar(obs.borrow().as_ref()), 3);
+            assert_eq!(ffi::call_pick(obs.borrow().as_ref(), 10, 20), 10);
+            assert_eq!(ffi::call_pick_mut(obs.as_ref().borrow_mut().pin_mut(), 10, 20), 20);
+            assert_eq!(ffi::call_mixed(obs.borrow().as_ref(), 10), 10);
+            assert_eq!(ffi::call_hidden(obs.borrow().as_ref(), 10, 20), 20);
+        },
+        quote! {
+            generate!("call_foo")
+            generate!("call_bar")
+            generate!("call_pick")
+            generate!("call_pick_mut")
+            generate!("call_mixed")
+            generate!("call_hidden")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        Some(make_checks(vec![
+            Box::new(CppMatcher::new(&[], &["fx_"])),
+            make_string_absence_finder(vec![
+                "MyObserver_fx_".into(),
+                "fx_pick_super".into(),
+                "fx_pick_mut_super".into(),
+                "fx_mixed_super".into(),
+            ]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    7
+                }
+                fn bar(&self) -> u32 {
+                    use ffi::Observer_supers;
+                    self.bar_super() + 1
+                }
+            }
+        }),
+    );
+}
+
+/// The other half of
+/// [`test_subclass_skips_virtual_method_with_ambiguous_reference_return`]:
+/// the method is not there to be overridden, and neither is its `_super`
+/// helper.
+#[test]
+fn test_subclass_cannot_override_virtual_method_with_ambiguous_reference_return() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const { return 1; }
+        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t&) const { return a; }
+        virtual ~Observer() {}
+    };
+    inline void bar() {}
+    "};
+    let directives = quote! {
+        generate!("bar")
+        subclass!("Observer",MyObserver)
+    };
+    let rs = quote! {
+        MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+    };
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        rs.clone(),
+        directives.clone(),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn fx_pick<'a>(&'a self, a: &'a u32, _b: &'a u32) -> &'a u32 {
+                    a
+                }
+            }
+        }),
+        &["E0407", "fx_pick", "Observer_methods"],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        rs,
+        directives,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    use ffi::Observer_supers;
+                    *self.fx_pick_super(&1, &2)
+                }
+            }
+        }),
+        &["E0599", "fx_pick_super"],
+    );
+}
+
+/// A *pure* virtual method of the same shape is a different matter. C++ will
+/// not create an object of a class which leaves one unimplemented, so a
+/// subclass which cannot override it cannot exist, and the `subclass!`
+/// directive is refused by name - instead of the generated Rust failing to
+/// build with a missing lifetime specifier, which is what used to happen, or
+/// the C++ compiler calling the peer class abstract.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_with_ambiguous_reference_return() {
+    for (method, reason) in [
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, const uint32_t& b) const = 0;",
+            ">1 input reference parameters",
+        ),
+        // The receiver is a reference too.
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a) const = 0;",
+            ">1 input reference parameters",
+        ),
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, uint32_t b) = 0;",
+            ">1 input reference parameters",
+        ),
+        (
+            "virtual uint32_t& fx_choose(uint32_t& a) = 0;",
+            ">1 input mutable reference parameters",
+        ),
+        (
+            "virtual uint32_t& fx_choose(const uint32_t& a) const = 0;",
+            "no mutable reference parameters",
+        ),
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             class Observer {{\n\
+             public:\n\
+                 Observer() {{}}\n\
+                 {method}\n\
+                 virtual ~Observer() {{}}\n\
+             }};\n\
+             inline void bar() {{}}\n"
+        );
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! {
+                generate!("bar")
+                subclass!("Observer",MyObserver)
+            },
+            Some(quote! {
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver {
+                }
+                impl ffi::Observer_methods for MyObserver {
+                }
+            }),
+            &[
+                "SubclassCannotOverridePureVirtual",
+                "'subclass' directive for 'MyObserver'",
+                "Observer",
+                "fx_choose",
+                reason,
+            ],
+        );
+    }
+}
+
+/// A `returns_borrow_from!` directive which does not settle where the result
+/// borrows from - it names no parameter of the method, or one which cannot be
+/// borrowed from - leaves the method as ambiguous as it was without one, and
+/// a subclass treats it the same way: no override, and the superclass's
+/// implementation stands.
+///
+/// Both methods are `private`, so neither has a `_super` helper whose refusal
+/// would have taken the override away regardless.
+#[test]
+fn test_subclass_skips_virtual_method_whose_borrow_source_directive_settles_nothing() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const = 0;
+        uint32_t via_unnamed(uint32_t a, uint32_t b) const { return fx_unnamed(a, b); }
+        uint32_t via_by_value(uint32_t a, uint32_t n) const { return fx_by_value(a, n); }
+        virtual ~Observer() {}
+    private:
+        virtual const uint32_t& fx_unnamed(const uint32_t& a, const uint32_t&) const { return a; }
+        virtual const uint32_t& fx_by_value(const uint32_t& a, uint32_t) const { return a; }
+    };
+    inline uint32_t call_foo(const Observer& o) { return o.foo(); }
+    inline uint32_t call_unnamed(const Observer& o) { return o.via_unnamed(10, 20); }
+    inline uint32_t call_by_value(const Observer& o) { return o.via_by_value(10, 20); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_foo(obs.borrow().as_ref()), 7);
+            assert_eq!(ffi::call_unnamed(obs.borrow().as_ref()), 10);
+            assert_eq!(ffi::call_by_value(obs.borrow().as_ref()), 10);
+        },
+        quote! {
+            generate!("call_foo")
+            generate!("call_unnamed")
+            generate!("call_by_value")
+            subclass!("Observer",MyObserver)
+            returns_borrow_from!("Observer::fx_unnamed", "nosuch")
+            returns_borrow_from!("Observer::fx_by_value", "#1")
+        },
+        None,
+        Some(make_string_absence_finder(vec!["MyObserver_fx_".into()])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    7
+                }
+            }
+        }),
+    );
+}
+
+/// The pure virtual half of
+/// [`test_subclass_skips_virtual_method_whose_borrow_source_directive_settles_nothing`].
+/// There is no subclass to be had, and the refusal carries what the directive
+/// got wrong: that is the thing the user can put right.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_whose_borrow_source_directive_settles_nothing() {
+    for (method, directives, reason) in [
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, const uint32_t& b) const = 0;",
+            quote! { returns_borrow_from!("Observer::fx_choose", "nosuch") },
+            "has none by that name",
+        ),
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, uint32_t n) const = 0;",
+            quote! { returns_borrow_from!("Observer::fx_choose", "n") },
+            "rather than as a Rust reference",
+        ),
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             class Observer {{\n\
+             public:\n\
+                 Observer() {{}}\n\
+                 {method}\n\
+                 virtual ~Observer() {{}}\n\
+             }};\n\
+             inline void bar() {{}}\n"
+        );
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! {
+                generate!("bar")
+                subclass!("Observer",MyObserver)
+                #directives
+            },
+            Some(quote! {
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver {
+                }
+                impl ffi::Observer_methods for MyObserver {
+                }
+            }),
+            &[
+                "SubclassCannotOverridePureVirtual",
+                "'subclass' directive for 'MyObserver'",
+                "returns_borrow_from",
+                "Observer::fx_choose",
+                reason,
+            ],
+        );
+    }
+}
+
 #[test]
 fn test_pv_subclass_constructors() {
     // Also tests a Rust-side subclass type which is an empty struct
