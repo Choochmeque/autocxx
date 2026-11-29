@@ -37524,6 +37524,170 @@ fn test_typedef_to_const_reference_over_buried_volatile_argument() {
     );
 }
 
+/// An alias for a pointer or a reference to something `volatile` is the
+/// handle the type written out is - see
+/// `test_volatile_pointer_parameter_takes_a_volatile_handle`. The alias's own
+/// analysis took the qualifier out of the type it stored and kept the fact
+/// beside it, and a use of the alias put the fact where only a deeper pointer
+/// reads it: Rust was handed `Pin<&mut c_int>` or `*mut c_int` for a
+/// register, and the bridge named a signature the function does not have.
+#[test]
+fn test_typedef_to_volatile_pointer_or_reference_takes_a_volatile_handle() {
+    let hdr = indoc! {"
+        typedef volatile int& fx_RegRef;
+        typedef volatile int* fx_RegPtr;
+        typedef fx_RegRef fx_RegRefAgain;
+        typedef fx_RegPtr fx_RegPtrAgain;
+        typedef const volatile int& fx_StatusRef;
+        typedef const volatile int* fx_StatusPtr;
+        inline void fx_poke_ref(fx_RegRef reg) { reg = 7; }
+        inline void fx_poke_ptr(fx_RegPtr reg) { *reg = 8; }
+        inline void fx_poke_ref_again(fx_RegRefAgain reg) { reg = 9; }
+        inline void fx_poke_ptr_again(fx_RegPtrAgain reg) { *reg = 10; }
+        inline int fx_peek_ref(fx_StatusRef reg) { return reg; }
+        inline int fx_peek_ptr(fx_StatusPtr reg) { return *reg; }
+        class fx_Device {
+        public:
+            fx_Device(fx_RegPtr reg) { *reg = 11; }
+            virtual ~fx_Device() {}
+            void poke(fx_RegRef reg) const { reg = 12; }
+            static void poke_static(fx_RegPtr reg) { *reg = 13; }
+            virtual void poke_virtual(fx_RegRef reg) const { reg = 14; }
+        };
+    "};
+    let rs = quote! {
+        let mut cell = autocxx::c_int(0);
+        let p: autocxx::VolatilePtr<autocxx::c_int> =
+            autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_int);
+        unsafe { ffi::fx_poke_ref(p) };
+        assert_eq!(cell, autocxx::c_int(7));
+        unsafe { ffi::fx_poke_ptr(p) };
+        assert_eq!(cell, autocxx::c_int(8));
+        unsafe { ffi::fx_poke_ref_again(p) };
+        assert_eq!(cell, autocxx::c_int(9));
+        unsafe { ffi::fx_poke_ptr_again(p) };
+        assert_eq!(cell, autocxx::c_int(10));
+        let ro: autocxx::VolatileConstPtr<autocxx::c_int> =
+            autocxx::VolatileConstPtr::new(&cell as *const autocxx::c_int);
+        assert_eq!(unsafe { ffi::fx_peek_ref(ro) }, autocxx::c_int(10));
+        assert_eq!(unsafe { ffi::fx_peek_ptr(ro) }, autocxx::c_int(10));
+        let d = unsafe { ffi::fx_Device::new(p) }.within_unique_ptr();
+        assert_eq!(cell, autocxx::c_int(11));
+        unsafe { d.poke(p) };
+        assert_eq!(cell, autocxx::c_int(12));
+        unsafe { ffi::fx_Device::poke_static(p) };
+        assert_eq!(cell, autocxx::c_int(13));
+        unsafe { d.poke_virtual(p) };
+        assert_eq!(cell, autocxx::c_int(14));
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &[
+            "fx_poke_ref",
+            "fx_poke_ptr",
+            "fx_poke_ref_again",
+            "fx_poke_ptr_again",
+            "fx_peek_ref",
+            "fx_peek_ptr",
+            "fx_Device",
+        ],
+    );
+}
+
+/// And in a return, from a function and from a method.
+#[test]
+fn test_typedef_to_volatile_pointer_or_reference_returns_a_volatile_handle() {
+    let cxx = indoc! {"
+        int fx_storage = 4;
+        fx_RegRef fx_reg() { return fx_storage; }
+        fx_RegPtr fx_reg_ptr() { return &fx_storage; }
+        fx_StatusPtr fx_status() { return &fx_storage; }
+        fx_RegPtr fx_Device::reg() const { return &fx_storage; }
+    "};
+    let hdr = indoc! {"
+        typedef volatile int& fx_RegRef;
+        typedef volatile int* fx_RegPtr;
+        typedef const volatile int* fx_StatusPtr;
+        fx_RegRef fx_reg();
+        fx_RegPtr fx_reg_ptr();
+        fx_StatusPtr fx_status();
+        struct fx_Device {
+            fx_RegPtr reg() const;
+        };
+    "};
+    let rs = quote! {
+        let p: autocxx::VolatilePtr<autocxx::c_int> = unsafe { ffi::fx_reg() };
+        assert_eq!(unsafe { p.read() }, autocxx::c_int(4));
+        unsafe { p.write(autocxx::c_int(11)) };
+        let q: autocxx::VolatilePtr<autocxx::c_int> = unsafe { ffi::fx_reg_ptr() };
+        assert_eq!(unsafe { q.read() }, autocxx::c_int(11));
+        let ro: autocxx::VolatileConstPtr<autocxx::c_int> = unsafe { ffi::fx_status() };
+        assert_eq!(unsafe { ro.read() }, autocxx::c_int(11));
+        let d = ffi::fx_Device::new().within_unique_ptr();
+        let r: autocxx::VolatilePtr<autocxx::c_int> = unsafe { d.reg() };
+        assert_eq!(unsafe { r.read() }, autocxx::c_int(11));
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &["fx_reg", "fx_reg_ptr", "fx_status", "fx_Device"],
+        &[],
+    );
+}
+
+/// An alias for an rvalue reference to something `volatile` is turned down
+/// as the reference written out is, as a parameter and as a return: see
+/// `test_volatile_rvalue_reference_parameter_refused`.
+#[test]
+fn test_typedef_to_volatile_rvalue_reference_is_refused() {
+    for declaration in [
+        "typedef volatile int&& Slot; static int read(Slot p) { return p; }",
+        "typedef volatile int&& Slot; typedef Slot Again; static int read(Again p) { return p; }",
+        "typedef volatile int&& Slot; static Slot lend();",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "rvalue reference to something `volatile`".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// A pointer alias keeps what a use of it finds beneath its pointee as well
+/// as what it stored: here the `volatile` is behind a second alias, which the
+/// first could not see through when it was analysed, and a return of it is
+/// turned down as `test_volatile_beneath_pointer_is_refused` has it written
+/// out.
+#[test]
+fn test_typedef_to_pointer_over_aliased_volatile_return_is_refused() {
+    for declaration in [
+        "typedef volatile int* Reg; typedef Reg const* Regs; static Regs lend() { return nullptr; }",
+        "typedef volatile int* Reg; typedef Reg const* Regs; typedef Regs Again; static Again lend() { return nullptr; }",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
 /// An rvalue reference to a pointer is turned down where the pointer is
 /// behind an alias too, written out and through an alias for the reference:
 /// see `test_rvalue_reference_to_pointer_is_refused`.

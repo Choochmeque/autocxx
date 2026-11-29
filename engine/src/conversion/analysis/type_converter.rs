@@ -175,6 +175,23 @@ impl<T> Annotated<T> {
         }
     }
 
+    /// Puts back the `volatile` a typedef remembered for this, its target:
+    /// the inverse of [`Self::volatile_lost_to_an_alias`], so that a use of
+    /// the alias carries what the type written in its place would.
+    ///
+    /// Added to what converting the stored target again has just found, and
+    /// never in place of it. That conversion sees through aliases the
+    /// typedef's own analysis could not, so the two may each know of a
+    /// `volatile` the other does not.
+    fn with_volatile_lost_to_an_alias(mut self, lost: UnwrittenVolatile) -> Self {
+        match lost {
+            UnwrittenVolatile::Nowhere => {}
+            UnwrittenVolatile::Pointee => self.has_volatile_pointee = true,
+            UnwrittenVolatile::Deeper => self.unwritten_volatile = UnwrittenVolatile::Deeper,
+        }
+        self
+    }
+
     /// Records that C++ qualified this `const`. See [`Self::is_const`].
     fn marked_const(mut self) -> Self {
         self.is_const = true;
@@ -929,8 +946,9 @@ impl<'a> TypeConverter<'a> {
                         ctx,
                     )?;
                 }
-                let mut annotated = self.convert_ptr(resolved_tp.clone(), ns, ctx)?;
-                annotated.unwritten_volatile = unwritten_volatile;
+                let mut annotated = self
+                    .convert_ptr(resolved_tp.clone(), ns, ctx)?
+                    .with_volatile_lost_to_an_alias(unwritten_volatile);
                 annotated.types_encountered.extend(std::mem::take(deps));
                 // Asked once the referent has been converted, as it is where
                 // the reference is written out: only then is an alias for a
@@ -1039,13 +1057,11 @@ impl<'a> TypeConverter<'a> {
         if stored.unwritten_volatile == UnwrittenVolatile::Deeper {
             Self::ensure_buried_volatile_converts(stored.mutable, ctx)?;
         }
-        let mut reference = self.lvalue_reference_to(referent, stored.mutable, ctx)?;
         // What this use found is a `volatile` an alias for the referent was
-        // hiding from the typedef's own analysis, and is always the deeper
-        // of the two when it is there at all.
-        if reference.unwritten_volatile == UnwrittenVolatile::Nowhere {
-            reference.unwritten_volatile = stored.unwritten_volatile;
-        }
+        // hiding from the typedef's own analysis.
+        let reference = self
+            .lvalue_reference_to(referent, stored.mutable, ctx)?
+            .with_volatile_lost_to_an_alias(stored.unwritten_volatile);
         Ok(ResolvedTypedef::Converted(Box::new(
             reference.marked_from(stored.target),
         )))
