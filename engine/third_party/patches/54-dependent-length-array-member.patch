@@ -1,0 +1,197 @@
+Subject: Size a field of an instantiation whose definition holds a dependent-length array from what clang measured
+
+`T a[N]` in a class template has no length until the template is instantiated,
+and bindgen writes one Rust struct for every instantiation, so there is no array
+for it to write. It parses the member as a pointer to the element instead - the
+`CXType_DependentSizedArray` arm of `Type::from_clang_ty`, which upstream marks
+"wrong" - and the struct comes out a pointer wide there whatever the arguments
+make of the array.
+
+A class holding an instantiation of such a template is laid out around the
+width of the struct written for the definition, and that width was taken one
+of two ways, both wrong here. Where `template_pattern_layout` could lay the
+definition out, it counted the pointer: `template <class T> struct S { uint8_t
+a[sizeof(T)]; }` held as `S<uint64_t>` was eight bytes aligned to eight against
+C++'s eight aligned to one, and the class holding it and a `uint32_t` came to
+sixteen bytes against twelve. Where it declined - a definition with a base
+class, say - the instantiation was taken to be as wide as clang measured it,
+because the definition takes its arguments, and nothing made up the
+difference: `template <class T> struct V : B<V<T>, T, 2> { T c[B<V<T>, T,
+2>::SIZE]; }` held as `V<double>` is sixteen bytes in C++ and was eight in
+Rust. A caller who asks C++ to construct the holder in storage sized from the
+Rust type gets it built past the end. s2geometry's `Vector2<double>` is that
+shape, and `R1Interval` and `R2Rect` were half their size.
+
+So record which pointers stand in for such an array, where they are parsed, and
+have `instantiation_width` look for one before it asks how wide the definition
+is. An instantiation of a definition holding one has no established width, and
+the field is written as a blob of the layout clang measured for the
+instantiation - which is that layout by construction - by the route a field of
+any other instantiation of no established width already takes, an array of
+them and a base class included.
+
+The member is looked for wherever the definition holds it by value and clang
+measured nothing: in the definition itself, behind another array dimension, in
+a base, in a nested class, and in an instantiation of another template given
+the definition's own parameters. Where clang measured nothing for the
+instantiation either there is no blob to write and the field is left as it
+was; that is a member of another template's definition, which is not a type
+anything allocates, and the instantiation of *that* template is what reaches
+here with a measurement.
+
+A variable-length array shares the arm and is left alone: it is not a member
+of anything.
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -1315,6 +1315,12 @@
+                         ctx,
+                     )
+                     .expect("Not able to resolve array element?");
++                    // Nothing about a pointer says it stands for an array, so
++                    // say it beside the type: a struct holding this member is
++                    // not as wide as any instantiation of the template is.
++                    if ty.kind() == CXType_DependentSizedArray {
++                        ctx.saw_dependent_length_array(potential_id);
++                    }
+                     TypeKind::Pointer(inner)
+                 }
+                 CXType_IncompleteArray => {
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -428,6 +428,10 @@
+     /// Whether an opaque array was generated
+     generated_opaque_array: RefCell<HashSet<usize>>,
+ 
++    /// The pointers written for a member array whose length depends on a
++    /// template parameter. See `saw_dependent_length_array`.
++    dependent_length_arrays: HashSet<ItemId>,
++
+     /// Whether a bindgen complex was generated
+     generated_bindgen_complex: Cell<bool>,
+ 
+@@ -650,6 +654,7 @@
+             generated_bindgen_complex: Cell::new(false),
+             generated_bindgen_float16: Cell::new(false),
+             generated_opaque_array: Default::default(),
++            dependent_length_arrays: Default::default(),
+             allowlisted: None,
+             blocklisted_types_implement_traits: Default::default(),
+             codegen_items: None,
+@@ -3057,6 +3062,23 @@
+         } else {
+             self.rust_ident_raw("std")
+         }
++    }
++
++    /// Record that the type parsed as `id` is an array whose length depends on
++    /// a template parameter, which is parsed as a pointer to its element.
++    ///
++    /// `T a[N]` has no length until the template is instantiated, and one Rust
++    /// struct is written for every instantiation, so there is no array to
++    /// write. The pointer written instead is as wide as a pointer whatever the
++    /// instantiation's array comes to, and nothing else about it says so.
++    pub(crate) fn saw_dependent_length_array(&mut self, id: ItemId) {
++        self.dependent_length_arrays.insert(id);
++    }
++
++    /// Whether `id` is a pointer standing in for an array whose length
++    /// depends on a template parameter.
++    pub(crate) fn is_dependent_length_array(&self, id: ItemId) -> bool {
++        self.dependent_length_arrays.contains(&id)
+     }
+ 
+     /// Call if an opaque array is generated
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -1936,6 +1936,16 @@
+     let params = written.self_template_params(ctx);
+     if params.is_empty() || item.is_opaque(ctx, &()) {
+         return WrittenWidth::AsMeasured;
++    }
++    // The struct written for this definition holds a pointer where the
++    // instantiation holds an array, so its width is not the instantiation's
++    // whatever the arguments are and however the rest of it is laid out.
++    if holds_dependent_length_array(
++        ctx,
++        written.id(),
++        &mut HashSet::default(),
++    ) {
++        return WrittenWidth::Unestablished;
+     }
+     let substituted = written.id() != declared.id() &&
+         written.annotations().use_instead_of().is_some();
+@@ -2115,6 +2125,74 @@
+     match size.checked_rem(align) {
+         None | Some(0) => Some(size),
+         Some(rem) => size.checked_add(align - rem),
++    }
++}
++
++/// Whether the struct written for a class template's definition holds a member
++/// array whose length depends on a template parameter.
++///
++/// Such an array is parsed as a pointer to its element, because the length is
++/// not known until the template is instantiated and every instantiation is
++/// written as the one struct. That struct is a pointer wide there, where the
++/// instantiation is however many elements its arguments make it: `template
++/// <class T> struct V : B<V<T>> { T c[B<V<T>>::SIZE]; }` came to eight bytes
++/// for a `V<double>` C++ gives sixteen, and `uint8_t a[sizeof(T)]` to eight
++/// bytes aligned to eight for the eight aligned to one of a `uint64_t`
++/// argument.
++///
++/// The member is looked for wherever the definition holds it by value and
++/// clang measured nothing: in the definition itself, in an array, in a base, in
++/// a nested class, and in an instantiation of another template which was given
++/// the definition's own parameters. A member clang did measure is a field like
++/// any other and is written as wide as that measurement by the field's own
++/// route here.
++fn holds_dependent_length_array(
++    ctx: &BindgenContext,
++    id: ItemId,
++    seen: &mut HashSet<ItemId>,
++) -> bool {
++    let item = id
++        .into_resolver()
++        .through_type_refs()
++        .through_type_aliases()
++        .resolve(ctx);
++    if ctx.is_dependent_length_array(item.id()) {
++        return true;
++    }
++    // C++ has no type which holds itself by value, but `replaces=`
++    // declarations can build one between them.
++    if !seen.insert(item.id()) {
++        return false;
++    }
++    let Some(ty) = item.as_type() else {
++        return false;
++    };
++    match *ty.kind() {
++        TypeKind::Array(element, _) => {
++            holds_dependent_length_array(ctx, element.into(), seen)
++        }
++        TypeKind::TemplateInstantiation(ref inst) => {
++            ty.layout(ctx).is_none() &&
++                holds_dependent_length_array(
++                    ctx,
++                    inst.template_definition().into(),
++                    seen,
++                )
++        }
++        TypeKind::Comp(ref comp) => {
++            ty.layout(ctx).is_none() &&
++                (comp.base_members().iter().any(|base| {
++                    holds_dependent_length_array(ctx, base.ty.into(), seen)
++                }) || comp.fields().iter().any(|field| match field {
++                    Field::DataMember(field) => holds_dependent_length_array(
++                        ctx,
++                        field.ty().into(),
++                        seen,
++                    ),
++                    Field::Bitfields(..) => false,
++                }))
++        }
++        _ => false,
+     }
+ }
+ 

@@ -17178,6 +17178,234 @@ fn test_replaces_cycle_through_a_class_template_is_not_followed_forever() {
     run_test_expect_fail("", hdr, quote! {}, &["fx_Holder"], &[]);
 }
 
+/// A class holding an instantiation of a class template whose definition has a
+/// member array of dependent length is sized in Rust the way C++ sizes it.
+///
+/// `T a[N]` has no length until the template is instantiated, and bindgen writes
+/// one Rust struct for every instantiation, so it has no array to write and
+/// writes a pointer to the element. That struct is a pointer wide whatever the
+/// arguments make of the array, and a class holding an instantiation was laid out
+/// around it: `fx_Vec2<double>`, which is the shape of s2geometry's
+/// `Vector2<double>`, came to 8 bytes against C++'s 16. The class holding one,
+/// which is `R1Interval` there, was half the size of the object `within_box` has
+/// C++ construct in it, and so was `R2Rect`, the class holding two of those.
+/// Where the array is narrower than a pointer the class came out too wide and too
+/// strictly aligned instead: `uint8_t a[sizeof(T)]` given a `uint64_t` beside a
+/// `uint32_t` was 16 bytes aligned to 8 against 12 aligned to 4.
+///
+/// The field is written as a blob of the layout clang measured for the
+/// instantiation instead. The first five rows are the ones which were short: the
+/// definition with a base class of its own held alone, in an array of the class
+/// holding it, inside another instantiation, as a base class, and in an array.
+/// The next six were too wide: a length which is `sizeof` a parameter, with a
+/// concrete element and with a dependent one, behind another instantiation, named
+/// through a typedef, and as either dimension of a two-dimensional array.
+///
+/// The rest were right before this and have to stay right. A definition with a
+/// non-type parameter is one bindgen keeps opaque, whatever the length is written
+/// as - the parameter, a static constant or an enumerator of the template - and
+/// however it is held. A definition which takes none of its arguments was already
+/// a blob, which is where the array in a dependent base or in a nested class
+/// lands. And an array of *constant* length is an array bindgen can write,
+/// whether its element is dependent or not: the `[1]` idiom, a plain `T a[3]`,
+/// and that behind a base.
+#[test]
+fn test_dependent_length_array_member_does_not_shrink_its_class() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        template <typename D, typename T, int N> struct fx_Crtp { enum { SIZE = N }; };
+        template <typename T> struct fx_Vec2 : fx_Crtp<fx_Vec2<T>, T, 2> {
+          typedef fx_Crtp<fx_Vec2<T>, T, 2> Base;
+          T c_[Base::SIZE];
+        };
+        template <typename T> struct fx_WrapsVec2 { fx_Vec2<T> v; uint32_t k; };
+        template <typename T> struct fx_BySizeof { uint8_t a[sizeof(T)]; };
+        template <typename T> struct fx_SizeofElems { T a[sizeof(T)]; };
+        template <typename T> struct fx_WrapsSizeof { fx_BySizeof<T> inner; uint32_t k; };
+        template <typename T> struct fx_ViaAlias {
+          typedef uint8_t Bytes[sizeof(T)];
+          Bytes a;
+        };
+        template <typename T> struct fx_Grid { uint8_t a[2][sizeof(T)]; };
+        template <typename T> struct fx_GridOuter { uint8_t a[sizeof(T)][2]; };
+        template <typename T, int N> struct fx_ByParam { T a[N]; };
+        template <typename T, int N> struct fx_ByStatic { static const int kLen = N; T a[kLen]; };
+        template <typename T, int N> struct fx_ByEnum { enum { SIZE = N }; T a[SIZE]; };
+        template <int N> struct fx_Concrete { uint32_t a[N]; };
+        template <typename T> struct fx_Wraps { fx_ByParam<T, 3> inner; uint32_t k; };
+        template <typename T, int N> struct fx_Vt { virtual ~fx_Vt() {} T a[N]; };
+        template <typename T> struct fx_OverSizeof : fx_BySizeof<T> { uint32_t k; };
+        template <typename T> struct fx_Nested {
+          struct Inner { uint8_t a[sizeof(T)]; };
+          Inner m;
+          uint32_t k;
+        };
+        template <typename T> struct fx_One { uint32_t len; T a[1]; };
+        template <typename T> struct fx_Fixed { T a[3]; };
+        template <typename T> struct fx_FixedBase : fx_Fixed<T> { uint32_t k; };
+        struct fx_HoldsVec2 { fx_Vec2<double> m; };
+        struct fx_HoldsVec2Pair { fx_HoldsVec2 m[2]; };
+        struct fx_HoldsWrapsVec2 { fx_WrapsVec2<double> m; uint32_t n; };
+        struct fx_DerivedVec2 : fx_Vec2<double> { uint32_t n; };
+        struct fx_HoldsVec2Array { fx_Vec2<double> m[2]; uint32_t n; };
+        struct fx_HoldsBySizeof { fx_BySizeof<uint64_t> m; uint32_t n; };
+        struct fx_HoldsSizeofElems { fx_SizeofElems<uint16_t> m; uint16_t n; };
+        struct fx_HoldsWrapsSizeof { fx_WrapsSizeof<uint64_t> m; uint32_t n; };
+        struct fx_HoldsViaAlias { fx_ViaAlias<uint64_t> m; uint32_t n; };
+        struct fx_HoldsGrid { fx_Grid<uint64_t> m; uint32_t n; };
+        struct fx_HoldsGridOuter { fx_GridOuter<uint64_t> m; uint32_t n; };
+        struct fx_HoldsByParam { fx_ByParam<uint64_t, 3> m; uint32_t n; };
+        struct fx_HoldsByStatic { fx_ByStatic<uint64_t, 3> m; uint32_t n; };
+        struct fx_HoldsByEnum { fx_ByEnum<uint64_t, 3> m; uint32_t n; };
+        struct fx_HoldsConcrete { fx_Concrete<5> m; uint32_t n; };
+        struct fx_HoldsArray { fx_ByParam<uint64_t, 3> m[2]; uint32_t n; };
+        struct fx_HoldsWraps { fx_Wraps<uint64_t> m; uint32_t n; };
+        struct fx_Derived : fx_ByParam<uint64_t, 3> { uint32_t n; };
+        struct fx_HoldsVt { fx_Vt<uint64_t, 3> m; uint32_t n; };
+        struct fx_HoldsOverSizeof { fx_OverSizeof<uint64_t> m; uint32_t n; };
+        struct fx_HoldsNested { fx_Nested<uint64_t> m; uint32_t n; };
+        struct fx_HoldsOne { fx_One<uint64_t> m; uint32_t n; };
+        struct fx_HoldsFixed { fx_Fixed<uint64_t> m; uint32_t n; };
+        struct fx_HoldsFixedBase { fx_FixedBase<uint64_t> m; uint32_t n; };
+        inline size_t fx_size(size_t which) {
+            switch (which) {
+                case 0: return sizeof(fx_HoldsVec2);
+                case 1: return sizeof(fx_HoldsVec2Pair);
+                case 2: return sizeof(fx_HoldsWrapsVec2);
+                case 3: return sizeof(fx_DerivedVec2);
+                case 4: return sizeof(fx_HoldsVec2Array);
+                case 5: return sizeof(fx_HoldsBySizeof);
+                case 6: return sizeof(fx_HoldsSizeofElems);
+                case 7: return sizeof(fx_HoldsWrapsSizeof);
+                case 8: return sizeof(fx_HoldsViaAlias);
+                case 9: return sizeof(fx_HoldsGrid);
+                case 10: return sizeof(fx_HoldsGridOuter);
+                case 11: return sizeof(fx_HoldsByParam);
+                case 12: return sizeof(fx_HoldsByStatic);
+                case 13: return sizeof(fx_HoldsByEnum);
+                case 14: return sizeof(fx_HoldsConcrete);
+                case 15: return sizeof(fx_HoldsArray);
+                case 16: return sizeof(fx_HoldsWraps);
+                case 17: return sizeof(fx_Derived);
+                case 18: return sizeof(fx_HoldsVt);
+                case 19: return sizeof(fx_HoldsOverSizeof);
+                case 20: return sizeof(fx_HoldsNested);
+                case 21: return sizeof(fx_HoldsOne);
+                case 22: return sizeof(fx_HoldsFixed);
+                default: return sizeof(fx_HoldsFixedBase);
+            }
+        }
+        inline size_t fx_align(size_t which) {
+            switch (which) {
+                case 0: return alignof(fx_HoldsVec2);
+                case 1: return alignof(fx_HoldsVec2Pair);
+                case 2: return alignof(fx_HoldsWrapsVec2);
+                case 3: return alignof(fx_DerivedVec2);
+                case 4: return alignof(fx_HoldsVec2Array);
+                case 5: return alignof(fx_HoldsBySizeof);
+                case 6: return alignof(fx_HoldsSizeofElems);
+                case 7: return alignof(fx_HoldsWrapsSizeof);
+                case 8: return alignof(fx_HoldsViaAlias);
+                case 9: return alignof(fx_HoldsGrid);
+                case 10: return alignof(fx_HoldsGridOuter);
+                case 11: return alignof(fx_HoldsByParam);
+                case 12: return alignof(fx_HoldsByStatic);
+                case 13: return alignof(fx_HoldsByEnum);
+                case 14: return alignof(fx_HoldsConcrete);
+                case 15: return alignof(fx_HoldsArray);
+                case 16: return alignof(fx_HoldsWraps);
+                case 17: return alignof(fx_Derived);
+                case 18: return alignof(fx_HoldsVt);
+                case 19: return alignof(fx_HoldsOverSizeof);
+                case 20: return alignof(fx_HoldsNested);
+                case 21: return alignof(fx_HoldsOne);
+                case 22: return alignof(fx_HoldsFixed);
+                default: return alignof(fx_HoldsFixedBase);
+            }
+        }
+    "};
+    let rs = quote! {
+        let mut report = String::new();
+        macro_rules! check {
+            ($which:expr, $class:ty, $name:literal) => {
+                let (rust_size, cpp_size) =
+                    (std::mem::size_of::<$class>(), ffi::fx_size($which));
+                let (rust_align, cpp_align) =
+                    (std::mem::align_of::<$class>(), ffi::fx_align($which));
+                if rust_size != cpp_size || rust_align != cpp_align {
+                    report.push_str(&format!(
+                        "\n{}: Rust {}/{}, C++ {}/{} (size/align)",
+                        $name, rust_size, rust_align, cpp_size, cpp_align
+                    ));
+                }
+            };
+        }
+        check!(0, ffi::fx_HoldsVec2, "a definition with a base of its own");
+        check!(1, ffi::fx_HoldsVec2Pair, "an array of the class holding one");
+        check!(2, ffi::fx_HoldsWrapsVec2, "that definition inside another instantiation");
+        check!(3, ffi::fx_DerivedVec2, "that definition as a base");
+        check!(4, ffi::fx_HoldsVec2Array, "an array of that definition");
+        check!(5, ffi::fx_HoldsBySizeof, "a length which is sizeof a parameter");
+        check!(6, ffi::fx_HoldsSizeofElems, "a dependent element and length");
+        check!(7, ffi::fx_HoldsWrapsSizeof, "the array inside another instantiation");
+        check!(8, ffi::fx_HoldsViaAlias, "the array named through a typedef");
+        check!(9, ffi::fx_HoldsGrid, "a dependent inner dimension");
+        check!(10, ffi::fx_HoldsGridOuter, "a dependent outer dimension");
+        check!(11, ffi::fx_HoldsByParam, "a length which is a parameter");
+        check!(12, ffi::fx_HoldsByStatic, "a length which is a static constant");
+        check!(13, ffi::fx_HoldsByEnum, "a length which is an enumerator");
+        check!(14, ffi::fx_HoldsConcrete, "a concrete element");
+        check!(15, ffi::fx_HoldsArray, "an array of an opaque instantiation");
+        check!(16, ffi::fx_HoldsWraps, "an opaque instantiation inside another");
+        check!(17, ffi::fx_Derived, "an opaque instantiation as a base");
+        check!(18, ffi::fx_HoldsVt, "a definition with a vtable");
+        check!(19, ffi::fx_HoldsOverSizeof, "the array in a dependent base");
+        check!(20, ffi::fx_HoldsNested, "the array in a nested class");
+        check!(21, ffi::fx_HoldsOne, "a one-element array");
+        check!(22, ffi::fx_HoldsFixed, "a constant length of a dependent element");
+        check!(23, ffi::fx_HoldsFixedBase, "that behind a base");
+        assert!(
+            report.is_empty(),
+            "Rust's idea of a class holding a dependent-length array disagrees with C++:{report}"
+        );
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_HoldsVec2",
+            "fx_HoldsVec2Pair",
+            "fx_HoldsWrapsVec2",
+            "fx_DerivedVec2",
+            "fx_HoldsVec2Array",
+            "fx_HoldsBySizeof",
+            "fx_HoldsSizeofElems",
+            "fx_HoldsWrapsSizeof",
+            "fx_HoldsViaAlias",
+            "fx_HoldsGrid",
+            "fx_HoldsGridOuter",
+            "fx_HoldsByParam",
+            "fx_HoldsByStatic",
+            "fx_HoldsByEnum",
+            "fx_HoldsConcrete",
+            "fx_HoldsArray",
+            "fx_HoldsWraps",
+            "fx_Derived",
+            "fx_HoldsVt",
+            "fx_HoldsOverSizeof",
+            "fx_HoldsNested",
+            "fx_HoldsOne",
+            "fx_HoldsFixed",
+            "fx_HoldsFixedBase",
+            "fx_size",
+            "fx_align",
+        ],
+        &[],
+    );
+}
+
 /// A class *deriving from* a substituted type is sized in Rust the way C++
 /// sizes it.
 ///
