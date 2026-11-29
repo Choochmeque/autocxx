@@ -11881,6 +11881,307 @@ fn test_non_volatile_bitfield_is_still_pod() {
     run_test("", hdr, rs, &[], &["Ctrl"]);
 }
 
+/// The ways a header can put `volatile` on a member's type without writing it
+/// on the member: one alias, an alias of an alias, an alias in a namespace, a
+/// `using`, the qualifier added to an alias of the plain type, and `const
+/// volatile`. Each pair is the declarations and the name the member is then
+/// declared with.
+const VOLATILE_ALIAS_SPELLINGS: [(&str, &str); 6] = [
+    ("typedef volatile uint32_t fx_Reg;", "fx_Reg"),
+    (
+        "typedef volatile uint32_t fx_Reg; typedef fx_Reg fx_RegAgain;",
+        "fx_RegAgain",
+    ),
+    (
+        "namespace fx_hw { typedef volatile uint32_t Reg; }",
+        "fx_hw::Reg",
+    ),
+    ("using fx_Reg = volatile uint32_t;", "fx_Reg"),
+    (
+        "typedef uint32_t fx_Word; typedef volatile fx_Word fx_Reg;",
+        "fx_Reg",
+    ),
+    ("typedef const volatile uint32_t fx_Reg;", "fx_Reg"),
+];
+
+/// A member which gets its `volatile` from a type alias is as volatile as one
+/// which spells it, and a struct holding one is no more POD. bindgen marks the
+/// qualifier on the type it was written on, which for `typedef volatile
+/// uint32_t Reg; Reg status;` is the alias's target and not the field, so the
+/// field came out a plain `u32` and the struct was handed over with it.
+#[test]
+fn test_volatile_alias_member_is_not_pod() {
+    for (aliases, member) in VOLATILE_ALIAS_SPELLINGS {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             {aliases}\n\
+             struct fx_Regs {{\n\
+                 {member} status;\n\
+                 uint32_t plain;\n\
+             }};\n"
+        );
+        run_test_expect_fail_with_error(
+            "",
+            &hdr,
+            quote! {},
+            &[],
+            &["fx_Regs"],
+            "could not be POD because it has a `volatile` member",
+        );
+    }
+}
+
+/// The same for the other shapes a `volatile` member takes: an array of the
+/// alias, an alias of a class, and a pointer which is itself `volatile`.
+///
+/// An alias which names the array itself - `typedef volatile uint32_t
+/// Bank[4];` - is not among them, because no struct with a member of such an
+/// alias is POD, volatile or not: it is refused as a typedef to a complex type.
+#[test]
+fn test_volatile_alias_member_of_other_shapes_is_not_pod() {
+    for (aliases, member) in [
+        ("typedef volatile uint32_t fx_Reg;", "fx_Reg held[4];"),
+        (
+            "struct fx_Inner { uint32_t a; }; typedef volatile fx_Inner fx_VInner;",
+            "fx_VInner held;",
+        ),
+        ("typedef uint32_t* volatile fx_VPtr;", "fx_VPtr held;"),
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             {aliases}\n\
+             struct fx_Regs {{\n\
+                 {member}\n\
+                 uint32_t plain;\n\
+             }};\n"
+        );
+        run_test_expect_fail_with_error(
+            "",
+            &hdr,
+            quote! {},
+            &[],
+            &["fx_Regs"],
+            "could not be POD because it has a `volatile` member",
+        );
+    }
+}
+
+/// A bitfield declared through the alias was already caught, the report of a
+/// bitfield's qualifier being read through aliases from the start.
+#[test]
+fn test_volatile_alias_bitfield_is_not_pod() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef volatile uint32_t fx_Reg;
+        struct fx_Ctrl {
+            fx_Reg enable : 1;
+            uint32_t mode : 3;
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["fx_Ctrl"],
+        "could not be POD because it has a `volatile` bitfield",
+    );
+}
+
+/// An alias which carries no `volatile` of its own leaves a struct POD, and so
+/// does one for a pointer *to* something volatile, which is not itself
+/// volatile: reading the pointer is an ordinary read.
+#[test]
+fn test_alias_member_without_volatile_is_still_pod() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef uint32_t fx_Word;
+        typedef const uint32_t fx_Fixed;
+        typedef volatile uint32_t fx_Reg;
+        typedef fx_Reg* fx_RegPtr;
+        struct fx_Regs {
+            fx_Word plain;
+            fx_Fixed fixed;
+            fx_RegPtr reg;
+            fx_Reg* again;
+        };
+    "};
+    let rs = quote! {
+        let regs = ffi::fx_Regs {
+            plain: 1,
+            fixed: 2,
+            reg: std::ptr::null_mut(),
+            again: std::ptr::null_mut(),
+        };
+        assert_eq!(regs.plain + regs.fixed, 3);
+        assert!(regs.reg.is_null() && regs.again.is_null());
+    };
+    run_test("", hdr, rs, &[], &["fx_Regs"]);
+}
+
+/// Asked for without `generate_pod!`, the struct binds as it does where the
+/// member spells its qualifier: opaque, with a getter which reads the member
+/// in C++ and hands over the copy.
+#[test]
+fn test_volatile_alias_member_of_builtin_type_keeps_its_getter() {
+    for (aliases, member) in VOLATILE_ALIAS_SPELLINGS {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             {aliases}\n\
+             struct fx_Regs {{\n\
+                 fx_Regs() : status(1), plain(2) {{}}\n\
+                 {member} status;\n\
+                 uint32_t plain;\n\
+             }};\n"
+        );
+        let rs = quote! {
+            let regs = ffi::fx_Regs::new().within_unique_ptr();
+            assert_eq!(regs.status(), 1);
+            assert_eq!(regs.plain(), 2);
+        };
+        run_test("", &hdr, rs, &["fx_Regs"], &[]);
+    }
+}
+
+/// An enumeration behind the alias is a scalar too.
+#[test]
+fn test_volatile_alias_member_of_enum_type_keeps_its_getter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum fx_Mode { fx_Off = 0, fx_On = 1 };
+        typedef volatile fx_Mode fx_VMode;
+        struct fx_Dev {
+            fx_Dev() : mode(fx_On), plain(2) {}
+            fx_VMode mode;
+            uint32_t plain;
+        };
+    "};
+    let rs = quote! {
+        let dev = ffi::fx_Dev::new().within_unique_ptr();
+        assert!(matches!(dev.mode(), ffi::fx_Mode::fx_On));
+        assert_eq!(dev.plain(), 2);
+    };
+    run_test("", hdr, rs, &["fx_Dev", "fx_Mode"], &[]);
+}
+
+/// A member of class type is the one a getter cannot be written for, alias or
+/// no alias: see `test_volatile_member_needing_a_borrowed_getter_is_refused`.
+/// Through the alias it was given the borrowed getter all the same, whose
+/// `const T&` does not bind to the `const volatile T` it returns.
+#[test]
+fn test_volatile_alias_member_needing_a_borrowed_getter_is_refused() {
+    for (alias, member) in [
+        ("typedef volatile fx_Inner fx_VInner;", "fx_VInner"),
+        (
+            "typedef volatile fx_Inner fx_VInner; typedef fx_VInner fx_VInnerAgain;",
+            "fx_VInnerAgain",
+        ),
+        ("using fx_VInner = const volatile fx_Inner;", "fx_VInner"),
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             struct fx_Inner {{\n\
+                 uint32_t a;\n\
+                 fx_Inner(uint32_t a) : a(a) {{}}\n\
+                 fx_Inner(const volatile fx_Inner& o) : a(o.a) {{}}\n\
+             }};\n\
+             {alias}\n\
+             struct fx_Outer {{\n\
+                 fx_Outer() : inner(1), plain(2) {{}}\n\
+                 {member} inner;\n\
+                 uint32_t plain;\n\
+             }};\n"
+        );
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                let outer = ffi::fx_Outer::new().within_unique_ptr();
+                assert_eq!(outer.plain(), 2);
+            },
+            directives_from_lists(&["fx_Outer", "fx_Inner"], &[], None),
+            None,
+            Some(make_string_finder(
+                ["fx_Outer::inner", "`volatile`"]
+                    .map(|s| s.to_string())
+                    .to_vec(),
+            )),
+            None,
+        );
+    }
+}
+
+/// An array of the alias is refused as the array it is, as a `volatile` array
+/// written out is.
+#[test]
+fn test_volatile_alias_array_member_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef volatile uint32_t fx_Reg;
+        struct fx_Ports {
+            fx_Ports() : gpio{}, plain(1) {}
+            fx_Reg gpio[4];
+            uint32_t plain;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let ports = ffi::fx_Ports::new().within_unique_ptr();
+            assert_eq!(ports.plain(), 1);
+        },
+        directives_from_lists(&["fx_Ports"], &[], None),
+        None,
+        Some(make_string_finder(
+            ["fx_Ports::gpio", "an array"]
+                .map(|s| s.to_string())
+                .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// A `volatile` member of class type deletes the enclosing class's copy and
+/// move constructors through the alias as it does written out, alone or as the
+/// element of an array: see `test_volatile_class_member_deletes_copy_and_move`.
+#[test]
+fn test_volatile_alias_class_member_deletes_copy_and_move() {
+    for (member, init) in [
+        ("fx_VInner inner;", "inner()"),
+        ("fx_VInner inner[2];", "inner{}"),
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             struct fx_Inner {{ uint32_t a; }};\n\
+             typedef volatile fx_Inner fx_VInner;\n\
+             struct fx_Outer {{\n\
+                 fx_Outer() : {init}, plain(2) {{}}\n\
+                 {member}\n\
+                 uint32_t plain;\n\
+             }};\n"
+        );
+        let rs = quote! {
+            static_assertions::assert_not_impl_any!(ffi::fx_Outer: moveit::CopyNew, moveit::MoveNew);
+            let outer = ffi::fx_Outer::new().within_unique_ptr();
+            assert_eq!(outer.plain(), 2);
+        };
+        run_test_ex(
+            "",
+            &hdr,
+            rs,
+            directives_from_lists(&["fx_Outer", "fx_Inner"], &[], None),
+            None,
+            Some(make_string_finder(
+                ["`volatile` field `inner` of type"]
+                    .map(|s| s.to_string())
+                    .to_vec(),
+            )),
+            None,
+        );
+    }
+}
+
 /// A `volatile` template argument, for a template which is not `std::array` -
 /// bindgen turns that one down before autocxx sees it. autocxx names a
 /// concrete instantiation in the generated C++ by writing its arguments out

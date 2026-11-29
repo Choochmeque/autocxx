@@ -20,9 +20,7 @@ use crate::{
         apivec::ApiVec,
         convert_error::{ErrorContext, UnrepresentableMember},
         parse::CppRefQualifier,
-        type_helpers::{
-            is_pointer_like, is_volatile_qualified, strip_const_markers, strip_layout_markers,
-        },
+        type_helpers::{is_pointer_like, strip_const_markers, strip_layout_markers},
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
@@ -407,7 +405,9 @@ fn member_shape(
     let copyable_by_construction = types.enums.contains(&tn)
         || (known_types().is_known_type(&tn) && !known_types().lacks_copy_constructor(&tn));
     let by_value = copyable_by_construction && types.pod_safe.contains(&tn);
-    if is_volatile_qualified(&field.ty) {
+    // Asked of what bindgen reported as well as of the field it wrote: a
+    // member which gets the qualifier from an alias has no marker on its field.
+    if field_info.is_volatile {
         // A `volatile` member is readable by value, and only by value: the
         // getter's body is `obj.member`, and reading a `volatile` glvalue is a
         // volatile access in C++, so the read happens in the generated C++,
