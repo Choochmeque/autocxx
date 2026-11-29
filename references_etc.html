@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5cbc3f89.js";
+            window.path_to_searchindex_js = "searchindex-6aa6d09e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -300,7 +300,8 @@ stay declined.</p>
 <p>The directive is not yet supported on a virtual method of a class named in
 <code>subclass!</code>: such a method gets neither a binding nor an override, with a stub
 saying so, and a pure virtual one, which a Rust subclass has to override, is a
-build error.</p>
+build error. That is what becomes of such a method without the directive too:
+see <a href="rust_calls.html#subclasses">Subclasses</a>.</p>
 <h2 id="cxxuniqueptrs-tips"><a class="header" href="#cxxuniqueptrs-tips"><a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a>s tips</a></h2>
 <p>We use <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a> in completely the normal way, but there are a few
 quirks which you’re more likely to run into with <code>autocxx</code>.</p>

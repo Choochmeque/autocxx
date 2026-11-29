@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-5cbc3f89.js";
+            window.path_to_searchindex_js = "searchindex-6aa6d09e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -245,6 +245,7 @@ fn main() {
     feed_goat(); // prints BURP!
 }
 </code></pre>
+<p>A virtual method which returns a reference and takes more than one - <code>this</code> counts as one - can’t be overridden from Rust, because nothing says which of them the result borrows from; <code>autocxx</code> gives such a method no binding for the same reason. Where the superclass implements the method, your subclass inherits that implementation. Where it’s pure virtual there is no subclass to be had, and the <code>subclass!</code> directive is refused with an error naming the method. A <a href="references_etc.html#saying-which-parameter-a-returned-reference-borrows-from"><code>returns_borrow_from!</code></a> directive doesn’t change either outcome yet: the method your subclass would implement has nowhere to carry what the directive says. A pure virtual method of this shape can still be overridden under <code>safety!(unsafe_references_wrapped)</code>, where references carry no lifetime.</p>
 <h2 id="subclass-ownership"><a class="header" href="#subclass-ownership">Subclass ownership</a></h2>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a>
 for full details, but you must decide who owns your subclass:</p>
