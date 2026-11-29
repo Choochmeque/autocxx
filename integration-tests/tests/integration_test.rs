@@ -33450,6 +33450,259 @@ fn test_const_enum_typedef() {
     );
 }
 
+/// A reference to an alias C++ qualified `const` is a `const` reference,
+/// whichever link of a chain of aliases the qualifier is on and whether or not
+/// the reference has an alias of its own. bindgen wrote it `*mut`, the
+/// qualifier being on the alias's target rather than on the alias, and the
+/// bridge then declared `int&` for a function taking `const int&` - which C++
+/// refuses for the whole crate, not for the one function.
+#[test]
+fn test_reference_to_const_alias_parameter() {
+    let hdr = indoc! {"
+        typedef const int fx_CInt;
+        typedef fx_CInt fx_CIntAgain;
+        typedef int fx_Int;
+        typedef const fx_Int fx_ConstOfAlias;
+        typedef fx_CInt& fx_CIntRef;
+        typedef fx_CIntRef fx_CIntRefAgain;
+        inline int fx_read(fx_CInt& a) { return a; }
+        inline int fx_read_again(fx_CIntAgain& a) { return a; }
+        inline int fx_read_const_of_alias(fx_ConstOfAlias& a) { return a; }
+        inline int fx_read_ref(fx_CIntRef a) { return a; }
+        inline int fx_read_ref_again(fx_CIntRefAgain a) { return a; }
+        namespace fx_ns {
+            typedef const int CInt;
+            inline int read(CInt& a) { return a; }
+        }
+    "};
+    let rs = quote! {
+        let v = autocxx::c_int(7);
+        assert_eq!(ffi::fx_read(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_again(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_const_of_alias(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_ref(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_ref_again(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_ns::read(&v), autocxx::c_int(7));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_read",
+            "fx_read_again",
+            "fx_read_const_of_alias",
+            "fx_read_ref",
+            "fx_read_ref_again",
+            "fx_ns::read",
+        ],
+        &[],
+    );
+}
+
+/// The same where the alias qualifies a class or an enum. bindgen writes no
+/// marker on such an alias at all - `test_const_enum_typedef` - so the
+/// reference is the only place the qualifier can be read.
+#[test]
+fn test_reference_to_const_alias_of_class_or_enum_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_Pod { uint32_t a; };
+        typedef const fx_Pod fx_CPod;
+        struct fx_NonPod { std::string s; uint32_t a = 43; };
+        typedef const fx_NonPod fx_CNonPod;
+        enum class fx_Colour { Red, Green };
+        typedef const fx_Colour fx_CColour;
+        inline uint32_t fx_peek(fx_CPod& r) { return r.a; }
+        inline uint32_t fx_peek_non_pod(fx_CNonPod& r) { return r.a; }
+        inline int fx_ordinal(fx_CColour& c) { return static_cast<int>(c); }
+    "};
+    let rs = quote! {
+        let pod = ffi::fx_Pod { a: 42 };
+        assert_eq!(ffi::fx_peek(&pod), 42);
+        let non_pod = ffi::fx_NonPod::new().within_unique_ptr();
+        assert_eq!(ffi::fx_peek_non_pod(&non_pod), 43);
+        assert_eq!(ffi::fx_ordinal(&ffi::fx_Colour::Green), autocxx::c_int(1));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_peek",
+            "fx_NonPod",
+            "fx_peek_non_pod",
+            "fx_Colour",
+            "fx_ordinal",
+        ],
+        &["fx_Pod"],
+    );
+}
+
+/// The same for every kind of function, and in a return.
+#[test]
+fn test_reference_to_const_alias_on_methods_and_in_return() {
+    let hdr = indoc! {"
+        typedef const int fx_CInt;
+        inline fx_CInt& fx_pick(fx_CInt& a) { return a; }
+        class fx_Reader {
+        public:
+            fx_Reader(fx_CInt& a) : v(a) {}
+            virtual ~fx_Reader() {}
+            static int read_static(fx_CInt& a) { return a; }
+            int read(fx_CInt& a) const { return a; }
+            virtual int read_virtual(fx_CInt& a) const { return a; }
+            fx_CInt& get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let v = autocxx::c_int(7);
+        assert_eq!(*ffi::fx_pick(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_Reader::read_static(&v), autocxx::c_int(7));
+        let r = ffi::fx_Reader::new(&v).within_unique_ptr();
+        assert_eq!(r.read(&v), autocxx::c_int(7));
+        assert_eq!(r.read_virtual(&v), autocxx::c_int(7));
+        assert_eq!(*r.get(), autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["fx_pick", "fx_Reader"], &[]);
+}
+
+/// The same where what the alias qualifies is a pointer, which makes the
+/// function `unsafe` as a reference to a pointer written out is.
+#[test]
+fn test_reference_to_const_pointer_alias_parameter() {
+    let hdr = indoc! {"
+        typedef int* const fx_ConstPtr;
+        typedef int* fx_Ptr;
+        typedef const fx_Ptr fx_ConstOfPtr;
+        inline int fx_read(fx_ConstPtr& p) { return *p; }
+        inline int fx_read_const_of_ptr(fx_ConstOfPtr& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(7));
+        assert_eq!(
+            unsafe { ffi::fx_read_const_of_ptr(&p) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "fx_read_const_of_ptr"]);
+}
+
+/// The other qualifier an alias can carry. `typedef volatile uint32_t reg_t`
+/// is how a register's type is usually declared, and a pointer or a reference
+/// to one has to arrive as the handle the qualifier written out gets - see
+/// `test_volatile_pointer_parameter_takes_a_volatile_handle`. bindgen read the
+/// qualifier off the alias, which has none, so no marker reached the pointee:
+/// Rust was handed an ordinary reference to a register, and the bridge named
+/// a signature the function does not have.
+#[test]
+fn test_pointer_and_reference_to_volatile_alias_take_a_volatile_handle() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef volatile uint32_t fx_Reg;
+        typedef fx_Reg fx_RegAgain;
+        typedef const volatile int fx_Status;
+        inline void fx_poke(fx_Reg* reg) { *reg = 7; }
+        inline void fx_poke_ref(fx_Reg& reg) { reg = 8; }
+        inline void fx_poke_again(fx_RegAgain& reg) { reg = 9; }
+        inline int fx_peek(fx_Status* reg) { return *reg; }
+        inline int fx_peek_ref(fx_Status& reg) { return reg; }
+        struct fx_Device {
+            void poke(fx_Reg* reg) const { *reg = 10; }
+            static void poke_static(fx_Reg& reg) { reg = 11; }
+        };
+    "};
+    let rs = quote! {
+        let mut cell: u32 = 0;
+        let p: autocxx::VolatilePtr<u32> = autocxx::VolatilePtr::new(&mut cell as *mut u32);
+        unsafe { ffi::fx_poke(p) };
+        assert_eq!(cell, 7);
+        unsafe { ffi::fx_poke_ref(p) };
+        assert_eq!(cell, 8);
+        unsafe { ffi::fx_poke_again(p) };
+        assert_eq!(cell, 9);
+        let status = autocxx::c_int(3);
+        let ro: autocxx::VolatileConstPtr<autocxx::c_int> =
+            autocxx::VolatileConstPtr::new(&status as *const autocxx::c_int);
+        assert_eq!(unsafe { ffi::fx_peek(ro) }, autocxx::c_int(3));
+        assert_eq!(unsafe { ffi::fx_peek_ref(ro) }, autocxx::c_int(3));
+        let d = ffi::fx_Device::new().within_unique_ptr();
+        unsafe { d.poke(p) };
+        assert_eq!(cell, 10);
+        unsafe { ffi::fx_Device::poke_static(p) };
+        assert_eq!(cell, 11);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_poke",
+            "fx_poke_ref",
+            "fx_poke_again",
+            "fx_peek",
+            "fx_peek_ref",
+            "fx_Device",
+        ],
+        &[],
+    );
+}
+
+/// And in a return, where the handle is what Rust performs every access
+/// through.
+#[test]
+fn test_pointer_and_reference_to_volatile_alias_return_a_volatile_handle() {
+    let cxx = indoc! {"
+        uint32_t fx_storage = 4;
+        fx_Reg& fx_reg() { return fx_storage; }
+        fx_Reg* fx_reg_ptr() { return &fx_storage; }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef volatile uint32_t fx_Reg;
+        fx_Reg& fx_reg();
+        fx_Reg* fx_reg_ptr();
+    "};
+    let rs = quote! {
+        let p: autocxx::VolatilePtr<u32> = unsafe { ffi::fx_reg() };
+        assert_eq!(unsafe { p.read() }, 4);
+        unsafe { p.write(11) };
+        let q: autocxx::VolatilePtr<u32> = unsafe { ffi::fx_reg_ptr() };
+        assert_eq!(unsafe { q.read() }, 11);
+    };
+    run_test(cxx, hdr, rs, &["fx_reg", "fx_reg_ptr"], &[]);
+}
+
+/// A `volatile` an alias put more than one level in is turned down as one
+/// written out is - `test_volatile_beneath_pointer_is_refused` - rather than
+/// reaching the bridge unseen.
+#[test]
+fn test_volatile_alias_beneath_pointer_is_refused() {
+    for declaration in [
+        "typedef volatile int Reg; static int read(Reg** p) { return **p; }",
+        "typedef volatile int Reg; static int read(Reg*& p) { return *p; }",
+        "typedef volatile int Reg; static Reg** lend() { return nullptr; }",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
 /// A `const` bitfield deletes the default constructor like any other `const`
 /// member. bindgen emits no field of the member's own type for a bitfield -
 /// the struct gets one allocation unit for the whole run, and the member
