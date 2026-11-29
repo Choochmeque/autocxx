@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4efd91d3.js";
+            window.path_to_searchindex_js = "searchindex-4d54cb0c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -442,11 +442,17 @@ C++ types and <code>cxx</code> writes the <code>std::array</code> for either, so
 <code>std::array</code> is bound. An array parameter written without a reference is
 unaffected: C++ decays it to a pointer before <code>autocxx</code> sees it, and it is
 bound as that pointer.</li>
-<li>Either of them behind a pointer.</li>
+<li>Either of them behind a pointer, whatever qualifies the array: <code>int (*)[3]</code>
+and <code>const int (*)[3]</code> are refused alike.</li>
 </ul>
 <p>Each gets a refusal which says so. <code>std::array&lt;T, 0&gt;</code> gets one too: C++ gives
 the empty array a size and Rust’s <code>[T; 0]</code> has none, so they are not the same
 object.</p>
+<p>The pointer rule covers data members as well as signatures. A struct with a
+field such as <code>const int (*rows)[3]</code> cannot be <code>generate_pod!</code>, and the
+directive naming it fails the build. The <code>const</code> form of such a field used to
+be accepted while the unqualified one was refused. <code>generate!</code> still binds the
+struct, as an opaque type.</p>
 <h2 id="forward-declarations"><a class="header" href="#forward-declarations">Forward declarations</a></h2>
 <p>A type which is incomplete in the C++ headers (i.e. represented only by a forward
 declaration) can’t be held in a <code>UniquePtr</code> within Rust (because Rust can’t know

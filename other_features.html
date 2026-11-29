@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4efd91d3.js";
+            window.path_to_searchindex_js = "searchindex-4d54cb0c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -371,19 +371,48 @@ qualifiers in front.</p>
 <p>Any other pointee is left exactly as it was rather than turned down, because
 where C++ performs the access, handing it the address is already right - a copy
 constructor taking <code>const volatile T&amp;</code> binds as it always did.</p>
+<p>A pointee named through a type alias is read as what the alias stands for.
+With <code>typedef volatile uint32_t Reg;</code>, a <code>Reg*</code> or a <code>Reg&amp;</code> is handed over as
+the <code>VolatilePtr&lt;u32&gt;</code> the written-out form gets, and so is a parameter of type
+<code>P</code> where <code>using P = volatile uint32_t*;</code>. <code>const</code> is read the same way: with
+<code>typedef const int CInt;</code>, a <code>CInt&amp;</code> is a <code>&amp;c_int</code>.</p>
+<p><strong>Refused - a <code>volatile</code> further down.</strong> The handle covers one level: the
+pointer or reference whose own pointee is <code>volatile</code>. A qualifier beneath that,
+as in <code>volatile uint32_t**</code> or <code>volatile uint32_t*&amp;</code>, is refused, written out
+or reached through an alias, and so is every return type which has one. <code>cxx</code>
+cannot write the qualifier at that depth, so the generated C++ would declare
+the type without it, and C++ does not convert a <code>T**</code> to a <code>volatile T**</code>.
+Bind a C++ function which goes down the levels itself and deals in the
+one-level <code>volatile T*</code>:</p>
+<pre><code class="language-cpp">volatile uint32_t** register_bank();
+inline volatile uint32_t* register_at(int i) { return register_bank()[i]; }
+</code></pre>
+<p>A field of a POD struct is not a signature, and <code>volatile uint32_t** bank;</code>
+binds there as the pointer it is.</p>
+<p>One shape of parameter does bind: one in which every level above the qualifier
+is <code>const</code>, such as <code>volatile uint32_t* const*</code> or <code>volatile uint32_t* const&amp;</code>.
+That is the conversion C++ does make, and <code>autocxx</code> generates a wrapper which
+relies on it. The parameter arrives as a plain <code>*const *mut u32</code> or <code>&amp;*mut u32</code>,
+with no handle and nothing in the Rust type to say what the innermost pointee
+is. C++ reading through it performs volatile accesses as it always did. Rust
+reading through it has to wrap the inner pointer in <code>VolatilePtr::new</code> first.</p>
+<p>That wrapper has a limitation. It calls the function with the unqualified type,
+so where one name is overloaded on the buried <code>volatile</code> alone,</p>
+<pre><code class="language-cpp">int f(int* const&amp; p);
+int f(volatile int* const&amp; p);
+</code></pre>
+<p>the bindings for both - <code>f</code> and <code>f1</code> in Rust - call the first, and nothing
+reaches the second. Give the <code>volatile</code> overload a name of its own in C++, and
+bind that instead of <code>f1</code>:</p>
+<pre><code class="language-cpp">inline int f_volatile(volatile int* const&amp; p) { return f(p); }
+</code></pre>
 <p><strong>Not yet handled.</strong> A volatile-qualified <em>method</em> (<code>void f() volatile</code>).
 <code>libclang</code> exposes no way to ask, so where a class has both a plain and a
 volatile-qualified overload of one name, both bind to the plain one.</p>
-<p>A qualifier which reaches a signature through a type alias - <code>typedef volatile uint32_t vu32;</code>, or <code>using P = volatile uint32_t*;</code> - is also not seen.
-<code>bindgen</code> resolves an alias to its target before recording the qualifier, so
-nothing downstream knows the type was <code>volatile</code>, and the same is true of
-<code>const</code>. Such a signature fails to build inside the generated C++ rather than
-being reported against the function you asked for; it is never bound as though
-the qualifier were absent. Writing the qualifier at the point of use rather
-than in the alias is the way round it.</p>
-<p><code>volatile</code> nested deeper than the immediately pointed-at type - <code>volatile uint32_t*&amp;</code>, a reference to a pointer to something volatile - is likewise not
-handled, and fails the same loud way. The handle covers one level, which is the
-level register code is written at.</p>
+<p>A <code>generate_pod!</code> field which gets its <code>volatile</code> from a type alias is not seen
+either. With <code>typedef volatile uint32_t Reg;</code>, a member <code>Reg status;</code> is bound
+as an ordinary <code>u32</code> field, which Rust reads with ordinary loads, where
+<code>volatile uint32_t status;</code> is refused. Write the qualifier on the member.</p>
 <h2 id="string-constants"><a class="header" href="#string-constants">String constants</a></h2>
 <p>Whether from a preprocessor symbol or from a C++ <code>char*</code> constant,
 strings appear as <code>[u8]</code> with a null terminator. To get a Rust string,

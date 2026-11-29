@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4efd91d3.js";
+            window.path_to_searchindex_js = "searchindex-4d54cb0c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -848,11 +848,17 @@ C++ types and <code>cxx</code> writes the <code>std::array</code> for either, so
 <code>std::array</code> is bound. An array parameter written without a reference is
 unaffected: C++ decays it to a pointer before <code>autocxx</code> sees it, and it is
 bound as that pointer.</li>
-<li>Either of them behind a pointer.</li>
+<li>Either of them behind a pointer, whatever qualifies the array: <code>int (*)[3]</code>
+and <code>const int (*)[3]</code> are refused alike.</li>
 </ul>
 <p>Each gets a refusal which says so. <code>std::array&lt;T, 0&gt;</code> gets one too: C++ gives
 the empty array a size and Rust’s <code>[T; 0]</code> has none, so they are not the same
 object.</p>
+<p>The pointer rule covers data members as well as signatures. A struct with a
+field such as <code>const int (*rows)[3]</code> cannot be <code>generate_pod!</code>, and the
+directive naming it fails the build. The <code>const</code> form of such a field used to
+be accepted while the unqualified one was refused. <code>generate!</code> still binds the
+struct, as an opaque type.</p>
 <h2 id="forward-declarations"><a class="header" href="#forward-declarations">Forward declarations</a></h2>
 <p>A type which is incomplete in the C++ headers (i.e. represented only by a forward
 declaration) can’t be held in a <code>UniquePtr</code> within Rust (because Rust can’t know
@@ -1175,7 +1181,12 @@ use of that pointer and that’s what the <code>unsafe</code> keyword is for.</p
 <p>A parameter which is a reference to a pointer - <code>T*&amp;</code>, <code>T* const&amp;</code> - counts
 as a pointer for this purpose: C++ can dereference the pointer it finds behind
 the reference exactly as it could one passed by value, so the function is
-<code>unsafe</code> to call.</p>
+<code>unsafe</code> to call. The parameter itself arrives as a reference to a Rust pointer:
+<code>Pin&lt;&amp;mut *mut T&gt;</code> for <code>T*&amp;</code>, <code>&amp;*mut T</code> for <code>T* const&amp;</code>. This holds under every
+<code>safety!</code> policy and for every kind of function, so a Rust subclass which
+overrides a virtual method with such a parameter writes the override as
+<code>unsafe fn</code>. A function which only <em>returns</em> a reference to a pointer is not
+<code>unsafe</code>, any more than one returning a pointer is.</p>
 <p>Exactly the same issues apply to C++ references <em>in theory</em>, but in practice,
 they usually don’t. Therefore <a href="https://cxx.rs"><code>cxx</code></a> has taken the view that we can “trust”
 a C++ reference to a higher degree than a pointer, and autocxx follows that
@@ -1189,6 +1200,102 @@ an unsafety policy, <em>all</em> C++ APIs require <code>unsafe</code> so the dis
 you’ll need to figure out the guarantees attached to the C++ object - most
 notably its lifetime. To see some of the decision making process involved
 see the <a href="https://github.com/Choochmeque/autocxx/tree/main/examples/steam-mini/src/main.rs">Steam example</a>.</p>
+<h2 id="pointers-to-pointers"><a class="header" href="#pointers-to-pointers">Pointers to pointers</a></h2>
+<p>A pointer to a pointer becomes the Rust pointer to a pointer it is, at any depth
+and with <code>const</code> at any level: <code>int**</code> is <code>*mut *mut c_int</code>, and
+<code>const char* const*</code> is <code>*const *const c_char</code>. It binds wherever a pointer
+does - as a parameter, a return value or a field of a POD struct, behind a
+typedef, in a virtual method a Rust subclass overrides, and as the element of a
+<code>std::vector</code>.</p>
+<p>The rules for a single pointer apply unchanged. A function which takes one is
+<code>unsafe</code>; one which returns it is not, though reading through the result is.</p>
+<p>Two uses are common. An out-parameter, which C++ fills in with a pointer, is
+given the address of a Rust pointer variable. An array of pointers is given the
+address of its first element.</p>
+<h4 id="c-header-5"><a class="header" href="#c-header-5">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+struct Widget {
+    uint32_t id;
+};
+inline void make_widget(Widget** out, uint32_t id) { *out = new Widget{id}; }
+inline void destroy_widget(Widget* widget) { delete widget; }
+inline uint32_t sum_through(const uint32_t* const* items, int count) {
+    uint32_t total = 0;
+    for (int i = 0; i &lt; count; i++) total += *items[i];
+    return total;
+}
+
+</code></pre>
+<h4 id="rust-5"><a class="header" href="#rust-5">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate_pod!("Widget")
+    generate!("make_widget")
+    generate!("destroy_widget")
+    generate!("sum_through")
+}
+
+fn main() {
+    let mut widget: *mut ffi::Widget = std::ptr::null_mut();
+    unsafe { ffi::make_widget(&amp;mut widget, 11) };
+    assert_eq!(unsafe { (*widget).id }, 11);
+    unsafe { ffi::destroy_widget(widget) };
+
+    let (a, b) = (3u32, 4u32);
+    let items: [*const u32; 2] = [&amp;a, &amp;b];
+    assert_eq!(unsafe { ffi::sum_through(items.as_ptr(), c_int(2)) }, 7);
+}
+</code></pre>
+<h3 id="argc-and-argv"><a class="header" href="#argc-and-argv"><code>argc</code> and <code>argv</code></a></h3>
+<p>The <code>char** argv</code> of a C++ entry point is one of these, and arrives as
+<code>*mut *mut c_char</code>.
+<a href="https://docs.rs/autocxx/latest/autocxx/struct.ArgvHolder.html"><code>ArgvHolder</code></a>
+builds the pair from Rust strings and owns the storage C++ is pointed at, so
+keep it alive for as long as C++ keeps the pointer.</p>
+<h4 id="c-header-1-2"><a class="header" href="#c-header-1-2">C++ header:</a></h4>
+<pre><code class="language-cpp">inline int count_flags(int argc, char** argv) {
+    int flags = 0;
+    for (int i = 1; i &lt; argc; i++)
+        if (argv[i][0] == '-') flags++;
+    return flags;
+}
+
+</code></pre>
+<h4 id="rust-1-2"><a class="header" href="#rust-1-2">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use autocxx::ArgvHolder;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("count_flags")
+}
+
+fn main() {
+    let mut args = ArgvHolder::new(["engine", "--headless", "scene.dat"]).unwrap();
+    let flags = unsafe { ffi::count_flags(c_int(args.argc()), args.argv()) };
+    assert_eq!(flags, c_int(1));
+}
+</code></pre>
+<h3 id="pointer-shapes-which-are-refused"><a class="header" href="#pointer-shapes-which-are-refused">Pointer shapes which are refused</a></h3>
+<p>An rvalue reference to a pointer - <code>T*&amp;&amp;</code>, with any qualifiers and whether
+written out or reached through a typedef - is refused. <code>autocxx</code> passes an
+rvalue reference parameter as something safe Rust can build, and a pointer
+handed to C++ that way would be one nobody had promised was valid. Bind a C++
+function which takes the pointer by value and forwards it:</p>
+<pre><code class="language-cpp">void adopt(Widget*&amp;&amp; widget);
+inline void adopt_ptr(Widget* widget) { adopt(std::move(widget)); }
+</code></pre>
+<p>A <code>volatile</code> more than one pointer or reference deep, such as <code>volatile T**</code> or
+<code>volatile T*&amp;</code>, is refused too, with one exception: see
+<a href="#volatile"><code>volatile</code></a>.</p>
+<p>So is a pointer to an array, <code>T (*)[N]</code>: see
+<a href="#stdarray"><code>std::array</code></a>.</p>
 <h2 id="saying-which-parameter-a-returned-reference-borrows-from"><a class="header" href="#saying-which-parameter-a-returned-reference-borrows-from">Saying which parameter a returned reference borrows from</a></h2>
 <p>“Ambiguous lifetime” above means: more than one input reference. A returned
 reference borrows from one of the inputs, and where there are several, nothing
@@ -1262,7 +1369,7 @@ stay declined.</p>
 <p>The directive is not yet supported on a virtual method of a class named in
 <code>subclass!</code>: such a method gets neither a binding nor an override, with a stub
 saying so, and a pure virtual one, which a Rust subclass has to override, is a
-build error. That is what becomes of such a method without the directive too:
+build error. Without the directive such a method cannot be overridden either:
 see <a href="#subclasses-1">Subclasses</a>.</p>
 <h2 id="cxxuniqueptrs-tips"><a class="header" href="#cxxuniqueptrs-tips"><a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a>s tips</a></h2>
 <p>We use <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a> in completely the normal way, but there are a few
@@ -1313,10 +1420,10 @@ In particular you should become familiar with <a href="https://docs.rs/cxx/lates
 <p>There are a few additional integer types, such as <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_int.html"><code>c_int</code></a>,
 which are not yet upstreamed to <code>cxx</code>. These are to support those pesky C/C++ integer types
 which do not have a predictable number of bits on different machines.</p>
-<h4 id="c-header-5"><a class="header" href="#c-header-5">C++ header:</a></h4>
+<h4 id="c-header-6"><a class="header" href="#c-header-6">C++ header:</a></h4>
 <pre><code class="language-cpp">inline int do_math(int a, int b) { return a+b; }
 </code></pre>
-<h4 id="rust-5"><a class="header" href="#rust-5">Rust:</a></h4>
+<h4 id="rust-6"><a class="header" href="#rust-6">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1399,12 +1506,12 @@ documentation because they’re dynamically generated in <em>your</em> code
 so that they can call through to a <code>make_string</code> implementation in
 the C++ that we’re injecting into your C++ build system.</p>
 <p>(None of that happens if you use <a href="https://docs.rs/autocxx/latest/autocxx/macro.exclude_utilities.html"><code>exclude_utilities</code></a>, so don’t do that.)</p>
-<h4 id="c-header-1-2"><a class="header" href="#c-header-1-2">C++ header:</a></h4>
+<h4 id="c-header-1-3"><a class="header" href="#c-header-1-3">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;string&gt;
 #include &lt;cstdint&gt;
 inline uint32_t take_string(std::string a) { return static_cast&lt;uint32_t&gt;(a.size()); }
 </code></pre>
-<h4 id="rust-1-2"><a class="header" href="#rust-1-2">Rust:</a></h4>
+<h4 id="rust-1-3"><a class="header" href="#rust-1-3">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1486,7 +1593,7 @@ not get it says so by name.</p>
 ffi mod. However, at present there is an internal limitation that
 autocxx can’t handle multiple types with the same identifier, even
 if they’re in different namespaces. This will be fixed in future.</p>
-<h4 id="c-header-6"><a class="header" href="#c-header-6">C++ header:</a></h4>
+<h4 id="c-header-7"><a class="header" href="#c-header-7">C++ header:</a></h4>
 <pre><code class="language-cpp">
 namespace generations {
   void hey_boomer();
@@ -1496,7 +1603,7 @@ namespace submarines {
 }
 
 </code></pre>
-<h4 id="rust-6"><a class="header" href="#rust-6">Rust:</a></h4>
+<h4 id="rust-7"><a class="header" href="#rust-7">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1516,7 +1623,7 @@ fn main() {
 <p>There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type <code>A::B</code> will be given the Rust name
 <code>A_B</code> in the same module as its enclosing namespace.</p>
-<h4 id="c-header-1-3"><a class="header" href="#c-header-1-3">C++ header:</a></h4>
+<h4 id="c-header-1-4"><a class="header" href="#c-header-1-4">C++ header:</a></h4>
 <pre><code class="language-cpp">
 struct Turkey {
     struct Duck {
@@ -1527,7 +1634,7 @@ struct Turkey {
 };
 
 </code></pre>
-<h4 id="rust-1-3"><a class="header" href="#rust-1-3">Rust:</a></h4>
+<h4 id="rust-1-4"><a class="header" href="#rust-1-4">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1550,7 +1657,7 @@ fn main() {
 <p>Functions taking <a href="#c-structs-enums-and-classes">non-POD</a> value parameters can take a <code>cxx::UniquePtr&lt;T&gt;</code>
 or a <code>&amp;T</code>. This gives you the choice of Rust semantics - where a parameter
 is absorbed and destroyed - or C++ semantics where the parameter is copied.</p>
-<h4 id="c-header-7"><a class="header" href="#c-header-7">C++ header:</a></h4>
+<h4 id="c-header-8"><a class="header" href="#c-header-8">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Goat {
@@ -1561,7 +1668,7 @@ struct Goat {
 void feed_goat(Goat g); // takes goat by value
 
 </code></pre>
-<h4 id="rust-7"><a class="header" href="#rust-7">Rust:</a></h4>
+<h4 id="rust-8"><a class="header" href="#rust-8">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1586,7 +1693,7 @@ fn main() {
 </code></pre>
 <p>Specifically, you can pass anything which implements <a href="https://docs.rs/autocxx/latest/autocxx/trait.ValueParam.html"><code>ValueParam&lt;T&gt;</code></a>.</p>
 <p>If you’re keeping non-POD values on the Rust stack, you need to explicitly use <a href="https://docs.rs/autocxx/latest/autocxx/prelude/fn.as_mov.html"><code>as_mov</code></a> to indicate that you want to consume the object using move semantics:</p>
-<h4 id="c-header-1-4"><a class="header" href="#c-header-1-4">C++ header:</a></h4>
+<h4 id="c-header-1-5"><a class="header" href="#c-header-1-5">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Blimp {
@@ -1598,7 +1705,7 @@ void burst(Blimp b); // consumes blimp,
     // but because C++ is amazing, may copy the blimp first.
 
 </code></pre>
-<h4 id="rust-1-4"><a class="header" href="#rust-1-4">Rust:</a></h4>
+<h4 id="rust-1-5"><a class="header" href="#rust-1-5">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1844,13 +1951,13 @@ allowing you to handle C++ exceptions that propagate across the FFI boundary.
 Constructors take a slightly different shape, for reasons the
 <a href="#constructors">Constructors</a> section explains.</p>
 <h2 id="basic-usage"><a class="header" href="#basic-usage">Basic usage</a></h2>
-<h4 id="c-header-8"><a class="header" href="#c-header-8">C++ header:</a></h4>
+<h4 id="c-header-9"><a class="header" href="#c-header-9">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 void do_risky_thing();
 
 </code></pre>
-<h4 id="rust-8"><a class="header" href="#rust-8">Rust:</a></h4>
+<h4 id="rust-9"><a class="header" href="#rust-9">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1871,14 +1978,14 @@ fn main() {
 <h2 id="functions-with-return-values"><a class="header" href="#functions-with-return-values">Functions with return values</a></h2>
 <p>Functions that return values work the same way - the return type becomes
 <code>Result&lt;T, cxx::Exception&gt;</code>:</p>
-<h4 id="c-header-1-5"><a class="header" href="#c-header-1-5">C++ header:</a></h4>
+<h4 id="c-header-1-6"><a class="header" href="#c-header-1-6">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
 uint32_t parse_number(const char* s);
 
 </code></pre>
-<h4 id="rust-1-5"><a class="header" href="#rust-1-5">Rust:</a></h4>
+<h4 id="rust-1-6"><a class="header" href="#rust-1-6">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2202,7 +2309,7 @@ C++ classes. (Yes, even more experimental than all the rest of this!)
 See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a> for information about how you do this.
 This is useful primarily if you want to listen out for messages broadcast
 using the C++ observer/listener pattern.</p>
-<h4 id="c-header-9"><a class="header" href="#c-header-9">C++ header:</a></h4>
+<h4 id="c-header-10"><a class="header" href="#c-header-10">C++ header:</a></h4>
 <pre><code class="language-cpp">class GoatObserver {
 public:
     virtual void goat_full() const = 0;
@@ -2214,7 +2321,7 @@ void deregister_observer();
 void feed_goat();
 
 </code></pre>
-<h4 id="rust-9"><a class="header" href="#rust-9">Rust:</a></h4>
+<h4 id="rust-10"><a class="header" href="#rust-10">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::subclass::*;
@@ -2255,7 +2362,7 @@ fn main() {
     feed_goat(); // prints BURP!
 }
 </code></pre>
-<p>A virtual method which returns a reference can’t be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn’t outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through <code>as_ref()</code>. Where it’s pure virtual there is no subclass to be had, and the <code>subclass!</code> directive is refused with an error naming the method. A <a href="#saying-which-parameter-a-returned-reference-borrows-from"><code>returns_borrow_from!</code></a> directive doesn’t change either outcome yet: the method your subclass would implement has nowhere to carry what the directive says. Under <code>safety!(unsafe_references_wrapped)</code> an override returns a <code>CppRef</code>, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is <code>this</code>.</p>
+<p>A virtual method which returns a reference can’t be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn’t outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through <code>as_ref()</code> if the method has a binding of its own, which one taking several references does not. Where it’s pure virtual there is no subclass to be had, and the <code>subclass!</code> directive is refused with an error naming the method. A <a href="#saying-which-parameter-a-returned-reference-borrows-from"><code>returns_borrow_from!</code></a> directive doesn’t make such a method overridable yet: the method your subclass would implement has nowhere to carry what the directive says. Naming one in that directive also takes away the binding Rust would have called it through, and for a pure virtual method is a build error of its own. Under <code>safety!(unsafe_references_wrapped)</code> an override returns a <code>CppRef</code>, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is <code>this</code>.</p>
 <h2 id="subclass-ownership"><a class="header" href="#subclass-ownership">Subclass ownership</a></h2>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a>
 for full details, but you must decide who owns your subclass:</p>
@@ -2305,7 +2412,7 @@ Only C++ can allocate a peer.</p>
 <p>Each subclass also implements a trait called <code>&lt;superclass name&gt;_supers</code> which
 includes all superclass methods. You can call methods on that, and if you
 don’t implement a particular method, that will be used as the default.</p>
-<h4 id="c-header-1-6"><a class="header" href="#c-header-1-6">C++ header:</a></h4>
+<h4 id="c-header-1-7"><a class="header" href="#c-header-1-7">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;iostream&gt;
 class Dinosaur {
@@ -2319,7 +2426,7 @@ public:
 
 
 </code></pre>
-<h4 id="rust-1-6"><a class="header" href="#rust-1-6">Rust:</a></h4>
+<h4 id="rust-1-7"><a class="header" href="#rust-1-7">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::subclass::*;
@@ -2386,7 +2493,7 @@ appears as a Rust <code>const</code>, so you can use it anywhere.</p>
 <p>A variable which instead lives at some address, such as one of
 <a href="#c-structs-enums-and-classes">POD</a> struct type, appears as a Rust <code>static</code>. Reading it is
 <code>unsafe</code>, because C++ may be changing it at the same time:</p>
-<h4 id="c-header-10"><a class="header" href="#c-header-10">C++ header:</a></h4>
+<h4 id="c-header-11"><a class="header" href="#c-header-11">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Point {
@@ -2397,7 +2504,7 @@ struct Point {
 extern const Point ORIGIN;
 
 </code></pre>
-<h4 id="rust-10"><a class="header" href="#rust-10">Rust:</a></h4>
+<h4 id="rust-11"><a class="header" href="#rust-11">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2566,19 +2673,48 @@ qualifiers in front.</p>
 <p>Any other pointee is left exactly as it was rather than turned down, because
 where C++ performs the access, handing it the address is already right - a copy
 constructor taking <code>const volatile T&amp;</code> binds as it always did.</p>
+<p>A pointee named through a type alias is read as what the alias stands for.
+With <code>typedef volatile uint32_t Reg;</code>, a <code>Reg*</code> or a <code>Reg&amp;</code> is handed over as
+the <code>VolatilePtr&lt;u32&gt;</code> the written-out form gets, and so is a parameter of type
+<code>P</code> where <code>using P = volatile uint32_t*;</code>. <code>const</code> is read the same way: with
+<code>typedef const int CInt;</code>, a <code>CInt&amp;</code> is a <code>&amp;c_int</code>.</p>
+<p><strong>Refused - a <code>volatile</code> further down.</strong> The handle covers one level: the
+pointer or reference whose own pointee is <code>volatile</code>. A qualifier beneath that,
+as in <code>volatile uint32_t**</code> or <code>volatile uint32_t*&amp;</code>, is refused, written out
+or reached through an alias, and so is every return type which has one. <code>cxx</code>
+cannot write the qualifier at that depth, so the generated C++ would declare
+the type without it, and C++ does not convert a <code>T**</code> to a <code>volatile T**</code>.
+Bind a C++ function which goes down the levels itself and deals in the
+one-level <code>volatile T*</code>:</p>
+<pre><code class="language-cpp">volatile uint32_t** register_bank();
+inline volatile uint32_t* register_at(int i) { return register_bank()[i]; }
+</code></pre>
+<p>A field of a POD struct is not a signature, and <code>volatile uint32_t** bank;</code>
+binds there as the pointer it is.</p>
+<p>One shape of parameter does bind: one in which every level above the qualifier
+is <code>const</code>, such as <code>volatile uint32_t* const*</code> or <code>volatile uint32_t* const&amp;</code>.
+That is the conversion C++ does make, and <code>autocxx</code> generates a wrapper which
+relies on it. The parameter arrives as a plain <code>*const *mut u32</code> or <code>&amp;*mut u32</code>,
+with no handle and nothing in the Rust type to say what the innermost pointee
+is. C++ reading through it performs volatile accesses as it always did. Rust
+reading through it has to wrap the inner pointer in <code>VolatilePtr::new</code> first.</p>
+<p>That wrapper has a limitation. It calls the function with the unqualified type,
+so where one name is overloaded on the buried <code>volatile</code> alone,</p>
+<pre><code class="language-cpp">int f(int* const&amp; p);
+int f(volatile int* const&amp; p);
+</code></pre>
+<p>the bindings for both - <code>f</code> and <code>f1</code> in Rust - call the first, and nothing
+reaches the second. Give the <code>volatile</code> overload a name of its own in C++, and
+bind that instead of <code>f1</code>:</p>
+<pre><code class="language-cpp">inline int f_volatile(volatile int* const&amp; p) { return f(p); }
+</code></pre>
 <p><strong>Not yet handled.</strong> A volatile-qualified <em>method</em> (<code>void f() volatile</code>).
 <code>libclang</code> exposes no way to ask, so where a class has both a plain and a
 volatile-qualified overload of one name, both bind to the plain one.</p>
-<p>A qualifier which reaches a signature through a type alias - <code>typedef volatile uint32_t vu32;</code>, or <code>using P = volatile uint32_t*;</code> - is also not seen.
-<code>bindgen</code> resolves an alias to its target before recording the qualifier, so
-nothing downstream knows the type was <code>volatile</code>, and the same is true of
-<code>const</code>. Such a signature fails to build inside the generated C++ rather than
-being reported against the function you asked for; it is never bound as though
-the qualifier were absent. Writing the qualifier at the point of use rather
-than in the alias is the way round it.</p>
-<p><code>volatile</code> nested deeper than the immediately pointed-at type - <code>volatile uint32_t*&amp;</code>, a reference to a pointer to something volatile - is likewise not
-handled, and fails the same loud way. The handle covers one level, which is the
-level register code is written at.</p>
+<p>A <code>generate_pod!</code> field which gets its <code>volatile</code> from a type alias is not seen
+either. With <code>typedef volatile uint32_t Reg;</code>, a member <code>Reg status;</code> is bound
+as an ordinary <code>u32</code> field, which Rust reads with ordinary loads, where
+<code>volatile uint32_t status;</code> is refused. Write the qualifier on the member.</p>
 <h2 id="string-constants"><a class="header" href="#string-constants">String constants</a></h2>
 <p>Whether from a preprocessor symbol or from a C++ <code>char*</code> constant,
 strings appear as <code>[u8]</code> with a null terminator. To get a Rust string,
@@ -2631,11 +2767,11 @@ explanation.</p>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/macro.safety.html"><code>safety!</code></a> in the documentation for more details.</p>
 <h2 id="examples-with-and-without-safetyunsafe"><a class="header" href="#examples-with-and-without-safetyunsafe">Examples with and without <code>safety!(unsafe)</code></a></h2>
 <p>Without a <code>safety!</code> directive:</p>
-<h4 id="c-header-11"><a class="header" href="#c-header-11">C++ header:</a></h4>
+<h4 id="c-header-12"><a class="header" href="#c-header-12">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-11"><a class="header" href="#rust-11">Rust:</a></h4>
+<h4 id="rust-12"><a class="header" href="#rust-12">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2649,11 +2785,11 @@ fn main() {
 }
 </code></pre>
 <p>With a <code>safety!</code> directive:</p>
-<h4 id="c-header-1-7"><a class="header" href="#c-header-1-7">C++ header:</a></h4>
+<h4 id="c-header-1-8"><a class="header" href="#c-header-1-8">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-1-7"><a class="header" href="#rust-1-7">Rust:</a></h4>
+<h4 id="rust-1-8"><a class="header" href="#rust-1-8">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2746,7 +2882,7 @@ impl SendMyType {
 <h1 id="structuring-a-large-codebase"><a class="header" href="#structuring-a-large-codebase">Structuring a large codebase</a></h1>
 <p>If you have multiple modules, it may be inconvenient to generate all bindings in one <code>include_cpp!</code> invocation.
 There is <em>limited</em> support to refer from one set of bindings to another, using the <code>extern_cpp_type!</code> directive.</p>
-<h4 id="c-header-12"><a class="header" href="#c-header-12">C++ header:</a></h4>
+<h4 id="c-header-13"><a class="header" href="#c-header-13">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct A {
     A() : a(0) {}
@@ -2759,7 +2895,7 @@ void handle_a(const A&amp; a);
 A create_a(B);
 
 </code></pre>
-<h4 id="rust-12"><a class="header" href="#rust-12">Rust:</a></h4>
+<h4 id="rust-13"><a class="header" href="#rust-13">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 

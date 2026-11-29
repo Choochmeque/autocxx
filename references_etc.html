@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4efd91d3.js";
+            window.path_to_searchindex_js = "searchindex-4d54cb0c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-c0f61b2c.js"></script>
@@ -213,7 +213,12 @@ use of that pointer and that’s what the <code>unsafe</code> keyword is for.</p
 <p>A parameter which is a reference to a pointer - <code>T*&amp;</code>, <code>T* const&amp;</code> - counts
 as a pointer for this purpose: C++ can dereference the pointer it finds behind
 the reference exactly as it could one passed by value, so the function is
-<code>unsafe</code> to call.</p>
+<code>unsafe</code> to call. The parameter itself arrives as a reference to a Rust pointer:
+<code>Pin&lt;&amp;mut *mut T&gt;</code> for <code>T*&amp;</code>, <code>&amp;*mut T</code> for <code>T* const&amp;</code>. This holds under every
+<code>safety!</code> policy and for every kind of function, so a Rust subclass which
+overrides a virtual method with such a parameter writes the override as
+<code>unsafe fn</code>. A function which only <em>returns</em> a reference to a pointer is not
+<code>unsafe</code>, any more than one returning a pointer is.</p>
 <p>Exactly the same issues apply to C++ references <em>in theory</em>, but in practice,
 they usually don’t. Therefore <a href="https://cxx.rs"><code>cxx</code></a> has taken the view that we can “trust”
 a C++ reference to a higher degree than a pointer, and autocxx follows that
@@ -227,6 +232,102 @@ an unsafety policy, <em>all</em> C++ APIs require <code>unsafe</code> so the dis
 you’ll need to figure out the guarantees attached to the C++ object - most
 notably its lifetime. To see some of the decision making process involved
 see the <a href="https://github.com/Choochmeque/autocxx/tree/main/examples/steam-mini/src/main.rs">Steam example</a>.</p>
+<h2 id="pointers-to-pointers"><a class="header" href="#pointers-to-pointers">Pointers to pointers</a></h2>
+<p>A pointer to a pointer becomes the Rust pointer to a pointer it is, at any depth
+and with <code>const</code> at any level: <code>int**</code> is <code>*mut *mut c_int</code>, and
+<code>const char* const*</code> is <code>*const *const c_char</code>. It binds wherever a pointer
+does - as a parameter, a return value or a field of a POD struct, behind a
+typedef, in a virtual method a Rust subclass overrides, and as the element of a
+<code>std::vector</code>.</p>
+<p>The rules for a single pointer apply unchanged. A function which takes one is
+<code>unsafe</code>; one which returns it is not, though reading through the result is.</p>
+<p>Two uses are common. An out-parameter, which C++ fills in with a pointer, is
+given the address of a Rust pointer variable. An array of pointers is given the
+address of its first element.</p>
+<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+struct Widget {
+    uint32_t id;
+};
+inline void make_widget(Widget** out, uint32_t id) { *out = new Widget{id}; }
+inline void destroy_widget(Widget* widget) { delete widget; }
+inline uint32_t sum_through(const uint32_t* const* items, int count) {
+    uint32_t total = 0;
+    for (int i = 0; i &lt; count; i++) total += *items[i];
+    return total;
+}
+
+</code></pre>
+<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate_pod!("Widget")
+    generate!("make_widget")
+    generate!("destroy_widget")
+    generate!("sum_through")
+}
+
+fn main() {
+    let mut widget: *mut ffi::Widget = std::ptr::null_mut();
+    unsafe { ffi::make_widget(&amp;mut widget, 11) };
+    assert_eq!(unsafe { (*widget).id }, 11);
+    unsafe { ffi::destroy_widget(widget) };
+
+    let (a, b) = (3u32, 4u32);
+    let items: [*const u32; 2] = [&amp;a, &amp;b];
+    assert_eq!(unsafe { ffi::sum_through(items.as_ptr(), c_int(2)) }, 7);
+}
+</code></pre>
+<h3 id="argc-and-argv"><a class="header" href="#argc-and-argv"><code>argc</code> and <code>argv</code></a></h3>
+<p>The <code>char** argv</code> of a C++ entry point is one of these, and arrives as
+<code>*mut *mut c_char</code>.
+<a href="https://docs.rs/autocxx/latest/autocxx/struct.ArgvHolder.html"><code>ArgvHolder</code></a>
+builds the pair from Rust strings and owns the storage C++ is pointed at, so
+keep it alive for as long as C++ keeps the pointer.</p>
+<h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
+<pre><code class="language-cpp">inline int count_flags(int argc, char** argv) {
+    int flags = 0;
+    for (int i = 1; i &lt; argc; i++)
+        if (argv[i][0] == '-') flags++;
+    return flags;
+}
+
+</code></pre>
+<h4 id="rust-1"><a class="header" href="#rust-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use autocxx::ArgvHolder;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("count_flags")
+}
+
+fn main() {
+    let mut args = ArgvHolder::new(["engine", "--headless", "scene.dat"]).unwrap();
+    let flags = unsafe { ffi::count_flags(c_int(args.argc()), args.argv()) };
+    assert_eq!(flags, c_int(1));
+}
+</code></pre>
+<h3 id="pointer-shapes-which-are-refused"><a class="header" href="#pointer-shapes-which-are-refused">Pointer shapes which are refused</a></h3>
+<p>An rvalue reference to a pointer - <code>T*&amp;&amp;</code>, with any qualifiers and whether
+written out or reached through a typedef - is refused. <code>autocxx</code> passes an
+rvalue reference parameter as something safe Rust can build, and a pointer
+handed to C++ that way would be one nobody had promised was valid. Bind a C++
+function which takes the pointer by value and forwards it:</p>
+<pre><code class="language-cpp">void adopt(Widget*&amp;&amp; widget);
+inline void adopt_ptr(Widget* widget) { adopt(std::move(widget)); }
+</code></pre>
+<p>A <code>volatile</code> more than one pointer or reference deep, such as <code>volatile T**</code> or
+<code>volatile T*&amp;</code>, is refused too, with one exception: see
+<a href="other_features.html#volatile"><code>volatile</code></a>.</p>
+<p>So is a pointer to an array, <code>T (*)[N]</code>: see
+<a href="cpp_types.html#stdarray"><code>std::array</code></a>.</p>
 <h2 id="saying-which-parameter-a-returned-reference-borrows-from"><a class="header" href="#saying-which-parameter-a-returned-reference-borrows-from">Saying which parameter a returned reference borrows from</a></h2>
 <p>“Ambiguous lifetime” above means: more than one input reference. A returned
 reference borrows from one of the inputs, and where there are several, nothing
@@ -300,7 +401,7 @@ stay declined.</p>
 <p>The directive is not yet supported on a virtual method of a class named in
 <code>subclass!</code>: such a method gets neither a binding nor an override, with a stub
 saying so, and a pure virtual one, which a Rust subclass has to override, is a
-build error. That is what becomes of such a method without the directive too:
+build error. Without the directive such a method cannot be overridden either:
 see <a href="rust_calls.html#subclasses">Subclasses</a>.</p>
 <h2 id="cxxuniqueptrs-tips"><a class="header" href="#cxxuniqueptrs-tips"><a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a>s tips</a></h2>
 <p>We use <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a> in completely the normal way, but there are a few
