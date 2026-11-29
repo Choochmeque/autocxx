@@ -248,7 +248,7 @@ pub(crate) fn unwrap_std_array(ty: &TypePath) -> Option<&syn::Type> {
 
 /// Peels both cv markers off `ty`. Neither changes what a type is laid out as,
 /// and a `const volatile` type carries one inside the other.
-fn strip_qualifier_markers(mut ty: &Type) -> &Type {
+pub(crate) fn strip_qualifier_markers(mut ty: &Type) -> &Type {
     while let Type::Path(typ) = ty {
         match unwrap_const(typ).or_else(|| unwrap_volatile(typ)) {
             Some(inner) => ty = inner,
@@ -479,13 +479,7 @@ pub(crate) fn unwrap_function_pointer(ty: &TypePath) -> Option<&syn::TypeFnPtr> 
 
 /// Whether this is a pointer once any qualifier markers on it are set aside.
 pub(crate) fn is_pointer(ty: &Type) -> bool {
-    match ty {
-        Type::Ptr(_) => true,
-        Type::Path(typ) => unwrap_const(typ)
-            .or_else(|| unwrap_volatile(typ))
-            .is_some_and(is_pointer),
-        _ => false,
-    }
+    matches!(strip_qualifier_markers(ty), Type::Ptr(_))
 }
 
 /// Whether `ty` is a pointer as far as copying it is concerned: one written

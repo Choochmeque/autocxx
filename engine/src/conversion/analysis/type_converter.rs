@@ -18,9 +18,9 @@ use crate::{
         type_helpers::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
             mentions_cpp_array, mentions_float128, mentions_long_double, mentions_volatile,
-            ptr_is_mut, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
-            unwrap_float128, unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double,
-            unwrap_reference, unwrap_std_array, unwrap_volatile,
+            ptr_is_mut, strip_qualifier_markers, unqualified_array_element_type, unwrap_bitfield,
+            unwrap_const, unwrap_float128, unwrap_function_pointer, unwrap_has_opaque,
+            unwrap_long_double, unwrap_reference, unwrap_std_array, unwrap_volatile,
         },
         ConvertErrorFromCpp,
     },
@@ -1984,8 +1984,13 @@ impl<'a> TypeConverter<'a> {
     /// A pointer may point at a named type or at another pointer, to any
     /// depth: cxx passes `*mut *mut T` as the `T**` it is, and what each level
     /// means is the caller's business, as it is for any raw pointer.
+    ///
+    /// Asked of the pointee beneath any qualifier markers. bindgen wraps a
+    /// `const` or `volatile` pointee in one, which makes it a path whatever
+    /// it qualifies, and `const T (*)[N]` is as much a pointer to an array as
+    /// `T (*)[N]` is.
     fn ensure_pointee_is_valid(ptr: &TypePtr) -> Result<(), ConvertErrorFromCpp> {
-        match *ptr.elem {
+        match strip_qualifier_markers(&ptr.elem) {
             Type::Path(..) | Type::Ptr(..) => Ok(()),
             Type::Array(..) => Err(ConvertErrorFromCpp::InvalidArrayPointee),
             _ => Err(ConvertErrorFromCpp::InvalidPointee(
