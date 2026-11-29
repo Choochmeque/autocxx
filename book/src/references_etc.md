@@ -39,7 +39,12 @@ use of that pointer and that's what the `unsafe` keyword is for.
 A parameter which is a reference to a pointer - `T*&`, `T* const&` - counts
 as a pointer for this purpose: C++ can dereference the pointer it finds behind
 the reference exactly as it could one passed by value, so the function is
-`unsafe` to call.
+`unsafe` to call. The parameter itself arrives as a reference to a Rust pointer:
+`Pin<&mut *mut T>` for `T*&`, `&*mut T` for `T* const&`. This holds under every
+`safety!` policy and for every kind of function, so a Rust subclass which
+overrides a virtual method with such a parameter writes the override as
+`unsafe fn`. A function which only *returns* a reference to a pointer is not
+`unsafe`, any more than one returning a pointer is.
 
 Exactly the same issues apply to C++ references _in theory_, but in practice,
 they usually don't. Therefore [`cxx`](https://cxx.rs) has taken the view that we can "trust"
@@ -56,6 +61,120 @@ If you're given a C++ object by pointer, and you want to interact with it,
 you'll need to figure out the guarantees attached to the C++ object - most
 notably its lifetime. To see some of the decision making process involved
 see the [Steam example](https://github.com/Choochmeque/autocxx/tree/main/examples/steam-mini/src/main.rs).
+
+## Pointers to pointers
+
+A pointer to a pointer becomes the Rust pointer to a pointer it is, at any depth
+and with `const` at any level: `int**` is `*mut *mut c_int`, and
+`const char* const*` is `*const *const c_char`. It binds wherever a pointer
+does - as a parameter, a return value or a field of a POD struct, behind a
+typedef, in a virtual method a Rust subclass overrides, and as the element of a
+`std::vector`.
+
+The rules for a single pointer apply unchanged. A function which takes one is
+`unsafe`; one which returns it is not, though reading through the result is.
+
+Two uses are common. An out-parameter, which C++ fills in with a pointer, is
+given the address of a Rust pointer variable. An array of pointers is given the
+address of its first element.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+struct Widget {
+    uint32_t id;
+};
+inline void make_widget(Widget** out, uint32_t id) { *out = new Widget{id}; }
+inline void destroy_widget(Widget* widget) { delete widget; }
+inline uint32_t sum_through(const uint32_t* const* items, int count) {
+    uint32_t total = 0;
+    for (int i = 0; i < count; i++) total += *items[i];
+    return total;
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate_pod!("Widget")
+    generate!("make_widget")
+    generate!("destroy_widget")
+    generate!("sum_through")
+}
+
+fn main() {
+    let mut widget: *mut ffi::Widget = std::ptr::null_mut();
+    unsafe { ffi::make_widget(&mut widget, 11) };
+    assert_eq!(unsafe { (*widget).id }, 11);
+    unsafe { ffi::destroy_widget(widget) };
+
+    let (a, b) = (3u32, 4u32);
+    let items: [*const u32; 2] = [&a, &b];
+    assert_eq!(unsafe { ffi::sum_through(items.as_ptr(), c_int(2)) }, 7);
+}
+}
+)
+```
+
+### `argc` and `argv`
+
+The `char** argv` of a C++ entry point is one of these, and arrives as
+`*mut *mut c_char`.
+[`ArgvHolder`](https://docs.rs/autocxx/latest/autocxx/struct.ArgvHolder.html)
+builds the pair from Rust strings and owns the storage C++ is pointed at, so
+keep it alive for as long as C++ keeps the pointer.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"inline int count_flags(int argc, char** argv) {
+    int flags = 0;
+    for (int i = 1; i < argc; i++)
+        if (argv[i][0] == '-') flags++;
+    return flags;
+}
+",
+{
+use autocxx::prelude::*;
+use autocxx::ArgvHolder;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("count_flags")
+}
+
+fn main() {
+    let mut args = ArgvHolder::new(["engine", "--headless", "scene.dat"]).unwrap();
+    let flags = unsafe { ffi::count_flags(c_int(args.argc()), args.argv()) };
+    assert_eq!(flags, c_int(1));
+}
+}
+)
+```
+
+### Pointer shapes which are refused
+
+An rvalue reference to a pointer - `T*&&`, with any qualifiers and whether
+written out or reached through a typedef - is refused. `autocxx` passes an
+rvalue reference parameter as something safe Rust can build, and a pointer
+handed to C++ that way would be one nobody had promised was valid. Bind a C++
+function which takes the pointer by value and forwards it:
+
+```cpp
+void adopt(Widget*&& widget);
+inline void adopt_ptr(Widget* widget) { adopt(std::move(widget)); }
+```
+
+A `volatile` more than one pointer or reference deep, such as `volatile T**` or
+`volatile T*&`, is refused too, with one exception: see
+[`volatile`](other_features.md#volatile).
+
+So is a pointer to an array, `T (*)[N]`: see
+[`std::array`](cpp_types.md#stdarray).
 
 ## Saying which parameter a returned reference borrows from
 
@@ -151,7 +270,7 @@ stay declined.
 The directive is not yet supported on a virtual method of a class named in
 `subclass!`: such a method gets neither a binding nor an override, with a stub
 saying so, and a pure virtual one, which a Rust subclass has to override, is a
-build error. That is what becomes of such a method without the directive too:
+build error. Without the directive such a method cannot be overridden either:
 see [Subclasses](rust_calls.md#subclasses).
 
 ## [`cxx::UniquePtr`](https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html)s tips
