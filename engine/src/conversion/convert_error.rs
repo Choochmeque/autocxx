@@ -88,6 +88,8 @@ pub enum ConvertErrorFromCpp {
     BorrowSourceOnSubclassVirtual { function: String, class: String },
     #[error("The 'returns_borrow_from' directive for {function} is not yet supported on a virtual method of a class named in 'subclass', and this one is pure virtual: a Rust subclass of {class} has to override it to exist at all, and the method it would implement has nowhere to say which parameter its result borrows from. Override it in a C++ class deriving from {class}, and name that class in 'subclass' instead.")]
     BorrowSourceOnSubclassPureVirtual { function: String, class: String },
+    #[error("Function {0} returns a reference, and a Rust subclass cannot override a method which does. The override is given the Rust object borrowed only for the duration of the call, so a reference into that object could not outlive the override which returned it.")]
+    OverrideReturnsReference(String),
     #[error("Encountered type not yet supported by autocxx: {0}")]
     UnsupportedType(String),
     #[error("Encountered type not yet known by autocxx: {0}")]

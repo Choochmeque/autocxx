@@ -189,6 +189,9 @@ pub(crate) struct FnAnalysis {
     /// where nothing does: the references in the signature leave it open, and
     /// no `returns_borrow_from!` directive settled it.
     pub(crate) unsettled_reference_return: Option<ConvertErrorFromCpp>,
+    /// Whether C++ declared the return type an lvalue reference, `T&` or
+    /// `const T&`.
+    pub(crate) returns_reference: bool,
     pub(crate) requires_unsafe: UnsafetyNeeded,
     pub(crate) vis: Visibility,
     pub(crate) cpp_wrapper: Option<CppFunction>,
@@ -1328,22 +1331,31 @@ impl<'a> FnAnalyzer<'a> {
         // are the ones which cannot carry the promise, see
         // `Self::borrow_source_on_subclassed_virtual`.
         //
-        // Nor for a method whose references leave open which input the result
-        // borrows from. The override has the same references in the same
-        // places - the receiver, each parameter and the return - so what
-        // stopped Rust being given a signature to call stops it being given
-        // one to implement. A method the superclass implements is simply left
-        // to the superclass. A pure virtual one cannot be: see
-        // `unoverridable_pure_virtuals`.
+        // Nor for a method which returns a reference, where a C++ reference is
+        // a Rust reference. The override runs against a borrow of the Rust
+        // object which its `RefCell` gives out for the call and takes back
+        // afterwards, so a reference into that object - which is what the
+        // signature says the result is, when the receiver is all there is to
+        // borrow from - could not outlive the override which returned it.
+        // Where the method takes other references too, nothing says which
+        // input the result borrows from, and that is the reason to give. A
+        // method the superclass implements is simply left to the superclass.
+        // A pure virtual one cannot be: see `unoverridable_pure_virtuals`.
         //
-        // Only where a C++ reference is a Rust reference, though. Under
-        // `ReferencesWrappedAllFunctionsSafe` the override deals in `CppRef`s,
-        // which have no lifetime to be in doubt about.
-        let reference_refusal = analysis.unsettled_reference_return.as_ref().filter(|_| {
-            !matches!(
+        // Under `ReferencesWrappedAllFunctionsSafe` the override deals in
+        // `CppRef`s, which borrow from nothing, and none of this applies.
+        let reference_refusal = (analysis.returns_reference
+            && !matches!(
                 self.unsafe_policy,
                 UnsafePolicy::ReferencesWrappedAllFunctionsSafe
-            )
+            ))
+        .then(|| {
+            analysis
+                .unsettled_reference_return
+                .clone()
+                .unwrap_or_else(|| {
+                    ConvertErrorFromCpp::OverrideReturnsReference(analysis.rust_name.clone())
+                })
         });
         if let (
             FnKind::Method {
@@ -1352,7 +1364,7 @@ impl<'a> FnAnalyzer<'a> {
                 ..
             },
             Some(err),
-        ) = (&analysis.kind, reference_refusal)
+        ) = (&analysis.kind, &reference_refusal)
         {
             self.unoverridable_pure_virtuals
                 .entry(sup.clone())
@@ -3373,6 +3385,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
 
+        let returns_reference = return_analysis.was_reference;
         let mut ret_type = return_analysis.rt;
         let ret_type_conversion = return_analysis.conversion;
         let ret_type_was_const = return_analysis.was_const;
@@ -3726,6 +3739,7 @@ impl<'a> FnAnalyzer<'a> {
             params,
             ret_conversion: ret_type_conversion,
             unsettled_reference_return,
+            returns_reference,
             kind,
             ret_type: ret_type.into(),
             param_details,
