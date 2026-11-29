@@ -235,13 +235,19 @@ impl Annotated<Box<Type>> {
     /// caller's word stands behind. A function with such a parameter is
     /// `unsafe` to call.
     ///
-    /// A pointer is one. So is a reference to a pointer, of any of the three
-    /// kinds - `T*&`, `T* const&`, `T*&&`. The reference itself is as good as
+    /// A pointer is one. So is a reference to a pointer, of either kind
+    /// which binds - `T*&`, `T* const&`. The reference itself is as good as
     /// any other, but all it guarantees is that a pointer is there to be
     /// read, and safe Rust can make a dangling or a null one; C++ reads it
     /// and dereferences it exactly as it would have had it been passed by
     /// value. And so is a `volatile` referent, which is handed over as an
     /// address whichever of these C++ wrote it as.
+    ///
+    /// The third kind of reference, `T*&&`, does not get this far:
+    /// [`TypeConverter::ensure_rvalue_referent_is_valid`] refuses it. The
+    /// arm for one below is kept as a defence, so that an rvalue reference
+    /// to a pointer which did reach here would be answered `unsafe` rather
+    /// than not at all.
     ///
     /// Asked of the converted type, so that an alias for the pointer or for
     /// the reference, and bindgen's `const` marker between the two, have all
