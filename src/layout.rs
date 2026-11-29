@@ -1,0 +1,180 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! What the layout assertions in generated bindings call.
+//!
+//! Functions rather than an `assert!` written into the bindings, because the
+//! message has to carry the size the Rust type came to, and a `const` panic
+//! takes no formatting arguments: the text is put together here, a byte at a
+//! time, which generated code repeated for every type would be a poor place
+//! for.
+
+/// Fail the build unless the Rust type generated for the C++ type `cpp_name`
+/// is as many bytes wide as the C++ type is.
+///
+/// `rust` is `size_of` the generated type and `cpp` what clang measured when
+/// it read the header.
+pub const fn assert_size(cpp_name: &str, rust: usize, cpp: usize) {
+    if rust != cpp {
+        mismatch(cpp_name, "is ", rust, cpp);
+    }
+}
+
+/// Fail the build unless the Rust type generated for the C++ type `cpp_name`
+/// is aligned as the C++ type is.
+pub const fn assert_align(cpp_name: &str, rust: usize, cpp: usize) {
+    if rust != cpp {
+        mismatch(cpp_name, "is aligned to ", rust, cpp);
+    }
+}
+
+const fn mismatch(cpp_name: &str, property: &str, rust: usize, cpp: usize) -> ! {
+    let mut message = Message::new();
+    message.push("the Rust type autocxx generated for `");
+    message.push(cpp_name);
+    message.push("` ");
+    message.push(property);
+    message.push_number(rust);
+    message.push(" bytes and the C++ type ");
+    message.push(property);
+    message.push_number(cpp);
+    message.push(
+        ", by clang's measurement of the header. Rust owns storage sized and \
+         aligned as the Rust type is and C++ constructs the object in it, so \
+         the two have to agree. This is a layout autocxx got wrong rather than \
+         anything in your code: please report it, with the declaration of `",
+    );
+    message.push(cpp_name);
+    message.push("`. To build in the meantime keep the type out of the bindings with block!(\"");
+    message.push(cpp_name);
+    message.push("\"); the functions which name it go with it.");
+    panic!("{}", message.as_str())
+}
+
+/// Text put together in a `const fn`, where there is no `format!`.
+struct Message {
+    bytes: [u8; Self::CAPACITY],
+    len: usize,
+}
+
+impl Message {
+    /// Room for the fixed text and three copies of a name of two hundred
+    /// bytes. A longer name is cut short rather than refused: the message
+    /// still says what happened, and rustc points at the bindings it happened
+    /// in.
+    const CAPACITY: usize = 1280;
+
+    const fn new() -> Self {
+        Self {
+            bytes: [0; Self::CAPACITY],
+            len: 0,
+        }
+    }
+
+    const fn push(&mut self, text: &str) {
+        let text = text.as_bytes();
+        let mut i = 0;
+        while i < text.len() && self.len < Self::CAPACITY {
+            self.bytes[self.len] = text[i];
+            self.len += 1;
+            i += 1;
+        }
+    }
+
+    const fn push_number(&mut self, number: usize) {
+        // `usize::MAX` is twenty digits where it is 64 bits wide.
+        let mut digits = [0u8; 20];
+        let mut count = 0;
+        let mut rest = number;
+        loop {
+            digits[count] = b'0' + (rest % 10) as u8;
+            count += 1;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        while count > 0 && self.len < Self::CAPACITY {
+            count -= 1;
+            self.bytes[self.len] = digits[count];
+            self.len += 1;
+        }
+    }
+
+    const fn as_str(&self) -> &str {
+        let (mut written, _) = self.bytes.split_at(self.len);
+        // Only whole `&str`s and ASCII digits were pushed, so the text is UTF-8
+        // unless the capacity cut a character in half; back off to the
+        // boundary before it.
+        loop {
+            match core::str::from_utf8(written) {
+                Ok(text) => return text,
+                Err(_) => (written, _) = written.split_at(written.len() - 1),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agreeing_layouts_pass() {
+        assert_size("ns::Thing", 48, 48);
+        assert_align("ns::Thing", 8, 8);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the Rust type autocxx generated for `ns::Thing` is 2 bytes and the C++ type is 48, by clang's"
+    )]
+    fn a_short_type_says_both_sizes() {
+        assert_size("ns::Thing", 2, 48);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the Rust type autocxx generated for `ns::Thing` is aligned to 4 bytes and the C++ type is aligned to 8, by"
+    )]
+    fn a_misaligned_type_says_both_alignments() {
+        assert_align("ns::Thing", 4, 8);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "please report it, with the declaration of `ns::Thing`. To build in the meantime keep the type out of the bindings with block!(\"ns::Thing\"); the functions which name it go with it."
+    )]
+    fn the_message_says_what_to_do() {
+        assert_size("ns::Thing", 2, 48);
+    }
+
+    #[test]
+    fn numbers_are_written_in_full() {
+        let mut message = Message::new();
+        message.push_number(0);
+        message.push(" ");
+        message.push_number(usize::MAX);
+        assert_eq!(message.as_str(), format!("0 {}", usize::MAX));
+    }
+
+    #[test]
+    fn a_name_too_long_to_fit_is_cut_at_a_character() {
+        let mut message = Message::new();
+        message.push(&"é".repeat(Message::CAPACITY));
+        message.push_number(7);
+        assert_eq!(message.as_str(), "é".repeat(Message::CAPACITY / 2));
+        let mut message = Message::new();
+        message.push("x");
+        message.push(&"é".repeat(Message::CAPACITY));
+        assert_eq!(
+            message.as_str(),
+            format!("x{}", "é".repeat((Message::CAPACITY - 1) / 2))
+        );
+    }
+}

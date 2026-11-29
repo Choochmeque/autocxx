@@ -416,9 +416,9 @@ anything C++ laid out is already a whole number of its alignment.
 +/// transitively hold a `repr(align)` type, a lower alignment leaves the struct
 +/// less aligned than the class and `repr(align)` on a packed struct is an error
 +/// of its own, and a blob at byte alignment lays the rest of the fields out
-+/// somewhere else. Nothing catches that class yet: autocxx holds the Rust size
-+/// to the C++ one only for a class whose members were all written as
-+/// themselves, and this is not one, so it is emitted short without a word.
++/// somewhere else. What says so is the layout assertion autocxx writes for the
++/// class, which fails the build naming the type rather than letting C++
++/// construct one past the end of Rust's storage for it.
 +///
 +/// A field which was not going to be a blob keeps the layout it was measured
 +/// at, which is the one the tracker has always been told.

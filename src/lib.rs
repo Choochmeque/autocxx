@@ -24,6 +24,8 @@
 
 mod argv;
 mod fallible;
+#[doc(hidden)]
+pub mod layout;
 mod reference_wrapper;
 mod rvalue_param;
 pub mod subclass;

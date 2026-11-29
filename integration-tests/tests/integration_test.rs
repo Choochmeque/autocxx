@@ -17300,8 +17300,8 @@ fn test_instantiation_laid_out_with_its_arguments_does_not_shrink_its_class() {
 /// difference. Rust's own alignment closes that one, as it did before this.
 ///
 /// A packed class more than four bytes aligned, whose alignment comes only from
-/// a member bindgen could not render, is not here: it is still emitted short,
-/// and nothing catches it yet.
+/// a member bindgen could not render, is a different matter, and is left to
+/// `test_packed_class_no_rust_type_can_hold_fails_the_build`.
 #[test]
 fn test_run_of_bytes_a_packed_class_leaves_does_not_shrink_it() {
     let hdr = indoc! {"
@@ -44473,8 +44473,8 @@ fn asserts_a_number(text: &str, prefix: &str, suffix: &str) -> bool {
 /// rather than a compiler.
 ///
 /// So each type carries `static_assert(sizeof(T) == N)` in the generated C++
-/// and an `assert!(size_of::<T>() == N)` in the generated Rust, `N` being what
-/// clang reported. Both halves are needed: the Rust half is the one which sees
+/// and a check of `size_of::<T>()` against `N` in the generated Rust, `N` being
+/// what clang reported. Both halves are needed: the Rust half is the one which sees
 /// the rendering a layout mistake lands in, and the C++ half is the one which
 /// sees the header being compiled under options, a standard library or an ABI
 /// clang was not given.
@@ -44502,11 +44502,14 @@ fn test_generated_types_assert_their_layout() {
         fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
             let text = quote::quote!(#rs).to_string();
             for ty in TYPES {
-                for what in ["size_of", "align_of"] {
+                for (check, what) in [("assert_size", "size_of"), ("assert_align", "align_of")] {
                     if !asserts_a_number(
                         &text,
-                        &format!(":: std :: assert ! (:: std :: mem :: {what} :: < {ty} > () == "),
-                        "usize , \"",
+                        &format!(
+                            "autocxx :: layout :: {check} (\"{ty}\" , \
+                             :: std :: mem :: {what} :: < {ty} > () , "
+                        ),
+                        "usize)",
                     ) {
                         return Err(TestError::RsCodeExaminationFail(format!(
                             "no Rust {what} assertion for {ty}"
@@ -44691,6 +44694,134 @@ fn test_forward_declaration_asserts_no_layout() {
         Some(Box::new(NoAssertion)),
         None,
     );
+}
+
+/// A packed class more than four bytes aligned, whose alignment comes only from
+/// a member bindgen could not render, fails the build naming the type, both
+/// sizes and what to do - and the build goes through once the type is blocked.
+/// Nothing asks for the class by name: a function of another class names it.
+///
+/// The member wants writing as a blob of the layout clang measured, at the
+/// alignment the packed class gives it, and no Rust type says both things:
+/// `blob` writes `repr(align)` above four-byte alignment, which a packed struct
+/// may not transitively hold, and every other rendering is wrong some other
+/// way. So bindgen leaves the field as its own type, which is narrower than the
+/// member - a pointer for the 64 bytes of `fx_Wide<uint64_t>`, whose array has
+/// a dependent length - and the class comes to 16 bytes against C++'s 72.
+/// `within_box` would have C++ construct the 72 in the 16.
+///
+/// A member which is plain data, so that g++ packs it as clang does; it leaves
+/// one with a constructor or a destructor unpacked, which is
+/// `test_packed_non_pod_member_agrees_or_fails_the_build`. `__attribute__`
+/// because `#pragma pack(8)` cannot reach this: it packs a class only by way of
+/// a member more than eight bytes aligned, and bindgen writes `repr(align)`
+/// beside `repr(packed)` for that whatever the fields are. cl.exe has no GNU
+/// attributes, so this is not compiled for MSVC.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_packed_class_no_rust_type_can_hold_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Wide { uint64_t a[sizeof(T)]; };
+        struct __attribute__((packed, aligned(8))) fx_GnuPacked {
+          char c;
+          fx_Wide<uint64_t> m;
+        };
+        struct fx_User {
+          fx_User() : n(7) {}
+          uint32_t fx_plain() const { return n; }
+          uint32_t fx_peek(const fx_GnuPacked&) const { return n; }
+          uint32_t n;
+        };
+    "};
+    // Asked for by nobody: `fx_User` names it, which is enough to bring it in.
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["fx_User"],
+        &[],
+        &[
+            "the Rust type autocxx generated for `fx_GnuPacked` is 16 bytes",
+            "the C++ type is 72",
+            "please report it",
+            "block!(\"fx_GnuPacked\")",
+        ],
+    );
+    // What the message says to do in the meantime: the class which names the
+    // type is still there, without the one function which did.
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_User::new().within_unique_ptr().fx_plain(), 7);
+        },
+        directives_from_lists(&["fx_User"], &[], Some(quote! { block!("fx_GnuPacked") })),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A packed class with a member which is not plain data either has the layout
+/// autocxx read for it or fails the build - whichever the compilers make of it.
+///
+/// g++ does not pack a member with a constructor or a destructor of its own,
+/// and says so in a warning no option names; clang packs it on some targets and
+/// not on others. Where the compiler which builds the generated C++ and the
+/// libclang which read the header disagree, the class is a different size or
+/// alignment on the two sides and the C++ half of the layout assertion is what
+/// stops the build. Where they agree, Rust's size and alignment are C++'s. No
+/// third outcome is acceptable, and which of the two a platform gets is that
+/// platform's business, so this accepts either and nothing else.
+///
+/// `-Wno-error` because g++'s warning would otherwise fail the build before the
+/// assertion is reached. Not compiled for MSVC, which has no GNU attributes.
+///
+/// What this does not cover is the same class given an `aligned` attribute as
+/// well: its size and alignment can then agree while the member sits at a
+/// different offset, and nothing autocxx generates compares offsets.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_packed_non_pod_member_agrees_or_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_NonPod {
+          fx_NonPod() : a(0) {}
+          ~fx_NonPod() {}
+          uint64_t a;
+        };
+        struct __attribute__((packed)) fx_PackedNonPod {
+          char c;
+          fx_NonPod m;
+        };
+        inline size_t fx_size() { return sizeof(fx_PackedNonPod); }
+        inline size_t fx_align() { return alignof(fx_PackedNonPod); }
+    "};
+    let rs = quote! {
+        assert_eq!(std::mem::size_of::<ffi::fx_PackedNonPod>(), ffi::fx_size());
+        assert_eq!(std::mem::align_of::<ffi::fx_PackedNonPod>(), ffi::fx_align());
+    };
+    let outcome = do_run_test(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["fx_PackedNonPod", "fx_size", "fx_align"], &[], None),
+        Some(Box::new(crate::builder_modifiers::WarningsAreNotErrors)),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    );
+    if let Err(err) = outcome {
+        let reported = format!("{err:?}");
+        assert!(
+            reported.contains("autocxx sized fx_PackedNonPod at")
+                || reported.contains("autocxx aligned fx_PackedNonPod to"),
+            "expected the layout assertion to be what failed, but it was: {reported}"
+        );
+    }
 }
 
 // --- Confirmation that a name-matching directive matched something ---------
