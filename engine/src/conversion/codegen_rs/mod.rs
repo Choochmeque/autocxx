@@ -1277,8 +1277,31 @@ impl<'a> RsCodeGenerator<'a> {
         let borrow = make_ident(borrow);
         let destroy_panic_msg = format!("Rust subclass API (method {} of subclass {} of superclass {}) called after subclass destroyed", method_name, subclass.0.name, superclass_id);
         let reentrancy_panic_msg = format!("Rust subclass API (method {} of subclass {} of superclass {}) called whilst subclass already borrowed - likely a re-entrant call",  method_name, subclass.0.name, superclass_id);
+        let holder = match cxxbridge_decl.sig.inputs.first() {
+            Some(FnArg::Typed(pt)) => match &*pt.pat {
+                syn::Pat::Ident(id) => id.ident.clone(),
+                _ => panic!("Subclass function's holder parameter had no name"),
+            },
+            _ => panic!("Subclass function had no holder parameter"),
+        };
+        // One expression, with the borrow of the Rust object held in
+        // temporaries which last until it has been evaluated. A `let` would
+        // need a name, and the method's parameters are in scope under
+        // whatever names C++ gave them: a parameter called the same as a
+        // local here would be shadowed by it, and the local passed on in its
+        // place.
         let call: Expr = parse_quote! {
-            #methods_trait :: #method_name (r, #args)
+            #methods_trait :: #method_name (
+                ::core::ops::#deref_ty::#deref_call(
+                    & #mut_token #holder.0
+                        .get()
+                        .expect(#destroy_panic_msg)
+                        .as_ref()
+                        .#borrow()
+                        .expect(#reentrancy_panic_msg)
+                ),
+                #args
+            )
         };
         let call: Expr = match return_unwrap {
             Some(unwrap) => parse_quote!( #call.#unwrap() ),
@@ -1287,14 +1310,6 @@ impl<'a> RsCodeGenerator<'a> {
         RsCodegenResult {
             global_items: vec![parse_quote! {
                 #global_def {
-                    let rc = me.0
-                        .get()
-                        .expect(#destroy_panic_msg);
-                    let #mut_token b = rc
-                        .as_ref()
-                        .#borrow()
-                        .expect(#reentrancy_panic_msg);
-                    let r = ::core::ops::#deref_ty::#deref_call(& #mut_token b);
                     #call
                 }
             }],

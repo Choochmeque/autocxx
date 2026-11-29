@@ -22488,6 +22488,89 @@ fn test_non_pv_subclass_simple() {
     );
 }
 
+/// The function C++ reaches a Rust override through has names of its own to
+/// find: the holder it is handed, and the borrow of the Rust object it takes
+/// out of that. None of them may be a name the method's own parameters can
+/// have, or the parameter is shadowed and something else is passed on in its
+/// place. `me`, `rc`, `b` and `r` are what those names used to be.
+#[test]
+fn test_subclass_parameters_named_after_trampoline_locals() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t one(uint32_t b) const = 0;
+        virtual uint32_t all(uint32_t me, uint32_t rc, uint32_t b, uint32_t r) const = 0;
+        virtual uint32_t all_mut(uint32_t me, uint32_t rc, uint32_t b, uint32_t r) = 0;
+        virtual uint32_t with_super(uint32_t me, uint32_t rc, uint32_t b, uint32_t r) const {
+            return me * 1000 + rc * 100 + b * 10 + r;
+        }
+        virtual uint32_t holder(uint32_t autocxx_gen_holder, uint32_t autocxx_gen_holder2) const = 0;
+        virtual ~Observer() {}
+    };
+    inline uint32_t call_one(const Observer& o) { return o.one(4); }
+    inline uint32_t call_all(const Observer& o) { return o.all(1, 2, 3, 4); }
+    // Through a pointer C++ keeps, so that Rust holds no borrow of the
+    // subclass while the override takes its mutable one.
+    extern Observer* registered;
+    inline void register_observer(Observer& o) { registered = &o; }
+    inline uint32_t call_all_mut() { return registered->all_mut(1, 2, 3, 4); }
+    inline uint32_t call_with_super(const Observer& o) { return o.with_super(1, 2, 3, 4); }
+    inline uint32_t call_holder(const Observer& o) { return o.holder(1, 2); }
+    "};
+    run_test_ex(
+        "Observer* registered;",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_one(obs.borrow().as_ref()), 4);
+            assert_eq!(ffi::call_all(obs.borrow().as_ref()), 1234);
+            ffi::register_observer(obs.as_ref().borrow_mut().pin_mut());
+            assert_eq!(ffi::call_all_mut(), 4321);
+            assert_eq!(ffi::call_with_super(obs.borrow().as_ref()), 1235);
+            assert_eq!(ffi::call_holder(obs.borrow().as_ref()), 12);
+        },
+        quote! {
+            generate!("call_one")
+            generate!("call_all")
+            generate!("register_observer")
+            generate!("call_all_mut")
+            generate!("call_with_super")
+            generate!("call_holder")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn one(&self, b: u32) -> u32 {
+                    b
+                }
+                fn all(&self, me: u32, rc: u32, b: u32, r: u32) -> u32 {
+                    me * 1000 + rc * 100 + b * 10 + r
+                }
+                fn all_mut(&mut self, me: u32, rc: u32, b: u32, r: u32) -> u32 {
+                    r * 1000 + b * 100 + rc * 10 + me
+                }
+                fn with_super(&self, me: u32, rc: u32, b: u32, r: u32) -> u32 {
+                    use ffi::Observer_supers;
+                    self.with_super_super(me, rc, b, r) + 1
+                }
+                fn holder(&self, autocxx_gen_holder: u32, autocxx_gen_holder2: u32) -> u32 {
+                    autocxx_gen_holder * 10 + autocxx_gen_holder2
+                }
+            }
+        }),
+    );
+}
+
 #[test]
 /// Tests the Rust code generated for subclasses when there's a `std` module in scope representing
 /// the C++ `std` namespace. This breaks if any of the generated Rust code fails to fully qualify
