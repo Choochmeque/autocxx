@@ -4092,6 +4092,264 @@ fn test_member_function_templates_in_a_namespace_are_noted() {
     );
 }
 
+/// A conversion operator, which is how a great many C++ classes offer the one
+/// value they wrap. bindgen parses no member from one at all, so before this
+/// the class arrived with no way to read it and nothing saying why; now it
+/// arrives with the note every other unbindable member gets, naming what C++
+/// converts to.
+#[test]
+fn test_conversion_operator_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Distance {
+        public:
+            Distance() : v(12) {}
+            operator long long() const { return v; }
+            uint32_t plain() const { return 34; }
+        private:
+            long long v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Distance::new().within_unique_ptr();
+            assert_eq!(d.plain(), 34);
+        },
+        quote! {
+            generate!("Distance")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a conversion operator to long long here".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A conversion operator whose target is a class type rather than a builtin.
+/// The note names what C++ names, whatever kind of type that is.
+#[test]
+fn test_conversion_operator_to_a_class_type_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        class Label {
+        public:
+            Label() {}
+            operator std::string() const { return std::string(\"hi\"); }
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let l = ffi::Label::new().within_unique_ptr();
+            assert_eq!(l.plain(), 12);
+        },
+        quote! {
+            generate!("Label")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a conversion operator to std::string here".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A call operator. bindgen parses the member and then drops it for want of a
+/// name to generate it under, which left a callable class looking exactly like
+/// one which is not callable.
+#[test]
+fn test_call_operator_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Adder {
+        public:
+            Adder() {}
+            uint32_t operator()(uint32_t a, uint32_t b) const { return a + b; }
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::Adder::new().within_unique_ptr();
+            assert_eq!(a.plain(), 12);
+        },
+        quote! {
+            generate!("Adder")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a call operator here, with parameters of its own (2 of them)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// One class declaring both kinds of operator twice over, beside a method
+/// which binds. Every operator leaves a note, the second of each kind is
+/// numbered by the overload tracker which numbers the bound methods, and the
+/// method beside them is unaffected.
+#[test]
+fn test_a_class_with_every_kind_of_operator_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Everything {
+        public:
+            Everything() {}
+            operator long long() const { return 1; }
+            operator bool() const { return true; }
+            void operator()() const {}
+            void operator()(uint32_t) const {}
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let e = ffi::Everything::new().within_unique_ptr();
+            assert_eq!(e.plain(), 12);
+        },
+        quote! {
+            generate!("Everything")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn conversion_operator1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn call_operator1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a conversion operator to long long here".to_string(),
+            "C++ declares a conversion operator to bool here".to_string(),
+            "C++ declares a call operator here, with parameters of its own (0 of them)".to_string(),
+            "C++ declares a call operator here, with parameters of its own (1 of them)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A private conversion operator and a private call operator get no note, for
+/// the reason a private anything gets none: generated code outside the class
+/// may not name them, so there is nothing the user could do about it.
+#[test]
+fn test_private_operators_are_not_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Secretive {
+        public:
+            Secretive() {}
+            uint32_t plain() const { return 12; }
+        private:
+            operator long long() const { return 1; }
+            void operator()() const {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::Secretive::new().within_unique_ptr();
+            assert_eq!(s.plain(), 12);
+        },
+        quote! {
+            generate!("Secretive")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "conversion operator".to_string(),
+            "call operator".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The operators which are neither of the two above. C++ declares them as
+/// members like any other, bindgen refuses each of them for want of a Rust
+/// spelling, and autocxx has never said anything about one - which is what this
+/// pins, because the two notes are made where those refusals are counted and
+/// must not start speaking for every operator a class declares. The comparison
+/// operators here are also the ones a class is most likely to have, so a note
+/// for each would be noise on classes which read perfectly well without it.
+#[test]
+fn test_other_operators_get_no_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Comparable {
+        public:
+            Comparable() {}
+            bool operator==(const Comparable&) const { return true; }
+            bool operator<(const Comparable&) const { return false; }
+            Comparable operator+(const Comparable&) const { return *this; }
+            uint32_t operator[](uint32_t i) const { return i; }
+            Comparable& operator=(const Comparable&) { return *this; }
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::Comparable::new().within_unique_ptr();
+            assert_eq!(c.plain(), 12);
+        },
+        quote! {
+            generate!("Comparable")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "conversion operator".to_string(),
+            "call operator".to_string(),
+            "BindingGenerationFailure".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Operators on a class in a namespace, which is where the note has to be filed
+/// under the class's own namespace rather than the root.
+#[test]
+fn test_operators_in_a_namespace_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace fx_ns {
+            class Nested {
+            public:
+                Nested() {}
+                operator long long() const { return 1; }
+                void operator()() const {}
+                uint32_t plain() const { return 12; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let n = ffi::fx_ns::Nested::new().within_unique_ptr();
+            assert_eq!(n.plain(), 12);
+        },
+        quote! {
+            generate!("fx_ns::Nested")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// The opaque holders autocxx lowers a `std::shared_ptr<const T>` and friends
 /// to are concrete types too, and must *not* pick up the constructor above
 /// even where the user declares their alias `instantiable!`: what such a
@@ -8848,6 +9106,75 @@ fn test_inherited_method_declines_a_subobject_reached_through_a_private_path() {
     );
 }
 
+/// A base which declares an overload set is not imported onto the deriving
+/// class - the shim cannot select from a set - and the deriving class says so
+/// rather than losing the name without a word. The shape which found this: a
+/// config class whose every getter has a with-default overload, so the whole
+/// family went missing from the deriving class in silence.
+#[test]
+fn test_inherited_overload_set_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_OB {
+        public:
+            uint32_t get(uint32_t a) const { return a; }
+            uint32_t get(uint32_t a, uint32_t b) const { return a + b; }
+            uint32_t solo() const { return 5; }
+        };
+        class inh_OD : public inh_OB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_OD::new().within_unique_ptr();
+            // The name the base declares once still arrives.
+            assert_eq!(d.solo(), 5);
+        },
+        directives_from_lists(&["inh_OD"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn get (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "The base class inh_OB declares 2 functions of this name".to_string(),
+            "Call the overload you want on a reference to inh_OB instead".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The note names the base by its C++ spelling. A nested base is the case
+/// which tells: bindgen's identifier for it is the flattened `inh_NOuter_OB`,
+/// which names nothing in C++, and the note has to say `inh_NOuter::OB`.
+#[test]
+fn test_inherited_overload_set_note_spells_a_nested_base_in_cpp() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_NOuter {
+        public:
+            class OB {
+            public:
+                uint32_t get(uint32_t a) const { return a; }
+                uint32_t get(uint32_t a, uint32_t b) const { return a + b; }
+            };
+        };
+        class inh_ND : public inh_NOuter::OB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::inh_ND::new().within_unique_ptr();
+        },
+        directives_from_lists(&["inh_ND"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "The base class inh_NOuter::OB declares 2 functions of this name".to_string(),
+            "on a reference to inh_NOuter::OB instead".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// `inh_B` writes `using inh_A::foo;` beside a `foo` of its own, so its `foo`
 /// is a merged set of two overloads however few of them autocxx can see, and
 /// a shim calling one of them through `inh_D` would be ambiguous.
@@ -8878,6 +9205,127 @@ fn test_inherited_method_declines_a_base_whose_own_name_is_merged() {
             ty: "inh_D",
             method: "foo",
         })),
+        None,
+    );
+}
+
+/// The merged name leaves a note too, and names the base which merged it.
+/// Declining it used to be the one silent arm of this gate, so the name went
+/// missing from the deriving class with nothing said - the same disappearance
+/// the overload-set note above exists to stop.
+#[test]
+fn test_inherited_merged_name_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_MA {
+        public:
+            uint32_t foo() const { return 1; }
+        };
+        class inh_MB : public inh_MA {
+        public:
+            using inh_MA::foo;
+            uint32_t foo(uint32_t) const { return 2; }
+            uint32_t solo() const { return 5; }
+        };
+        class inh_MD : public inh_MB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_MD::new().within_unique_ptr();
+            // The name the base does not merge still arrives.
+            assert_eq!(d.solo(), 5);
+        },
+        directives_from_lists(&["inh_MD"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn foo (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "The base class inh_MB declares this name both for itself and through a using-declaration".to_string(),
+            "Call the member you want on a reference to inh_MB instead".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The note names the base by its C++ spelling, as the overload-set note does:
+/// bindgen's identifier for a nested base is the flattened `inh_NMOuter_MB`,
+/// which names nothing in C++.
+#[test]
+fn test_inherited_merged_name_note_spells_a_nested_base_in_cpp() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_NMOuter {
+        public:
+            class MA {
+            public:
+                uint32_t foo() const { return 1; }
+            };
+            class MB : public MA {
+            public:
+                using MA::foo;
+                uint32_t foo(uint32_t) const { return 2; }
+            };
+        };
+        class inh_NMD : public inh_NMOuter::MB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::inh_NMD::new().within_unique_ptr();
+        },
+        directives_from_lists(&["inh_NMD"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "The base class inh_NMOuter::MB declares this name both for itself".to_string(),
+            "on a reference to inh_NMOuter::MB instead".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// One note for the name, not one per member of the merged set: the base here
+/// declares two members of `foo` beside its using-declaration, and the gate
+/// reaches each of them.
+#[test]
+fn test_inherited_merged_name_notes_once_per_name() {
+    struct OneNote;
+    impl CodeCheckerFns for OneNote {
+        fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+            let text = quote::quote!(#rs).to_string();
+            let count = text.matches("declares this name both for itself").count();
+            if count != 1 {
+                return Err(TestError::RsCodeExaminationFail(format!(
+                    "expected exactly one merged-name note, found {count}"
+                )));
+            }
+            Ok(())
+        }
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_RA {
+        public:
+            uint32_t foo() const { return 1; }
+        };
+        class inh_RB : public inh_RA {
+        public:
+            using inh_RA::foo;
+            uint32_t foo(uint32_t) const { return 2; }
+            uint32_t foo(uint32_t, uint32_t) const { return 3; }
+        };
+        class inh_RD : public inh_RB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::inh_RD::new().within_unique_ptr();
+        },
+        directives_from_lists(&["inh_RD"], &[], None),
+        None,
+        Some(Box::new(OneNote)),
         None,
     );
 }
@@ -9097,6 +9545,144 @@ fn test_inherited_method_honours_a_throws_designation_on_a_nested_base() {
         quote! {
             generate!("inh_Derived")
             throws!("inh_Outer::inh_Base::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The same designation written with the spelling bindgen flattened the nested
+/// base into, which a nested class answers to everywhere else. The base is not
+/// generated here, so the member imported onto the deriving class is the only
+/// binding there is for the designation to reach.
+#[test]
+fn test_inherited_method_honours_a_flattened_throws_designation_on_a_nested_base() {
+    let cxx = indoc! {"
+        #include <stdexcept>
+        void inh_FlatOuter::inh_FlatBase::boom() const {
+            throw std::runtime_error(\"inherited error\");
+        }
+    "};
+    let hdr = indoc! {"
+        struct inh_FlatOuter {
+            struct inh_FlatBase {
+                void boom() const;
+            };
+        };
+        struct inh_FlatDerived : inh_FlatOuter::inh_FlatBase {
+            inh_FlatDerived() {}
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::inh_FlatDerived::new().within_unique_ptr();
+        assert!(d.boom().is_err());
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        quote! {
+            generate!("inh_FlatDerived")
+            throws!("inh_FlatOuter_inh_FlatBase::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Asking about a second spelling of the base must not make a designation
+/// which named nothing look as though it matched something. The member is
+/// spelled wrong here, under a base spelled right.
+#[test]
+fn test_throws_naming_no_member_of_a_nested_base_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct inh_TypoOuter {
+            struct inh_TypoBase {
+                uint32_t boom() const { return 1; }
+            };
+        };
+        struct inh_TypoDerived : inh_TypoOuter::inh_TypoBase {};
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("inh_TypoDerived")
+            throws!("inh_TypoOuter_inh_TypoBase::bom")
+        },
+        None,
+        &[
+            "DirectiveMatchedNothing",
+            "throws",
+            "inh_TypoOuter_inh_TypoBase::bom",
+        ],
+    );
+}
+
+const INHERITED_NESTED_BASE_CXX: &str = indoc! {"
+    #include <stdexcept>
+    void inh_BothOuter::inh_BothBase::boom() const {
+        throw std::runtime_error(\"inherited error\");
+    }
+"};
+
+const INHERITED_NESTED_BASE_HDR: &str = indoc! {"
+    struct inh_BothOuter {
+        struct inh_BothBase {
+            inh_BothBase() {}
+            void boom() const;
+        };
+    };
+    struct inh_BothDerived : inh_BothOuter::inh_BothBase {
+        inh_BothDerived() {}
+    };
+"};
+
+/// One C++ function, bound twice - on the nested base which declares it and on
+/// the class which inherits it - and one designation. Both bindings are the
+/// same function and are fallible together, whichever of the base's two
+/// spellings the designation was written with.
+#[test]
+fn test_throws_on_a_nested_base_reaches_both_bindings_in_the_cpp_spelling() {
+    run_test_ex(
+        INHERITED_NESTED_BASE_CXX,
+        INHERITED_NESTED_BASE_HDR,
+        quote! {
+            let b = ffi::inh_BothOuter_inh_BothBase::new().within_unique_ptr();
+            assert!(b.boom().is_err());
+            let d = ffi::inh_BothDerived::new().within_unique_ptr();
+            assert!(d.boom().is_err());
+        },
+        quote! {
+            generate!("inh_BothOuter::inh_BothBase")
+            generate!("inh_BothDerived")
+            throws!("inh_BothOuter::inh_BothBase::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+#[test]
+fn test_throws_on_a_nested_base_reaches_both_bindings_in_the_flattened_spelling() {
+    run_test_ex(
+        INHERITED_NESTED_BASE_CXX,
+        INHERITED_NESTED_BASE_HDR,
+        quote! {
+            let b = ffi::inh_BothOuter_inh_BothBase::new().within_unique_ptr();
+            assert!(b.boom().is_err());
+            let d = ffi::inh_BothDerived::new().within_unique_ptr();
+            assert!(d.boom().is_err());
+        },
+        quote! {
+            generate!("inh_BothOuter::inh_BothBase")
+            generate!("inh_BothDerived")
+            throws!("inh_BothOuter_inh_BothBase::boom")
         },
         None,
         None,
@@ -10244,6 +10830,79 @@ fn test_array_pointer_through_alias_refused() {
         &[],
         "keeps a C++ array in its signature",
     );
+}
+
+/// The array spelled out is refused by `ensure_pointee_is_valid` whatever
+/// qualifies it. `const int (*)[3]` reaches that check with bindgen's `const`
+/// marker round the array, which made the pointee a path and let it past, to
+/// be turned down later and for another reason by the check an alias needs -
+/// or, as a struct's field, not to be turned down at all.
+#[test]
+fn test_array_pointer_refused_whatever_qualifies_the_array() {
+    for declaration in [
+        "inline int fx_first(int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(volatile int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const volatile int (*p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(int (* const p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const int (* const p)[3]) { return (*p)[0]; }",
+        "inline int fx_first(const int (**p)[3]) { return (**p)[0]; }",
+        "inline int fx_first(const int (* const& p)[3]) { return (*p)[0]; }",
+        "int (*fx_first())[3];",
+        "const int (*fx_first())[3];",
+        "typedef const int (*fx_Rows)[3]; fx_Rows fx_first();",
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            declaration,
+            quote! {},
+            &["fx_first"],
+            &[],
+            "Pointer pointed to an array",
+        );
+    }
+}
+
+/// The same on a method, where the refusal is of the one member.
+#[test]
+fn test_array_pointer_refused_on_methods_whatever_qualifies_the_array() {
+    for declaration in [
+        "static int first(int (*p)[3]) { return (*p)[0]; }",
+        "static int first(const int (*p)[3]) { return (*p)[0]; }",
+        "int first(const int (*p)[3]) const { return (*p)[0]; }",
+        "virtual int first(const int (*p)[3]) const { return (*p)[0]; } virtual ~fx_Taker() {}",
+        "const int (*first() const)[3] { return nullptr; }",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "Pointer pointed to an array".to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// And as a field, where a struct holding one cannot be POD whichever way
+/// the array is qualified.
+#[test]
+fn test_array_pointer_field_is_not_pod_whatever_qualifies_the_array() {
+    for field in ["int (*rows)[3];", "const int (*rows)[3];"] {
+        let hdr = format!("struct fx_Table {{ {field} int count; }};");
+        run_test_expect_fail_with_error(
+            "",
+            &hdr,
+            quote! {},
+            &[],
+            &["fx_Table"],
+            "Pointer pointed to an array",
+        );
+    }
 }
 
 /// `std::array<T, N>` by value: the shape reported upstream as
@@ -12879,8 +13538,12 @@ fn test_double_underscores_ignored() {
     run_test_ex("", hdr, rs, quote! { generate_all!() }, None, None, None);
 }
 
+/// A chain of aliases which passes through names cxx cannot spell, and ends
+/// at a builtin. cxx never has to name an alias - the bridge names what the
+/// chain resolves to - so the reserved link is resolved through rather than
+/// refused, and the member taking the alias binds.
 #[test]
-fn test_double_underscore_typedef_ignored() {
+fn test_double_underscore_typedef_resolved_through() {
     let hdr = indoc! {"
     #include <cstdint>
     typedef int __fx_int32_t;
@@ -12898,8 +13561,252 @@ fn test_double_underscore_typedef_ignored() {
     let rs = quote! {
         let b = ffi::B::new().within_unique_ptr();
         assert_eq!(b.get_a(), 2);
+        assert_eq!(b.take_foo(autocxx::c_int(1)), 3);
     };
     run_test("", hdr, rs, &["B"], &[]);
+}
+
+/// As above for a free function and for a method taking and returning the
+/// alias, the chain ending at `long` so that the alias reaches Rust as the
+/// `c_long` newtype - what an unaliased `long` gives. This is the shape of
+/// macOS's `time_t`, which is `__darwin_time_t`, which is `long`.
+#[test]
+fn test_reserved_name_in_typedef_chain_in_signature() {
+    let hdr = indoc! {"
+    typedef long __fake_reserved_t;
+    typedef __fake_reserved_t my_time_t;
+    inline my_time_t double_it(my_time_t t) { return t * 2; }
+    struct Holder {
+        Holder() : t(7) {}
+        my_time_t get() const { return t; }
+        void set(my_time_t v) { t = v; }
+        my_time_t t;
+    };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::double_it(autocxx::c_long(21)), autocxx::c_long(42));
+        let mut h = ffi::Holder::new().within_unique_ptr();
+        assert_eq!(h.get(), autocxx::c_long(7));
+        h.pin_mut().set(autocxx::c_long(9));
+        assert_eq!(h.get(), autocxx::c_long(9));
+    };
+    run_test("", hdr, rs, &["double_it", "Holder"], &[]);
+}
+
+/// The reserved name written straight into a signature, rather than reached
+/// through a further alias. Same answer: the bridge names the `long`, so
+/// there is nothing for the rule to protect.
+#[test]
+fn test_reserved_name_typedef_used_directly_in_signature() {
+    let hdr = indoc! {"
+    typedef long __fake_reserved_t;
+    inline __fake_reserved_t double_it(__fake_reserved_t t) { return t * 2; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::double_it(autocxx::c_long(21)), autocxx::c_long(42));
+    };
+    run_test("", hdr, rs, &["double_it"], &[]);
+}
+
+/// The same alias as a POD struct field, which reaches Rust as the integer
+/// bindgen wrote - exactly as an unaliased `long` field does. Nothing below
+/// names that integer, whose width varies by platform.
+#[test]
+fn test_reserved_name_in_typedef_chain_in_pod_field() {
+    let hdr = indoc! {"
+    typedef long __fake_reserved_t;
+    typedef __fake_reserved_t my_time_t;
+    struct Stamped {
+        my_time_t t;
+    };
+    "};
+    let rs = quote! {
+        let s = ffi::Stamped { t: 5 };
+        assert_eq!(s.t, 5);
+    };
+    run_test("", hdr, rs, &[], &["Stamped"]);
+}
+
+/// The refusal stands where resolving through the reserved link gains
+/// nothing, the chain ending at a type cxx cannot name either.
+#[test]
+fn test_reserved_name_typedef_to_unnameable_type_still_refused() {
+    let hdr = indoc! {"
+    struct __Hidden { int a; };
+    typedef __Hidden my_hidden_t;
+    inline int read_hidden(const my_hidden_t& h) { return h.a; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("read_hidden")
+        },
+        None,
+        &[
+            "read_hidden",
+            "did not result in any usable code being generated",
+            "Names containing __ are reserved by C++",
+        ],
+    );
+}
+
+/// As above where the reserved names are aliases rather than the type the
+/// chain ends at: every link is skipped and the refusal still arrives.
+#[test]
+fn test_reserved_name_typedef_chain_to_unnameable_type_still_refused() {
+    let hdr = indoc! {"
+    struct __Hidden { int a; };
+    typedef __Hidden __mid_t;
+    typedef __mid_t outer_t;
+    inline int read_outer(const outer_t& h) { return h.a; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("read_outer")
+        },
+        None,
+        &[
+            "read_outer",
+            "did not result in any usable code being generated",
+            "Names containing __ are reserved by C++",
+        ],
+    );
+}
+
+/// A `block!` written against a link of the chain is the last word on it:
+/// the walk refuses through that link rather than resolving past it.
+#[test]
+fn test_reserved_name_typedef_chain_blocked_link_refused() {
+    let hdr = indoc! {"
+    typedef long __fx_blocked_t;
+    typedef __fx_blocked_t __fx_mid_t;
+    typedef __fx_mid_t fx_public_t;
+    inline fx_public_t fx_get_pub() { return 42; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("fx_get_pub")
+            block!("__fx_blocked_t")
+        },
+        None,
+        &[
+            "fx_get_pub",
+            "did not result in any usable code being generated",
+            "type marked as blocked",
+        ],
+    );
+}
+
+/// The same refusal when the blocked link is entered directly, with no outer
+/// alias over it: same directive, same answer.
+#[test]
+fn test_reserved_name_typedef_chain_blocked_link_refused_direct() {
+    let hdr = indoc! {"
+    typedef long __fx_blocked_t;
+    typedef __fx_blocked_t __fx_mid_t;
+    inline __fx_mid_t fx_get_mid() { return 42; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("fx_get_mid")
+            block!("__fx_blocked_t")
+        },
+        None,
+        &[
+            "fx_get_mid",
+            "did not result in any usable code being generated",
+            "type marked as blocked",
+        ],
+    );
+}
+
+/// A `block!` on the reserved name itself, written straight into the
+/// signature: the block reason wins over the ident rules, so the caller
+/// hears about the directive and not about underscores.
+#[test]
+fn test_reserved_name_typedef_blocked_itself_refused() {
+    let hdr = indoc! {"
+    typedef long __fx_blocked_t;
+    inline __fx_blocked_t fx_get_b() { return 42; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("fx_get_b")
+            block!("__fx_blocked_t")
+        },
+        None,
+        &[
+            "fx_get_b",
+            "did not result in any usable code being generated",
+            "type marked as blocked",
+        ],
+    );
+}
+
+/// A reserved link whose target is no bare path but a marker: `typedef const
+/// int __ci` renders as `__bindgen_marker_Const<c_int>`, and the walk hands
+/// that whole type to conversion, which unwraps the marker as it would have
+/// for the typedef itself.
+#[test]
+fn test_reserved_name_typedef_to_const_int() {
+    let hdr = indoc! {"
+    typedef const int __fx_ci;
+    typedef __fx_ci fx_ci_t;
+    inline int fx_take_ci(fx_ci_t v) { return v + 1; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_take_ci(autocxx::c_int(4)), autocxx::c_int(5));
+    };
+    run_test("", hdr, rs, &["fx_take_ci"], &[]);
+}
+
+/// As above where the target is not a path at all: a pointer, which bindgen
+/// writes as `*mut` with no marker around it.
+#[test]
+fn test_reserved_name_typedef_to_pointer() {
+    let hdr = indoc! {"
+    #include <cstdint>
+    typedef int32_t* __fx_ip;
+    typedef __fx_ip fx_ip_t;
+    inline int32_t fx_deref(fx_ip_t p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v: i32 = 7;
+        unsafe {
+            assert_eq!(ffi::fx_deref(&mut v as *mut i32), 7);
+        }
+    };
+    run_test("", hdr, rs, &["fx_deref"], &[]);
+}
+
+/// The real case. Every platform reaches `time_t` through a reserved name -
+/// `__darwin_time_t` on macOS, `__time_t` on glibc, `__time64_t` on MSVC -
+/// and they end at different integers, so nothing below names one.
+#[test]
+fn test_time_t_in_signature() {
+    let hdr = indoc! {"
+    #include <ctime>
+    inline time_t zero_time() { return 0; }
+    inline bool time_is_zero(time_t t) { return t == 0; }
+    "};
+    let rs = quote! {
+        assert!(ffi::time_is_zero(ffi::zero_time()));
+    };
+    run_test("", hdr, rs, &["zero_time", "time_is_zero"], &[]);
 }
 
 #[test]
@@ -13531,18 +14438,22 @@ fn test_vec_and_up_of_primitives() {
 
 #[test]
 fn test_pointer_to_pointer() {
-    // Just ensures the troublesome API is ignored
+    // The pointee's pointee is only forward-declared where the method is.
     let hdr = indoc! {"
         namespace operations_research {
         class a;
         class Solver {
         public:
-          struct b c(a **);
+          bool c(a **p) { return *p == nullptr; }
         };
         class a {};
         } // namespace operations_research
     "};
-    let rs = quote! {};
+    let rs = quote! {
+        let mut solver = ffi::operations_research::Solver::new().within_unique_ptr();
+        let mut p: *mut ffi::operations_research::a = std::ptr::null_mut();
+        assert!(unsafe { solver.pin_mut().c(&mut p) });
+    };
     run_test("", hdr, rs, &["operations_research::Solver"], &[]);
 }
 
@@ -13588,22 +14499,22 @@ fn test_pod_with_typedef_pointer_to_pointer_field() {
 #[test]
 fn test_typedef_pointer_to_pointer_in_signature() {
     // The alias survives its own definition - which the explicit `generate!`
-    // for it insists on, since a directive yielding nothing usable is an error,
-    // and which the Rust body then uses. A signature still can't take one, so
-    // the method goes, leaving behind the documented stub which says why. That
-    // reason is the point: before, the method went too, but for the second-hand
-    // reason that a type it mentioned had been ignored.
+    // for it insists on, since a directive yielding nothing usable is an error
+    // - and a signature takes it as the pointer to a pointer it names.
     // https://github.com/google/autocxx/issues/1278
     let hdr = indoc! {"
         typedef float** Matrix;
         class Bob {
         public:
-            void take_matrix(Matrix m);
+            float take_matrix(Matrix m) { return **m; }
         };
     "};
     let rs = quote! {
-        let m: ffi::Matrix = std::ptr::null_mut();
-        assert!(m.is_null());
+        let mut cell: f32 = 3.0;
+        let mut row: *mut f32 = &mut cell;
+        let m: ffi::Matrix = &mut row;
+        let mut bob = ffi::Bob::new().within_unique_ptr();
+        assert_eq!(unsafe { bob.pin_mut().take_matrix(m) }, 3.0);
     };
     run_test_ex(
         "",
@@ -13614,9 +14525,7 @@ fn test_typedef_pointer_to_pointer_in_signature() {
             generate!("Matrix")
         },
         None,
-        Some(make_string_finder(vec![
-            "Pointer pointed to another pointer".to_string(),
-        ])),
+        None,
         None,
     );
 }
@@ -13666,10 +14575,7 @@ fn test_pod_with_using_alias_pointer_to_pointer_field() {
 
 #[test]
 fn test_pod_with_typedef_triple_pointer_field() {
-    // One level of nesting and no more. The outer pointer of a typedef target
-    // is not judged where it is written, but its pointee is converted as
-    // though behind a reference, exactly as a struct field's is, so `Cube` is
-    // still refused with `InvalidPointerPointee` and `Bob` cannot be POD.
+    // Any depth: a pointer is data whatever it points at.
     // https://github.com/google/autocxx/issues/1278
     let hdr = indoc! {"
         #include <cstdint>
@@ -13679,37 +14585,34 @@ fn test_pod_with_typedef_triple_pointer_field() {
             Cube data;
         };
     "};
-    let rs = quote! {};
-    run_test_expect_fail_with_error(
-        "",
-        hdr,
-        rs,
-        &[],
-        &["Bob"],
-        "dependent type Cube isn't known",
-    );
+    let rs = quote! {
+        let mut cell: f32 = 3.0;
+        let mut row: *mut f32 = &mut cell;
+        let mut plane: *mut *mut f32 = &mut row;
+        let b = ffi::Bob { a: 12, data: &mut plane };
+        assert_eq!(b.a, 12);
+        assert_eq!(unsafe { ***b.data }, 3.0);
+    };
+    run_test("", hdr, rs, &[], &["Bob"]);
 }
 
 #[test]
 fn test_typedef_to_pointer_to_pointer_to_pointer_alias() {
-    // `Deep` is `float***` however it is spelled, and is refused as such.
-    //
-    // It used to depend on the spelling. While `Matrix` was thrown away at its
-    // own definition, `Deep` inherited the failure and became an opaque
-    // stand-in - and `take` generated against that, taking a reference to a
-    // type cxx knew nothing about but could pass along. The same C++ type
-    // written `typedef float*** Deep` got no such treatment: it was refused
-    // outright and `take` was dropped. Now that `Matrix` survives, `Deep`
-    // resolves through it and both spellings are refused alike, which is worth
-    // the one binding the inconsistency was handing out.
+    // `Deep` is `float***` however it is spelled, and is bound as such.
     // https://github.com/google/autocxx/issues/1278
     let hdr = indoc! {"
         typedef float** Matrix;
         typedef Matrix* Deep;
-        inline void take(const Deep& d) { (void)d; }
+        inline float take(const Deep& d) { return ***d; }
     "};
-    let rs = quote! {};
-    run_test_expect_fail_with_error("", hdr, rs, &["take"], &[], "InvalidPointerPointee");
+    let rs = quote! {
+        let mut cell: f32 = 3.0;
+        let mut row: *mut f32 = &mut cell;
+        let mut plane: *mut *mut f32 = &mut row;
+        let deep: *mut *mut *mut f32 = &mut plane;
+        assert_eq!(unsafe { ffi::take(&deep) }, 3.0);
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["take"]);
 }
 
 #[test]
@@ -17003,13 +17906,20 @@ fn test_bitfield_after_a_substituted_base_is_not_placed_early() {
         rs,
         directives_from_lists(&["fx_Bits", "fx_bits_sizeof", "fx_bits_alignof"], &[], None),
         None,
-        // How many bytes the run is depends on the ABI - nine on Itanium,
-        // sixteen where a base lends no tail padding - so what is read here is
-        // that it is written, and written where the base field ends.
-        Some(make_rust_code_finder(vec![quote! {
-            pub _base: root::fx_BitTail,
-            pub __bindgen_padding_bases:
-        }])),
+        // The run ends where the members start, which depends on the ABI - at
+        // nine on Itanium, sixteen where a base lends no tail padding - and its
+        // type follows its length (`u8` for one byte, `[u8; N]` above). So what
+        // is read here is that it is written, where the base field ends, and
+        // not behind the opaque marker.
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                pub _base: root::fx_BitTail,
+                pub __bindgen_padding_bases:
+            }]),
+            make_string_absence_finder(vec![
+                "__bindgen_padding_bases : __bindgen_marker_Opaque".to_string()
+            ]),
+        ])),
         None,
     );
 }
@@ -20905,7 +21815,8 @@ fn test_issue_1366_reference_field_still_has_no_default_ctor() {
         &[],
         &[
             "E0599",
-            "no associated function or constant named `new` found",
+            // rustc 1.101 nightly says "no method named" where older compilers say "no associated function or constant named".
+            "named `new` found",
         ],
     );
 }
@@ -21958,6 +22869,89 @@ fn test_non_pv_subclass_simple() {
                 a: u32
             }
             impl Observer_methods for MyObserver {
+            }
+        }),
+    );
+}
+
+/// The function C++ reaches a Rust override through has names of its own to
+/// find: the holder it is handed, and the borrow of the Rust object it takes
+/// out of that. None of them may be a name the method's own parameters can
+/// have, or the parameter is shadowed and something else is passed on in its
+/// place. `me`, `rc`, `b` and `r` are what those names used to be.
+#[test]
+fn test_subclass_parameters_named_after_trampoline_locals() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t one(uint32_t b) const = 0;
+        virtual uint32_t all(uint32_t me, uint32_t rc, uint32_t b, uint32_t r) const = 0;
+        virtual uint32_t all_mut(uint32_t me, uint32_t rc, uint32_t b, uint32_t r) = 0;
+        virtual uint32_t with_super(uint32_t me, uint32_t rc, uint32_t b, uint32_t r) const {
+            return me * 1000 + rc * 100 + b * 10 + r;
+        }
+        virtual uint32_t holder(uint32_t autocxx_gen_holder, uint32_t autocxx_gen_holder2) const = 0;
+        virtual ~Observer() {}
+    };
+    inline uint32_t call_one(const Observer& o) { return o.one(4); }
+    inline uint32_t call_all(const Observer& o) { return o.all(1, 2, 3, 4); }
+    // Through a pointer C++ keeps, so that Rust holds no borrow of the
+    // subclass while the override takes its mutable one.
+    extern Observer* registered;
+    inline void register_observer(Observer& o) { registered = &o; }
+    inline uint32_t call_all_mut() { return registered->all_mut(1, 2, 3, 4); }
+    inline uint32_t call_with_super(const Observer& o) { return o.with_super(1, 2, 3, 4); }
+    inline uint32_t call_holder(const Observer& o) { return o.holder(1, 2); }
+    "};
+    run_test_ex(
+        "Observer* registered;",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_one(obs.borrow().as_ref()), 4);
+            assert_eq!(ffi::call_all(obs.borrow().as_ref()), 1234);
+            ffi::register_observer(obs.as_ref().borrow_mut().pin_mut());
+            assert_eq!(ffi::call_all_mut(), 4321);
+            assert_eq!(ffi::call_with_super(obs.borrow().as_ref()), 1235);
+            assert_eq!(ffi::call_holder(obs.borrow().as_ref()), 12);
+        },
+        quote! {
+            generate!("call_one")
+            generate!("call_all")
+            generate!("register_observer")
+            generate!("call_all_mut")
+            generate!("call_with_super")
+            generate!("call_holder")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn one(&self, b: u32) -> u32 {
+                    b
+                }
+                fn all(&self, me: u32, rc: u32, b: u32, r: u32) -> u32 {
+                    me * 1000 + rc * 100 + b * 10 + r
+                }
+                fn all_mut(&mut self, me: u32, rc: u32, b: u32, r: u32) -> u32 {
+                    r * 1000 + b * 100 + rc * 10 + me
+                }
+                fn with_super(&self, me: u32, rc: u32, b: u32, r: u32) -> u32 {
+                    use ffi::Observer_supers;
+                    self.with_super_super(me, rc, b, r) + 1
+                }
+                fn holder(&self, autocxx_gen_holder: u32, autocxx_gen_holder2: u32) -> u32 {
+                    autocxx_gen_holder * 10 + autocxx_gen_holder2
+                }
             }
         }),
     );
@@ -23223,6 +24217,614 @@ fn test_pv_subclass_types() {
                 }
             }
         }),
+    );
+}
+
+/// A virtual method which returns a reference and takes more than one - the
+/// receiver counts - is one autocxx gives no binding, because nothing says
+/// which of them the result borrows from. Overriding it from Rust would need
+/// the same answer, so a subclass gets no trait method for it, no `_super`
+/// helper and no C++ override. Where the superclass implements the method
+/// that is all there is to it: the rest of the subclass works, and C++ calls
+/// reach the superclass.
+///
+/// `fx_hidden` is the one which used to stop the whole module building. A
+/// `private` method has no `_super` helper, so nothing took its override away
+/// and that was generated with a return type whose lifetime Rust could not
+/// elide.
+#[test]
+fn test_subclass_skips_virtual_method_with_ambiguous_reference_return() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const = 0;
+        virtual uint32_t bar() const { return 2; }
+        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t&) const { return a; }
+        virtual uint32_t& fx_pick_mut(uint32_t&, uint32_t& b) { return b; }
+        virtual const uint32_t& fx_mixed(const uint32_t& a, uint32_t) const { return a; }
+        static const uint32_t& fx_first(const uint32_t& a, const uint32_t&) { return a; }
+        uint32_t via_hidden(uint32_t a, uint32_t b) const { return fx_hidden(a, b); }
+        virtual ~Observer() {}
+    private:
+        virtual const uint32_t& fx_hidden(const uint32_t&, const uint32_t& b) const { return b; }
+    };
+    inline uint32_t call_foo(const Observer& o) { return o.foo(); }
+    inline uint32_t call_bar(const Observer& o) { return o.bar(); }
+    inline uint32_t call_pick(const Observer& o, uint32_t a, uint32_t b) { return o.fx_pick(a, b); }
+    inline uint32_t call_pick_mut(Observer& o, uint32_t a, uint32_t b) { return o.fx_pick_mut(a, b); }
+    inline uint32_t call_mixed(const Observer& o, uint32_t a) { return o.fx_mixed(a, 0); }
+    inline uint32_t call_hidden(const Observer& o, uint32_t a, uint32_t b) { return o.via_hidden(a, b); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_foo(obs.borrow().as_ref()), 7);
+            assert_eq!(ffi::call_bar(obs.borrow().as_ref()), 3);
+            assert_eq!(ffi::call_pick(obs.borrow().as_ref(), 10, 20), 10);
+            assert_eq!(ffi::call_pick_mut(obs.as_ref().borrow_mut().pin_mut(), 10, 20), 20);
+            assert_eq!(ffi::call_mixed(obs.borrow().as_ref(), 10), 10);
+            assert_eq!(ffi::call_hidden(obs.borrow().as_ref(), 10, 20), 20);
+        },
+        quote! {
+            generate!("call_foo")
+            generate!("call_bar")
+            generate!("call_pick")
+            generate!("call_pick_mut")
+            generate!("call_mixed")
+            generate!("call_hidden")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        Some(make_checks(vec![
+            Box::new(CppMatcher::new(&[], &["fx_"])),
+            make_string_absence_finder(vec![
+                "MyObserver_fx_".into(),
+                "fx_pick_super".into(),
+                "fx_pick_mut_super".into(),
+                "fx_mixed_super".into(),
+            ]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    7
+                }
+                fn bar(&self) -> u32 {
+                    use ffi::Observer_supers;
+                    self.bar_super() + 1
+                }
+            }
+        }),
+    );
+}
+
+/// The other half of
+/// [`test_subclass_skips_virtual_method_with_ambiguous_reference_return`]:
+/// the method is not there to be overridden, and neither is its `_super`
+/// helper.
+#[test]
+fn test_subclass_cannot_override_virtual_method_with_ambiguous_reference_return() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const { return 1; }
+        virtual const uint32_t& fx_pick(const uint32_t& a, const uint32_t&) const { return a; }
+        virtual ~Observer() {}
+    };
+    inline void bar() {}
+    "};
+    let directives = quote! {
+        generate!("bar")
+        subclass!("Observer",MyObserver)
+    };
+    let rs = quote! {
+        MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+    };
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        rs.clone(),
+        directives.clone(),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn fx_pick<'a>(&'a self, a: &'a u32, _b: &'a u32) -> &'a u32 {
+                    a
+                }
+            }
+        }),
+        &["E0407", "fx_pick", "Observer_methods"],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        rs,
+        directives,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    use ffi::Observer_supers;
+                    *self.fx_pick_super(&1, &2)
+                }
+            }
+        }),
+        &["E0599", "fx_pick_super"],
+    );
+}
+
+/// A *pure* virtual method of the same shape is a different matter. C++ will
+/// not create an object of a class which leaves one unimplemented, so a
+/// subclass which cannot override it cannot exist, and the `subclass!`
+/// directive is refused by name - instead of the generated Rust failing to
+/// build with a missing lifetime specifier, which is what used to happen, or
+/// the C++ compiler calling the peer class abstract.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_with_ambiguous_reference_return() {
+    for (method, reason) in [
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, const uint32_t& b) const = 0;",
+            ">1 input reference parameters",
+        ),
+        // The receiver is a reference too.
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a) const = 0;",
+            ">1 input reference parameters",
+        ),
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, uint32_t b) = 0;",
+            ">1 input reference parameters",
+        ),
+        (
+            "virtual uint32_t& fx_choose(uint32_t& a) = 0;",
+            ">1 input mutable reference parameters",
+        ),
+        (
+            "virtual uint32_t& fx_choose(const uint32_t& a) const = 0;",
+            "no mutable reference parameters",
+        ),
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             class Observer {{\n\
+             public:\n\
+                 Observer() {{}}\n\
+                 {method}\n\
+                 virtual ~Observer() {{}}\n\
+             }};\n\
+             inline void bar() {{}}\n"
+        );
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! {
+                generate!("bar")
+                subclass!("Observer",MyObserver)
+            },
+            Some(quote! {
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver {
+                }
+                impl ffi::Observer_methods for MyObserver {
+                }
+            }),
+            &[
+                "SubclassCannotOverridePureVirtual",
+                "'subclass' directive for 'MyObserver'",
+                "Observer",
+                "fx_choose",
+                reason,
+            ],
+        );
+    }
+}
+
+/// A `returns_borrow_from!` directive which does not settle where the result
+/// borrows from - it names no parameter of the method, or one which cannot be
+/// borrowed from - leaves the method as ambiguous as it was without one, and
+/// a subclass treats it the same way: no override, and the superclass's
+/// implementation stands.
+///
+/// Both methods are `private`, so neither has a `_super` helper whose refusal
+/// would have taken the override away regardless.
+#[test]
+fn test_subclass_skips_virtual_method_whose_borrow_source_directive_settles_nothing() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const = 0;
+        uint32_t via_unnamed(uint32_t a, uint32_t b) const { return fx_unnamed(a, b); }
+        uint32_t via_by_value(uint32_t a, uint32_t n) const { return fx_by_value(a, n); }
+        virtual ~Observer() {}
+    private:
+        virtual const uint32_t& fx_unnamed(const uint32_t& a, const uint32_t&) const { return a; }
+        virtual const uint32_t& fx_by_value(const uint32_t& a, uint32_t) const { return a; }
+    };
+    inline uint32_t call_foo(const Observer& o) { return o.foo(); }
+    inline uint32_t call_unnamed(const Observer& o) { return o.via_unnamed(10, 20); }
+    inline uint32_t call_by_value(const Observer& o) { return o.via_by_value(10, 20); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_foo(obs.borrow().as_ref()), 7);
+            assert_eq!(ffi::call_unnamed(obs.borrow().as_ref()), 10);
+            assert_eq!(ffi::call_by_value(obs.borrow().as_ref()), 10);
+        },
+        quote! {
+            generate!("call_foo")
+            generate!("call_unnamed")
+            generate!("call_by_value")
+            subclass!("Observer",MyObserver)
+            returns_borrow_from!("Observer::fx_unnamed", "nosuch")
+            returns_borrow_from!("Observer::fx_by_value", "#1")
+        },
+        None,
+        Some(make_string_absence_finder(vec!["MyObserver_fx_".into()])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    7
+                }
+            }
+        }),
+    );
+}
+
+/// The pure virtual half of
+/// [`test_subclass_skips_virtual_method_whose_borrow_source_directive_settles_nothing`].
+/// There is no subclass to be had, and the refusal carries what the directive
+/// got wrong: that is the thing the user can put right.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_whose_borrow_source_directive_settles_nothing() {
+    for (method, directives, reason) in [
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, const uint32_t& b) const = 0;",
+            quote! { returns_borrow_from!("Observer::fx_choose", "nosuch") },
+            "has none by that name",
+        ),
+        (
+            "virtual const uint32_t& fx_choose(const uint32_t& a, uint32_t n) const = 0;",
+            quote! { returns_borrow_from!("Observer::fx_choose", "n") },
+            "rather than as a Rust reference",
+        ),
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             class Observer {{\n\
+             public:\n\
+                 Observer() {{}}\n\
+                 {method}\n\
+                 virtual ~Observer() {{}}\n\
+             }};\n\
+             inline void bar() {{}}\n"
+        );
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! {
+                generate!("bar")
+                subclass!("Observer",MyObserver)
+                #directives
+            },
+            Some(quote! {
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver {
+                }
+                impl ffi::Observer_methods for MyObserver {
+                }
+            }),
+            &[
+                "SubclassCannotOverridePureVirtual",
+                "'subclass' directive for 'MyObserver'",
+                "returns_borrow_from",
+                "Observer::fx_choose",
+                reason,
+            ],
+        );
+    }
+}
+
+/// A virtual method which returns a reference cannot be overridden from
+/// Rust even when the receiver is the only reference it takes. The Rust
+/// object is borrowed from its `RefCell` for the call and no longer, so a
+/// reference into it could not outlive the override which returned it. The
+/// subclass therefore gets no override, and C++ keeps the superclass's own.
+///
+/// Nothing here overrides any of the `fx_` methods, which is the point: a
+/// superclass which merely declared one used to stop the whole module
+/// building.
+#[test]
+fn test_subclass_leaves_reference_returning_virtual_methods_to_superclass() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    struct fx_Tally { uint32_t a; };
+    class Observer {
+    public:
+        Observer() : held(5), scaled(0), tally{9} {}
+        virtual uint32_t foo() const = 0;
+        virtual const uint32_t& fx_held() const { return held; }
+        virtual uint32_t& fx_held_mut() { return held; }
+        virtual const fx_Tally& fx_tally() const { return tally; }
+        virtual fx_Tally& fx_tally_mut() { return tally; }
+        virtual const uint32_t& fx_scaled(uint32_t by) const { scaled = held * by; return scaled; }
+        uint32_t via_guarded() const { return fx_guarded(); }
+        uint32_t via_hidden() const { return fx_hidden(); }
+        virtual ~Observer() {}
+    protected:
+        virtual const uint32_t& fx_guarded() const { return held; }
+    private:
+        virtual const uint32_t& fx_hidden() const { return held; }
+        uint32_t held;
+        mutable uint32_t scaled;
+        fx_Tally tally;
+    };
+    inline uint32_t call_foo(const Observer& o) { return o.foo(); }
+    inline uint32_t call_held(const Observer& o) { return o.fx_held(); }
+    inline uint32_t call_held_mut(Observer& o) { return o.fx_held_mut(); }
+    inline uint32_t call_tally(const Observer& o) { return o.fx_tally().a; }
+    inline uint32_t call_tally_mut(Observer& o) { return o.fx_tally_mut().a; }
+    inline uint32_t call_scaled(const Observer& o) { return o.fx_scaled(3); }
+    inline uint32_t call_guarded(const Observer& o) { return o.via_guarded(); }
+    inline uint32_t call_hidden(const Observer& o) { return o.via_hidden(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_foo(obs.borrow().as_ref()), 7);
+            assert_eq!(ffi::call_held(obs.borrow().as_ref()), 5);
+            assert_eq!(ffi::call_held_mut(obs.as_ref().borrow_mut().pin_mut()), 5);
+            assert_eq!(ffi::call_tally(obs.borrow().as_ref()), 9);
+            assert_eq!(ffi::call_tally_mut(obs.as_ref().borrow_mut().pin_mut()), 9);
+            assert_eq!(ffi::call_scaled(obs.borrow().as_ref()), 15);
+            assert_eq!(ffi::call_guarded(obs.borrow().as_ref()), 5);
+            assert_eq!(ffi::call_hidden(obs.borrow().as_ref()), 5);
+            // There is no `_super` helper either, and no need of one: with no
+            // override in the way, the superclass's own binding reaches the
+            // superclass's implementation.
+            let obs = obs.borrow();
+            let sup: &ffi::Observer = obs.as_ref();
+            assert_eq!(*sup.fx_held(), 5);
+            assert_eq!(sup.fx_tally().a, 9);
+            assert_eq!(*sup.fx_scaled(2), 10);
+        },
+        quote! {
+            generate!("call_foo")
+            generate!("call_held")
+            generate!("call_held_mut")
+            generate!("call_tally")
+            generate!("call_tally_mut")
+            generate!("call_scaled")
+            generate!("call_guarded")
+            generate!("call_hidden")
+            generate_pod!("fx_Tally")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "MyObserver_fx_".into(),
+            "fx_held_super".into(),
+            "fx_held_mut_super".into(),
+            "fx_tally_super".into(),
+            "fx_tally_mut_super".into(),
+            "fx_scaled_super".into(),
+            "fx_guarded_super".into(),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    7
+                }
+            }
+        }),
+    );
+}
+
+/// The other half of
+/// [`test_subclass_leaves_reference_returning_virtual_methods_to_superclass`]:
+/// the method is not there to be overridden, and neither is a `_super`
+/// helper.
+#[test]
+fn test_subclass_cannot_override_reference_returning_virtual_method() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() : held(5) {}
+        virtual uint32_t foo() const { return 1; }
+        virtual const uint32_t& fx_held() const { return held; }
+        virtual ~Observer() {}
+    private:
+        uint32_t held;
+    };
+    inline void bar() {}
+    "};
+    let directives = quote! {
+        generate!("bar")
+        subclass!("Observer",MyObserver)
+    };
+    let rs = quote! {
+        MyObserver::new_rust_owned(MyObserver { held: 3, cpp_peer: Default::default() });
+    };
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        rs.clone(),
+        directives.clone(),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+                held: u32,
+            }
+            impl Observer_methods for MyObserver {
+                fn fx_held(&self) -> &u32 {
+                    &self.held
+                }
+            }
+        }),
+        &["E0407", "fx_held", "Observer_methods"],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        rs,
+        directives,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+                held: u32,
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    use ffi::Observer_supers;
+                    *self.fx_held_super() + self.held
+                }
+            }
+        }),
+        &["E0599", "fx_held_super"],
+    );
+}
+
+/// A *pure* virtual method returning a reference leaves no subclass to be
+/// had, for the reason
+/// [`test_subclass_refused_for_pure_virtual_method_with_ambiguous_reference_return`]
+/// gives, and the directive is refused with the reason which is true of this
+/// shape: there is one input the result could borrow from, and it is the one
+/// which cannot be borrowed from for long enough.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_returning_reference() {
+    for method in [
+        "public: virtual const uint32_t& fx_latest() const = 0;",
+        "public: virtual uint32_t& fx_latest() = 0;",
+        "public: virtual const fx_Tally& fx_latest() const = 0;",
+        "public: virtual fx_Tally& fx_latest() = 0;",
+        "public: virtual const uint32_t& fx_latest(uint32_t since) const = 0;",
+        "protected: virtual const uint32_t& fx_latest() const = 0;",
+        "private: virtual const uint32_t& fx_latest() const = 0;",
+    ] {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             struct fx_Tally {{ uint32_t a; }};\n\
+             class Observer {{\n\
+             public:\n\
+                 Observer() {{}}\n\
+                 virtual ~Observer() {{}}\n\
+             {method}\n\
+             }};\n\
+             inline void bar() {{}}\n"
+        );
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! {
+                generate!("bar")
+                generate_pod!("fx_Tally")
+                subclass!("Observer",MyObserver)
+            },
+            Some(quote! {
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver {
+                }
+                impl ffi::Observer_methods for MyObserver {
+                }
+            }),
+            &[
+                "SubclassCannotOverridePureVirtual",
+                "'subclass' directive for 'MyObserver'",
+                "Observer",
+                "fx_latest",
+                "OverrideReturnsReference",
+                "borrowed only for the duration of the call",
+            ],
+        );
+    }
+}
+
+/// With a `returns_borrow_from!` directive naming the receiver, what the user
+/// is told about is the directive: it settles which input the result borrows
+/// from, and it is the directive which a subclassed class's virtual method
+/// cannot yet take.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_returning_reference_under_directive() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual const uint32_t& fx_latest() const = 0;
+        virtual ~Observer() {}
+    };
+    inline void bar() {}
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bar")
+            subclass!("Observer",MyObserver)
+            returns_borrow_from!("Observer::fx_latest", "self")
+        },
+        Some(quote! {
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl ffi::Observer_methods for MyObserver {
+            }
+        }),
+        &[
+            "BorrowSourceOnSubclassPureVirtual",
+            "Observer::fx_latest",
+            "is not yet supported on a virtual method of a class named in 'subclass'",
+        ],
     );
 }
 
@@ -30206,6 +31808,69 @@ fn test_no_zero_filled_default_for_enum_field() {
 }
 
 #[test]
+/// A POD struct with padding can be built from Rust with a struct literal
+/// which writes the padding as the bytes it is.
+///
+/// The enum field has no zero discriminant, so the struct has no `Default` and
+/// Rust builds one by naming every field. The bitfield leaves three bytes of
+/// tail padding, which bindgen writes as a field of its own; the absence check
+/// pins that it is not written behind the opaque marker, whose field is private.
+fn test_pod_struct_with_padding_built_by_literal() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum fx_Mode : uint8_t { fx_A = 1, fx_B = 2 };
+        struct fx_Padded {
+            fx_Mode m;
+            uint32_t a;
+            uint8_t flag : 3;
+        };
+        inline bool fx_check_padded(fx_Padded p) {
+            return p.m == fx_B && p.a == 0x01020304u && p.flag == 5;
+        }
+        inline fx_Padded fx_make_padded() {
+            fx_Padded p = {fx_A, 7u, 3};
+            return p;
+        }
+    "};
+    let rs = quote! {
+        static_assertions::assert_not_impl_any!(ffi::fx_Padded: Default);
+        let p = ffi::fx_Padded {
+            m: ffi::fx_Mode::fx_B,
+            a: 0x01020304,
+            _bitfield_1: ffi::fx_Padded::new_bitfield_1(5),
+            __bindgen_padding_0: [0u8; 3],
+        };
+        assert!(ffi::fx_check_padded(p));
+        let q = ffi::fx_make_padded();
+        assert!(matches!(q.m, ffi::fx_Mode::fx_A));
+        assert_eq!(q.a, 7);
+        assert_eq!(q.flag(), 3);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            enum_style!(RustifiedEnum, "fx_Mode")
+            generate_pod!("fx_Mode")
+            generate_pod!("fx_Padded")
+            generate!("fx_check_padded")
+            generate!("fx_make_padded")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                pub __bindgen_padding_0: [u8; 3usize],
+            }]),
+            make_string_absence_finder(vec![
+                "__bindgen_padding_0 : __bindgen_marker_Opaque".to_string()
+            ]),
+        ])),
+        None,
+    );
+}
+
+#[test]
 /// Turning on bindgen's `derive_default` must not put `Default` into an
 /// enum's derive list, which rustc rejects outright: E0665, because bindgen
 /// marks no variant `#[default]`.
@@ -30278,8 +31943,8 @@ fn test_take_bitfield() {
         // for the types that must *not* get one.
         static_assertions::assert_impl_all!(ffi::Bitfieldy: Default);
 
-        // `Default` gives us the bitfield allocation units and the padding
-        // bindgen inserted, none of which can be written by hand. The
+        // `Default` fills in the bitfield allocation units and the padding
+        // bindgen inserted, which a struct literal would have to name. The
         // functional-record-update form (`..Default::default()`) would be
         // tidier, but autocxx gives every type with a destructor a `Drop`
         // impl, and Rust won't move fields out of one of those.
@@ -30796,11 +32461,12 @@ fn test_bitfield_accessors_do_not_transmute_unnecessarily() {
 /// the lint fix rests on this test, and it is here to keep the platform
 /// divergence visible rather than forgotten.
 ///
-/// The fix belongs in autocxx-bindgen, not in the flags autocxx passes: no
-/// clang flag changes the answer, because clang is already right. `-mms-bitfields`
-/// is what makes the mingw triple use Microsoft bitfields (its C++ ABI is
-/// Itanium, so bindgen's existing `ABIKind`, which keys off `msvc` in the
-/// triple, is the wrong predicate to reuse). Two routes, in preference order:
+/// The fix belongs in the bindgen patch series, not in the flags autocxx
+/// passes: no clang flag changes the answer, because clang is already right.
+/// `-mms-bitfields` is what makes the mingw triple use Microsoft bitfields
+/// (its C++ ABI is Itanium, so bindgen's existing `ABIKind`, which keys off
+/// `msvc` in the triple, is the wrong predicate to reuse). Two routes, in
+/// preference order:
 /// make `bitfields_to_allocation_units` group units from the per-field offsets
 /// clang already put in `RawField::offset`, and teach
 /// `codegen/struct_layout.rs::saw_bitfield_unit` to pad up to a unit's offset
@@ -31600,7 +33266,8 @@ fn test_pure_virtual_destructor_no_make_unique() {
         &[],
         &[
             "E0599",
-            "no associated function or constant named `new` found",
+            // rustc 1.101 nightly says "no method named" where older compilers say "no associated function or constant named".
+            "named `new` found",
             "PureDtorNoNew",
         ],
     );
@@ -32545,7 +34212,7 @@ fn test_impl_new_returns_are_must_use() {
             let mut checked = 0usize;
             for (name, sig, attrs) in collect_fns(&rs) {
                 let returns_new = quote!(#sig).to_string().contains(":: New <");
-                let must_use = attrs.iter().any(|attr| attr.path.is_ident("must_use"));
+                let must_use = attrs.iter().any(|attr| attr.path().is_ident("must_use"));
                 if returns_new {
                     checked += 1;
                 }
@@ -32582,7 +34249,7 @@ fn test_impl_new_returns_are_must_use() {
                     }
                     syn::Item::Impl(i) if i.trait_.is_none() => {
                         for item in &i.items {
-                            if let syn::ImplItem::Method(f) = item {
+                            if let syn::ImplItem::Fn(f) = item {
                                 out.push((f.sig.ident.to_string(), f.sig.clone(), f.attrs.clone()));
                             }
                         }
@@ -32931,6 +34598,259 @@ fn test_const_enum_typedef() {
         &["fx_take_ce", "fx_E", "fx_HasConstEnum"],
         &[],
     );
+}
+
+/// A reference to an alias C++ qualified `const` is a `const` reference,
+/// whichever link of a chain of aliases the qualifier is on and whether or not
+/// the reference has an alias of its own. bindgen wrote it `*mut`, the
+/// qualifier being on the alias's target rather than on the alias, and the
+/// bridge then declared `int&` for a function taking `const int&` - which C++
+/// refuses for the whole crate, not for the one function.
+#[test]
+fn test_reference_to_const_alias_parameter() {
+    let hdr = indoc! {"
+        typedef const int fx_CInt;
+        typedef fx_CInt fx_CIntAgain;
+        typedef int fx_Int;
+        typedef const fx_Int fx_ConstOfAlias;
+        typedef fx_CInt& fx_CIntRef;
+        typedef fx_CIntRef fx_CIntRefAgain;
+        inline int fx_read(fx_CInt& a) { return a; }
+        inline int fx_read_again(fx_CIntAgain& a) { return a; }
+        inline int fx_read_const_of_alias(fx_ConstOfAlias& a) { return a; }
+        inline int fx_read_ref(fx_CIntRef a) { return a; }
+        inline int fx_read_ref_again(fx_CIntRefAgain a) { return a; }
+        namespace fx_ns {
+            typedef const int CInt;
+            inline int read(CInt& a) { return a; }
+        }
+    "};
+    let rs = quote! {
+        let v = autocxx::c_int(7);
+        assert_eq!(ffi::fx_read(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_again(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_const_of_alias(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_ref(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_read_ref_again(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_ns::read(&v), autocxx::c_int(7));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_read",
+            "fx_read_again",
+            "fx_read_const_of_alias",
+            "fx_read_ref",
+            "fx_read_ref_again",
+            "fx_ns::read",
+        ],
+        &[],
+    );
+}
+
+/// The same where the alias qualifies a class or an enum. bindgen writes no
+/// marker on such an alias at all - `test_const_enum_typedef` - so the
+/// reference is the only place the qualifier can be read.
+#[test]
+fn test_reference_to_const_alias_of_class_or_enum_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_Pod { uint32_t a; };
+        typedef const fx_Pod fx_CPod;
+        struct fx_NonPod { std::string s; uint32_t a = 43; };
+        typedef const fx_NonPod fx_CNonPod;
+        enum class fx_Colour { Red, Green };
+        typedef const fx_Colour fx_CColour;
+        inline uint32_t fx_peek(fx_CPod& r) { return r.a; }
+        inline uint32_t fx_peek_non_pod(fx_CNonPod& r) { return r.a; }
+        inline int fx_ordinal(fx_CColour& c) { return static_cast<int>(c); }
+    "};
+    let rs = quote! {
+        let pod = ffi::fx_Pod { a: 42 };
+        assert_eq!(ffi::fx_peek(&pod), 42);
+        let non_pod = ffi::fx_NonPod::new().within_unique_ptr();
+        assert_eq!(ffi::fx_peek_non_pod(&non_pod), 43);
+        assert_eq!(ffi::fx_ordinal(&ffi::fx_Colour::Green), autocxx::c_int(1));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_peek",
+            "fx_NonPod",
+            "fx_peek_non_pod",
+            "fx_Colour",
+            "fx_ordinal",
+        ],
+        &["fx_Pod"],
+    );
+}
+
+/// The same for every kind of function, and in a return.
+#[test]
+fn test_reference_to_const_alias_on_methods_and_in_return() {
+    let hdr = indoc! {"
+        typedef const int fx_CInt;
+        inline fx_CInt& fx_pick(fx_CInt& a) { return a; }
+        class fx_Reader {
+        public:
+            fx_Reader(fx_CInt& a) : v(a) {}
+            virtual ~fx_Reader() {}
+            static int read_static(fx_CInt& a) { return a; }
+            int read(fx_CInt& a) const { return a; }
+            virtual int read_virtual(fx_CInt& a) const { return a; }
+            fx_CInt& get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let v = autocxx::c_int(7);
+        assert_eq!(*ffi::fx_pick(&v), autocxx::c_int(7));
+        assert_eq!(ffi::fx_Reader::read_static(&v), autocxx::c_int(7));
+        let r = ffi::fx_Reader::new(&v).within_unique_ptr();
+        assert_eq!(r.read(&v), autocxx::c_int(7));
+        assert_eq!(r.read_virtual(&v), autocxx::c_int(7));
+        assert_eq!(*r.get(), autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["fx_pick", "fx_Reader"], &[]);
+}
+
+/// The same where what the alias qualifies is a pointer, which makes the
+/// function `unsafe` as a reference to a pointer written out is.
+#[test]
+fn test_reference_to_const_pointer_alias_parameter() {
+    let hdr = indoc! {"
+        typedef int* const fx_ConstPtr;
+        typedef int* fx_Ptr;
+        typedef const fx_Ptr fx_ConstOfPtr;
+        inline int fx_read(fx_ConstPtr& p) { return *p; }
+        inline int fx_read_const_of_ptr(fx_ConstOfPtr& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(7));
+        assert_eq!(
+            unsafe { ffi::fx_read_const_of_ptr(&p) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "fx_read_const_of_ptr"]);
+}
+
+/// The other qualifier an alias can carry. `typedef volatile uint32_t reg_t`
+/// is how a register's type is usually declared, and a pointer or a reference
+/// to one has to arrive as the handle the qualifier written out gets - see
+/// `test_volatile_pointer_parameter_takes_a_volatile_handle`. bindgen read the
+/// qualifier off the alias, which has none, so no marker reached the pointee:
+/// Rust was handed an ordinary reference to a register, and the bridge named
+/// a signature the function does not have.
+#[test]
+fn test_pointer_and_reference_to_volatile_alias_take_a_volatile_handle() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef volatile uint32_t fx_Reg;
+        typedef fx_Reg fx_RegAgain;
+        typedef const volatile int fx_Status;
+        inline void fx_poke(fx_Reg* reg) { *reg = 7; }
+        inline void fx_poke_ref(fx_Reg& reg) { reg = 8; }
+        inline void fx_poke_again(fx_RegAgain& reg) { reg = 9; }
+        inline int fx_peek(fx_Status* reg) { return *reg; }
+        inline int fx_peek_ref(fx_Status& reg) { return reg; }
+        struct fx_Device {
+            void poke(fx_Reg* reg) const { *reg = 10; }
+            static void poke_static(fx_Reg& reg) { reg = 11; }
+        };
+    "};
+    let rs = quote! {
+        let mut cell: u32 = 0;
+        let p: autocxx::VolatilePtr<u32> = autocxx::VolatilePtr::new(&mut cell as *mut u32);
+        unsafe { ffi::fx_poke(p) };
+        assert_eq!(cell, 7);
+        unsafe { ffi::fx_poke_ref(p) };
+        assert_eq!(cell, 8);
+        unsafe { ffi::fx_poke_again(p) };
+        assert_eq!(cell, 9);
+        let status = autocxx::c_int(3);
+        let ro: autocxx::VolatileConstPtr<autocxx::c_int> =
+            autocxx::VolatileConstPtr::new(&status as *const autocxx::c_int);
+        assert_eq!(unsafe { ffi::fx_peek(ro) }, autocxx::c_int(3));
+        assert_eq!(unsafe { ffi::fx_peek_ref(ro) }, autocxx::c_int(3));
+        let d = ffi::fx_Device::new().within_unique_ptr();
+        unsafe { d.poke(p) };
+        assert_eq!(cell, 10);
+        unsafe { ffi::fx_Device::poke_static(p) };
+        assert_eq!(cell, 11);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_poke",
+            "fx_poke_ref",
+            "fx_poke_again",
+            "fx_peek",
+            "fx_peek_ref",
+            "fx_Device",
+        ],
+        &[],
+    );
+}
+
+/// And in a return, where the handle is what Rust performs every access
+/// through.
+#[test]
+fn test_pointer_and_reference_to_volatile_alias_return_a_volatile_handle() {
+    let cxx = indoc! {"
+        uint32_t fx_storage = 4;
+        fx_Reg& fx_reg() { return fx_storage; }
+        fx_Reg* fx_reg_ptr() { return &fx_storage; }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef volatile uint32_t fx_Reg;
+        fx_Reg& fx_reg();
+        fx_Reg* fx_reg_ptr();
+    "};
+    let rs = quote! {
+        let p: autocxx::VolatilePtr<u32> = unsafe { ffi::fx_reg() };
+        assert_eq!(unsafe { p.read() }, 4);
+        unsafe { p.write(11) };
+        let q: autocxx::VolatilePtr<u32> = unsafe { ffi::fx_reg_ptr() };
+        assert_eq!(unsafe { q.read() }, 11);
+    };
+    run_test(cxx, hdr, rs, &["fx_reg", "fx_reg_ptr"], &[]);
+}
+
+/// A `volatile` an alias put more than one level in is turned down as one
+/// written out is - `test_volatile_beneath_pointer_is_refused` - rather than
+/// reaching the bridge unseen.
+#[test]
+fn test_volatile_alias_beneath_pointer_is_refused() {
+    for declaration in [
+        "typedef volatile int Reg; static int read(Reg** p) { return **p; }",
+        "typedef volatile int Reg; static int read(Reg*& p) { return *p; }",
+        "typedef volatile int Reg; static Reg** lend() { return nullptr; }",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
 }
 
 /// A `const` bitfield deletes the default constructor like any other `const`
@@ -33354,6 +35274,719 @@ fn test_template_class_with_const_pointer_argument() {
             "fx_read_through_all",
         ],
         &[],
+    );
+}
+
+/// A pointer to a `const` pointer in a function's own signature, rather than in
+/// a template argument. The bridge says `*const *mut T`, with the marker
+/// already spent, so the wrapper has to place the qualifier from that alone.
+#[test]
+fn test_static_method_with_pointer_to_const_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_Summer {
+            static int sum(int* const* items, int n) {
+                int total = 0;
+                for (int i = 0; i < n; i++) total += *items[i];
+                return total;
+            }
+            static int first_chars(char const* const* strs, int n) {
+                int total = 0;
+                for (int i = 0; i < n; i++) total += strs[i][0];
+                return total;
+            }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(3);
+            let mut b = autocxx::c_int(4);
+            let items = [std::ptr::addr_of_mut!(a), std::ptr::addr_of_mut!(b)];
+            assert_eq!(
+                unsafe { ffi::fx_Summer::sum(items.as_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(7)
+            );
+            let strs = [
+                b"a\0".as_ptr() as *const std::os::raw::c_char,
+                b"b\0".as_ptr() as *const std::os::raw::c_char,
+            ];
+            assert_eq!(
+                unsafe { ffi::fx_Summer::first_chars(strs.as_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(195)
+            );
+        },
+        &["fx_Summer"],
+        &[],
+    );
+}
+
+/// The same parameter on a member function, which reaches the bridge with a
+/// receiver in front of it.
+#[test]
+fn test_method_with_pointer_to_const_pointer_argument() {
+    let hdr = indoc! {"
+        class fx_Offset {
+        public:
+            fx_Offset(int base) : base(base) {}
+            virtual ~fx_Offset() {}
+            virtual int sum(int* const* items, int n) const {
+                int total = base;
+                for (int i = 0; i < n; i++) total += *items[i];
+                return total;
+            }
+        private:
+            int base;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let offset = ffi::fx_Offset::new(autocxx::c_int(10)).within_unique_ptr();
+            let mut a = autocxx::c_int(3);
+            let mut b = autocxx::c_int(4);
+            let items = [std::ptr::addr_of_mut!(a), std::ptr::addr_of_mut!(b)];
+            assert_eq!(
+                unsafe { offset.sum(items.as_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(17)
+            );
+        },
+        &["fx_Offset"],
+        &[],
+    );
+}
+
+/// And as a return type, where the wrapper's own return type is what has to
+/// name it.
+#[test]
+fn test_static_method_returning_pointer_to_const_pointer() {
+    let hdr = indoc! {"
+        struct fx_Table {
+            static int* const* slots() {
+                static int a = 5;
+                static int b = 6;
+                static int* const table[2] = { &a, &b };
+                return table;
+            }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let slots = ffi::fx_Table::slots();
+            assert_eq!(unsafe { **slots }, autocxx::c_int(5));
+            assert_eq!(unsafe { **slots.add(1) }, autocxx::c_int(6));
+        },
+        &["fx_Table"],
+        &[],
+    );
+}
+
+/// A reference to a `const` pointer is the same qualifier one declarator out:
+/// `int* const&`, which `const int*&` is not.
+#[test]
+fn test_static_method_with_reference_to_const_pointer() {
+    let hdr = indoc! {"
+        struct fx_Reader {
+            static int read(int* const& p) { return *p; }
+            static int* const& same(int* const& p) { return p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(5);
+            let p = std::ptr::addr_of_mut!(a);
+            assert_eq!(unsafe { ffi::fx_Reader::read(&p) }, autocxx::c_int(5));
+            assert_eq!(unsafe { **ffi::fx_Reader::same(&p) }, autocxx::c_int(5));
+        },
+        &["fx_Reader"],
+        &[],
+    );
+}
+
+/// Two `const` pointers deep, so that the qualifier has to land on the right
+/// declarator at every level rather than only at the outermost.
+#[test]
+fn test_static_method_with_pointer_to_const_pointer_to_const_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_Deep {
+            static int read(int* const* const* p) { return ***p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(9);
+            let p = std::ptr::addr_of_mut!(a);
+            let pp = std::ptr::addr_of!(p);
+            assert_eq!(
+                unsafe { ffi::fx_Deep::read(std::ptr::addr_of!(pp)) },
+                autocxx::c_int(9)
+            );
+        },
+        &["fx_Deep"],
+        &[],
+    );
+}
+
+/// A pointer to a pointer with no `const` anywhere, which is the bridge's
+/// `*mut *mut T` and C++'s `T**`.
+#[test]
+fn test_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        inline int fx_sum_through(int** items, int n) {
+            int total = 0;
+            for (int i = 0; i < n; i++) total += *items[i];
+            return total;
+        }
+        struct fx_PtrSummer {
+            static int sum(int** items, int n) { return fx_sum_through(items, n); }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(3);
+            let mut b = autocxx::c_int(4);
+            let mut items = [std::ptr::addr_of_mut!(a), std::ptr::addr_of_mut!(b)];
+            assert_eq!(
+                unsafe { ffi::fx_sum_through(items.as_mut_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(7)
+            );
+            assert_eq!(
+                unsafe { ffi::fx_PtrSummer::sum(items.as_mut_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(7)
+            );
+        },
+        &["fx_sum_through", "fx_PtrSummer"],
+        &[],
+    );
+}
+
+/// The same parameter on a virtual member function of a class Rust holds
+/// behind a pointer.
+#[test]
+fn test_method_with_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        class fx_PtrOffset {
+        public:
+            fx_PtrOffset(int base) : base(base) {}
+            virtual ~fx_PtrOffset() {}
+            virtual int sum(int** items, int n) const {
+                int total = base;
+                for (int i = 0; i < n; i++) total += *items[i];
+                return total;
+            }
+        private:
+            int base;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let offset = ffi::fx_PtrOffset::new(autocxx::c_int(10)).within_unique_ptr();
+            let mut a = autocxx::c_int(3);
+            let mut b = autocxx::c_int(4);
+            let mut items = [std::ptr::addr_of_mut!(a), std::ptr::addr_of_mut!(b)];
+            assert_eq!(
+                unsafe { offset.sum(items.as_mut_ptr(), autocxx::c_int(2)) },
+                autocxx::c_int(17)
+            );
+        },
+        &["fx_PtrOffset"],
+        &[],
+    );
+}
+
+/// A pointer to a pointer coming back, written through from Rust and read
+/// again in C++.
+#[test]
+fn test_function_returning_pointer_to_pointer() {
+    let hdr = indoc! {"
+        struct fx_PtrTable {
+            static int** slots() {
+                static int a = 5;
+                static int b = 6;
+                static int* table[2] = { &a, &b };
+                return table;
+            }
+            static int second() { return *slots()[1]; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let slots = ffi::fx_PtrTable::slots();
+            assert_eq!(unsafe { **slots }, autocxx::c_int(5));
+            unsafe { **slots.add(1) = autocxx::c_int(9) };
+            assert_eq!(ffi::fx_PtrTable::second(), autocxx::c_int(9));
+        },
+        &["fx_PtrTable"],
+        &[],
+    );
+}
+
+/// `const` at one level and not at another, in each of the places it can sit.
+#[test]
+fn test_pointer_to_pointer_argument_with_mixed_constness() {
+    let hdr = indoc! {"
+        struct fx_MixedConst {
+            static int innermost(const int** p) { return **p; }
+            static int outermost(int** const* p) { return ***p; }
+            static int middle(int* const** p) { return ***p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(9);
+            let mut to_const: *const autocxx::c_int = std::ptr::addr_of!(a);
+            assert_eq!(
+                unsafe { ffi::fx_MixedConst::innermost(std::ptr::addr_of_mut!(to_const)) },
+                autocxx::c_int(9)
+            );
+            let mut p = std::ptr::addr_of_mut!(a);
+            let pp = std::ptr::addr_of_mut!(p);
+            assert_eq!(
+                unsafe { ffi::fx_MixedConst::outermost(std::ptr::addr_of!(pp)) },
+                autocxx::c_int(9)
+            );
+            let mut pp_const: *const *mut autocxx::c_int = std::ptr::addr_of!(p);
+            assert_eq!(
+                unsafe { ffi::fx_MixedConst::middle(std::ptr::addr_of_mut!(pp_const)) },
+                autocxx::c_int(9)
+            );
+        },
+        &["fx_MixedConst"],
+        &[],
+    );
+}
+
+/// Three levels, which no position used to admit.
+#[test]
+fn test_pointer_to_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_ThreeDeep {
+            static void set(int*** p, int v) { ***p = v; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(1);
+            let mut p = std::ptr::addr_of_mut!(a);
+            let mut pp = std::ptr::addr_of_mut!(p);
+            unsafe { ffi::fx_ThreeDeep::set(std::ptr::addr_of_mut!(pp), autocxx::c_int(8)) };
+            assert_eq!(a, autocxx::c_int(8));
+        },
+        &["fx_ThreeDeep"],
+        &[],
+    );
+}
+
+/// `main`'s own signature, called with the pair `ArgvHolder` builds.
+#[test]
+fn test_argc_argv_argument() {
+    let hdr = indoc! {"
+        struct fx_Args {
+            static int total_length(int argc, char** argv) {
+                int total = 0;
+                for (int i = 0; i < argc; i++)
+                    for (const char* c = argv[i]; *c; c++) total++;
+                return argv[argc] == nullptr ? total : -1;
+            }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut args = autocxx::ArgvHolder::new(["engine", "--headless"]).unwrap();
+            assert_eq!(
+                unsafe {
+                    ffi::fx_Args::total_length(autocxx::c_int(args.argc()), args.argv())
+                },
+                autocxx::c_int(16)
+            );
+        },
+        &["fx_Args"],
+        &[],
+    );
+}
+
+/// A `void**` out-parameter.
+#[test]
+fn test_pointer_to_void_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_VoidOut {
+            static void lend(void** out) { static int x = 4; *out = &x; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut out: *mut autocxx::c_void = std::ptr::null_mut();
+            unsafe { ffi::fx_VoidOut::lend(std::ptr::addr_of_mut!(out)) };
+            assert_eq!(unsafe { *(out as *mut autocxx::c_int) }, autocxx::c_int(4));
+        },
+        &["fx_VoidOut"],
+        &[],
+    );
+}
+
+/// An out-parameter of class type: C++ allocates, and writes the address
+/// through the pointer Rust lent it.
+#[test]
+fn test_pointer_to_pointer_to_class_out_parameter() {
+    let hdr = indoc! {"
+        #include <string>
+        class fx_Widget {
+        public:
+            fx_Widget(int v) : v(v), name(\"widget\") {}
+            int get() const { return v; }
+            static void make(fx_Widget** out, int v) { *out = new fx_Widget(v); }
+            static void destroy(fx_Widget* w) { delete w; }
+        private:
+            int v;
+            std::string name;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut widget: *mut ffi::fx_Widget = std::ptr::null_mut();
+            unsafe { ffi::fx_Widget::make(std::ptr::addr_of_mut!(widget), autocxx::c_int(11)) };
+            assert_eq!(unsafe { &*widget }.get(), autocxx::c_int(11));
+            unsafe { ffi::fx_Widget::destroy(widget) };
+        },
+        &["fx_Widget"],
+        &[],
+    );
+}
+
+/// A mutable reference to a pointer, which C++ uses to move the caller's
+/// pointer along.
+#[test]
+fn test_mutable_reference_to_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_Cursor {
+            static void advance(int*& p) { ++p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut items = [autocxx::c_int(1), autocxx::c_int(2)];
+            let mut p = items.as_mut_ptr();
+            unsafe { ffi::fx_Cursor::advance(std::pin::Pin::new(&mut p)) };
+            assert_eq!(unsafe { *p }, autocxx::c_int(2));
+        },
+        &["fx_Cursor"],
+        &[],
+    );
+}
+
+/// The other direction: C++ calls a virtual function taking a pointer to a
+/// pointer, and a Rust subclass answers it.
+#[test]
+fn test_subclass_method_with_pointer_to_pointer_argument() {
+    let hdr = indoc! {"
+        class fx_PtrObserver {
+        public:
+            fx_PtrObserver() {}
+            virtual ~fx_PtrObserver() {}
+            virtual int total(int** items, int n) const {
+                int sum = 0;
+                for (int i = 0; i < n; i++) sum += *items[i];
+                return sum;
+            }
+        };
+        inline int fx_ask_total(const fx_PtrObserver& o) {
+            int a = 3;
+            int b = 4;
+            int* items[2] = { &a, &b };
+            return o.total(items, 2);
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = FxObserver::new_rust_owned(FxObserver { extra: 100, cpp_peer: Default::default() });
+            assert_eq!(ffi::fx_ask_total(o.borrow().as_ref()), autocxx::c_int(107));
+        },
+        quote! {
+            generate!("fx_ask_total")
+            subclass!("fx_PtrObserver",FxObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::fx_PtrObserver_methods;
+            #[autocxx::subclass::subclass]
+            pub struct FxObserver {
+                extra: i32
+            }
+            impl fx_PtrObserver_methods for FxObserver {
+                unsafe fn total(&self, items: *mut *mut autocxx::c_int, n: autocxx::c_int) -> autocxx::c_int {
+                    use ffi::fx_PtrObserver_supers;
+                    autocxx::c_int(self.extra + self.total_super(items, n).0)
+                }
+            }
+        }),
+    );
+}
+
+/// A `std::vector` whose elements are pointers to pointers, read through the
+/// holder a vector of pointers is lowered to.
+#[test]
+fn test_vector_of_pointers_to_pointers() {
+    let hdr = indoc! {"
+        #include <vector>
+        struct fx_Rows {
+            static std::vector<int**> make() {
+                static int a = 5;
+                static int* row = &a;
+                return { &row, nullptr };
+            }
+            static int first(const std::vector<int**>& rows) { return **rows[0]; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let rows = ffi::fx_Rows::make();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(unsafe { **rows.get(0).unwrap() }, autocxx::c_int(5));
+            assert!(rows.get(1).unwrap().is_null());
+            assert_eq!(ffi::fx_Rows::first(&rows), autocxx::c_int(5));
+        },
+        &["fx_Rows"],
+        &[],
+    );
+}
+
+/// An rvalue reference to a pointer is the one pointee still turned down. It
+/// would be a safe function, the argument being an `impl RValueParam`, handing
+/// C++ a pointer nobody vouched for. Neither a qualifier on the pointer nor an
+/// alias gets it past.
+#[test]
+fn test_rvalue_reference_to_pointer_is_refused() {
+    for declaration in [
+        "static int read(int*&& p) { return *p; }",
+        "static int read(int* const&& p) { return *p; }",
+        "static int read(int* volatile&& p) { return *p; }",
+        "static int read(int* const volatile&& p) { return *p; }",
+        "typedef int*&& Slot; static int read(Slot p) { return *p; }",
+        "typedef int* const&& Slot; static int read(Slot p) { return *p; }",
+        "typedef int* volatile&& Slot; static int read(Slot p) { return *p; }",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "rvalue reference to a pointer".to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// A `volatile` more than one level in is bound where C++ will convert the
+/// unqualified type the wrapper takes into the one the function declared,
+/// which is where every level above the qualifier is `const`.
+#[test]
+fn test_volatile_beneath_pointer_to_const_pointer_argument() {
+    let hdr = indoc! {"
+        struct fx_Buried {
+            static int read(volatile int* const* p) { return **p; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(4);
+            let p = std::ptr::addr_of_mut!(a);
+            assert_eq!(
+                unsafe { ffi::fx_Buried::read(std::ptr::addr_of!(p)) },
+                autocxx::c_int(4)
+            );
+        },
+        &["fx_Buried"],
+        &[],
+    );
+}
+
+/// A field is exempt at any depth: it is data, and nothing converts it.
+#[test]
+fn test_pod_with_volatile_beneath_pointer_field() {
+    let hdr = indoc! {"
+        struct fx_Registers {
+            volatile int** bank;
+            volatile int*** banks;
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let r = ffi::fx_Registers { bank: std::ptr::null_mut(), banks: std::ptr::null_mut() };
+            assert!(r.bank.is_null());
+            assert!(r.banks.is_null());
+        },
+        &[],
+        &["fx_Registers"],
+    );
+}
+
+/// And refused where C++ will not: beneath a level which is not `const`, in a
+/// return, and whichever of those an alias was hiding.
+#[test]
+fn test_volatile_beneath_pointer_is_refused() {
+    for declaration in [
+        "static int read(volatile int** p) { return **p; }",
+        "static int read(int* volatile** p) { return ***p; }",
+        "static int read(volatile int*& p) { return *p; }",
+        "static volatile int** lend() { return nullptr; }",
+        "static volatile int* const* lend() { return nullptr; }",
+        "typedef volatile int* Reg; static int read(Reg* p) { return **p; }",
+        "typedef volatile int** Regs; static int read(Regs p) { return **p; }",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// The conversion which adds the qualifier is made by a call, so it needs a
+/// wrapper to make it in, and a free function or a plain method has none
+/// unless it is asked for: left to cxx, the bridge's own check of the
+/// function's type met `volatile int* const&` with `int* const&` and C++
+/// refused the whole crate. So this is bound for every kind of function, and
+/// not only for the two - a static method and a virtual one - which always
+/// have a wrapper.
+#[test]
+fn test_volatile_beneath_const_pointer_argument_on_every_kind_of_function() {
+    let hdr = indoc! {"
+        inline int fx_read(volatile int* const& p) { return *p; }
+        inline int fx_read_ptr(volatile int* const* p) { return **p; }
+        typedef volatile int* fx_Reg;
+        typedef const fx_Reg& fx_Slot;
+        typedef volatile int* const& fx_DirectSlot;
+        inline int fx_read_slot(fx_Slot p) { return *p; }
+        inline int fx_read_direct_slot(fx_DirectSlot p) { return *p; }
+        class fx_Buried {
+        public:
+            fx_Buried(volatile int* const& p) : v(*p) {}
+            virtual ~fx_Buried() {}
+            static int read_static(volatile int* const& p) { return *p; }
+            int read(volatile int* const& p) const { return *p; }
+            int read_ptr(volatile int* const* p) { return **p; }
+            virtual int read_virtual(volatile int* const& p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let mut a = autocxx::c_int(4);
+        let p = std::ptr::addr_of_mut!(a);
+        let pp = std::ptr::addr_of!(p);
+        assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { ffi::fx_read_ptr(pp) }, autocxx::c_int(4));
+        assert_eq!(unsafe { ffi::fx_read_slot(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { ffi::fx_read_direct_slot(&p) }, autocxx::c_int(4));
+        assert_eq!(
+            unsafe { ffi::fx_Buried::read_static(&p) },
+            autocxx::c_int(4)
+        );
+        let mut b = unsafe { ffi::fx_Buried::new(&p) }.within_unique_ptr();
+        assert_eq!(b.get(), autocxx::c_int(4));
+        assert_eq!(unsafe { b.read(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { b.read_virtual(&p) }, autocxx::c_int(4));
+        assert_eq!(unsafe { b.pin_mut().read_ptr(pp) }, autocxx::c_int(4));
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &[
+            "fx_read",
+            "fx_read_ptr",
+            "fx_read_slot",
+            "fx_read_direct_slot",
+            "fx_Buried",
+        ],
+    );
+}
+
+/// A return has no such conversion to make - C++ takes no qualifier off - so
+/// it is turned down for a free function and a plain method as
+/// `test_volatile_beneath_pointer_is_refused` has it for a static one, by
+/// name and with the rest of the bindings left standing.
+#[test]
+fn test_volatile_beneath_const_pointer_return_is_refused_on_every_kind_of_function() {
+    let hdr = indoc! {"
+        inline volatile int* const& fx_lend(volatile int* const& slot) { return slot; }
+        inline volatile int* const* fx_lend_ptr() { return nullptr; }
+        inline int fx_three() { return 3; }
+        struct fx_Lender {
+            volatile int* slot;
+            volatile int* const& lend() const { return slot; }
+            virtual volatile int* const* lend_virtual() const { return &slot; }
+            virtual ~fx_Lender() {}
+        };
+    "};
+    for refused in ["fx_lend", "fx_lend_ptr"] {
+        run_test_expect_fail_with_errors(
+            "",
+            hdr,
+            quote! {},
+            &[refused, "fx_three"],
+            &[],
+            &[refused, "more than one pointer or reference deep"],
+        );
+    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_three(), autocxx::c_int(3));
+        },
+        quote! { generate_all!() },
+        None,
+        Some(make_string_finder(vec![
+            "more than one pointer or reference deep".to_string(),
+        ])),
+        None,
     );
 }
 
@@ -34153,6 +36786,89 @@ fn test_pod_array_of_concrete_instantiation_is_refused() {
         &[],
         &["fx_HoldsArray"],
         "which we know nothing about",
+    );
+}
+
+/// A class whose base is a class template instantiation, asked for as a POD.
+/// bindgen cannot name the instantiation, so it writes the base subobject as a
+/// blob under `__bindgen_marker_Opaque` - a marker which exists in nobody's
+/// headers. The refusal must name the base rather than the marker, or it sends
+/// the reader hunting for a type nobody wrote. The shape which found this: a
+/// point class whose base is a `Point<2>`-style template instantiation.
+#[test]
+fn test_pod_with_template_instantiation_base_blames_the_base() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        template <int SIZE> class fx_KPoint {
+        public:
+            double fx_at(size_t i) const { return fx_p[i]; }
+        protected:
+            double fx_p[SIZE];
+        };
+        class fx_Point2 : public fx_KPoint<2> {
+        public:
+            fx_Point2(double x, double y) { fx_p[0] = x; fx_p[1] = y; }
+            double fx_x() const { return fx_p[0]; }
+        };
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["fx_Point2"],
+        &[
+            "Type fx_Point2 could not be POD because one of its base classes is",
+            "blob of bytes of the right size and alignment",
+        ],
+    );
+}
+
+/// The same class asked for with `generate!`, which is what the refusal above
+/// points at: the type binds, and its own methods with it.
+#[test]
+fn test_template_instantiation_base_is_fine_without_pod() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        template <int SIZE> class fx_KPoint2 {
+        public:
+            double fx_at(size_t i) const { return fx_p[i]; }
+        protected:
+            double fx_p[SIZE];
+        };
+        class fx_Point2b : public fx_KPoint2<2> {
+        public:
+            fx_Point2b(double x, double y) { fx_p[0] = x; fx_p[1] = y; }
+            double fx_x() const { return fx_p[0]; }
+        };
+    "};
+    let rs = quote! {
+        let p = ffi::fx_Point2b::new(3.0, 4.0).within_unique_ptr();
+        assert_eq!(p.fx_x(), 3.0);
+    };
+    run_test("", hdr, rs, &["fx_Point2b"], &[]);
+}
+
+/// A C++ reference member reaches the same arm under a different marker, so
+/// the same fix has to cover it: name the member, never
+/// `__bindgen_marker_Reference`.
+#[test]
+fn test_pod_with_reference_member_blames_the_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_RefInner { uint32_t a; };
+        struct fx_HoldsRef { fx_RefInner& r; uint32_t tail; };
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["fx_HoldsRef"],
+        &[
+            "Type fx_HoldsRef could not be POD because its member `r` is",
+            "a C++ reference",
+        ],
     );
 }
 
@@ -35642,6 +38358,669 @@ fn test_typedef_chain_to_rvalue_reference_parameter() {
         ffi::fx_take2(a);
     };
     run_test("", hdr, rs, &["fx_Movable2", "fx_take2"], &[]);
+}
+
+/// A typedef to a reference whose referent is itself an alias, here for a
+/// pointer. The typedefs are analysed before any of them can be resolved, so
+/// the outer one is stored as a reference to the inner one's *name*, and that
+/// name used to reach cxx, which has never heard of it: the whole build
+/// stopped at `unsupported type: fx_IntPtr`. Covers `&` and `const&`, `using`
+/// as well as `typedef`, and an alias for the reference alias.
+///
+/// Each of them hands C++ a pointer, so each is `unsafe` as the reference
+/// written out is - see `test_mut_reference_to_pointer_param_is_unsafe` - and
+/// `unused_unsafe` is denied so that the `unsafe` blocks say so.
+#[test]
+fn test_typedef_chain_to_reference_to_pointer_parameter() {
+    let hdr = indoc! {"
+        typedef int* fx_IntPtr;
+        typedef fx_IntPtr& fx_IntPtrRef;
+        typedef const fx_IntPtr& fx_IntPtrConstRef;
+        using fx_UsingPtr = int*;
+        using fx_UsingPtrRef = fx_UsingPtr&;
+        typedef fx_IntPtrRef fx_IntPtrRefAgain;
+        inline int fx_read(fx_IntPtrRef p) { return *p; }
+        inline int fx_read_const(fx_IntPtrConstRef p) { return *p; }
+        inline int fx_read_using(fx_UsingPtrRef p) { return *p; }
+        inline void fx_clear(fx_IntPtrRefAgain p) { p = nullptr; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_read_const(&p) }, autocxx::c_int(7));
+        assert_eq!(
+            unsafe { ffi::fx_read_using(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        unsafe { ffi::fx_clear(std::pin::Pin::new(&mut p)) };
+        assert!(p.is_null());
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &["fx_read", "fx_read_const", "fx_read_using", "fx_clear"],
+    );
+}
+
+/// The same with a built-in behind the inner alias, two aliases deep and
+/// three, and from inside a namespace.
+#[test]
+fn test_typedef_chain_to_reference_to_builtin_parameter() {
+    let hdr = indoc! {"
+        typedef int fx_Int;
+        typedef fx_Int& fx_IntRef;
+        typedef const fx_Int& fx_IntConstRef;
+        typedef fx_Int fx_Int2;
+        typedef fx_Int2& fx_Int2Ref;
+        inline void fx_set(fx_IntRef r) { r = 42; }
+        inline int fx_get(fx_IntConstRef r) { return r; }
+        inline void fx_set2(fx_Int2Ref r) { r = 43; }
+        namespace fx_ns {
+            namespace inner { typedef int Int; }
+            typedef inner::Int& IntRef;
+            inline void set(IntRef r) { r = 44; }
+        }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(0);
+        ffi::fx_set(std::pin::Pin::new(&mut v));
+        assert_eq!(v, autocxx::c_int(42));
+        assert_eq!(ffi::fx_get(&v), autocxx::c_int(42));
+        ffi::fx_set2(std::pin::Pin::new(&mut v));
+        assert_eq!(v, autocxx::c_int(43));
+        ffi::fx_ns::set(std::pin::Pin::new(&mut v));
+        assert_eq!(v, autocxx::c_int(44));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["fx_set", "fx_get", "fx_set2", "fx_ns::set"],
+        &[],
+    );
+}
+
+/// The same with a class behind the inner alias - a POD one and one which is
+/// not - and with an enum.
+#[test]
+fn test_typedef_chain_to_reference_to_class_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct fx_Pod { uint32_t a; };
+        typedef fx_Pod fx_PodAlias;
+        typedef fx_PodAlias& fx_PodRef;
+        typedef fx_PodAlias fx_PodAlias2;
+        typedef const fx_PodAlias2& fx_PodConstRef;
+        struct fx_NonPod { std::string s; uint32_t a = 0; };
+        typedef fx_NonPod fx_NonPodAlias;
+        typedef fx_NonPodAlias& fx_NonPodRef;
+        typedef const fx_NonPodAlias& fx_NonPodConstRef;
+        enum class fx_Colour { Red, Green };
+        typedef fx_Colour fx_ColourAlias;
+        typedef const fx_ColourAlias& fx_ColourRef;
+        inline void fx_fill(fx_PodRef r) { r.a = 42; }
+        inline uint32_t fx_peek(fx_PodConstRef r) { return r.a; }
+        inline void fx_fill_non_pod(fx_NonPodRef r) { r.a = 43; }
+        inline uint32_t fx_peek_non_pod(fx_NonPodConstRef r) { return r.a; }
+        inline int fx_ordinal(fx_ColourRef c) { return static_cast<int>(c); }
+    "};
+    let rs = quote! {
+        let mut pod = ffi::fx_Pod { a: 0 };
+        ffi::fx_fill(std::pin::Pin::new(&mut pod));
+        assert_eq!(ffi::fx_peek(&pod), 42);
+        let mut non_pod = ffi::fx_NonPod::new().within_unique_ptr();
+        ffi::fx_fill_non_pod(non_pod.pin_mut());
+        assert_eq!(ffi::fx_peek_non_pod(&non_pod), 43);
+        assert_eq!(ffi::fx_ordinal(&ffi::fx_Colour::Green), autocxx::c_int(1));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_fill",
+            "fx_peek",
+            "fx_NonPod",
+            "fx_fill_non_pod",
+            "fx_peek_non_pod",
+            "fx_Colour",
+            "fx_ordinal",
+        ],
+        &["fx_Pod"],
+    );
+}
+
+/// The same where the inner alias names a type cxx has its own spelling for,
+/// which the referent has to come out as however it is reached.
+#[test]
+fn test_typedef_chain_to_reference_to_cxx_type_parameter() {
+    let hdr = indoc! {"
+        #include <array>
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <vector>
+        typedef std::string fx_String;
+        typedef const fx_String& fx_StringRef;
+        typedef std::vector<uint32_t> fx_Numbers;
+        typedef const fx_Numbers& fx_NumbersRef;
+        struct fx_Item { uint32_t a; };
+        typedef fx_Item fx_ItemAlias;
+        typedef std::unique_ptr<fx_ItemAlias> fx_ItemPtr;
+        typedef const fx_ItemPtr& fx_ItemPtrRef;
+        typedef std::array<uint8_t, 3> fx_Triple;
+        typedef const fx_Triple& fx_TripleRef;
+        inline std::vector<uint32_t> fx_numbers() { return {1, 2, 3}; }
+        inline std::unique_ptr<fx_Item> fx_item() { return std::unique_ptr<fx_Item>(new fx_Item{42}); }
+        inline size_t fx_length(fx_StringRef s) { return s.size(); }
+        inline size_t fx_count(fx_NumbersRef v) { return v.size(); }
+        inline uint32_t fx_item_value(fx_ItemPtrRef p) { return p->a; }
+        inline uint8_t fx_last(fx_TripleRef a) { return a[2]; }
+    "};
+    let rs = quote! {
+        cxx::let_cxx_string!(s = "abc");
+        assert_eq!(ffi::fx_length(&s), 3);
+        assert_eq!(ffi::fx_count(&ffi::fx_numbers()), 3);
+        assert_eq!(ffi::fx_item_value(&ffi::fx_item()), 42);
+        let triple = [1u8, 2, 42];
+        assert_eq!(ffi::fx_last(&triple), 42);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_numbers",
+            "fx_item",
+            "fx_length",
+            "fx_count",
+            "fx_item_value",
+            "fx_last",
+        ],
+        &["fx_Item"],
+    );
+}
+
+/// The same on a constructor, a static method and a method, which reach the
+/// function through a wrapper where a free function does not.
+#[test]
+fn test_typedef_chain_to_reference_method_parameter() {
+    let hdr = indoc! {"
+        typedef int fx_Int;
+        typedef const fx_Int& fx_IntConstRef;
+        typedef fx_Int& fx_IntRef;
+        class fx_Adder {
+        public:
+            fx_Adder(fx_IntConstRef r) : v(r) {}
+            static int fx_twice(fx_IntConstRef r) { return r * 2; }
+            int fx_add(fx_IntConstRef r) const { return v + r; }
+            void fx_store(fx_IntRef r) const { r = v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let seven = autocxx::c_int(7);
+        assert_eq!(ffi::fx_Adder::fx_twice(&seven), autocxx::c_int(14));
+        let adder = ffi::fx_Adder::new(&seven).within_unique_ptr();
+        assert_eq!(adder.fx_add(&seven), autocxx::c_int(14));
+        let mut out = autocxx::c_int(0);
+        adder.fx_store(std::pin::Pin::new(&mut out));
+        assert_eq!(out, autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["fx_Adder"], &[]);
+}
+
+/// The same in return position, from a method and borrowed from a parameter
+/// spelled with the same alias.
+#[test]
+fn test_typedef_chain_to_reference_return() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Pod { uint32_t a; };
+        typedef fx_Pod fx_PodAlias;
+        typedef fx_PodAlias& fx_PodRef;
+        typedef int fx_Int;
+        typedef const fx_Int& fx_IntConstRef;
+        class fx_Holder {
+        public:
+            fx_Holder() : v(42) { pod.a = 43; }
+            fx_PodRef fx_pod() { return pod; }
+            fx_IntConstRef fx_value() const { return v; }
+        private:
+            fx_Pod pod;
+            int v;
+        };
+        inline fx_IntConstRef fx_same(fx_IntConstRef r) { return r; }
+    "};
+    let rs = quote! {
+        let mut h = ffi::fx_Holder::new().within_unique_ptr();
+        assert_eq!(h.pin_mut().fx_pod().a, 43);
+        assert_eq!(*h.fx_value(), autocxx::c_int(42));
+        assert_eq!(*ffi::fx_same(&autocxx::c_int(7)), autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["fx_Holder", "fx_same"], &["fx_Pod"]);
+}
+
+/// The same as a field, which always worked: a struct with a reference member
+/// is opaque, so nothing names the field's type. Here so that it stays so.
+#[test]
+fn test_typedef_chain_to_reference_field() {
+    let hdr = indoc! {"
+        typedef int fx_Int;
+        typedef const fx_Int& fx_IntConstRef;
+        struct fx_View {
+            fx_View(const int& i) : r(i) {}
+            fx_IntConstRef r;
+        };
+        inline int fx_look(const fx_View& v) { return v.r; }
+    "};
+    let rs = quote! {
+        let v = autocxx::c_int(42);
+        let view = ffi::fx_View::new(&v).within_unique_ptr();
+        assert_eq!(ffi::fx_look(&view), autocxx::c_int(42));
+    };
+    run_test("", hdr, rs, &["fx_View", "fx_look"], &[]);
+}
+
+/// The chains whose outer alias is a pointer or an rvalue reference, which
+/// always worked - a use of such an alias converts the pointee again. Here so
+/// that the two kinds of chain are pinned side by side.
+#[test]
+fn test_typedef_chain_to_pointer_and_rvalue_reference_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        typedef int fx_Int;
+        typedef fx_Int* fx_IntPtr;
+        typedef fx_Int* const fx_IntConstPtr;
+        typedef fx_IntPtr* fx_IntPtrPtr;
+        struct fx_Pod { uint32_t a; };
+        typedef fx_Pod fx_PodAlias;
+        typedef fx_PodAlias* fx_PodPtr;
+        struct fx_NonPod { std::string s; uint32_t a = 42; };
+        typedef fx_NonPod fx_NonPodAlias;
+        typedef fx_NonPodAlias&& fx_NonPodRvalue;
+        inline int fx_read(fx_IntPtr p) { return *p; }
+        inline int fx_read_const(fx_IntConstPtr p) { return *p; }
+        inline int fx_read_twice(fx_IntPtrPtr p) { return **p; }
+        inline uint32_t fx_read_pod(fx_PodPtr p) { return p->a; }
+        inline uint32_t fx_take(fx_NonPodRvalue r) { return r.a; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(p) }, autocxx::c_int(7));
+        assert_eq!(unsafe { ffi::fx_read_const(p) }, autocxx::c_int(7));
+        assert_eq!(unsafe { ffi::fx_read_twice(&mut p) }, autocxx::c_int(7));
+        let mut pod = ffi::fx_Pod { a: 42 };
+        assert_eq!(unsafe { ffi::fx_read_pod(&mut pod) }, 42);
+        assert_eq!(ffi::fx_take(ffi::fx_NonPod::new().within_unique_ptr()), 42);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "fx_read",
+            "fx_read_const",
+            "fx_read_twice",
+            "fx_read_pod",
+            "fx_NonPod",
+            "fx_take",
+        ],
+        &["fx_Pod"],
+    );
+}
+
+/// A typedef to a reference to `rust::Str`, whose referent is the one
+/// converted type which is itself written as a reference: `rust::Str` is
+/// `&str`, so the alias is `&&str`, and converting the referent again where
+/// the alias is used has to leave it at that.
+#[test]
+fn test_typedef_to_const_rust_str_reference_parameter() {
+    let hdr = indoc! {"
+        #include <cxx.h>
+        #include <cstddef>
+        typedef const rust::Str& fx_StrRef;
+        inline size_t fx_len(fx_StrRef s) { return s.size(); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_len(&"abc"), 3);
+    };
+    run_test("", hdr, rs, &["fx_len"], &[]);
+}
+
+/// The same with a pointer to a pointer behind the inner alias, and `unsafe`
+/// for the same reason.
+#[test]
+fn test_typedef_chain_to_reference_to_pointer_to_pointer_parameter() {
+    let hdr = indoc! {"
+        typedef int** fx_Rows;
+        typedef fx_Rows& fx_RowsRef;
+        typedef const fx_Rows& fx_RowsConstRef;
+        inline int fx_first(fx_RowsRef rows) { return **rows; }
+        inline int fx_first_const(fx_RowsConstRef rows) { return **rows; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut row: *mut autocxx::c_int = &mut v;
+        let mut rows: *mut *mut autocxx::c_int = &mut row;
+        assert_eq!(
+            unsafe { ffi::fx_first(std::pin::Pin::new(&mut rows)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_first_const(&rows) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_first", "fx_first_const"]);
+}
+
+/// A `volatile` beneath the referent is turned down through a reference
+/// alias as it is beneath a reference written out - see
+/// `test_volatile_beneath_pointer_is_refused` - whether an alias for the
+/// referent was hiding it or the reference alias holds it itself, and in a
+/// return as in a parameter.
+#[test]
+fn test_typedef_to_reference_over_buried_volatile_is_refused() {
+    for declaration in [
+        "typedef volatile int* Reg; typedef Reg& Slot; static int read(Slot p) { return *p; }",
+        "typedef volatile int*& Slot; static int read(Slot p) { return *p; }",
+        "typedef volatile int* Reg; typedef const Reg& Slot; static Slot lend(const int& anchor);",
+        "typedef volatile int* const& Slot; static Slot lend(const int& anchor);",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// And bound where C++ will add the qualifier, which is where the reference
+/// is a `const` one - see
+/// `test_volatile_beneath_pointer_to_const_pointer_argument`.
+#[test]
+fn test_typedef_to_const_reference_over_buried_volatile_argument() {
+    let hdr = indoc! {"
+        struct fx_Buried {
+            typedef volatile int* Reg;
+            typedef const Reg& Slot;
+            typedef volatile int* const& DirectSlot;
+            static int read(Slot p) { return *p; }
+            static int read_direct(DirectSlot p) { return *p; }
+        };
+    "};
+    run_test_denying_unused_unsafe(
+        hdr,
+        quote! {
+            let mut a = autocxx::c_int(4);
+            let p = std::ptr::addr_of_mut!(a);
+            assert_eq!(unsafe { ffi::fx_Buried::read(&p) }, autocxx::c_int(4));
+            assert_eq!(
+                unsafe { ffi::fx_Buried::read_direct(&p) },
+                autocxx::c_int(4)
+            );
+        },
+        &["fx_Buried"],
+    );
+}
+
+/// An alias for a pointer or a reference to something `volatile` is the
+/// handle the type written out is - see
+/// `test_volatile_pointer_parameter_takes_a_volatile_handle`. The alias's own
+/// analysis took the qualifier out of the type it stored and kept the fact
+/// beside it, and a use of the alias put the fact where only a deeper pointer
+/// reads it: Rust was handed `Pin<&mut c_int>` or `*mut c_int` for a
+/// register, and the bridge named a signature the function does not have.
+#[test]
+fn test_typedef_to_volatile_pointer_or_reference_takes_a_volatile_handle() {
+    let hdr = indoc! {"
+        typedef volatile int& fx_RegRef;
+        typedef volatile int* fx_RegPtr;
+        typedef fx_RegRef fx_RegRefAgain;
+        typedef fx_RegPtr fx_RegPtrAgain;
+        typedef const volatile int& fx_StatusRef;
+        typedef const volatile int* fx_StatusPtr;
+        inline void fx_poke_ref(fx_RegRef reg) { reg = 7; }
+        inline void fx_poke_ptr(fx_RegPtr reg) { *reg = 8; }
+        inline void fx_poke_ref_again(fx_RegRefAgain reg) { reg = 9; }
+        inline void fx_poke_ptr_again(fx_RegPtrAgain reg) { *reg = 10; }
+        inline int fx_peek_ref(fx_StatusRef reg) { return reg; }
+        inline int fx_peek_ptr(fx_StatusPtr reg) { return *reg; }
+        class fx_Device {
+        public:
+            fx_Device(fx_RegPtr reg) { *reg = 11; }
+            virtual ~fx_Device() {}
+            void poke(fx_RegRef reg) const { reg = 12; }
+            static void poke_static(fx_RegPtr reg) { *reg = 13; }
+            virtual void poke_virtual(fx_RegRef reg) const { reg = 14; }
+        };
+    "};
+    let rs = quote! {
+        let mut cell = autocxx::c_int(0);
+        let p: autocxx::VolatilePtr<autocxx::c_int> =
+            autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_int);
+        unsafe { ffi::fx_poke_ref(p) };
+        assert_eq!(cell, autocxx::c_int(7));
+        unsafe { ffi::fx_poke_ptr(p) };
+        assert_eq!(cell, autocxx::c_int(8));
+        unsafe { ffi::fx_poke_ref_again(p) };
+        assert_eq!(cell, autocxx::c_int(9));
+        unsafe { ffi::fx_poke_ptr_again(p) };
+        assert_eq!(cell, autocxx::c_int(10));
+        let ro: autocxx::VolatileConstPtr<autocxx::c_int> =
+            autocxx::VolatileConstPtr::new(&cell as *const autocxx::c_int);
+        assert_eq!(unsafe { ffi::fx_peek_ref(ro) }, autocxx::c_int(10));
+        assert_eq!(unsafe { ffi::fx_peek_ptr(ro) }, autocxx::c_int(10));
+        let d = unsafe { ffi::fx_Device::new(p) }.within_unique_ptr();
+        assert_eq!(cell, autocxx::c_int(11));
+        unsafe { d.poke(p) };
+        assert_eq!(cell, autocxx::c_int(12));
+        unsafe { ffi::fx_Device::poke_static(p) };
+        assert_eq!(cell, autocxx::c_int(13));
+        unsafe { d.poke_virtual(p) };
+        assert_eq!(cell, autocxx::c_int(14));
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &[
+            "fx_poke_ref",
+            "fx_poke_ptr",
+            "fx_poke_ref_again",
+            "fx_poke_ptr_again",
+            "fx_peek_ref",
+            "fx_peek_ptr",
+            "fx_Device",
+        ],
+    );
+}
+
+/// And in a return, from a function and from a method.
+#[test]
+fn test_typedef_to_volatile_pointer_or_reference_returns_a_volatile_handle() {
+    let cxx = indoc! {"
+        int fx_storage = 4;
+        fx_RegRef fx_reg() { return fx_storage; }
+        fx_RegPtr fx_reg_ptr() { return &fx_storage; }
+        fx_StatusPtr fx_status() { return &fx_storage; }
+        fx_RegPtr fx_Device::reg() const { return &fx_storage; }
+    "};
+    let hdr = indoc! {"
+        typedef volatile int& fx_RegRef;
+        typedef volatile int* fx_RegPtr;
+        typedef const volatile int* fx_StatusPtr;
+        fx_RegRef fx_reg();
+        fx_RegPtr fx_reg_ptr();
+        fx_StatusPtr fx_status();
+        struct fx_Device {
+            fx_RegPtr reg() const;
+        };
+    "};
+    let rs = quote! {
+        let p: autocxx::VolatilePtr<autocxx::c_int> = unsafe { ffi::fx_reg() };
+        assert_eq!(unsafe { p.read() }, autocxx::c_int(4));
+        unsafe { p.write(autocxx::c_int(11)) };
+        let q: autocxx::VolatilePtr<autocxx::c_int> = unsafe { ffi::fx_reg_ptr() };
+        assert_eq!(unsafe { q.read() }, autocxx::c_int(11));
+        let ro: autocxx::VolatileConstPtr<autocxx::c_int> = unsafe { ffi::fx_status() };
+        assert_eq!(unsafe { ro.read() }, autocxx::c_int(11));
+        let d = ffi::fx_Device::new().within_unique_ptr();
+        let r: autocxx::VolatilePtr<autocxx::c_int> = unsafe { d.reg() };
+        assert_eq!(unsafe { r.read() }, autocxx::c_int(11));
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &["fx_reg", "fx_reg_ptr", "fx_status", "fx_Device"],
+        &[],
+    );
+}
+
+/// An alias for an rvalue reference to something `volatile` is turned down
+/// as the reference written out is, as a parameter and as a return: see
+/// `test_volatile_rvalue_reference_parameter_refused`.
+#[test]
+fn test_typedef_to_volatile_rvalue_reference_is_refused() {
+    for declaration in [
+        "typedef volatile int&& Slot; static int read(Slot p) { return p; }",
+        "typedef volatile int&& Slot; typedef Slot Again; static int read(Again p) { return p; }",
+        "typedef volatile int&& Slot; static Slot lend();",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "rvalue reference to something `volatile`".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// A pointer alias keeps what a use of it finds beneath its pointee as well
+/// as what it stored: here the `volatile` is behind a second alias, which the
+/// first could not see through when it was analysed, and a return of it is
+/// turned down as `test_volatile_beneath_pointer_is_refused` has it written
+/// out.
+#[test]
+fn test_typedef_to_pointer_over_aliased_volatile_return_is_refused() {
+    for declaration in [
+        "typedef volatile int* Reg; typedef Reg const* Regs; static Regs lend() { return nullptr; }",
+        "typedef volatile int* Reg; typedef Reg const* Regs; typedef Regs Again; static Again lend() { return nullptr; }",
+    ] {
+        let hdr = format!("struct fx_Buried {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Buried") },
+            None,
+            Some(make_string_finder(vec![
+                "more than one pointer or reference deep".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// An rvalue reference to a pointer is turned down where the pointer is
+/// behind an alias too, written out and through an alias for the reference:
+/// see `test_rvalue_reference_to_pointer_is_refused`.
+#[test]
+fn test_rvalue_reference_to_aliased_pointer_is_refused() {
+    for declaration in [
+        "typedef int* Ptr; static int read(Ptr&& p) { return *p; }",
+        "typedef int* Ptr; typedef Ptr&& Slot; static int read(Slot p) { return *p; }",
+        "typedef int* Ptr; typedef Ptr&& Slot; typedef Slot Again; static int read(Again p) { return *p; }",
+    ] {
+        let hdr = format!("struct fx_Taker {{ {declaration} }};");
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! { generate!("fx_Taker") },
+            None,
+            Some(make_string_finder(vec![
+                "rvalue reference to a pointer".to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// A reference alias is held to what a reference written out is held to,
+/// where what it refers to only turns out at the use to be something a
+/// reference may not have. Here a C array, reached through an alias for it:
+/// the reference alias was analysed before `fx_Row` could be resolved, so
+/// nothing was refused there, and the function taking it has to be - by name,
+/// with the rest of the bindings left standing.
+#[test]
+fn test_typedef_chain_to_reference_to_c_array_is_refused() {
+    let hdr = indoc! {"
+        typedef int fx_Row[3];
+        typedef const fx_Row& fx_RowRef;
+        inline int fx_first(fx_RowRef r) { return r[0]; }
+        inline int fx_three() { return 3; }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["fx_first", "fx_three"],
+        &[],
+        &["fx_first", "takes or returns a reference to a C array"],
+    );
+    // Not asked for by name, it is left out and nothing else is disturbed.
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::fx_three(), autocxx::c_int(3));
+        },
+        quote! { generate_all!() },
+        None,
+        None,
+        None,
+    );
+}
+
+/// And a mutable reference to `rust::Str`, reached the same way. See
+/// `test_pass_rust_str_by_mut_ref_refused`.
+#[test]
+fn test_typedef_chain_to_mutable_rust_str_reference_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <cxx.h>
+        typedef rust::Str fx_Str;
+        typedef fx_Str& fx_StrRef;
+        uint32_t fx_measure(fx_StrRef z);
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["fx_measure"],
+        &[],
+        &["fx_measure", "MutableReferenceToRustStr"],
+    );
 }
 
 /// A typedef to an rvalue reference in *return* position, which the refusal
@@ -38738,6 +42117,10 @@ fn test_using_declaration_declines_a_base_whose_own_set_is_merged() {
 /// Scoped to the type's own inherent impls because bindgen writes impl blocks
 /// of its own inside the mod autocxx re-emits verbatim, and those do carry the
 /// base class's members under their real names.
+///
+/// A failed-binding stub - the documentation item autocxx leaves in place of a
+/// member it declined - is not a binding and does not count: the question is
+/// whether the member was imported, and a stub is what says it was not.
 struct NoMethodNamed {
     ty: &'static str,
     method: &'static str,
@@ -38745,6 +42128,13 @@ struct NoMethodNamed {
 
 impl CodeCheckerFns for NoMethodNamed {
     fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        fn is_failed_binding_stub(f: &syn::ImplItemFn) -> bool {
+            f.sig.inputs.iter().any(|arg| {
+                quote::quote!(#arg)
+                    .to_string()
+                    .contains("BindingGenerationFailure")
+            })
+        }
         fn walk(items: &[syn::Item], ty: &str, method: &str) -> bool {
             items.iter().any(|item| match item {
                 syn::Item::Mod(m) => m
@@ -38756,7 +42146,9 @@ impl CodeCheckerFns for NoMethodNamed {
                     imp.trait_.is_none()
                         && quote::quote!(#self_ty).to_string() == ty
                         && imp.items.iter().any(|item| match item {
-                            syn::ImplItem::Method(f) => f.sig.ident == method,
+                            syn::ImplItem::Fn(f) => {
+                                f.sig.ident == method && !is_failed_binding_stub(f)
+                            }
                             _ => false,
                         })
                 }
@@ -41421,6 +44813,75 @@ fn test_throws_directives_in_two_spellings_are_both_confirmed() {
     );
 }
 
+/// A designation naming a free function must not reach a method which shares
+/// the name. The name autocxx knows a method by for diagnostics keeps the
+/// namespaces and drops the class, so `fx_ovm::fx_Host::ping` answers to
+/// `fx_ovm::ping` under it - the very spelling which names the free function
+/// beside it. The free function becomes fallible; the method is called here
+/// unwrapped, which is how a `Result` on it would be caught.
+#[test]
+fn test_throws_on_a_free_function_leaves_a_same_named_method_alone() {
+    let hdr = indoc! {"
+        #include <stdexcept>
+        #include <cstdint>
+        namespace fx_ovm {
+            inline void ping() { throw std::runtime_error(\"fx free ping\"); }
+            struct fx_Host {
+                uint32_t a;
+                uint32_t ping() const { return a; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let err = ffi::fx_ovm::ping().err().expect("this free function throws");
+            assert_eq!(err.what(), "fx free ping");
+            let host = ffi::fx_ovm::fx_Host { a: 7 };
+            assert_eq!(host.ping(), 7);
+        },
+        quote! {
+            generate!("fx_ovm::ping")
+            generate_pod!("fx_ovm::fx_Host")
+            throws!("fx_ovm::ping")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The class may not be left off a designation naming a method, any more than
+/// it may be left off a `block_functions!`. Written without it this names a
+/// free function in `fx_ovo`, there is none, and a designation which matched
+/// nothing is refused - rather than quietly making the method fallible on the
+/// strength of a name nobody wrote for it.
+#[test]
+fn test_throws_without_the_class_does_not_reach_a_method() {
+    let hdr = indoc! {"
+        #include <stdexcept>
+        #include <cstdint>
+        namespace fx_ovo {
+            struct fx_Only {
+                uint32_t a;
+                void beep() const { throw std::runtime_error(\"fx beep\"); }
+            };
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate_pod!("fx_ovo::fx_Only")
+            throws!("fx_ovo::beep")
+        },
+        None,
+        &["DirectiveMatchedNothing", "throws", "fx_ovo::beep"],
+    );
+}
+
 /// `exclude_impls!()` withholds every synthesized impl, which makes a
 /// `block_constructors!` beside it redundant rather than wrong. The class it
 /// names is right there, so it must not be reported as naming nothing.
@@ -41518,5 +44979,2983 @@ fn test_block_of_an_enum_alias_is_confirmed() {
         None,
         None,
         None,
+    );
+}
+
+/// A `const` reference whose referent is written with a namespace-qualified
+/// alias - `const std::int32_t&` - is still a reference to a `const`. clang
+/// hands a qualified name over wrapped in an elaborated type, and unwrapping
+/// that dropped the qualifier: the generated C++ said `::c_int &`, which no
+/// longer named the function whose address it was taking, while Rust got a
+/// `Pin<&mut>` for something C++ will not let anyone write to.
+#[test]
+fn test_const_reference_to_int32_typedef_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline std::int32_t fx_pick32(const std::int32_t& value) { return value; }
+    "};
+    let rs = quote! {
+        let value = autocxx::c_int(42);
+        assert_eq!(ffi::fx_pick32(&value), autocxx::c_int(42));
+    };
+    run_test("", hdr, rs, &["fx_pick32"], &[]);
+}
+
+/// The same for `std::int64_t`, whose alias resolves through a different
+/// atom - and a different one per target (`long` on LP64 Linux, `long long`
+/// elsewhere), so the test infers the newtype instead of naming it.
+#[test]
+fn test_const_reference_to_int64_typedef_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline std::int64_t fx_pick64(const std::int64_t& value) { return value; }
+    "};
+    let rs = quote! {
+        let value = 42i64.into();
+        assert_eq!(ffi::fx_pick64(&value).0, 42i64);
+    };
+    run_test("", hdr, rs, &["fx_pick64"], &[]);
+}
+
+/// The same alias named without its namespace, which is the same C++ type by
+/// a different road: nothing is elaborated, so the parameter arrives as `&i32`
+/// and always did. The qualified spelling above is the one that was lost.
+#[test]
+fn test_const_reference_to_unqualified_int32_typedef_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t fx_pick32u(const int32_t& value) { return value; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::fx_pick32u(&42), 42);
+    };
+    run_test("", hdr, rs, &["fx_pick32u"], &[]);
+}
+
+/// The contrast which always worked: a `const` reference to an atom C++ wrote
+/// out. Every spelling here is the same C++ type, so all of them have to
+/// arrive the same way.
+#[test]
+fn test_const_reference_to_int_parameter() {
+    let hdr = indoc! {"
+        inline int fx_pick_int(const int& value) { return value; }
+    "};
+    let rs = quote! {
+        let value = autocxx::c_int(42);
+        assert_eq!(ffi::fx_pick_int(&value), autocxx::c_int(42));
+    };
+    run_test("", hdr, rs, &["fx_pick_int"], &[]);
+}
+
+/// The shape which found this, reduced from a real library's config getter:
+/// an overloaded `const` method taking `const std::int32_t&`. The overload is
+/// what makes autocxx write a wrapper, so the member-pointer cast in that
+/// wrapper has to spell the parameter exactly as C++ declared it.
+#[test]
+fn test_const_reference_to_int32_typedef_method_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class fx_Settings {
+        public:
+            std::int32_t fx_get(const std::int32_t& fallback) const { return fallback; }
+            std::int32_t fx_get(const std::int32_t& fallback, std::int32_t bump) const {
+                return fallback + bump;
+            }
+        };
+    "};
+    let rs = quote! {
+        let settings = ffi::fx_Settings::new().within_unique_ptr();
+        let fallback = autocxx::c_int(40);
+        assert_eq!(settings.fx_get(&fallback), autocxx::c_int(40));
+        assert_eq!(settings.fx_get1(&fallback, autocxx::c_int(2)), autocxx::c_int(42));
+    };
+    run_test("", hdr, rs, &["fx_Settings"], &[]);
+}
+
+/// A qualified name is not enough on its own: an alias of a class carries its
+/// `const` through, the class having a declaration the qualifier can be
+/// recorded against. Here to say where the blast radius stops.
+#[test]
+fn test_const_reference_to_qualified_class_alias_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace fx_qns {
+            struct fx_Item { uint32_t a; };
+            typedef fx_Item fx_ItemAlias;
+        }
+        inline uint32_t fx_read_alias(const fx_qns::fx_ItemAlias& item) {
+            return item.a;
+        }
+    "};
+    let rs = quote! {
+        let item = ffi::fx_qns::fx_Item { a: 42 };
+        assert_eq!(ffi::fx_read_alias(&item), 42);
+    };
+    run_test("", hdr, rs, &["fx_read_alias"], &["fx_qns::fx_Item"]);
+}
+
+/// A `const` reference to a typedefed atom as a *return*, borrowing from the
+/// only reference parameter.
+#[test]
+fn test_const_reference_to_int32_typedef_return() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline const std::int32_t& fx_same32(const std::int32_t& value) { return value; }
+    "};
+    let rs = quote! {
+        let value = autocxx::c_int(42);
+        assert_eq!(*ffi::fx_same32(&value), autocxx::c_int(42));
+    };
+    run_test("", hdr, rs, &["fx_same32"], &[]);
+}
+
+// --- `block_functions!` ---------------------------------------------------
+//
+// One method with a shape autocxx gets wrong used to cost the whole class,
+// `block!` naming a type being the smallest thing there was to name. These
+// pin what naming one function does instead.
+
+/// The shape which prompted the directive: a class worth binding, with one
+/// method which is not. The class and its other methods bind and run; the
+/// blocked one leaves the documentation stub every discarded binding leaves,
+/// so the reader is told where it went.
+#[test]
+fn test_block_functions_withholds_one_method_of_a_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace bf_ns {
+            class Settings {
+            public:
+                uint32_t get_good() const { return 12; }
+                uint32_t get_blocked(const uint32_t& a) const { return a; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::bf_ns::Settings::new().within_unique_ptr();
+            assert_eq!(c.get_good(), 12);
+        },
+        quote! {
+            generate!("bf_ns::Settings")
+            block_functions!("bf_ns::Settings::get_blocked")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn get_blocked(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["block_functions".into()]),
+        ])),
+        None,
+    );
+}
+
+/// A static member function is named the same way as any other member: C++
+/// names it by the class which declares it too.
+#[test]
+fn test_block_functions_withholds_a_static_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class BfStatics {
+        public:
+            static uint32_t gone_static() { return 1; }
+            static uint32_t kept_static() { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::BfStatics::kept_static(), 2);
+        },
+        quote! {
+            generate!("BfStatics")
+            block_functions!("BfStatics::gone_static")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn gone_static(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            Box::new(CppMatcher::new(&["kept_static"], &["gone_static"])),
+        ])),
+        None,
+    );
+}
+
+/// A free function is named by its namespaces, as `generate!` names it.
+#[test]
+fn test_block_functions_withholds_a_free_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace bf_ns {
+            inline uint32_t bf_free_gone() { return 1; }
+            inline uint32_t bf_free_kept() { return 2; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::bf_ns::bf_free_kept(), 2);
+        },
+        quote! {
+            generate_ns!("bf_ns")
+            block_functions!("bf_ns::bf_free_gone")
+        },
+        None,
+        Some(make_error_finder("bf_free_gone")),
+        None,
+    );
+}
+
+/// The whole overload set of the name goes. Which overload a C++ call selects
+/// is overload resolution's to decide, and a directive naming one name has no
+/// way to say which of them it meant.
+#[test]
+fn test_block_functions_takes_the_whole_overload_set() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class BfOverloaded {
+        public:
+            uint32_t both(uint32_t a) const { return a; }
+            uint32_t both(uint32_t a, uint32_t b) const { return a + b; }
+            uint32_t kept() const { return 5; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = ffi::BfOverloaded::new().within_unique_ptr();
+            assert_eq!(o.kept(), 5);
+        },
+        quote! {
+            generate!("BfOverloaded")
+            block_functions!("BfOverloaded::both")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! { fn both(_uhoh: autocxx::BindingGenerationFailure) },
+            quote! { fn both1(_uhoh: autocxx::BindingGenerationFailure) },
+        ])),
+        None,
+    );
+}
+
+/// The class in front of the name is part of it: another class's method of the
+/// same name is untouched, and goes on being callable.
+#[test]
+fn test_block_functions_does_not_reach_another_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class BfBlockedHere {
+        public:
+            uint32_t shared() const { return 1; }
+        };
+        class BfKeptHere {
+        public:
+            uint32_t shared() const { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let kept = ffi::BfKeptHere::new().within_unique_ptr();
+            assert_eq!(kept.shared(), 2);
+        },
+        quote! {
+            generate!("BfBlockedHere")
+            generate!("BfKeptHere")
+            block_functions!("BfBlockedHere::shared")
+        },
+        None,
+        Some(make_rust_code_finder(vec![quote! {
+            fn shared(_uhoh: autocxx::BindingGenerationFailure)
+        }])),
+        None,
+    );
+}
+
+/// A directive spelled without a class names a free function, never a method:
+/// `bf_twin_ns::bf_twin` is the free function, and the method
+/// `bf_twin_ns::BfTwinHolder::bf_twin` sharing its name binds and runs.
+#[test]
+fn test_block_functions_free_name_does_not_reach_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace bf_twin_ns {
+            inline uint32_t bf_twin() { return 1; }
+            class BfTwinHolder {
+            public:
+                uint32_t bf_twin() const { return 2; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::bf_twin_ns::BfTwinHolder::new().within_unique_ptr();
+            assert_eq!(h.bf_twin(), 2);
+        },
+        quote! {
+            generate_ns!("bf_twin_ns")
+            block_functions!("bf_twin_ns::bf_twin")
+        },
+        None,
+        Some(make_error_finder("bf_twin")),
+        None,
+    );
+}
+
+/// With only the method present, the class-less spelling names nothing: the
+/// method is not the free function the directive asked to have withheld.
+#[test]
+fn test_block_functions_free_spelling_matches_no_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace bf_lone_ns {
+            class BfLoneHolder {
+            public:
+                uint32_t bf_lone() const { return 1; }
+            };
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bf_lone_ns::BfLoneHolder")
+            block_functions!("bf_lone_ns::bf_lone")
+        },
+        None,
+        &[
+            "DirectiveMatchedNothing",
+            "block_functions",
+            "bf_lone_ns::bf_lone",
+        ],
+    );
+}
+
+/// Removal-shaped like `block!`: unmatched, the function the user asked to
+/// have withheld is generated anyway, and nothing says so.
+#[test]
+fn test_block_functions_directive_matching_nothing_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class BfTypo {
+        public:
+            uint32_t method() const { return 1; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("BfTypo")
+            block_functions!("BfTypo::mthod")
+        },
+        None,
+        &[
+            "DirectiveMatchedNothing",
+            "block_functions",
+            "BfTypo::mthod",
+        ],
+    );
+}
+
+/// Naming one function in both `generate!` and `block_functions!` asks for two
+/// contradictory things, and the `generate!` half says so: it produced nothing
+/// usable, because of this.
+#[test]
+fn test_block_functions_contradicting_generate_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t bf_contradicted() { return 1; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bf_contradicted")
+            block_functions!("bf_contradicted")
+        },
+        None,
+        &["DidNotGenerateAnythingUsable", "FunctionBlocked"],
+    );
+}
+
+/// A member of a base class is bound a second time against each class which
+/// inherits it - the way out of google/autocxx#197 - and a blocked member must
+/// not come back that way.
+#[test]
+fn test_block_functions_not_imported_onto_derived_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class BfInheritedBase {
+        public:
+            uint32_t gone_up() const { return 1; }
+            uint32_t kept_up() const { return 2; }
+        };
+        class BfInheritedDerived : public BfInheritedBase {
+        public:
+            uint32_t own() const { return 3; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::BfInheritedDerived::new().within_unique_ptr();
+            assert_eq!(d.kept_up(), 2);
+            assert_eq!(d.own(), 3);
+        },
+        quote! {
+            generate!("BfInheritedDerived")
+            block_functions!("BfInheritedBase::gone_up")
+        },
+        None,
+        Some(Box::new(CppMatcher::new(&["kept_up"], &["gone_up"]))),
+        None,
+    );
+}
+
+/// The base is nested, so it answers to two spellings, and a directive written
+/// with either withholds the member on the base itself - which is what stops
+/// the import.
+#[test]
+fn test_block_functions_on_a_nested_base_not_imported_in_either_spelling() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct BfNestOuter {
+            struct BfNestBase {
+                uint32_t gone_flat() const { return 1; }
+                uint32_t gone_nested() const { return 2; }
+                uint32_t kept() const { return 3; }
+            };
+        };
+        struct BfNestDerived : BfNestOuter::BfNestBase {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::BfNestDerived::new().within_unique_ptr();
+            assert_eq!(d.kept(), 3);
+        },
+        quote! {
+            generate!("BfNestDerived")
+            block_functions!("BfNestOuter_BfNestBase::gone_flat")
+            block_functions!("BfNestOuter::BfNestBase::gone_nested")
+        },
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["kept"],
+            &["gone_flat", "gone_nested"],
+        ))),
+        None,
+    );
+}
+
+/// A `using Base::foo;` re-exports a base's member under the importing class,
+/// which is the other way a blocked member could come back.
+#[test]
+fn test_block_functions_not_imported_by_using_declaration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class BfUsingBase {
+        protected:
+            uint32_t gone_using() const { return 7; }
+            uint32_t kept_using() const { return 8; }
+        };
+        class BfUsingDerived : public BfUsingBase {
+        public:
+            using BfUsingBase::gone_using;
+            using BfUsingBase::kept_using;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::BfUsingDerived::new().within_unique_ptr();
+            assert_eq!(d.kept_using(), 8);
+        },
+        quote! {
+            generate!("BfUsingBase")
+            generate!("BfUsingDerived")
+            block_functions!("BfUsingBase::gone_using")
+        },
+        None,
+        Some(Box::new(CppMatcher::new(&["kept_using"], &["gone_using"]))),
+        None,
+    );
+}
+
+/// A Rust subclass overrides its superclass's virtual methods, and calls the
+/// superclass's own implementation through a `_super` helper. Both reach the
+/// function the directive withheld, so neither is generated for it.
+#[test]
+fn test_block_functions_leaves_no_subclass_items() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class BfSuper {
+        public:
+            BfSuper() {}
+            virtual uint32_t gone_virtual() const { return 1; }
+            virtual uint32_t kept_virtual() const { return 2; }
+            virtual ~BfSuper() {}
+        };
+        inline void bf_sub_anchor() {}
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            BfSubclass::new_rust_owned(BfSubclass {
+                a: 3,
+                cpp_peer: Default::default(),
+            });
+        },
+        quote! {
+            generate!("bf_sub_anchor")
+            subclass!("BfSuper", BfSubclass)
+            block_functions!("BfSuper::gone_virtual")
+        },
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["kept_virtual"],
+            &["gone_virtual"],
+        ))),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::BfSuper_methods;
+            #[autocxx::subclass::subclass]
+            pub struct BfSubclass {
+                a: u32,
+            }
+            impl BfSuper_methods for BfSubclass {
+                fn kept_virtual(&self) -> u32 {
+                    self.a
+                }
+            }
+        }),
+    );
+}
+/// autocxx numbers overloads `get`, `get1`, `get2`, and the generated code
+/// says nothing about which C++ declaration each one came from - the book's
+/// own verdict is that this is "essentially awful without rust-analyzer IDE
+/// support", and an IDE shows doc comments. So each renamed function carries
+/// one naming the C++ declaration behind it.
+#[test]
+fn test_numbered_overloads_say_which_cpp_declaration_they_are() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Thing {
+        public:
+            uint32_t get() const { return 1; }
+            uint32_t get(uint32_t x) const { return x; }
+            uint32_t get(uint32_t x, uint32_t y) const { return x + y; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t = ffi::Thing::new().within_unique_ptr();
+            assert_eq!(t.get2(2, 3), 5);
+        },
+        quote! {
+            generate!("Thing")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "\" C++: `get`, declaration 2 of that name, counting in the order autocxx met them.\""
+                    .to_string(),
+                "\" C++: `get`, declaration 3 of that name, counting in the order autocxx met them.\""
+                    .to_string(),
+            ]),
+            // The first `get` keeps its C++ name, so there is nothing to say
+            // about it and nothing is said.
+            make_string_absence_finder(vec![
+                "\" C++: `get`, declaration 1 of that name".to_string()
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// Constructors are numbered in the same way and lose even the C++ name doing
+/// it: nothing in `new1` says which `Thing(..)` it calls.
+#[test]
+fn test_numbered_constructors_say_which_cpp_declaration_they_are() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Thing {
+        public:
+            Thing() : a(0) {}
+            Thing(uint32_t x) : a(x) {}
+            uint32_t get() const { return a; }
+        private:
+            uint32_t a;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t = ffi::Thing::new1(7).within_unique_ptr();
+            assert_eq!(t.get(), 7);
+        },
+        quote! {
+            generate!("Thing")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "\" C++: constructor 2 of `Thing`, counting in the order autocxx met them.\""
+                    .to_string(),
+            ]),
+            // A lone `new` would be the only constructor there is, and the
+            // implicit copy and move constructors autocxx synthesizes have no
+            // C++ declaration to point at.
+            make_string_absence_finder(vec!["\" C++: constructor 1 of".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// The other rename: a C++ name Rust will not accept as an identifier. Here
+/// the Rust name is not a number away from the C++ one, so the note is just
+/// the name.
+#[test]
+fn test_functions_renamed_off_a_rust_keyword_say_their_cpp_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Keywords {
+        public:
+            uint32_t type() const { return 1; }
+            uint32_t match() const { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let k = ffi::Keywords::new().within_unique_ptr();
+            assert_eq!(k.type_(), 1);
+            assert_eq!(k.match_(), 2);
+        },
+        quote! {
+            generate!("Keywords")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "\" C++: `type`.\"".to_string(),
+            "\" C++: `match`.\"".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The two renames colliding: `type`'s keyword rename requests `type_`, which
+/// the genuine `type_` beside it already holds. C++ declares each name once,
+/// so there is no overload to number - the note is the name alone, not
+/// "declaration 2" of a `type` C++ declares one of.
+#[test]
+fn test_keyword_rename_colliding_with_a_genuine_name_is_not_called_an_overload() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t type_() { return 1; }
+        inline uint32_t type(uint32_t x) { return x + 10; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::type_(), 1);
+            assert_eq!(ffi::type_1(2), 12);
+        },
+        quote! {
+            generate!("type_")
+            generate!("type")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec!["\" C++: `type`.\"".to_string()]),
+            make_string_absence_finder(vec![
+                "of that name".to_string(),
+                "\" C++: constructor".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// The other qualifier the same elaborated node carries. A `volatile` referent
+/// written with a namespace-qualified alias - `volatile std::uint32_t&` - is a
+/// reference to storage C++ said may change under the program, so it has to
+/// arrive as the handle the unqualified spelling gets. Unwrapping the
+/// elaborated type dropped the qualifier, and `volatile` has no Rust spelling
+/// to fall back on the way `const` has `*const T`: Rust was handed an ordinary
+/// reference to a register, and the generated C++ named a `::c_uint&`
+/// signature the function does not have.
+#[test]
+fn test_volatile_reference_to_qualified_typedef_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline void fx_poke_q(volatile std::uint32_t& reg) { reg = 7; }
+    "};
+    let rs = quote! {
+        let mut cell = autocxx::c_uint(0);
+        let p = autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_uint);
+        unsafe { ffi::fx_poke_q(p) };
+        assert_eq!(cell, autocxx::c_uint(7));
+    };
+    run_test("", hdr, rs, &["fx_poke_q"], &[]);
+}
+
+/// The pointer spelling of the same thing, which is the one real
+/// memory-mapped-register code is written in.
+#[test]
+fn test_volatile_pointer_to_qualified_typedef_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline void fx_poke_qp(volatile std::uint32_t* reg) { *reg = 9; }
+    "};
+    let rs = quote! {
+        let mut cell = autocxx::c_uint(0);
+        let p = autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_uint);
+        unsafe { ffi::fx_poke_qp(p) };
+        assert_eq!(cell, autocxx::c_uint(9));
+    };
+    run_test("", hdr, rs, &["fx_poke_qp"], &[]);
+}
+
+/// Both qualifiers on one elaborated node, which is how a read-only hardware
+/// status register is declared. The `volatile` half earns the handle, the
+/// `const` half is what makes it the read-only one, so losing either gives the
+/// wrong type. The annotation is the assertion: `VolatilePtr` has a `write` and
+/// would not compile here.
+#[test]
+fn test_const_volatile_reference_to_qualified_typedef_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline std::uint32_t fx_read_q(const volatile std::uint32_t& reg) {
+            return reg;
+        }
+    "};
+    let rs = quote! {
+        let cell = autocxx::c_uint(3);
+        let p: autocxx::VolatileConstPtr<autocxx::c_uint> =
+            autocxx::VolatileConstPtr::new(&cell as *const autocxx::c_uint);
+        assert_eq!(unsafe { ffi::fx_read_q(p) }, autocxx::c_uint(3));
+    };
+    run_test("", hdr, rs, &["fx_read_q"], &[]);
+}
+
+/// The same spelling in the return direction, where the handle earns its keep:
+/// C++ hands back the address of storage it qualified `volatile` and every
+/// access from here on is Rust's.
+#[test]
+fn test_volatile_reference_to_qualified_typedef_return() {
+    let cxx = indoc! {"
+        std::uint32_t fx_storage = 4;
+        volatile std::uint32_t& fx_reg_q() { return fx_storage; }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        volatile std::uint32_t& fx_reg_q();
+    "};
+    let rs = quote! {
+        let p = unsafe { ffi::fx_reg_q() };
+        assert_eq!(unsafe { p.read() }, autocxx::c_uint(4));
+        unsafe { p.write(autocxx::c_uint(11)) };
+        assert_eq!(unsafe { p.read() }, autocxx::c_uint(11));
+    };
+    run_test(cxx, hdr, rs, &["fx_reg_q"], &[]);
+}
+
+/// The same alias named without its namespace, which is the same C++ type by a
+/// different road: nothing is elaborated, so the qualifier was never at risk
+/// and the referent keeps the typedef rather than resolving to the atom behind
+/// it. Both annotations are the assertion - the handle is what has to match,
+/// the payload is what may not.
+#[test]
+fn test_volatile_reference_to_unqualified_typedef_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline void fx_poke_u(volatile uint32_t& reg) { reg = 7; }
+    "};
+    let rs = quote! {
+        let mut cell: u32 = 0;
+        let p: autocxx::VolatilePtr<u32> =
+            autocxx::VolatilePtr::new(&mut cell as *mut u32);
+        unsafe { ffi::fx_poke_u(p) };
+        assert_eq!(cell, 7);
+    };
+    run_test("", hdr, rs, &["fx_poke_u"], &[]);
+}
+
+/// Builds `rs` against `hdr` under `safety!(unsafe_ffi)` with `unused_unsafe`
+/// denied, so an `unsafe` block around a call only builds if the function
+/// called really is `unsafe`.
+fn run_test_denying_unused_unsafe(hdr: &str, rs: TokenStream, generate: &[&str]) {
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(generate, &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .unwrap()
+}
+
+/// The baseline the reference-to-pointer tests below are held to: under
+/// `safety!(unsafe_ffi)` a raw pointer parameter makes a free function, a
+/// static method, a method and a constructor `unsafe`.
+#[test]
+fn test_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        inline int fx_read(int* p) { return *p; }
+        class Reader {
+        public:
+            Reader(int* p) : v(*p) {}
+            static int read_static(int* p) { return *p; }
+            int read(int* p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(p) }, autocxx::c_int(7));
+        assert_eq!(unsafe { ffi::Reader::read_static(p) }, autocxx::c_int(7));
+        let r = unsafe { ffi::Reader::new(p) }.within_unique_ptr();
+        assert_eq!(r.get(), autocxx::c_int(7));
+        assert_eq!(unsafe { r.read(p) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "Reader"]);
+}
+
+/// `int*&` hands C++ a pointer it may dereference exactly as `int*` does, so
+/// the function is `unsafe` on the same terms.
+#[test]
+fn test_mut_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        inline int fx_read(int*& p) { return *p; }
+        inline int fx_read_const_pointee(const int*& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        let mut cp: *const autocxx::c_int = &v;
+        assert_eq!(
+            unsafe { ffi::fx_read_const_pointee(std::pin::Pin::new(&mut cp)) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "fx_read_const_pointee"]);
+}
+
+/// `int* const&`, where bindgen's `const` marker sits between the reference
+/// and the pointer.
+#[test]
+fn test_const_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        inline int fx_read(int* const& p) { return *p; }
+        inline int fx_read_const_pointee(const int* const& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(7));
+        let cp: *const autocxx::c_int = &v;
+        assert_eq!(
+            unsafe { ffi::fx_read_const_pointee(&cp) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read", "fx_read_const_pointee"]);
+}
+
+/// The pointer named through an alias.
+#[test]
+fn test_reference_to_typedefd_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        typedef int* IntPtr;
+        using ConstIntPtr = const int*;
+        inline int fx_read_mut(IntPtr& p) { return *p; }
+        inline int fx_read_const(const IntPtr& p) { return *p; }
+        inline int fx_read_const_pointee(ConstIntPtr& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read_mut(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_read_const(&p) }, autocxx::c_int(7));
+        let mut cp: *const autocxx::c_int = &v;
+        assert_eq!(
+            unsafe { ffi::fx_read_const_pointee(std::pin::Pin::new(&mut cp)) },
+            autocxx::c_int(7)
+        );
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &["fx_read_mut", "fx_read_const", "fx_read_const_pointee"],
+    );
+}
+
+/// The reference itself named through an alias.
+#[test]
+fn test_typedefd_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+        typedef int*& IntPtrRef;
+        typedef int* const& IntPtrConstRef;
+        inline int fx_read_mut(IntPtrRef p) { return *p; }
+        inline int fx_read_const(IntPtrConstRef p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::fx_read_mut(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(unsafe { ffi::fx_read_const(&p) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["fx_read_mut", "fx_read_const"]);
+}
+
+/// The same for every kind of function, as
+/// [`test_pointer_param_is_unsafe`] has it for a plain pointer.
+#[test]
+fn test_reference_to_pointer_param_is_unsafe_on_methods() {
+    let hdr = indoc! {"
+        class Reader {
+        public:
+            Reader(int*& p) : v(*p) {}
+            static int read_static(int*& p) { return *p; }
+            int read(int*& p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+        class ConstRefReader {
+        public:
+            ConstRefReader(int* const& p) : v(*p) {}
+            static int read_static(int* const& p) { return *p; }
+            int read(int* const& p) const { return *p; }
+            int read_const_pointee(const int* const& p) const { return *p; }
+            int get() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let mut p: *mut autocxx::c_int = &mut v;
+        assert_eq!(
+            unsafe { ffi::Reader::read_static(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+        let r = unsafe { ffi::Reader::new(std::pin::Pin::new(&mut p)) }.within_unique_ptr();
+        assert_eq!(r.get(), autocxx::c_int(7));
+        assert_eq!(
+            unsafe { r.read(std::pin::Pin::new(&mut p)) },
+            autocxx::c_int(7)
+        );
+
+        assert_eq!(
+            unsafe { ffi::ConstRefReader::read_static(&p) },
+            autocxx::c_int(7)
+        );
+        let r = unsafe { ffi::ConstRefReader::new(&p) }.within_unique_ptr();
+        assert_eq!(r.get(), autocxx::c_int(7));
+        assert_eq!(unsafe { r.read(&p) }, autocxx::c_int(7));
+        let cp: *const autocxx::c_int = p;
+        assert_eq!(unsafe { r.read_const_pointee(&cp) }, autocxx::c_int(7));
+    };
+    run_test_denying_unused_unsafe(hdr, rs, &["Reader", "ConstRefReader"]);
+}
+
+/// The other half of the tests above: safe Rust cannot make the call at all.
+#[test]
+fn test_reference_to_pointer_param_is_not_callable_from_safe_code() {
+    let hdr = indoc! {"
+        inline int fx_read(int* const& p) { return *p; }
+    "};
+    let rs = quote! {
+        let p: *mut autocxx::c_int = std::ptr::null_mut();
+        ffi::fx_read(&p);
+    };
+    run_test_expect_fail_with_error("", hdr, rs, &["fx_read"], &[], "E0133");
+}
+
+/// A virtual method taking a reference to a pointer is an `unsafe fn` in the
+/// subclass's trait, as one taking a pointer is - see
+/// `test_superclass_implements_its_own_methods_trait_unsafely`.
+#[test]
+fn test_subclass_method_with_reference_to_pointer_param_is_unsafe() {
+    let hdr = indoc! {"
+    class Observer {
+    public:
+        Observer() {}
+        virtual void foo(int*&) const {}
+        virtual void bar(int* const&) const {}
+        virtual ~Observer() {}
+    };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+        },
+        quote! {
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl Observer_methods for MyObserver {
+                unsafe fn foo(&self, _p: std::pin::Pin<&mut *mut autocxx::c_int>) {}
+                unsafe fn bar(&self, _p: &*mut autocxx::c_int) {}
+            }
+        }),
+    );
+}
+
+/// Without a `safety!` directive everything is `unsafe` already, and a
+/// reference to a pointer changes nothing about that.
+#[test]
+fn test_reference_to_pointer_param_no_safety() {
+    let hdr = indoc! {"
+        inline int fx_read(int* const& p) { return *p; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let unexpanded_rust = quote! {
+        #![deny(unused_unsafe)]
+
+        use autocxx::prelude::*;
+
+        include_cpp!(
+            #hexathorpe include "input.h"
+            generate!("fx_read")
+        );
+
+        fn main() {
+            let mut v = autocxx::c_int(7);
+            let p: *mut autocxx::c_int = &mut v;
+            assert_eq!(unsafe { ffi::fx_read(&p) }, autocxx::c_int(7));
+        }
+    };
+    do_run_test_manual("", hdr, unexpanded_rust, None, None).unwrap();
+}
+
+/// Returning a reference to a pointer makes nothing `unsafe`, as returning a
+/// pointer does not: Rust receives the pointer, and dereferencing it is where
+/// the `unsafe` goes.
+#[test]
+fn test_reference_to_pointer_return_is_safe() {
+    let hdr = indoc! {"
+        class Holder {
+        public:
+            Holder() : value(7), slot(&value) {}
+            int* give() { return slot; }
+            int*& give_mut_ref() { return slot; }
+            int* const& give_const_ref() const { return slot; }
+        private:
+            int value;
+            int* slot;
+        };
+    "};
+    let rs = quote! {
+        let mut h = ffi::Holder::new().within_unique_ptr();
+        let p = h.pin_mut().give();
+        assert_eq!(unsafe { *p }, autocxx::c_int(7));
+        let p = *h.pin_mut().give_mut_ref();
+        assert_eq!(unsafe { *p }, autocxx::c_int(7));
+        let p = *h.give_const_ref();
+        assert_eq!(unsafe { *p }, autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["Holder"], &[]);
+}
+
+/// The two ways a header can leave a class incomplete: declaring it on a line
+/// of its own, and naming it with an elaborated type specifier - `struct T` -
+/// in the middle of some other declaration, which declares it just as well.
+/// `{DECL}` in a header below is where the first of those goes; the functions
+/// themselves always write `struct fx_Inc`, so that in the second spelling
+/// whichever of them comes first is the only declaration there is.
+const INCOMPLETE_TYPE_SPELLINGS: [&str; 2] = ["struct fx_Inc;", ""];
+
+/// A function returning by value a class this header only declares cannot be
+/// called from here: the wrapper would have to construct the result, and C++
+/// will not construct an incomplete type. So each one is left out, with a stub
+/// saying why, and the rest of the header binds.
+///
+/// A refused member function leaves a stub function behind and a refused free
+/// function a stub struct, which is why the two are looked for differently.
+///
+/// One header per kind of function, because where bindgen first meets the
+/// type is what used to decide whether it noticed there was no definition: it
+/// did on a declaration and on a parameter, and nowhere else. Named only in a
+/// return type, the class came out as an empty one, and autocxx wrote C++
+/// which allocated it.
+#[test]
+fn test_incomplete_type_returned_by_value() {
+    for (function, stub) in [
+        (
+            "class fx_Solver { public: struct fx_Inc fx_by_member(fx_Arg* p); };",
+            "fn fx_by_member (_uhoh : autocxx :: BindingGenerationFailure)",
+        ),
+        (
+            "class fx_Solver { public: static struct fx_Inc fx_by_static(fx_Arg* p); };",
+            "fn fx_by_static (_uhoh : autocxx :: BindingGenerationFailure)",
+        ),
+        (
+            "struct fx_Inc fx_by_free(fx_Arg* p);",
+            "pub struct fx_by_free ;",
+        ),
+    ] {
+        for decl in INCOMPLETE_TYPE_SPELLINGS {
+            let hdr = format!(
+                "#include <cstdint>\n\
+                 struct fx_Arg;\n\
+                 {decl}\n\
+                 {function}\n\
+                 inline uint32_t fx_ok() {{ return 3; }}\n"
+            );
+            run_test_ex(
+                "",
+                &hdr,
+                quote! {
+                    assert_eq!(ffi::fx_ok(), 3);
+                },
+                quote! { generate_all!() },
+                None,
+                Some(make_string_finder(vec![
+                    stub.to_string(),
+                    "forward declaration (fx_Inc)".to_string(),
+                ])),
+                None,
+            );
+        }
+    }
+}
+
+/// The same for a parameter: passing one by value means copying or moving it,
+/// which needs the definition just as much.
+#[test]
+fn test_incomplete_type_taken_by_value() {
+    for decl in INCOMPLETE_TYPE_SPELLINGS {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             {decl}\n\
+             void fx_take_free(struct fx_Inc i);\n\
+             class fx_Solver {{\n\
+             public:\n\
+                 void fx_take_member(struct fx_Inc i);\n\
+                 static void fx_take_static(struct fx_Inc i);\n\
+             }};\n\
+             inline uint32_t fx_ok() {{ return 3; }}\n"
+        );
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                assert_eq!(ffi::fx_ok(), 3);
+            },
+            quote! { generate_all!() },
+            None,
+            Some(make_string_finder(vec![
+                "pub struct fx_take_free ;".to_string(),
+                "fn fx_take_member (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn fx_take_static (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "forward declaration (fx_Inc)".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// What an incomplete type is good for is unchanged: a pointer or a reference
+/// to one is something C++ can pass around without the definition, so those
+/// functions bind and work. `std::unique_ptr` of one does not - cxx's glue
+/// for it destroys the pointee - and is refused like a by-value use.
+#[test]
+fn test_incomplete_type_by_pointer_and_reference() {
+    let cpp = indoc! {"
+        struct fx_Inc { uint32_t v; };
+        struct fx_Inc* fx_make() { return new fx_Inc{7}; }
+        const struct fx_Inc& fx_same(const struct fx_Inc& i) { return i; }
+        uint32_t fx_read(const struct fx_Inc& i) { return i.v; }
+        void fx_bump(struct fx_Inc& i) { i.v++; }
+        void fx_destroy(struct fx_Inc* p) { delete p; }
+        std::unique_ptr<fx_Inc> fx_Factory::fx_make_unique() { return std::make_unique<fx_Inc>(); }
+    "};
+    for decl in INCOMPLETE_TYPE_SPELLINGS {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             #include <memory>\n\
+             {decl}\n\
+             struct fx_Inc* fx_make();\n\
+             const struct fx_Inc& fx_same(const struct fx_Inc& i);\n\
+             uint32_t fx_read(const struct fx_Inc& i);\n\
+             void fx_bump(struct fx_Inc& i);\n\
+             void fx_destroy(struct fx_Inc* p);\n\
+             class fx_Factory {{\n\
+             public:\n\
+                 static std::unique_ptr<fx_Inc> fx_make_unique();\n\
+             }};\n"
+        );
+        run_test_ex(
+            cpp,
+            &hdr,
+            quote! {
+                let p = ffi::fx_make();
+                assert_eq!(ffi::fx_read(ffi::fx_same(unsafe { p.as_ref().unwrap() })), 7);
+                ffi::fx_bump(unsafe { std::pin::Pin::new_unchecked(&mut *p) });
+                assert_eq!(ffi::fx_read(unsafe { p.as_ref().unwrap() }), 8);
+                unsafe { ffi::fx_destroy(p) };
+            },
+            directives_from_lists(
+                &[
+                    "fx_make",
+                    "fx_same",
+                    "fx_read",
+                    "fx_bump",
+                    "fx_destroy",
+                    "fx_Factory",
+                ],
+                &[],
+                None,
+            ),
+            None,
+            Some(make_string_finder(vec![
+                "fn fx_make_unique (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "forward declaration (fx_Inc)".to_string(),
+            ])),
+            None,
+        );
+    }
+}
+
+/// A pointer member is the same use as a pointer parameter, and another place
+/// an elaborated type specifier can be the only declaration a class gets -
+/// where, as in a return type, the class used to come out as an empty one
+/// which autocxx then wrote the C++ to allocate and destroy.
+#[test]
+fn test_incomplete_type_behind_pointer_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Holder {
+            struct fx_Inc* p;
+            uint32_t n;
+        };
+        inline uint32_t fx_count(const fx_Holder& h) { return h.n; }
+    "};
+    let rs = quote! {
+        let h = ffi::fx_Holder { p: std::ptr::null_mut(), n: 4 };
+        assert_eq!(ffi::fx_count(&h), 4);
+    };
+    run_test("", hdr, rs, &["fx_count"], &["fx_Holder"]);
+}
+
+/// The contrast: the same signatures over a class the header defines bind,
+/// and are callable.
+#[test]
+fn test_complete_type_by_value_in_same_signatures() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Inc { uint32_t v; };
+        class fx_Solver {
+        public:
+            struct fx_Inc fx_by_member() const { return fx_Inc{1}; }
+            static struct fx_Inc fx_by_static() { return fx_Inc{2}; }
+            uint32_t fx_take_member(struct fx_Inc i) const { return i.v; }
+        };
+        inline struct fx_Inc fx_by_free() { return fx_Inc{3}; }
+        inline uint32_t fx_take_free(struct fx_Inc i) { return i.v; }
+    "};
+    let rs = quote! {
+        let s = ffi::fx_Solver::new().within_unique_ptr();
+        assert_eq!(s.fx_by_member().v, 1);
+        assert_eq!(ffi::fx_Solver::fx_by_static().v, 2);
+        assert_eq!(ffi::fx_by_free().v, 3);
+        assert_eq!(s.fx_take_member(ffi::fx_Inc { v: 4 }), 4);
+        assert_eq!(ffi::fx_take_free(ffi::fx_Inc { v: 5 }), 5);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["fx_Solver", "fx_by_free", "fx_take_free"],
+        &["fx_Inc"],
+    );
+}
+
+/// Incomplete where the function is declared is not incomplete: a class
+/// defined further down the header is complete by the end of it, which is
+/// where the generated C++ is compiled. So these bind exactly as if the
+/// definition had come first.
+#[test]
+fn test_type_completed_later_in_header_by_value() {
+    for decl in INCOMPLETE_TYPE_SPELLINGS {
+        let hdr = format!(
+            "#include <cstdint>\n\
+             {decl}\n\
+             struct fx_Inc fx_by_free();\n\
+             uint32_t fx_take_free(struct fx_Inc i);\n\
+             class fx_Solver {{\n\
+             public:\n\
+                 struct fx_Inc fx_by_member() const;\n\
+                 static struct fx_Inc fx_by_static();\n\
+                 uint32_t fx_take_member(struct fx_Inc i) const;\n\
+             }};\n\
+             struct fx_Inc {{ uint32_t v; }};\n\
+             inline fx_Inc fx_Solver::fx_by_member() const {{ return fx_Inc{{1}}; }}\n\
+             inline fx_Inc fx_Solver::fx_by_static() {{ return fx_Inc{{2}}; }}\n\
+             inline uint32_t fx_Solver::fx_take_member(fx_Inc i) const {{ return i.v; }}\n\
+             inline fx_Inc fx_by_free() {{ return fx_Inc{{3}}; }}\n\
+             inline uint32_t fx_take_free(fx_Inc i) {{ return i.v; }}\n"
+        );
+        let rs = quote! {
+            let s = ffi::fx_Solver::new().within_unique_ptr();
+            assert_eq!(s.fx_by_member().v, 1);
+            assert_eq!(ffi::fx_Solver::fx_by_static().v, 2);
+            assert_eq!(ffi::fx_by_free().v, 3);
+            assert_eq!(s.fx_take_member(ffi::fx_Inc { v: 4 }), 4);
+            assert_eq!(ffi::fx_take_free(ffi::fx_Inc { v: 5 }), 5);
+        };
+        run_test(
+            "",
+            &hdr,
+            rs,
+            &["fx_Solver", "fx_by_free", "fx_take_free"],
+            &["fx_Inc"],
+        );
+    }
+}
+
+// --- `returns_borrow_from!` ------------------------------------------------
+//
+// A C++ function returning a reference gets a binding only where autocxx can
+// see which input the reference points into, which it can do only when there
+// is exactly one candidate. The receiver counts, so every chainable setter -
+// `T& set(const K&, const V&)` - has three and is declined. These pin what
+// happens when the person reading the header says which one it is.
+
+/// The shape the directive exists for, without one. Three input references -
+/// the receiver and the two parameters - so which of them the returned
+/// reference points into is not something autocxx can know, and the method is
+/// declined.
+#[test]
+fn test_chainable_setter_declined_without_a_directive() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Settings {
+            public:
+                Settings& set(const uint32_t& key, const uint32_t& value) {
+                    last_key_ = key;
+                    last_value_ = value;
+                    return *this;
+                }
+                uint32_t key() const { return last_key_; }
+            private:
+                uint32_t last_key_ = 0;
+                uint32_t last_value_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::rbf_ns::Settings::new().within_unique_ptr();
+            assert_eq!(s.key(), 0);
+        },
+        quote! {
+            generate!("rbf_ns::Settings")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn set(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec![">1 input reference parameters".into()]),
+        ])),
+        None,
+    );
+}
+
+/// The same header with the promise written down: the reference comes back out
+/// of the receiver, so the setter binds and chains, and the returned reference
+/// carries the receiver's lifetime.
+#[test]
+fn test_returns_borrow_from_self_binds_a_chainable_setter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Settings {
+            public:
+                Settings& set(const uint32_t& key, const uint32_t& value) {
+                    last_key_ = key;
+                    last_value_ = value;
+                    return *this;
+                }
+                uint32_t key() const { return last_key_; }
+                uint32_t value() const { return last_value_; }
+            private:
+                uint32_t last_key_ = 0;
+                uint32_t last_value_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut s = ffi::rbf_ns::Settings::new().within_unique_ptr();
+            s.pin_mut().set(&3, &4).set(&5, &6);
+            assert_eq!(s.key(), 5);
+            assert_eq!(s.value(), 6);
+        },
+        quote! {
+            generate!("rbf_ns::Settings")
+            returns_borrow_from!("rbf_ns::Settings::set", "self")
+        },
+        None,
+        // Only the receiver carries the lifetime: the key and the value are
+        // lent for the call and are free the moment it returns, which is what
+        // lets a chain be written over temporaries. The needles start after
+        // the receiver's name, which is `self` in a plain bridge entry and the
+        // wrapper's own name for it where a C++ wrapper is generated.
+        Some(make_rust_code_finder(vec![
+            quote! {
+                Pin<&'a mut Settings>, key: &u32, value: &u32
+            },
+            quote! {
+                -> Pin<&'a mut Settings>
+            },
+        ])),
+        None,
+    );
+}
+
+/// And the lifetime is load-bearing rather than decorative: the reference the
+/// setter hands back cannot outlive the object it came out of.
+#[test]
+fn test_returns_borrow_from_self_reference_cannot_outlive_receiver() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Settings {
+            public:
+                Settings& set(const uint32_t& key) { last_key_ = key; return *this; }
+                uint32_t key() const { return last_key_; }
+            private:
+                uint32_t last_key_ = 0;
+            };
+        }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {
+            let escaped = {
+                let mut s = ffi::rbf_ns::Settings::new().within_unique_ptr();
+                s.pin_mut().set(&3)
+            };
+            assert_eq!(escaped.key(), 3);
+        },
+        quote! {
+            generate!("rbf_ns::Settings")
+            returns_borrow_from!("rbf_ns::Settings::set", "self")
+        },
+        "does not live long enough",
+    );
+}
+
+/// A method whose result points into a parameter rather than into the object.
+/// Elision would have tied it to the receiver - that is what elision does with
+/// a receiver present - so the directive is the only way to say otherwise.
+#[test]
+fn test_returns_borrow_from_parameter_not_receiver() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Echo {
+            public:
+                const uint32_t& echo(const uint32_t& key) { seen_ = key; return key; }
+                uint32_t seen() const { return seen_; }
+            private:
+                uint32_t seen_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut e = ffi::rbf_ns::Echo::new().within_unique_ptr();
+            let key = 7u32;
+            let borrowed = e.pin_mut().echo(&key);
+            // The receiver is free to be borrowed again while the returned
+            // reference lives, which it would not be had the lifetime come
+            // from `self`.
+            e.pin_mut().echo(&key);
+            assert_eq!(*borrowed, 7);
+            assert_eq!(e.seen(), 7);
+        },
+        quote! {
+            generate!("rbf_ns::Echo")
+            returns_borrow_from!("rbf_ns::Echo::echo", "key")
+        },
+        None,
+        // The receiver is left elided and the key carries the lifetime. The
+        // needles start after the receiver's name, which differs where a C++
+        // wrapper is generated.
+        Some(make_rust_code_finder(vec![
+            quote! {
+                Pin<&mut Echo>, key: &'a u32
+            },
+            quote! {
+                -> &'a u32
+            },
+        ])),
+        None,
+    );
+}
+
+/// The other half of the same claim: the result really is tied to that
+/// parameter, so it cannot outlive it.
+#[test]
+fn test_returns_borrow_from_parameter_reference_cannot_outlive_it() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Echo {
+            public:
+                const uint32_t& echo(const uint32_t& key) { seen_ = key; return key; }
+                uint32_t seen() const { return seen_; }
+            private:
+                uint32_t seen_ = 0;
+            };
+        }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {
+            let mut e = ffi::rbf_ns::Echo::new().within_unique_ptr();
+            let borrowed = {
+                let key = 7u32;
+                e.pin_mut().echo(&key)
+            };
+            assert_eq!(*borrowed, 7);
+        },
+        quote! {
+            generate!("rbf_ns::Echo")
+            returns_borrow_from!("rbf_ns::Echo::echo", "key")
+        },
+        "does not live long enough",
+    );
+}
+
+/// A free function, named the way `generate!` names one, with no class in
+/// front. The parameter it does not borrow from keeps a lifetime of its own.
+#[test]
+fn test_returns_borrow_from_free_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            inline const uint32_t& rbf_pick(const uint32_t& chosen, const uint32_t&) {
+                return chosen;
+            }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let chosen = 1u32;
+            let other = 2u32;
+            assert_eq!(*ffi::rbf_ns::rbf_pick(&chosen, &other), 1);
+        },
+        quote! {
+            generate!("rbf_ns::rbf_pick")
+            returns_borrow_from!("rbf_ns::rbf_pick", "chosen")
+        },
+        None,
+        Some(make_rust_code_finder(vec![quote! {
+            pub fn rbf_pick<'a>(chosen: &'a u32, arg1: &u32) -> &'a u32
+        }])),
+        None,
+    );
+}
+
+/// A parameter C++ declared without a name has no name to write, and the one
+/// bindgen invents counts the unnamed parameters rather than the declared
+/// ones - `arg1` here is the second parameter only by coincidence. A position
+/// counts what C++ wrote.
+#[test]
+fn test_returns_borrow_from_parameter_by_position() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            inline const uint32_t& rbf_second(const uint32_t&, const uint32_t& kept) {
+                return kept;
+            }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let ignored = 1u32;
+            let kept = 2u32;
+            assert_eq!(*ffi::rbf_ns::rbf_second(&ignored, &kept), 2);
+        },
+        quote! {
+            generate!("rbf_ns::rbf_second")
+            returns_borrow_from!("rbf_ns::rbf_second", "#1")
+        },
+        None,
+        Some(make_rust_code_finder(vec![quote! {
+            pub fn rbf_second<'a>(arg1: &u32, kept: &'a u32) -> &'a u32
+        }])),
+        None,
+    );
+}
+
+/// A directive claims the whole overload set of the name, because C++ overload
+/// resolution is not something a name could select within. An overload with no
+/// parameter answering to it is left exactly as it was - declined - and the
+/// stub says the directive did not cover it.
+#[test]
+fn test_returns_borrow_from_overload_the_directive_does_not_cover() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Split {
+            public:
+                const uint32_t& fetch(const uint32_t& key) { return key; }
+                const uint32_t& fetch(const uint32_t& other, const uint32_t& extra) {
+                    last_ = extra;
+                    return other;
+                }
+                uint32_t last() const { return last_; }
+            private:
+                uint32_t last_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut s = ffi::rbf_ns::Split::new().within_unique_ptr();
+            let key = 9u32;
+            assert_eq!(*s.pin_mut().fetch(&key), 9);
+        },
+        quote! {
+            generate!("rbf_ns::Split")
+            returns_borrow_from!("rbf_ns::Split::fetch", "key")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![
+                // Past the receiver's name, which differs where a C++
+                // wrapper is generated.
+                quote! {
+                    Pin<&mut Split>, key: &'a u32
+                },
+                quote! {
+                    -> &'a u32
+                },
+                quote! {
+                    fn fetch1(_uhoh: autocxx::BindingGenerationFailure)
+                },
+            ]),
+            make_string_finder(vec!["has none by that name".into()]),
+        ])),
+        None,
+    );
+}
+
+/// The directive is monotone: an overload it does not cover is analysed as if
+/// it were not written, so one which bound on its own - a single input
+/// reference - still binds, undirected, beside the directed one.
+#[test]
+fn test_returns_borrow_from_uncovered_overload_still_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            inline const uint32_t& rbf_pair(const uint32_t& chosen,
+                                            const uint32_t& other) {
+                (void)other;
+                return chosen;
+            }
+            inline const uint32_t& rbf_pair(const uint32_t& sole) {
+                return sole;
+            }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let chosen = 1u32;
+            let other = 2u32;
+            assert_eq!(*ffi::rbf_ns::rbf_pair(&chosen, &other), 1);
+            let sole = 3u32;
+            assert_eq!(*ffi::rbf_ns::rbf_pair1(&sole), 3);
+        },
+        quote! {
+            generate!("rbf_ns::rbf_pair")
+            returns_borrow_from!("rbf_ns::rbf_pair", "chosen")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                pub fn rbf_pair<'a>(chosen: &'a u32, other: &u32) -> &'a u32
+            },
+            // The uncovered overload keeps the undirected shape: its one
+            // reference parameter, elided as ever.
+            quote! {
+                pub fn rbf_pair1(sole: &u32) -> &u32
+            },
+        ])),
+        None,
+    );
+}
+
+/// The same monotonicity where `self` is the named parameter: a static member
+/// overload has no receiver for `self` to resolve to, so the directive does
+/// not cover it, and it binds undirected off its single reference parameter.
+#[test]
+fn test_returns_borrow_from_self_leaves_a_static_overload_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Mixed {
+            public:
+                const uint32_t& fetch(const uint32_t& key, const uint32_t& other) {
+                    held_ = key + other;
+                    return held_;
+                }
+                static const uint32_t& fetch(const uint32_t& sole) { return sole; }
+            private:
+                uint32_t held_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut m = ffi::rbf_ns::Mixed::new().within_unique_ptr();
+            let key = 4u32;
+            let other = 5u32;
+            assert_eq!(*m.pin_mut().fetch(&key, &other), 9);
+            let sole = 6u32;
+            assert_eq!(*ffi::rbf_ns::Mixed::fetch1(&sole), 6);
+        },
+        quote! {
+            generate!("rbf_ns::Mixed")
+            returns_borrow_from!("rbf_ns::Mixed::fetch", "self")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A mutable reference cannot come out of a const one: Rust has no `&mut`
+/// derived from a `&`, and C++ reaching one needs a `const_cast`. The promise
+/// is refused rather than written down as a signature which lies.
+#[test]
+fn test_returns_borrow_from_const_parameter_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Mut {
+            public:
+                uint32_t& bad(const uint32_t& key) { held_ = key; return held_; }
+            private:
+                uint32_t held_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::Mut::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::Mut")
+            returns_borrow_from!("rbf_ns::Mut::bad", "key")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn bad(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["which is a const reference".into()]),
+        ])),
+        None,
+    );
+}
+
+/// A parameter passed by value has no lifetime in the generated signature for
+/// the returned reference to take, so naming one is refused - even though this
+/// method would have bound without the directive at all.
+#[test]
+fn test_returns_borrow_from_value_parameter_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Val {
+            public:
+                const uint32_t& take(uint32_t count) { held_ = count; return held_; }
+            private:
+                uint32_t held_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::Val::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::Val")
+            returns_borrow_from!("rbf_ns::Val::take", "count")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn take(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["rather than as a Rust reference".into()]),
+        ])),
+        None,
+    );
+}
+
+/// A `const std::string_view&` parameter is a reference in C++, but autocxx
+/// rebuilds it: the wrapper takes `impl AsCppStringView` and lends C++ a
+/// temporary view over its bytes, which dies when the call returns. No
+/// caller-owned borrow flows through, so there is no lifetime for the
+/// returned reference to take, and the promise is refused rather than
+/// written into a wrapper which could never compile.
+#[test]
+fn test_returns_borrow_from_string_view_parameter_refused() {
+    let hdr = indoc! {"
+        #include <string_view>
+        #include <cstdint>
+        namespace rbf_ns {
+            class Sv {
+            public:
+                const uint32_t& pick(const std::string_view& view,
+                                     const uint32_t& other) {
+                    (void)view;
+                    return other;
+                }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::Sv::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::Sv")
+            returns_borrow_from!("rbf_ns::Sv::pick", "view")
+        },
+        make_cpp17_adder(),
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn pick(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["not the caller's own reference".into()]),
+        ])),
+        None,
+    );
+}
+
+/// `self` is not something a free function has, and the directive says so
+/// rather than quietly picking a parameter.
+#[test]
+fn test_returns_borrow_from_self_on_a_free_function_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            inline const uint32_t& rbf_only(const uint32_t& one) { return one; }
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("rbf_ns::rbf_only")
+            returns_borrow_from!("rbf_ns::rbf_only", "self")
+        },
+        None,
+        &["has no object to be called on"],
+    );
+}
+
+/// Two directives reaching the same function under different spellings promise
+/// two different lifetimes. Honouring whichever was written last would be
+/// picking one at random, so neither is honoured and the reader is told.
+#[test]
+fn test_conflicting_returns_borrow_from_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Settings {
+            public:
+                Settings& set(const uint32_t& key) { last_ = key; return *this; }
+            private:
+                uint32_t last_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::Settings::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::Settings")
+            returns_borrow_from!("rbf_ns::Settings::set", "self")
+            returns_borrow_from!("set", "key")
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "disagree about which parameter".into(),
+        ])])),
+        None,
+    );
+}
+
+/// A directive which named nothing is a build error, like every other
+/// name-matching directive: it promised something about a function which is
+/// not there.
+#[test]
+fn test_returns_borrow_from_matching_nothing_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Settings {
+            public:
+                uint32_t get() const { return 1; }
+            };
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("rbf_ns::Settings")
+            returns_borrow_from!("rbf_ns::Settings::mispelt", "self")
+        },
+        None,
+        &[
+            "returns_borrow_from",
+            "reached no function which returns a reference",
+            "rbf_ns::Settings::mispelt",
+        ],
+    );
+}
+
+/// A name written without a class names a free function, and never a method of
+/// some class in that namespace - the same contract `block_functions!` keeps.
+/// Nothing answers to this one, so it is refused as unmatched.
+#[test]
+fn test_returns_borrow_from_free_spelling_matches_no_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_tw {
+            class Holder {
+            public:
+                const uint32_t& keep(const uint32_t& key) { return key; }
+            };
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("rbf_tw::Holder")
+            returns_borrow_from!("rbf_tw::keep", "key")
+        },
+        None,
+        &[
+            "returns_borrow_from",
+            "reached no function which returns a reference",
+            "rbf_tw::keep",
+        ],
+    );
+}
+
+/// A promise about the lifetime and a designation that the function may throw
+/// are independent claims about the same declaration, and both are honoured:
+/// the result is the borrowed reference inside a `Result`.
+#[test]
+fn test_returns_borrow_from_a_throwing_setter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        namespace rbf_ns {
+            class Budget {
+            public:
+                Budget& spend(const uint32_t& amount) {
+                    if (amount > 10) throw std::runtime_error(\"too much\");
+                    total_ += amount;
+                    return *this;
+                }
+                uint32_t total() const { return total_; }
+            private:
+                uint32_t total_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut b = ffi::rbf_ns::Budget::new().within_unique_ptr();
+            b.pin_mut().spend(&4).unwrap().spend(&5).unwrap();
+            assert_eq!(b.total(), 9);
+            assert!(b.pin_mut().spend(&11).is_err());
+        },
+        quote! {
+            generate!("rbf_ns::Budget")
+            returns_borrow_from!("rbf_ns::Budget::spend", "self")
+            throws!("rbf_ns::Budget::spend")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive which reaches only functions returning something other than a
+/// reference promised nothing about anything, and is reported for it: there is
+/// no lifetime anywhere for it to have been about.
+#[test]
+fn test_returns_borrow_from_a_non_reference_return_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Plain {
+            public:
+                uint32_t count(const uint32_t& key) const { return key; }
+            };
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("rbf_ns::Plain")
+            returns_borrow_from!("rbf_ns::Plain::count", "self")
+        },
+        None,
+        &[
+            "returns_borrow_from",
+            "reached no function which returns a reference",
+        ],
+    );
+}
+
+/// The same promise where autocxx builds a Rust wrapper around the bridge
+/// call rather than calling it directly: the lifetime has to land on the
+/// wrapper's own signature too, and on the same parameter - and on the
+/// `cxx::bridge` declaration underneath, where the receiver goes in renamed.
+#[test]
+fn test_returns_borrow_from_self_through_a_wrapper() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Wrapped {
+            public:
+                Wrapped& set(const uint32_t& key, const uint32_t& value) {
+                    last_key_ = key;
+                    last_value_ = value;
+                    return *this;
+                }
+                uint32_t key() const { return last_key_; }
+                uint32_t value() const { return last_value_; }
+            private:
+                uint32_t last_key_ = 0;
+                uint32_t last_value_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut w = ffi::rbf_ns::Wrapped::new().within_unique_ptr();
+            w.pin_mut().set(&1, &2).set(&3, &4);
+            assert_eq!(w.key(), 3);
+            assert_eq!(w.value(), 4);
+        },
+        quote! {
+            generate!("rbf_ns::Wrapped")
+            returns_borrow_from!("rbf_ns::Wrapped::set", "self")
+        },
+        Some(Box::new(ForceWrapperGeneration)),
+        // Both layers keep the promise. The bridge's receiver goes in under
+        // the wrapper's own name for it, and has to carry `'a` all the same:
+        // a bridge returning `Pin<&'a mut Wrapped>` with no parameter
+        // constraining `'a` would be a safe signature promising a lifetime
+        // from nowhere, even with the public wrapper re-tying it above.
+        // The bridge function's name carries a per-test hash, so the needles
+        // start at its parameter list.
+        Some(make_rust_code_finder(vec![
+            quote! {
+                (autocxx_gen_this: Pin<&'a mut Wrapped>, key: &u32, value: &u32)
+                    -> Pin<&'a mut Wrapped>
+            },
+            quote! {
+                pub fn set<'a>(
+                    self: ::core::pin::Pin<&'a mut output::rbf_ns::Wrapped>,
+                    key: &u32,
+                    value: &u32
+                ) -> ::core::pin::Pin<&'a mut output::rbf_ns::Wrapped>
+            },
+        ])),
+        None,
+    );
+}
+
+/// A Rust subclass overrides a virtual method through a trait method and a
+/// trampoline C++ calls, and neither can carry the lifetime the directive
+/// promises yet. A *pure* virtual has to be overridden for the subclass to
+/// exist at all, so there is nothing to fall back to and the build says so.
+#[test]
+fn test_returns_borrow_from_on_a_subclassed_pure_virtual_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Chooser {
+            public:
+                Chooser() {}
+                virtual const uint32_t& choose(const uint32_t& a, const uint32_t& b) const = 0;
+                virtual ~Chooser() {}
+            };
+            inline uint32_t rbf_drive(const Chooser& c) {
+                uint32_t a = 1, b = 2;
+                return c.choose(a, b);
+            }
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("rbf_ns::rbf_drive")
+            subclass!("rbf_ns::Chooser", MyChooser)
+            returns_borrow_from!("rbf_ns::Chooser::choose", "a")
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::rbf_ns::Chooser_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyChooser {}
+            impl Chooser_methods for MyChooser {}
+        }),
+        &[
+            "returns_borrow_from",
+            "rbf_ns::Chooser::choose",
+            "pure virtual",
+            "subclass",
+        ],
+    );
+}
+
+/// The same on a virtual method which has an implementation of its own: the
+/// method gets neither a binding nor an override, the stub says why, and the
+/// rest of the subclass is untouched - its other virtual is overridden from
+/// Rust, and C++ calling the refused one reaches the superclass's own.
+///
+/// This is also a directive whose only match was refused. It named something
+/// real, so the refusal is the one thing said about it: the build does not
+/// also report it as having matched nothing.
+#[test]
+fn test_returns_borrow_from_on_a_subclassed_virtual_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Chooser {
+            public:
+                Chooser() {}
+                virtual const uint32_t& choose(const uint32_t& a, const uint32_t&) const {
+                    return a;
+                }
+                virtual uint32_t kept() const { return 2; }
+                virtual ~Chooser() {}
+            };
+            inline uint32_t rbf_drive(const Chooser& c) {
+                uint32_t a = 1, b = 2;
+                return c.choose(a, b);
+            }
+            inline uint32_t rbf_kept(const Chooser& c) { return c.kept(); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = MyChooser::new_rust_owned(MyChooser { cpp_peer: Default::default() });
+            assert_eq!(ffi::rbf_ns::rbf_kept(c.borrow().as_ref()), 9);
+            assert_eq!(ffi::rbf_ns::rbf_drive(c.borrow().as_ref()), 1);
+        },
+        quote! {
+            generate!("rbf_ns::rbf_drive")
+            generate!("rbf_ns::rbf_kept")
+            subclass!("rbf_ns::Chooser", MyChooser)
+            returns_borrow_from!("rbf_ns::Chooser::choose", "a")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn choose(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec![
+                "is not yet supported on a virtual method of a class named in".into(),
+            ]),
+            make_string_absence_finder(vec!["choose_super".into(), "MyChooser_choose".into()]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::rbf_ns::Chooser_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyChooser {}
+            impl Chooser_methods for MyChooser {
+                fn kept(&self) -> u32 {
+                    9
+                }
+            }
+        }),
+    );
+}
+
+/// Naming the receiver changes nothing about that: the trait method a
+/// subclass implements would have to say its result borrows from `self`
+/// rather than from the other reference, and it cannot yet say either.
+#[test]
+fn test_returns_borrow_from_self_on_a_subclassed_virtual_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Holder {
+            public:
+                Holder() {}
+                virtual const uint32_t& held(const uint32_t&) const { return held_; }
+                virtual uint32_t kept() const { return 2; }
+                virtual ~Holder() {}
+            private:
+                uint32_t held_ = 5;
+            };
+            inline uint32_t rbf_held(const Holder& h) {
+                uint32_t hint = 1;
+                return h.held(hint);
+            }
+            inline uint32_t rbf_kept(const Holder& h) { return h.kept(); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = MyHolder::new_rust_owned(MyHolder { cpp_peer: Default::default() });
+            assert_eq!(ffi::rbf_ns::rbf_kept(h.borrow().as_ref()), 9);
+            assert_eq!(ffi::rbf_ns::rbf_held(h.borrow().as_ref()), 5);
+        },
+        quote! {
+            generate!("rbf_ns::rbf_held")
+            generate!("rbf_ns::rbf_kept")
+            subclass!("rbf_ns::Holder", MyHolder)
+            returns_borrow_from!("rbf_ns::Holder::held", "self")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn held(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec![
+                "is not yet supported on a virtual method of a class named in".into(),
+            ]),
+            make_string_absence_finder(vec!["held_super".into(), "MyHolder_held".into()]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::rbf_ns::Holder_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyHolder {}
+            impl Holder_methods for MyHolder {
+                fn kept(&self) -> u32 {
+                    9
+                }
+            }
+        }),
+    );
+}
+
+/// What is refused is the override, not virtual dispatch: a virtual method of
+/// a class no `subclass!` names has no trait method or trampoline to disagree
+/// with, and binds like any other.
+#[test]
+fn test_returns_borrow_from_on_a_virtual_nobody_subclasses() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Dial {
+            public:
+                virtual ~Dial() {}
+                virtual Dial& set(const uint32_t& coarse, const uint32_t& fine) {
+                    value_ = coarse + fine;
+                    return *this;
+                }
+                uint32_t value() const { return value_; }
+            private:
+                uint32_t value_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut d = ffi::rbf_ns::Dial::new().within_unique_ptr();
+            d.pin_mut().set(&1, &2).set(&3, &4);
+            assert_eq!(d.value(), 7);
+        },
+        quote! {
+            generate!("rbf_ns::Dial")
+            returns_borrow_from!("rbf_ns::Dial::set", "self")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                Pin<&'a mut Dial>, coarse: &u32, fine: &u32
+            },
+            quote! {
+                -> Pin<&'a mut Dial>
+            },
+        ])),
+        None,
+    );
+}
+
+/// Everything above lends `uint32_t`s. The same promises over the types a
+/// real setter takes: a class cxx knows only as opaque, and a `std::string`.
+#[test]
+fn test_returns_borrow_from_non_pod_parameters() {
+    let hdr = indoc! {"
+        #include <string>
+        namespace rbf_ns {
+            struct Key { std::string name; };
+            class Table {
+            public:
+                Table& set(const Key& key, const std::string& value) {
+                    (void)key;
+                    value_ = value;
+                    return *this;
+                }
+                const std::string& echo(const std::string& value) const { return value; }
+                const std::string& value() const { return value_; }
+            private:
+                std::string value_;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut t = ffi::rbf_ns::Table::new().within_unique_ptr();
+            let k = ffi::rbf_ns::Key::new().within_unique_ptr();
+            autocxx::cxx::let_cxx_string!(first = "first");
+            autocxx::cxx::let_cxx_string!(second = "second");
+            t.pin_mut().set(&k, &first).set(&k, &second);
+            assert_eq!(t.value().to_str().unwrap(), "second");
+            // The echoed string is the argument, not something of the table's,
+            // so it outlives the table.
+            let echoed = {
+                let scratch = ffi::rbf_ns::Table::new().within_unique_ptr();
+                scratch.echo(&first)
+            };
+            assert_eq!(echoed.to_str().unwrap(), "first");
+        },
+        quote! {
+            generate!("rbf_ns::Table")
+            generate!("rbf_ns::Key")
+            returns_borrow_from!("rbf_ns::Table::set", "self")
+            returns_borrow_from!("rbf_ns::Table::echo", "value")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A const member function promised out of its receiver: a getter which takes
+/// its key by reference. The result outlives the key it was looked up with,
+/// which it could not if the key's lifetime had been tied in as well.
+#[test]
+fn test_returns_borrow_from_self_on_a_const_getter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Shelf {
+            public:
+                const uint32_t& get(const uint32_t& key) const { return slots_[key % 2]; }
+            private:
+                uint32_t slots_[2] = { 10, 11 };
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::rbf_ns::Shelf::new().within_unique_ptr();
+            let found = {
+                let key = 3u32;
+                s.get(&key)
+            };
+            assert_eq!(*found, 11);
+        },
+        quote! {
+            generate!("rbf_ns::Shelf")
+            returns_borrow_from!("rbf_ns::Shelf::get", "self")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                &'a Shelf, key: &u32
+            },
+            quote! {
+                -> &'a u32
+            },
+        ])),
+        None,
+    );
+}
+
+/// A static member function has no receiver, and its parameters are named as
+/// a free function's are. The result is tied to the one named and outlives the
+/// other.
+#[test]
+fn test_returns_borrow_from_static_method_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Picker {
+            public:
+                static const uint32_t& pick(const uint32_t& chosen, const uint32_t& other) {
+                    (void)other;
+                    return chosen;
+                }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let chosen = 5u32;
+            let picked = {
+                let other = 6u32;
+                ffi::rbf_ns::Picker::pick(&chosen, &other)
+            };
+            assert_eq!(*picked, 5);
+        },
+        quote! {
+            generate!("rbf_ns::Picker")
+            returns_borrow_from!("rbf_ns::Picker::pick", "chosen")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Reference parameters declared through a typedef are references all the
+/// same: they count towards the three which get the setter declined, and the
+/// directive settles it as it does when they are spelled out.
+#[test]
+fn test_returns_borrow_from_typedefd_reference_parameters() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            typedef const uint32_t& KeyRef;
+            class Aliased {
+            public:
+                Aliased& set(KeyRef key, KeyRef value) {
+                    last_ = key + value;
+                    return *this;
+                }
+                uint32_t last() const { return last_; }
+            private:
+                uint32_t last_ = 0;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut a = ffi::rbf_ns::Aliased::new().within_unique_ptr();
+            a.pin_mut().set(&1, &2).set(&3, &4);
+            assert_eq!(a.last(), 7);
+        },
+        quote! {
+            generate!("rbf_ns::Aliased")
+            returns_borrow_from!("rbf_ns::Aliased::set", "self")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                Pin<&'a mut Aliased>, key: &u32, value: &u32
+            },
+            quote! {
+                -> Pin<&'a mut Aliased>
+            },
+        ])),
+        None,
+    );
+}
+
+/// A position on a member function counts the parameters C++ declared and not
+/// the receiver, so `#0` is the first of them and `#1` the second. Each result
+/// here outlives everything but the parameter its position names - the
+/// receiver included - so a count which started at the receiver would tie it
+/// to something already gone and fail to build.
+#[test]
+fn test_returns_borrow_from_position_on_a_method_skips_the_receiver() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Sorter {
+            public:
+                const uint32_t& first(const uint32_t& kept, const uint32_t&) const {
+                    return kept;
+                }
+                const uint32_t& second(const uint32_t&, const uint32_t& kept) const {
+                    return kept;
+                }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let kept = 2u32;
+            let from_first = {
+                let s = ffi::rbf_ns::Sorter::new().within_unique_ptr();
+                let ignored = 1u32;
+                s.first(&kept, &ignored)
+            };
+            assert_eq!(*from_first, 2);
+            let from_second = {
+                let s = ffi::rbf_ns::Sorter::new().within_unique_ptr();
+                let ignored = 1u32;
+                s.second(&ignored, &kept)
+            };
+            assert_eq!(*from_second, 2);
+        },
+        quote! {
+            generate!("rbf_ns::Sorter")
+            returns_borrow_from!("rbf_ns::Sorter::first", "#0")
+            returns_borrow_from!("rbf_ns::Sorter::second", "#1")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                &Sorter, kept: &'a u32, arg1: &u32
+            },
+            quote! {
+                &Sorter, arg1: &u32, kept: &'a u32
+            },
+        ])),
+        None,
+    );
+}
+
+/// A pointer is not a reference: it reaches Rust as a raw pointer, which has
+/// no lifetime for the returned reference to take.
+#[test]
+fn test_returns_borrow_from_pointer_parameter_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Ptr {
+            public:
+                const uint32_t& through(const uint32_t* target) const { return *target; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::Ptr::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::Ptr")
+            returns_borrow_from!("rbf_ns::Ptr::through", "target")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn through(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec![
+                "names the parameter 'target', which autocxx passes as * const u32".into(),
+                "rather than as a Rust reference".into(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// Nor is an rvalue reference one Rust can borrow from: the caller gives the
+/// object up for the call, so nothing of it is left to hold a borrow of.
+#[test]
+fn test_returns_borrow_from_rvalue_reference_parameter_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace rbf_ns {
+            class Rv {
+            public:
+                const std::string& keep(std::string&& given) {
+                    held_ = given;
+                    return held_;
+                }
+            private:
+                std::string held_;
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::Rv::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::Rv")
+            returns_borrow_from!("rbf_ns::Rv::keep", "given")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn keep(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["rather than as a Rust reference".into()]),
+        ])),
+        None,
+    );
+}
+
+/// A parameter C++ names with a Rust keyword does not reach Rust under that
+/// name - `type` arrives as `type_` - so the name C++ gives it resolves to
+/// nothing and the stub says so. Its position is the same whatever it is
+/// called.
+#[test]
+fn test_returns_borrow_from_keyword_named_parameter_by_position() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Kw {
+            public:
+                const uint32_t& by_name(const uint32_t& type, const uint32_t&) const {
+                    return type;
+                }
+                const uint32_t& by_position(const uint32_t& type, const uint32_t&) const {
+                    return type;
+                }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let k = ffi::rbf_ns::Kw::new().within_unique_ptr();
+            let wanted = 4u32;
+            let found = {
+                let ignored = 5u32;
+                k.by_position(&wanted, &ignored)
+            };
+            assert_eq!(*found, 4);
+        },
+        quote! {
+            generate!("rbf_ns::Kw")
+            returns_borrow_from!("rbf_ns::Kw::by_name", "type")
+            returns_borrow_from!("rbf_ns::Kw::by_position", "#0")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![
+                quote! {
+                    fn by_name(_uhoh: autocxx::BindingGenerationFailure)
+                },
+                quote! {
+                    &Kw, type_: &'a u32, arg1: &u32
+                },
+            ]),
+            make_string_finder(vec!["names the parameter 'type'".into()]),
+        ])),
+        None,
+    );
+}
+
+/// A reference to a pointer is a reference, so it can be what the result
+/// borrows from, and it is still a pointer C++ may dereference, so the
+/// function is `unsafe` to call. Both hold at once: `unused_unsafe` is denied,
+/// so each `unsafe` block below builds only because the call needs it, and
+/// each result outlives the other slot, which it could not if that one's
+/// lifetime were tied in too.
+#[test]
+fn test_returns_borrow_from_a_reference_to_a_pointer() {
+    let hdr = indoc! {"
+        namespace rbf_ns {
+            inline int* const& rbf_slot(int* const& chosen, int* const& other) {
+                (void)other;
+                return chosen;
+            }
+            inline int*& rbf_slot_mut(int*& chosen, int*& other) {
+                (void)other;
+                return chosen;
+            }
+        }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let mut v = autocxx::c_int(7);
+            let p: *mut autocxx::c_int = &mut v;
+            let picked = {
+                let other: *mut autocxx::c_int = core::ptr::null_mut();
+                unsafe { ffi::rbf_ns::rbf_slot(&p, &other) }
+            };
+            assert_eq!(*picked, p);
+
+            let mut q: *mut autocxx::c_int = &mut v;
+            let picked_mut = {
+                let mut other: *mut autocxx::c_int = core::ptr::null_mut();
+                unsafe {
+                    ffi::rbf_ns::rbf_slot_mut(
+                        std::pin::Pin::new(&mut q),
+                        std::pin::Pin::new(&mut other),
+                    )
+                }
+            };
+            assert!(!picked_mut.is_null());
+        },
+        quote! {
+            generate!("rbf_ns::rbf_slot")
+            generate!("rbf_ns::rbf_slot_mut")
+            returns_borrow_from!("rbf_ns::rbf_slot", "chosen")
+            returns_borrow_from!("rbf_ns::rbf_slot_mut", "chosen")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .unwrap()
+}
+
+/// An rvalue reference to a pointer is refused before the directive is ever
+/// asked: autocxx binds no signature with a `T*&&` in it, so that refusal is
+/// the one the stub carries, not the directive's own about a parameter which
+/// is no reference. The directive still named a function which returns a
+/// reference, so it is not reported as matching nothing either.
+#[test]
+fn test_returns_borrow_from_rvalue_reference_to_pointer_parameter_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class RvPtr {
+            public:
+                const uint32_t& through(uint32_t*&& target) const { return *target; }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = ffi::rbf_ns::RvPtr::new().within_unique_ptr();
+        },
+        quote! {
+            generate!("rbf_ns::RvPtr")
+            returns_borrow_from!("rbf_ns::RvPtr::through", "target")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn through(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec!["rvalue reference to a pointer".into()]),
+            make_string_absence_finder(vec!["rather than as a Rust reference".into()]),
+        ])),
+        None,
+    );
+}
+
+/// The reference may sit behind a chain of aliases - a typedef of a reference
+/// to a typedef - and the parameter declared through it is as good a source
+/// as one spelled out. The result outlives the other parameter.
+#[test]
+fn test_returns_borrow_from_parameter_through_an_alias_chain() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            typedef uint32_t Key;
+            typedef const Key& KeyRef;
+            class Chained {
+            public:
+                KeyRef echo(KeyRef key, KeyRef other) const {
+                    (void)other;
+                    return key;
+                }
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::rbf_ns::Chained::new().within_unique_ptr();
+            let key = 8u32;
+            let echoed = {
+                let other = 9u32;
+                c.echo(&key, &other)
+            };
+            assert_eq!(*echoed, 8);
+        },
+        quote! {
+            generate!("rbf_ns::Chained")
+            returns_borrow_from!("rbf_ns::Chained::echo", "key")
+        },
+        None,
+        Some(make_rust_code_finder(vec![
+            quote! {
+                &Chained, key: &'a u32, other: &u32
+            },
+            quote! {
+                -> &'a u32
+            },
+        ])),
+        None,
+    );
+}
+
+/// The `volatile` alias shapes which take more than one of the fixes beside
+/// this to bind: an alias for a pointer or a reference to a `volatile` alias,
+/// a `volatile` alias beneath a `const` pointer on a free function, and a
+/// pointer alias over a second alias hiding the `volatile` on a free function.
+#[test]
+fn test_volatile_alias_chains_on_free_functions() {
+    let hdr = indoc! {"
+        typedef volatile int fx_VInt;
+        typedef fx_VInt* fx_VP;
+        typedef fx_VInt& fx_VR;
+        inline void fx_poke_ptr(fx_VP reg) { *reg = 7; }
+        inline void fx_poke_ref(fx_VR reg) { reg = 8; }
+        inline int fx_read_beneath(fx_VInt* const* p) { return **p; }
+        typedef volatile int* fx_Reg;
+        typedef fx_Reg const* fx_Regs;
+        inline int fx_read_regs(fx_Regs p) { return **p; }
+        typedef fx_VP const& fx_Slot;
+        inline int fx_read_slot(fx_Slot p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut cell = autocxx::c_int(0);
+        let p: autocxx::VolatilePtr<autocxx::c_int> =
+            autocxx::VolatilePtr::new(&mut cell as *mut autocxx::c_int);
+        unsafe { ffi::fx_poke_ptr(p) };
+        assert_eq!(cell, autocxx::c_int(7));
+        unsafe { ffi::fx_poke_ref(p) };
+        assert_eq!(cell, autocxx::c_int(8));
+        let raw = std::ptr::addr_of_mut!(cell);
+        assert_eq!(
+            unsafe { ffi::fx_read_beneath(std::ptr::addr_of!(raw)) },
+            autocxx::c_int(8)
+        );
+        assert_eq!(
+            unsafe { ffi::fx_read_regs(std::ptr::addr_of!(raw)) },
+            autocxx::c_int(8)
+        );
+        assert_eq!(unsafe { ffi::fx_read_slot(&raw) }, autocxx::c_int(8));
+    };
+    run_test_denying_unused_unsafe(
+        hdr,
+        rs,
+        &[
+            "fx_poke_ptr",
+            "fx_poke_ref",
+            "fx_read_beneath",
+            "fx_read_regs",
+            "fx_read_slot",
+        ],
     );
 }

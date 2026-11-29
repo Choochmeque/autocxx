@@ -35,31 +35,35 @@ use crate::{
         parse::CppRefQualifier,
         type_helpers::extract_pinned_mutable_reference_type,
         type_helpers::{
-            cpp_array_element, denotes_cpp_array_behind_pointer, is_volatile_qualified,
+            cpp_array_element, denotes_cpp_array_behind_pointer, is_volatile_qualified, ptr_is_mut,
             type_is_reference, unwrap_has_opaque,
         },
         CppEffectiveName, CppOriginalName,
     },
     known_types::known_types,
     minisyn::{minisynize_punctuated, FnArg},
-    parse_callbacks::{MemberFunctionTemplate, TemplateMemberFunction, UsingDeclaration},
+    parse_callbacks::{
+        CallOperator, ConversionFunction, MemberFunctionTemplate, TemplateMemberFunction,
+        UsingDeclaration,
+    },
     types::validate_ident_ok_for_rust,
 };
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
 use crate::vendored_bindgen::callbacks::ExceptionSpecification;
-use autocxx_parser::{ExternCppType, IncludeCppConfig, UnsafePolicy};
+use autocxx_parser::{
+    BorrowSource, BorrowSourceMatch, ExternCppType, IncludeCppConfig, UnsafePolicy,
+};
 use function_wrapper::{
     CppExceptionSpecification, CppFunction, CppFunctionBody, TypeConversionPolicy,
     RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
-use proc_macro2::Span;
 use quote::{quote, ToTokens};
 use syn::{
-    parse_quote, punctuated::Punctuated, token::Comma, Ident, Pat, PatType, ReturnType, Type,
-    TypePtr, TypeReference, Visibility,
+    parse_quote, punctuated::Punctuated, token::Comma, Attribute, Ident, Pat, PatType, ReturnType,
+    Type, TypePtr, TypeReference, Visibility,
 };
 
 use crate::{
@@ -181,6 +185,13 @@ pub(crate) struct FnAnalysis {
     pub(crate) ret_type: crate::minisyn::ReturnType,
     pub(crate) param_details: Vec<ArgumentAnalysis>,
     pub(crate) ret_conversion: Option<TypeConversionPolicy>,
+    /// Why nothing says which input the reference this returns borrows from,
+    /// where nothing does: the references in the signature leave it open, and
+    /// no `returns_borrow_from!` directive settled it.
+    pub(crate) unsettled_reference_return: Option<ConvertErrorFromCpp>,
+    /// Whether C++ declared the return type an lvalue reference, `T&` or
+    /// `const T&`.
+    pub(crate) returns_reference: bool,
     pub(crate) requires_unsafe: UnsafetyNeeded,
     pub(crate) vis: Visibility,
     pub(crate) cpp_wrapper: Option<CppFunction>,
@@ -197,6 +208,10 @@ pub(crate) struct FnAnalysis {
     pub(crate) rust_wrapper_needed: bool,
     /// Whether this function may throw C++ exceptions
     pub(crate) may_throw: bool,
+    /// Where the Rust name is not the name C++ spells this function with, a
+    /// doc attribute saying what C++ calls it and - for one of several
+    /// overloads - which of them this is. Empty otherwise. See [`rename_doc`].
+    pub(crate) rename_doc: Vec<Attribute>,
 }
 
 #[derive(Clone, Debug)]
@@ -206,9 +221,20 @@ pub(crate) struct ArgumentAnalysis {
     pub(crate) self_type: Option<(QualifiedName, ReceiverMutability)>,
     pub(crate) has_lifetime: bool,
     pub(crate) is_mutable_reference: bool,
+    /// Whether a `returns_borrow_from!` directive says the reference this
+    /// function returns points into this parameter, so the returned reference
+    /// takes this one's lifetime and no other parameter's. At most one
+    /// parameter of a function has it.
+    pub(crate) is_borrow_source: bool,
     pub(crate) deps: HashSet<QualifiedName>,
     pub(crate) requires_unsafe: UnsafetyNeeded,
     pub(crate) is_placement_return_destination: bool,
+    /// Whether C++ wrote a `volatile` further in than this parameter's
+    /// pointee - `volatile T* const*`, `volatile T* const&` - which the
+    /// bridge's type for it leaves out. The type converter lets one through
+    /// only where C++ will add the qualifier back by itself, and that is a
+    /// conversion a call makes: it needs our own wrapper to be made in.
+    has_buried_volatile: bool,
 }
 
 pub(crate) struct ReturnTypeAnalysis {
@@ -274,6 +300,19 @@ pub(crate) struct SubclassAnalysis {
     /// which is where inherited virtualness is worked out; this pass leaves it
     /// `false`.
     pub(crate) superclass_destructor_virtual: bool,
+    /// A pure virtual method of the superclass which autocxx cannot generate
+    /// an override for, if there is one. C++ will not create an object of a
+    /// class which leaves a pure virtual method unimplemented, so there is no
+    /// subclass to be had and the directive is refused.
+    pub(crate) unoverridable_pure_virtual: Option<UnoverridablePureVirtual>,
+}
+
+/// A pure virtual method no Rust subclass can override, and why not.
+#[derive(Clone, std::fmt::Debug)]
+pub(crate) struct UnoverridablePureVirtual {
+    /// What C++ calls the method.
+    pub(crate) method: String,
+    pub(crate) err: ConvertErrorFromCpp,
 }
 
 /// An analysis phase where we've analyzed each function, but
@@ -431,6 +470,11 @@ pub(crate) struct FnAnalyzer<'a> {
     types_in_anonymous_namespace: HashSet<QualifiedName>,
     existing_superclass_trait_api_names: HashSet<QualifiedName>,
     cpp_names_taken_on_peer_classes: HashSet<String>,
+    /// For each class, the first pure virtual method it declares which a Rust
+    /// subclass could not be given an override for. Recorded for every class,
+    /// subclassed or not, and handed to each `subclass!` of one by
+    /// [`Self::add_subclass_constructors`].
+    unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
     /// For each class named as the source of a `using Base::foo;`, the classes
     /// which wrote one and the name each imported. Keyed on the base because
     /// that is where the member's signature is, and a member is only visible
@@ -456,6 +500,13 @@ pub(crate) struct FnAnalyzer<'a> {
     /// for an instantiation is the class template: bindgen says nothing about
     /// an instantiation, so the template's declaration is all there is.
     member_function_templates: HashMap<QualifiedName, Vec<MemberFunctionTemplate>>,
+    /// For each ordinary class in these APIs, the conversion operators and call
+    /// operators bindgen reported for it. Not keyed for an instantiation, as
+    /// the two maps above are: what a class template's conversion operator
+    /// converts to is spelled from the template's own declaration, so
+    /// `operator T` for an instantiation would name a type which does not
+    /// exist.
+    operators: HashMap<QualifiedName, (Vec<ConversionFunction>, Vec<CallOperator>)>,
     force_wrapper_generation: bool,
 }
 
@@ -540,6 +591,7 @@ impl<'a> FnAnalyzer<'a> {
             instantiable_concrete_types: instantiable_concrete_types(&apis, config),
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
+            unoverridable_pure_virtuals: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             ancestry,
@@ -559,6 +611,7 @@ impl<'a> FnAnalyzer<'a> {
                 &apis,
                 parse_callback_results,
             ),
+            operators: Self::build_operators(&apis, parse_callback_results),
             force_wrapper_generation,
         };
         me.reserve_ideal_names(&apis);
@@ -583,6 +636,7 @@ impl<'a> FnAnalyzer<'a> {
         let results = me.add_inherited_member_imports(results);
         let results = me.add_template_instantiation_members(results);
         let results = me.add_member_function_template_notes(results);
+        let results = me.add_operator_notes(results);
         let results = me.add_constructors_present(results);
         let mut results = me.add_subclass_constructors(results);
         results.extend(me.extra_apis.into_iter().map(add_analysis));
@@ -724,6 +778,31 @@ impl<'a> FnAnalyzer<'a> {
             .filter_map(|owner| {
                 let members = parse_callback_results.member_function_templates(&owner);
                 (!members.is_empty()).then(|| (owner, members.to_vec()))
+            })
+            .collect()
+    }
+
+    /// The conversion operators and call operators bindgen reported for each
+    /// ordinary class.
+    ///
+    /// Only a class which declares them itself, unlike the two maps above: a
+    /// conversion operator is reported with the target type the *declaration*
+    /// spells, so a class template's `operator T` would have an instantiation
+    /// tell the reader about a type called `T`.
+    fn build_operators(
+        apis: &ApiVec<PodPhase>,
+        parse_callback_results: &ParseCallbackResults,
+    ) -> HashMap<QualifiedName, (Vec<ConversionFunction>, Vec<CallOperator>)> {
+        apis.iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, .. } => Some(name.name.clone()),
+                _ => None,
+            })
+            .filter_map(|owner| {
+                let conversions = parse_callback_results.conversion_functions(&owner);
+                let calls = parse_callback_results.call_operators(&owner);
+                (!conversions.is_empty() || !calls.is_empty())
+                    .then(|| (owner, (conversions.to_vec(), calls.to_vec())))
             })
             .collect()
     }
@@ -901,6 +980,185 @@ impl<'a> FnAnalyzer<'a> {
         self.generic_types.contains(type_name)
     }
 
+    /// Whether a `block_functions!` directive names this function.
+    ///
+    /// A method is named with its class, a free function without one. So a
+    /// free function is asked about at its one name, namespaces in front, and
+    /// a method only under each spelling of the class which declares it - a
+    /// nested class answers both to the `Outer::Inner` C++ uses and to the
+    /// `Outer_Inner` bindgen flattened it into, and a directive may leave the
+    /// namespaces off either way because the blocklist matches any tail of
+    /// the name asked about. What a method is never asked about is its
+    /// class-less diagnostic name: that keeps the namespaces while dropping
+    /// the class, so asking would let `block_functions!("ns::f")` claim the
+    /// method `ns::C::f` - and count itself matched - with no free function
+    /// `ns::f` in sight.
+    ///
+    /// Every spelling of the class is asked about and no `||` short-circuits
+    /// past one, because the config records a request as matched where it
+    /// answers the question, so stopping at the first spelling to answer
+    /// would leave a second request naming this same function by the other
+    /// spelling looking unmatched.
+    ///
+    /// Only an ordinary function or method is asked about. A constructor or
+    /// destructor is `block_constructors!`'s territory, and even that
+    /// directive only stops the synthesis of the special members C++ declares
+    /// implicitly; one declared explicitly is bound as usual.
+    fn is_blocked_by_directive(&self, kind: &FnKind, diagnostic_name: &QualifiedName) -> bool {
+        let impl_for = match kind {
+            FnKind::Function => None,
+            FnKind::Method {
+                impl_for,
+                method_kind:
+                    MethodKind::Normal
+                    | MethodKind::Static
+                    | MethodKind::Virtual(_)
+                    | MethodKind::PureVirtual(_),
+            } => Some(impl_for),
+            FnKind::Method { .. } | FnKind::TraitMethod { .. } => return false,
+        };
+        let Some(impl_for) = impl_for else {
+            return self
+                .config
+                .is_on_function_blocklist(&diagnostic_name.to_cpp_name());
+        };
+        let mut blocked = false;
+        for spelling in self.nested_cpp_names.spellings(impl_for) {
+            if self.config.is_on_function_blocklist(&format!(
+                "{spelling}::{}",
+                diagnostic_name.get_final_item()
+            )) {
+                blocked = true;
+            }
+        }
+        blocked
+    }
+
+    /// What a `returns_borrow_from!` directive promises about the reference
+    /// this function returns.
+    ///
+    /// Named exactly as `block_functions!` names a function, and asked the
+    /// same way, for the reasons [`Self::is_blocked_by_directive`] sets out: a
+    /// method only under each spelling of the class which declares it, a free
+    /// function under its own name, and never a method under a class-less
+    /// spelling.
+    ///
+    /// Two spellings of the same class reach the same directives, so they can
+    /// only disagree where two directives do - which is the conflict the
+    /// config reports and this passes on.
+    ///
+    /// `unsafe_references_wrapped` is left exactly as it was, and a directive
+    /// written in such a block does nothing. That mode hands back an
+    /// `autocxx::CppLtRef<'a, T>` while its reference *parameters* are the
+    /// lifetime-free `CppRef<T>`, so there is no parameter lifetime for a
+    /// promise to name, and admitting the functions it declines today would
+    /// only put more of them behind an `'a` which no parameter constrains. The
+    /// directives are still asked, so that one written there counts as having
+    /// named the function rather than being reported as naming nothing.
+    fn borrow_source_by_directive(
+        &self,
+        kind: &FnKind,
+        diagnostic_name: &QualifiedName,
+    ) -> BorrowSourceMatch {
+        let found = self.borrow_source_named(kind, diagnostic_name);
+        if self.config.unsafe_policy.requires_cpprefs() {
+            return BorrowSourceMatch::None;
+        }
+        found
+    }
+
+    /// The directives which name this function, whatever is then done with
+    /// them. See [`Self::borrow_source_by_directive`].
+    fn borrow_source_named(
+        &self,
+        kind: &FnKind,
+        diagnostic_name: &QualifiedName,
+    ) -> BorrowSourceMatch {
+        let impl_for = match kind {
+            FnKind::Function => None,
+            FnKind::Method {
+                impl_for,
+                method_kind:
+                    MethodKind::Normal
+                    | MethodKind::Static
+                    | MethodKind::Virtual(_)
+                    | MethodKind::PureVirtual(_),
+            } => Some(impl_for),
+            FnKind::Method { .. } | FnKind::TraitMethod { .. } => return BorrowSourceMatch::None,
+        };
+        let Some(impl_for) = impl_for else {
+            return self.config.borrow_source(&diagnostic_name.to_cpp_name());
+        };
+        let mut found = BorrowSourceMatch::None;
+        for spelling in self.nested_cpp_names.spellings(impl_for) {
+            let answer = self
+                .config
+                .borrow_source(&format!("{spelling}::{}", diagnostic_name.get_final_item()));
+            found = match (found, answer) {
+                (BorrowSourceMatch::Conflict(first, second), _) => {
+                    BorrowSourceMatch::Conflict(first, second)
+                }
+                (_, BorrowSourceMatch::Conflict(first, second)) => {
+                    BorrowSourceMatch::Conflict(first, second)
+                }
+                (BorrowSourceMatch::None, answer) => answer,
+                (BorrowSourceMatch::One(first), BorrowSourceMatch::One(second))
+                    if first != second =>
+                {
+                    BorrowSourceMatch::Conflict(first, second)
+                }
+                (found, _) => found,
+            };
+        }
+        found
+    }
+
+    /// Why a `returns_borrow_from!` directive which resolves on this function
+    /// is refused all the same: it is a virtual method of a class some
+    /// `subclass!` directive names.
+    ///
+    /// Such a method is written out three more times - as the method of the
+    /// `_methods` trait a Rust subclass implements, as the trampoline C++
+    /// calls to reach that implementation, and as the `_super` helper - and
+    /// none of those is built from the parameters the promise was marked on,
+    /// so each would leave the returned reference's lifetime to elision: the
+    /// receiver's in the trait, whatever the directive said, and no lifetime
+    /// at all in the trampoline. Binding the method for callers while its
+    /// override said something else about the same reference would be two
+    /// answers to one question, so the method is refused whole and
+    /// [`Self::analyze_foreign_fn_and_subclasses`] makes none of those items
+    /// for it.
+    ///
+    /// A virtual method of a class nobody subclasses from Rust has no such
+    /// items and binds as any other method does.
+    fn borrow_source_on_subclassed_virtual(
+        &self,
+        kind: &FnKind,
+        function: &str,
+    ) -> Option<ConvertErrorFromCpp> {
+        let FnKind::Method {
+            impl_for,
+            method_kind,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        let is_pure = match method_kind {
+            MethodKind::Virtual(_) => false,
+            MethodKind::PureVirtual(_) => true,
+            _ => return None,
+        };
+        self.subclasses_by_superclass(impl_for).next()?;
+        let function = function.to_string();
+        let class = impl_for.to_cpp_name();
+        Some(if is_pure {
+            ConvertErrorFromCpp::BorrowSourceOnSubclassPureVirtual { function, class }
+        } else {
+            ConvertErrorFromCpp::BorrowSourceOnSubclassVirtual { function, class }
+        })
+    }
+
     #[allow(clippy::if_same_then_else)] // clippy bug doesn't notice the two
                                         // closures below are different.
     fn should_be_unsafe(
@@ -1037,6 +1295,10 @@ impl<'a> FnAnalyzer<'a> {
                             .get(&superclass)
                             .copied(),
                         superclass_destructor_virtual: false,
+                        unoverridable_pure_virtual: self
+                            .unoverridable_pure_virtuals
+                            .get(&superclass)
+                            .cloned(),
                     },
                     superclass,
                 })))
@@ -1060,14 +1322,79 @@ impl<'a> FnAnalyzer<'a> {
             self.analyze_foreign_fn(name, &fun, TypeConversionSophistication::Regular, None);
         let mut results = ApiVec::new();
 
-        // Consider whether we need to synthesize subclass items.
-        if let FnKind::Method {
-            impl_for: sup,
-            method_kind:
-                MethodKind::Virtual(receiver_mutability) | MethodKind::PureVirtual(receiver_mutability),
-            ..
-        } = &analysis.kind
+        // Consider whether we need to synthesize subclass items. Not for a
+        // method a `block_functions!` directive names: the trait method a Rust
+        // subclass would implement, and the `_super` helper which calls the
+        // superclass's own implementation, are both ways of reaching the very
+        // function the user asked to have withheld. Nor for one refused
+        // because a `returns_borrow_from!` directive covers it: those items
+        // are the ones which cannot carry the promise, see
+        // `Self::borrow_source_on_subclassed_virtual`.
+        //
+        // Nor for a method which returns a reference, where a C++ reference is
+        // a Rust reference. The override runs against a borrow of the Rust
+        // object which its `RefCell` gives out for the call and takes back
+        // afterwards, so a reference into that object - which is what the
+        // signature says the result is, when the receiver is all there is to
+        // borrow from - could not outlive the override which returned it.
+        // Where the method takes other references too, nothing says which
+        // input the result borrows from, and that is the reason to give. A
+        // method the superclass implements is simply left to the superclass.
+        // A pure virtual one cannot be: see `unoverridable_pure_virtuals`.
+        //
+        // Under `ReferencesWrappedAllFunctionsSafe` the override deals in
+        // `CppRef`s, which borrow from nothing, and none of this applies.
+        let reference_refusal = (analysis.returns_reference
+            && !matches!(
+                self.unsafe_policy,
+                UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+            ))
+        .then(|| {
+            analysis
+                .unsettled_reference_return
+                .clone()
+                .unwrap_or_else(|| {
+                    ConvertErrorFromCpp::OverrideReturnsReference(analysis.rust_name.clone())
+                })
+        });
+        if let (
+            FnKind::Method {
+                impl_for: sup,
+                method_kind: MethodKind::PureVirtual(_),
+                ..
+            },
+            Some(err),
+        ) = (&analysis.kind, &reference_refusal)
         {
+            self.unoverridable_pure_virtuals
+                .entry(sup.clone())
+                .or_insert_with(|| UnoverridablePureVirtual {
+                    method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                    err: err.clone(),
+                });
+        }
+        let subclass_source = match &analysis.kind {
+            FnKind::Method {
+                impl_for: sup,
+                method_kind:
+                    MethodKind::Virtual(receiver_mutability)
+                    | MethodKind::PureVirtual(receiver_mutability),
+                ..
+            } if !matches!(
+                analysis.ignore_reason,
+                Err(ConvertErrorWithContext(
+                    ConvertErrorFromCpp::FunctionBlocked
+                        | ConvertErrorFromCpp::BorrowSourceOnSubclassVirtual { .. }
+                        | ConvertErrorFromCpp::BorrowSourceOnSubclassPureVirtual { .. },
+                    _
+                ))
+            ) && reference_refusal.is_none() =>
+            {
+                Some((sup, receiver_mutability))
+            }
+            _ => None,
+        };
+        if let Some((sup, receiver_mutability)) = subclass_source {
             let (simpler_analysis, _) = self.analyze_foreign_fn(
                 name.clone(),
                 &fun,
@@ -1328,12 +1655,28 @@ impl<'a> FnAnalyzer<'a> {
                                     | MethodKind::Virtual(_)
                                     | MethodKind::PureVirtual(_),
                             },
+                        ignore_reason,
                         ..
                     },
             } = api
             else {
                 continue;
             };
+            // A `block_functions!` directive names the member on the class
+            // which declares it, and re-exporting it under another class's
+            // name would hand back the very thing it withheld. Every other
+            // reason a member was discarded is left alone: the import is
+            // analyzed afresh and fails the same way, which is what it did
+            // before this pass knew about blocking at all.
+            if matches!(
+                ignore_reason,
+                Err(ConvertErrorWithContext(
+                    ConvertErrorFromCpp::FunctionBlocked,
+                    _
+                ))
+            ) {
+                continue;
+            }
             let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
             if members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
                 continue;
@@ -1434,6 +1777,11 @@ impl<'a> FnAnalyzer<'a> {
     ///   the shim can select from either: bindgen reports neither default
     ///   arguments nor enough of the types to say which member `d.foo(args)`
     ///   would pick.
+    ///
+    /// The last two leave a note behind rather than nothing: the name would
+    /// otherwise vanish from the deriving class with no sign that C++ declares
+    /// it, where the other rules each leave something the reader can see - a
+    /// member which hides it, a second subobject, a base they cannot name.
     ///
     /// Only public members are imported, and only member functions: a static
     /// member's call needs no receiver and so needs a shim of a different
@@ -1633,6 +1981,14 @@ impl<'a> FnAnalyzer<'a> {
             })
             .collect();
         let mut imports = Vec::new();
+        // The deriving class, the base member's bindgen identifier, its C++
+        // name and why the family was declined - one entry per family which
+        // was not imported, for the note left in its place. The reason carries
+        // the base's C++ spelling, a nested base's bindgen identifier naming
+        // nothing in C++.
+        let mut declined_notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> =
+            Vec::new();
+        let mut noted: HashSet<(QualifiedName, CppOriginalName)> = HashSet::new();
         for api in apis.iter() {
             let Api::Function {
                 name,
@@ -1691,11 +2047,19 @@ impl<'a> FnAnalyzer<'a> {
                 continue;
             };
             let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
-            if member_functions.get(&(base.clone(), cpp_name.clone())) != Some(&1)
-                || merged_names.contains(&(base.clone(), cpp_name.clone()))
-            {
+            // How many functions of this name the base declares. One is
+            // importable; a set is not, and leaves a note instead of a binding
+            // so that the deriving class says what became of the name. The
+            // count was taken over these same APIs, so it is always there.
+            let Some(&declared) = member_functions.get(&(base.clone(), cpp_name.clone())) else {
                 continue;
-            }
+            };
+            // A using-declaration in the base merges members its own base
+            // declares under this name into the base's set, which is as
+            // unimportable as an overload set and for the same reason - and
+            // counting will not find it, bindgen reporting the declaration
+            // without saying what it names. Also a note rather than a silence.
+            let merged = merged_names.contains(&(base.clone(), cpp_name.clone()));
             for derived in &importers {
                 // One base subobject, publicly reached: neither question
                 // answers the other. Two paths make two subobjects whatever
@@ -1717,15 +2081,42 @@ impl<'a> FnAnalyzer<'a> {
                     ),
                     MemberLookup::Found(found) if found == *base
                 );
-                if resolves_here {
-                    imports.push(import_member_into(
-                        derived,
-                        CppVisibility::Public,
-                        name,
-                        fun,
-                        Some((base_cpp_spelling, receiver_mutability)),
-                    ));
+                if !resolves_here {
+                    continue;
                 }
+                if merged || declared != 1 {
+                    // One note for the family, not one per member: the outer
+                    // loop reaches this once for each member of the set, and
+                    // they all say the same thing about the same name.
+                    if let Some(cpp_name) = name.cpp_name_if_present() {
+                        if noted.insert((derived.clone(), cpp_name.clone())) {
+                            let err = if merged {
+                                ConvertErrorFromCpp::InheritedMergedName {
+                                    base: base_cpp_spelling.clone(),
+                                }
+                            } else {
+                                ConvertErrorFromCpp::InheritedOverloadSet {
+                                    base: base_cpp_spelling.clone(),
+                                    count: declared,
+                                }
+                            };
+                            declined_notes.push((
+                                derived.clone(),
+                                name.name.get_final_item().to_string(),
+                                cpp_name.clone(),
+                                err,
+                            ));
+                        }
+                    }
+                    continue;
+                }
+                imports.push(import_member_into(
+                    derived,
+                    CppVisibility::Public,
+                    name,
+                    fun,
+                    Some((base, base_cpp_spelling, receiver_mutability)),
+                ));
             }
         }
 
@@ -1738,6 +2129,46 @@ impl<'a> FnAnalyzer<'a> {
                 TypeConversionSophistication::Regular,
                 None,
             );
+        }
+        // After the imports, so that a name the deriving class did take is
+        // numbered before a note asks the same overload tracker for one.
+        let mut taken: HashSet<QualifiedName> = results
+            .iter()
+            .map(|api| api.name().clone())
+            .chain(self.extra_apis.iter().map(|api| api.name().clone()))
+            .collect();
+        for (derived, base_method_ident, cpp_name, err) in declined_notes {
+            let Some(rust_name) = note_rust_name(&cpp_name) else {
+                continue;
+            };
+            let stem = format!("{}_{}", derived.get_final_item(), base_method_ident);
+            let mut ident = stem.clone();
+            let mut suffix = 1;
+            while !taken.insert(QualifiedName::new(
+                derived.get_namespace(),
+                make_ident(&ident),
+            )) {
+                ident = format!("{stem}{suffix}");
+                suffix += 1;
+            }
+            // No declaration key: the note stands for a whole family of the
+            // name, not any one declaration of it.
+            let (rust_name, _) = self.get_overload_name(
+                derived.get_namespace(),
+                derived.get_final_item(),
+                rust_name,
+                None,
+            );
+            let ctx = self.error_context_for_method(&derived, &rust_name);
+            results.push(Api::IgnoredItem {
+                name: ApiName::new_with_cpp_name(
+                    derived.get_namespace(),
+                    make_ident(ident),
+                    Some(cpp_name),
+                ),
+                err,
+                ctx: Some(ctx),
+            });
         }
         results
     }
@@ -1902,10 +2333,16 @@ impl<'a> FnAnalyzer<'a> {
                 // it through garbage collection - see
                 // `filter_apis_by_following_edges_from_allowlist`.
                 Member::Refuse(name, self_ty, rust_name, err) => {
-                    let rust_name = self.get_overload_name(
+                    // A refused member is still a declaration of its name, so
+                    // it counts toward the positions the bound members report.
+                    let cpp_declared_name = name
+                        .cpp_name_if_present()
+                        .map(|n| n.for_validation().to_string());
+                    let (rust_name, _) = self.get_overload_name(
                         self_ty.get_namespace(),
                         self_ty.get_final_item(),
                         rust_name,
+                        cpp_declared_name.as_deref(),
                     );
                     let ctx = self.error_context_for_method(&self_ty, &rust_name);
                     results.push(Api::IgnoredItem {
@@ -2029,10 +2466,17 @@ impl<'a> FnAnalyzer<'a> {
 
         let mut results = apis;
         for (name, self_ty, rust_name, from_class_template, template_parameters) in notes {
-            let rust_name = self.get_overload_name(
+            // A member function template is a declaration of its name too,
+            // though it runs after every method which is analyzed, so no
+            // bound method's position counts it.
+            let cpp_declared_name = name
+                .cpp_name_if_present()
+                .map(|n| n.for_validation().to_string());
+            let (rust_name, _) = self.get_overload_name(
                 self_ty.get_namespace(),
                 self_ty.get_final_item(),
                 rust_name,
+                cpp_declared_name.as_deref(),
             );
             let ctx = self.error_context_for_method(&self_ty, &rust_name);
             results.push(Api::IgnoredItem {
@@ -2042,6 +2486,107 @@ impl<'a> FnAnalyzer<'a> {
                 } else {
                     ConvertErrorFromCpp::MemberFunctionTemplate(template_parameters)
                 },
+                ctx: Some(ctx),
+            });
+        }
+        results
+    }
+
+    /// Leave a note in place of each conversion operator and call operator a
+    /// class declares, none of which autocxx binds.
+    ///
+    /// The notes above are named from C++ and these are not: `operator long
+    /// long` and `operator()` are no identifiers, so the name is invented here
+    /// and the overload tracker numbers it, exactly as it numbers a class's
+    /// second `get`. Two conversion operators on one class therefore read as
+    /// `conversion_operator` and `conversion_operator1`, with the target type
+    /// each one converts to in its own message.
+    ///
+    /// Only an ordinary class gets these. A class template's `impl` block is
+    /// never generated, and an instantiation is not offered them either:
+    /// bindgen spells a conversion operator's target type from the class
+    /// template's declaration, so `operator T` for an instantiation would name
+    /// a type which exists nowhere.
+    ///
+    /// Runs beside the notes above, after every pass which gives a class a
+    /// member, so those names are taken before these ask.
+    fn add_operator_notes(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase1> {
+        if self.operators.is_empty() {
+            return apis;
+        }
+        let owners: Vec<QualifiedName> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Struct { name, .. } if !self.is_generic_type(&name.name) => {
+                    Some(name.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+
+        // Every name already spoken for, for the reason
+        // `add_member_function_template_notes` gathers the same set: a note
+        // which took one costs both itself and whatever it landed on.
+        let mut taken: HashSet<QualifiedName> = apis
+            .iter()
+            .map(|api| api.name().clone())
+            .chain(self.extra_apis.iter().map(|api| api.name().clone()))
+            .collect();
+        let mut notes = Vec::new();
+        for self_ty in owners {
+            let Some((conversions, calls)) = self.operators.get(&self_ty) else {
+                continue;
+            };
+            // A private operator gets no note, for the reason a private
+            // anything gets none: nothing generated outside the class may name
+            // it, so there is nothing the reader could do about it.
+            for conversion in conversions
+                .iter()
+                .filter(|conversion| matches!(conversion.visibility, CppVisibility::Public))
+            {
+                notes.push((
+                    self_ty.clone(),
+                    "conversion_operator",
+                    ConvertErrorFromCpp::ConversionOperator(conversion.target_type.clone()),
+                ));
+            }
+            for call in calls
+                .iter()
+                .filter(|call| matches!(call.visibility, CppVisibility::Public))
+            {
+                notes.push((
+                    self_ty.clone(),
+                    "call_operator",
+                    ConvertErrorFromCpp::CallOperator(call.parameters),
+                ));
+            }
+        }
+
+        let mut results = apis;
+        for (self_ty, stem_name, err) in notes {
+            let stem = format!("{}_{stem_name}", self_ty.get_final_item());
+            let mut ident = stem.clone();
+            let mut suffix = 1;
+            while !taken.insert(QualifiedName::new(
+                self_ty.get_namespace(),
+                make_ident(&ident),
+            )) {
+                ident = format!("{stem}{suffix}");
+                suffix += 1;
+            }
+            let name = ApiName::new(self_ty.get_namespace(), make_ident(ident));
+            // A synthesized note ident, not a C++ declaration: no key, so it
+            // cannot shift a real declaration's ordinal.
+            let (rust_name, _) = self.get_overload_name(
+                self_ty.get_namespace(),
+                self_ty.get_final_item(),
+                stem_name.to_string(),
+                None,
+            );
+            let ctx = self.error_context_for_method(&self_ty, &rust_name);
+            results.push(Api::IgnoredItem {
+                name,
+                err,
                 ctx: Some(ctx),
             });
         }
@@ -2145,6 +2690,18 @@ impl<'a> FnAnalyzer<'a> {
         // Work out naming, part one.
         let ideal_rust_name = ideal_rust_name(initial_rust_name, cpp_original_name);
 
+        // The name C++ declares this function under, keying the count of which
+        // declaration of that name this is. Falls back to the ideal Rust name,
+        // which is the C++ name wherever bindgen recorded no other. `None` for
+        // a function autocxx synthesized: that is no declaration and must not
+        // shift the count of one.
+        let cpp_declared_name: Option<String> =
+            matches!(fun.provenance, Provenance::Bindgen).then(|| {
+                cpp_original_name
+                    .map(|n| n.for_validation().to_string())
+                    .unwrap_or_else(|| ideal_rust_name.clone())
+            });
+
         // Let's spend some time figuring out the kind of this function (i.e. method,
         // virtual function, etc.)
         // Part one, work out if this is a static method.
@@ -2168,6 +2725,15 @@ impl<'a> FnAnalyzer<'a> {
             &ideal_rust_name,
             &self_ty,
         );
+        // `Some` only where the overload tracker had to number this function,
+        // and then the count of declarations of the same C++ name in the same
+        // scope which came first - i.e. which C++ declaration this is. Keyed
+        // by the C++ name, not the requested Rust name, which a keyword rename
+        // can land on another function's genuine name. It stays `None` for a
+        // name autocxx predetermined and for the synthesized casts and
+        // allocators below, none of which has a C++ declaration behind it. It
+        // exists to be documented; see `rename_doc`.
+        let mut overload_index = None;
         let (kind, error_context, rust_name) = if let Some(trait_details) = trait_details {
             trait_details
         } else if let Some(self_ty) = self_ty {
@@ -2194,8 +2760,16 @@ impl<'a> FnAnalyzer<'a> {
                 if let Some(constructor_suffix) = rust_name.strip_prefix(nested_type_ident) {
                     rust_name = format!("new{constructor_suffix}");
                 }
-                rust_name = predetermined_rust_name
-                    .unwrap_or_else(|| self.get_overload_name(ns, type_ident, rust_name));
+                rust_name = predetermined_rust_name.unwrap_or_else(|| {
+                    let (name, index) = self.get_overload_name(
+                        ns,
+                        type_ident,
+                        rust_name,
+                        cpp_declared_name.as_deref(),
+                    );
+                    overload_index = index;
+                    name
+                });
                 let error_context = self.error_context_for_method(&self_ty, &rust_name);
 
                 // A copy constructor taking a non-const source - `T(T&)` or
@@ -2261,8 +2835,16 @@ impl<'a> FnAnalyzer<'a> {
                     )
                 }
             } else if matches!(fun.special_member, Some(SpecialMemberKind::Destructor)) {
-                rust_name = predetermined_rust_name
-                    .unwrap_or_else(|| self.get_overload_name(ns, type_ident, rust_name));
+                rust_name = predetermined_rust_name.unwrap_or_else(|| {
+                    let (name, index) = self.get_overload_name(
+                        ns,
+                        type_ident,
+                        rust_name,
+                        cpp_declared_name.as_deref(),
+                    );
+                    overload_index = index;
+                    name
+                });
                 let error_context = self.error_context_for_method(&self_ty, &rust_name);
                 let ty = Type::Path(self_ty.to_type_path());
                 (
@@ -2322,8 +2904,16 @@ impl<'a> FnAnalyzer<'a> {
                     }
                 };
                 // Disambiguate overloads.
-                let rust_name = predetermined_rust_name
-                    .unwrap_or_else(|| self.get_overload_name(ns, type_ident, rust_name));
+                let rust_name = predetermined_rust_name.unwrap_or_else(|| {
+                    let (name, index) = self.get_overload_name(
+                        ns,
+                        type_ident,
+                        rust_name,
+                        cpp_declared_name.as_deref(),
+                    );
+                    overload_index = index;
+                    name
+                });
                 let error_context = self.error_context_for_method(&self_ty, &rust_name);
                 (
                     FnKind::Method {
@@ -2337,13 +2927,23 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             // Not a method.
             // What shall we call this function? It may be overloaded.
-            let rust_name = self.get_function_overload_name(ns, ideal_rust_name);
+            let (rust_name, index) =
+                self.get_function_overload_name(ns, ideal_rust_name, cpp_declared_name.as_deref());
+            overload_index = index;
             (
                 FnKind::Function,
                 ErrorContext::new_for_item(make_ident(&rust_name)),
                 rust_name,
             )
         };
+
+        let rename_doc = rename_doc(
+            &rust_name,
+            cpp_original_name,
+            &fun.provenance,
+            &kind,
+            overload_index,
+        );
 
         // Whether this is C++'s `operator=`. Three of the ignore reasons below
         // turn on it, because the reason recorded for an assignment operator is
@@ -2653,8 +3253,6 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut cxxbridge_name = make_ident(&cxxbridge_name);
 
-        // Analyze the return type, just as we previously did for the
-        // parameters.
         let mut return_analysis = self
             .convert_return_type(&fun.output, ns, &diagnostic_name, sophistication)
             .unwrap_or_else(|err| {
@@ -2705,43 +3303,89 @@ impl<'a> FnAnalyzer<'a> {
         // `T& operator=(const T&)` returns a mutable reference and takes two
         // references, so it fails the first count for having more than one and
         // would have failed the second had it taken one fewer.
+        //
+        // A `returns_borrow_from!` directive answers both counts at once: it
+        // is the user saying which input the output borrows from, which is the
+        // one thing neither the C++ declaration nor autocxx can work out. It
+        // is asked only where the return really is a reference, so a directive
+        // naming a function which returns anything else has nothing to promise
+        // about and leaves that function exactly as it was.
+        //
+        // `unsettled_reference_return` is what this decides, kept apart from
+        // the reason the function is ignored for because a later refusal can
+        // replace that, and a subclass override is ruled out by this one
+        // whatever else is wrong: see `analyze_foreign_fn_and_subclasses`.
+        let mut unsettled_reference_return = None;
         if return_analysis.was_reference && !is_assignment_operator {
-            // cxx only allows functions to return a reference if they take exactly
-            // one reference as a parameter. Let's see.
-            let num_input_references = param_details.iter().filter(|pd| pd.has_lifetime).count();
-            if num_input_references == 0 {
-                set_ignore_reason(ConvertErrorFromCpp::NoInputReference(rust_name.clone()));
-            }
-            if num_input_references > 1 {
-                set_ignore_reason(ConvertErrorFromCpp::MultipleInputReferences(
-                    rust_name.clone(),
-                ));
-            }
-        }
-        if return_analysis.was_mutable_reference && !is_assignment_operator {
-            // This one's a bit more subtle. We can't have:
-            //    fn foo(thing: &Thing) -> &mut OtherThing
-            // because Rust doesn't allow it.
-            // We could probably allow:
-            //    fn foo(thing: &mut Thing, thing2: &mut OtherThing) -> &mut OtherThing
-            // but probably cxx doesn't allow that. (I haven't checked). Even if it did,
-            // there's ambiguity here so won't allow it.
-            let num_input_mutable_references = param_details
-                .iter()
-                .filter(|pd| pd.has_lifetime && pd.is_mutable_reference)
-                .count();
-            if num_input_mutable_references == 0 {
-                set_ignore_reason(ConvertErrorFromCpp::NoMutableInputReference(
-                    rust_name.clone(),
-                ));
-            }
-            if num_input_mutable_references > 1 {
-                set_ignore_reason(ConvertErrorFromCpp::MultipleMutableInputReferences(
-                    rust_name.clone(),
-                ));
+            let undirected = undirected_reference_refusal(
+                &param_details,
+                &rust_name,
+                return_analysis.was_mutable_reference,
+            );
+            // Told apart from a directive which settles the question and is
+            // refused for another reason, which has a diagnostic of its own.
+            let mut directive_settles_nothing = |err: ConvertErrorFromCpp| {
+                if undirected.is_some() {
+                    unsettled_reference_return = Some(err.clone());
+                }
+                set_ignore_reason(err);
+            };
+            match self.borrow_source_by_directive(&kind, &diagnostic_name) {
+                BorrowSourceMatch::None => {
+                    if let Some(err) = undirected.clone() {
+                        directive_settles_nothing(err);
+                    }
+                }
+                BorrowSourceMatch::Conflict(first, second) => {
+                    directive_settles_nothing(ConvertErrorFromCpp::ConflictingBorrowSources {
+                        function: directive_name_for(&kind, &diagnostic_name),
+                        first: first.to_string(),
+                        second: second.to_string(),
+                    })
+                }
+                BorrowSourceMatch::One(source) => match resolve_borrow_source(
+                    &source,
+                    &param_details,
+                    &params,
+                    &directive_name_for(&kind, &diagnostic_name),
+                    return_analysis.was_mutable_reference,
+                ) {
+                    Ok(index) => match self.borrow_source_on_subclassed_virtual(
+                        &kind,
+                        &directive_name_for(&kind, &diagnostic_name),
+                    ) {
+                        Some(err) => set_ignore_reason(err),
+                        None => param_details[index].is_borrow_source = true,
+                    },
+                    // The named parameter does not resolve on this declaration,
+                    // so the directive does not cover this overload. It is
+                    // analysed exactly as if no directive had been written -
+                    // the directive is monotone, never taking away a binding
+                    // that worked - and where that analysis still declines it,
+                    // the stub carries the directive's own message, which says
+                    // both that the lifetime could not be deduced and why the
+                    // directive did not settle it. `self` failing to resolve
+                    // counts only for a member function, where a static
+                    // overload can sit in a set with instance ones; on a free
+                    // function no overload could ever have a receiver, so that
+                    // is a mistake in the directive and stays refused.
+                    Err(err)
+                        if matches!(err, ConvertErrorFromCpp::BorrowSourceNotAParameter { .. })
+                            || (matches!(
+                                err,
+                                ConvertErrorFromCpp::BorrowSourceHasNoReceiver { .. }
+                            ) && !matches!(kind, FnKind::Function)) =>
+                    {
+                        if undirected.is_some() {
+                            directive_settles_nothing(err);
+                        }
+                    }
+                    Err(err) => directive_settles_nothing(err),
+                },
             }
         }
 
+        let returns_reference = return_analysis.was_reference;
         let mut ret_type = return_analysis.rt;
         let ret_type_conversion = return_analysis.conversion;
         let ret_type_was_const = return_analysis.was_const;
@@ -2752,6 +3396,7 @@ impl<'a> FnAnalyzer<'a> {
         let any_param_pointee_was_volatile = param_details
             .iter()
             .any(|b| b.conversion.pointee_was_volatile());
+        let any_param_has_buried_volatile = param_details.iter().any(|b| b.has_buried_volatile);
         let ret_type_conversion_needed = ret_type_conversion
             .as_ref()
             .is_some_and(|x| x.cpp_work_needed());
@@ -2766,7 +3411,8 @@ impl<'a> FnAnalyzer<'a> {
             .unwrap_or_default();
 
         // Check if this function is marked as potentially throwing C++ exceptions.
-        // For methods, we also check with the class name prepended (e.g., "MyClass::method").
+        // A method is asked about only with the class name prepended (e.g.,
+        // "MyClass::method"), exactly as `block_functions!` asks.
         // Every spelling the class answers to, because a nested class has two:
         // the `Outer_Inner` bindgen flattened it into and the `Outer::Inner`
         // C++ itself uses, and the designation is written by whoever wrote the
@@ -2779,9 +3425,19 @@ impl<'a> FnAnalyzer<'a> {
         // leave a second designation naming this same function by another of
         // its spellings looking as though it matched nothing, and
         // `confirm_name_matching_directives_matched` would refuse it.
-        let designated_by_own_name = self
-            .config
-            .is_on_throws_list(&diagnostic_name.to_cpp_name());
+        //
+        // The class-less name is a free function's, and never a method's: a
+        // method's diagnostic name keeps the namespaces while dropping the
+        // class, so asking under it would let `throws!("ns::f")` designate the
+        // method `ns::C::f` - and count itself matched - with no free function
+        // `ns::f` in sight. A method answers only under the spellings of its
+        // class below, which is also how a name written with no namespaces at
+        // all still reaches it: the throws list matches any tail of the name
+        // asked about. Same rule as `is_blocked_by_directive`.
+        let designated_by_own_name = matches!(kind, FnKind::Function)
+            && self
+                .config
+                .is_on_throws_list(&diagnostic_name.to_cpp_name());
         let designated_by_class = match &kind {
             FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
                 let mut designated = false;
@@ -2802,9 +3458,25 @@ impl<'a> FnAnalyzer<'a> {
             // designates under the name they wrote it with - the base's. The
             // checks above see only the class it was imported into, which the
             // author never wrote at all.
-            Some((CppFunctionBody::BaseClassMethodCall(base, name, _), _)) => self
-                .config
-                .is_on_throws_list(&format!("{base}::{}", name.to_string_for_cpp_generation())),
+            //
+            // Asked over the base's spellings rather than over the one the
+            // shim's cast writes, which for a nested base is the C++ spelling
+            // alone. This binding and the base's own are the same C++
+            // function, so the two answer to the same set of names; asking
+            // about fewer would make a designation mean one thing written
+            // `Outer::Base::foo` and another written `Outer_Base::foo`.
+            Some((CppFunctionBody::BaseClassMethodCall { base, method, .. }, _)) => {
+                let mut designated = false;
+                for spelling in self.nested_cpp_names.spellings(base) {
+                    if self.config.is_on_throws_list(&format!(
+                        "{spelling}::{}",
+                        method.to_string_for_cpp_generation()
+                    )) {
+                        designated = true;
+                    }
+                }
+                designated
+            }
             _ => false,
         };
         let designated_as_throwing =
@@ -2878,6 +3550,14 @@ impl<'a> FnAnalyzer<'a> {
             // own C++ parameter is unqualified and the call adds the qualifier
             // back - so nothing else here asks for the wrapper this needs.
             _ if any_param_pointee_was_volatile => true,
+            // A `volatile` deeper than the pointee is part of the function's
+            // type as well, with nothing on the Rust side to convert: the
+            // bridge names `T* const*` for a `volatile T* const*`, cxx's
+            // `void (*f$)(T* const*) = ::f;` is rejected, and the call our
+            // wrapper makes is what adds the qualifier. A static or a virtual
+            // method got that wrapper for other reasons, which is the only
+            // reason this shape ever worked.
+            _ if any_param_has_buried_volatile => true,
             // cxx names the C++ function in the shim it generates, and a
             // deprecated function drawn from a file autocxx does not write is
             // a `-Wdeprecated-declarations` nobody can silence. Our own
@@ -3033,7 +3713,7 @@ impl<'a> FnAnalyzer<'a> {
         // Work out our final naming strategy.
         validate_ident_ok_for_cxx(&cxxbridge_name.to_string())
             .map_err(ConvertErrorFromCpp::InvalidIdent)
-            .unwrap_or_else(set_ignore_reason);
+            .unwrap_or_else(&mut set_ignore_reason);
         let rust_name_ident = make_ident(&rust_name);
         let rust_rename_strategy = match kind {
             _ if rust_wrapper_needed => RustRenameStrategy::RenameUsingWrapperFunction,
@@ -3043,6 +3723,14 @@ impl<'a> FnAnalyzer<'a> {
             _ => RustRenameStrategy::None,
         };
 
+        // Asked last, so that a `block_functions!` naming this one beats every
+        // other reason recorded above. Whatever autocxx would have refused the
+        // function for, "you asked for it to be gone" is the reason the reader
+        // of the stub can do something about.
+        if self.is_blocked_by_directive(&kind, &diagnostic_name) {
+            set_ignore_reason(ConvertErrorFromCpp::FunctionBlocked);
+        }
+
         let analysis = FnAnalysis {
             cxxbridge_name: cxxbridge_name.clone(),
             rust_name: rust_name.clone(),
@@ -3050,6 +3738,8 @@ impl<'a> FnAnalyzer<'a> {
             rust_rename_strategy,
             params,
             ret_conversion: ret_type_conversion,
+            unsettled_reference_return,
+            returns_reference,
             kind,
             ret_type: ret_type.into(),
             param_details,
@@ -3061,6 +3751,7 @@ impl<'a> FnAnalyzer<'a> {
             externally_callable,
             rust_wrapper_needed,
             may_throw,
+            rename_doc,
         };
         // For everything other than functions, the API name is immutable.
         // It would be nice to get to that point with functions, but at present
@@ -3159,9 +3850,20 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    fn get_overload_name(&mut self, ns: &Namespace, type_ident: &str, rust_name: String) -> String {
+    /// The Rust name for a method, and the declaration ordinal
+    /// [`OverloadTracker`] reports alongside it. `cpp_declared_name` is what
+    /// C++ calls the declaration, or `None` where there is no declaration -
+    /// a synthesized function, or a note standing for a whole overload set -
+    /// which must not shift any real declaration's count.
+    fn get_overload_name(
+        &mut self,
+        ns: &Namespace,
+        type_ident: &str,
+        rust_name: String,
+        cpp_declared_name: Option<&str>,
+    ) -> (String, Option<usize>) {
         let overload_tracker = self.overload_trackers_by_mod.entry(ns.clone()).or_default();
-        overload_tracker.get_method_real_name(type_ident, rust_name)
+        overload_tracker.get_method_real_name(type_ident, rust_name, cpp_declared_name)
     }
 
     /// Determine if this synthetic function should actually result in the implementation
@@ -3175,7 +3877,8 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Option<(FnKind, ErrorContext, String)> {
         synthesis.as_ref().and_then(|synthesis| match synthesis {
             TraitSynthesis::Cast { to_type, mutable } => {
-                let rust_name = self.get_function_overload_name(ns, ideal_rust_name.to_string());
+                let (rust_name, _) =
+                    self.get_function_overload_name(ns, ideal_rust_name.to_string(), None);
                 let from_type = self_ty.as_ref().unwrap();
                 let from_type_path = from_type.to_type_path();
                 let to_type = to_type.to_type_path();
@@ -3255,8 +3958,8 @@ impl<'a> FnAnalyzer<'a> {
         method_name: &str,
         kind: TraitMethodKind,
     ) -> Option<(FnKind, ErrorContext, String)> {
-        let rust_name =
-            self.get_function_overload_name(ty.get_namespace(), ideal_rust_name.to_string());
+        let (rust_name, _) =
+            self.get_function_overload_name(ty.get_namespace(), ideal_rust_name.to_string(), None);
         let typ = ty.to_type_path();
         Some((
             FnKind::TraitMethod {
@@ -3278,9 +3981,17 @@ impl<'a> FnAnalyzer<'a> {
         ))
     }
 
-    fn get_function_overload_name(&mut self, ns: &Namespace, ideal_rust_name: String) -> String {
+    /// The Rust name for a free function, and the declaration ordinal
+    /// [`OverloadTracker`] reports alongside it. `cpp_declared_name` as on
+    /// [`FnAnalyzer::get_overload_name`].
+    fn get_function_overload_name(
+        &mut self,
+        ns: &Namespace,
+        ideal_rust_name: String,
+        cpp_declared_name: Option<&str>,
+    ) -> (String, Option<usize>) {
         let overload_tracker = self.overload_trackers_by_mod.entry(ns.clone()).or_default();
-        overload_tracker.get_function_real_name(ideal_rust_name)
+        overload_tracker.get_function_real_name(ideal_rust_name, cpp_declared_name)
     }
 
     fn subclasses_by_superclass(&self, sup: &QualifiedName) -> impl Iterator<Item = SubclassName> {
@@ -3340,7 +4051,7 @@ impl<'a> FnAnalyzer<'a> {
                                         blob.to_token_stream().to_string(),
                                     )),
                                     None => {
-                                        let receiver_mutability = if mutability.is_some() {
+                                        let receiver_mutability = if ptr_is_mut(mutability) {
                                             ReceiverMutability::Mutable
                                         } else {
                                             ReceiverMutability::Const
@@ -3348,13 +4059,8 @@ impl<'a> FnAnalyzer<'a> {
 
                                         let this_type = if let Some(virtual_this) = virtual_this {
                                             let this_type_path = virtual_this.to_type_path();
-                                            let const_token = if mutability.is_some() {
-                                                None
-                                            } else {
-                                                Some(syn::Token![const](Span::call_site()))
-                                            };
                                             pt.ty = Box::new(parse_quote! {
-                                                * #mutability #const_token #this_type_path
+                                                * #mutability #this_type_path
                                             });
                                             virtual_this.clone()
                                         } else {
@@ -3410,25 +4116,19 @@ impl<'a> FnAnalyzer<'a> {
                     self_type.is_some(),
                     is_placement_return_destination,
                 )?;
+                let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
+                let has_buried_volatile =
+                    annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
                 let new_ty = annotated_type.ty;
                 pt.pat = Box::new(new_pat.clone());
                 pt.ty = new_ty;
-                let requires_unsafe =
-                    if (matches!(annotated_type.kind, type_converter::TypeKind::Pointer)
-                        || annotated_type.has_volatile_pointee)
-                        && !is_placement_return_destination
-                    {
-                        // A `volatile` referent joins the pointer case rather
-                        // than the reference one it arrived as: what the caller
-                        // hands over is an address, and C++ dereferences it. Its
-                        // validity is the caller's promise, exactly as for a raw
-                        // pointer parameter.
-                        UnsafetyNeeded::Always
-                    } else if conversion.bridge_unsafe_needed() || is_placement_return_destination {
-                        UnsafetyNeeded::JustBridge
-                    } else {
-                        UnsafetyNeeded::None
-                    };
+                let requires_unsafe = if exposes_raw_pointer && !is_placement_return_destination {
+                    UnsafetyNeeded::Always
+                } else if conversion.bridge_unsafe_needed() || is_placement_return_destination {
+                    UnsafetyNeeded::JustBridge
+                } else {
+                    UnsafetyNeeded::None
+                };
                 (
                     syn::FnArg::Typed(pt).into(),
                     ArgumentAnalysis {
@@ -3444,9 +4144,13 @@ impl<'a> FnAnalyzer<'a> {
                             annotated_type.kind,
                             type_converter::TypeKind::MutableReference
                         ),
+                        // Settled once the whole signature is known; see
+                        // `resolve_borrow_source`.
+                        is_borrow_source: false,
                         deps: annotated_type.types_encountered,
                         requires_unsafe,
                         is_placement_return_destination,
+                        has_buried_volatile,
                     },
                 )
             }
@@ -3521,7 +4225,7 @@ impl<'a> FnAnalyzer<'a> {
         is_return: bool,
     ) -> Option<TypeConversionPolicy> {
         let (pointee, is_mut, was_reference) = match converted {
-            Type::Ptr(p) => ((*p.elem).clone(), p.mutability.is_some(), false),
+            Type::Ptr(p) => ((*p.elem).clone(), ptr_is_mut(&p.mutability), false),
             Type::Reference(r) => ((*r.elem).clone(), r.mutability.is_some(), true),
             Type::Path(p) => (
                 extract_pinned_mutable_reference_type(p)?.clone(),
@@ -3767,7 +4471,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
             }
             Type::Ptr(tp) => {
-                let pointer = BridgePointer::to((*tp.elem).clone(), tp.mutability.is_some());
+                let pointer = BridgePointer::to((*tp.elem).clone(), ptr_is_mut(&tp.mutability));
                 let rust_conversion = force_rust_conversion.map_or(
                     PointerRustConversion::None,
                     ForcedRustConversion::on_pointer,
@@ -3853,18 +4557,28 @@ impl<'a> FnAnalyzer<'a> {
                 // autocxx does not handle at all, and a wrapper would not
                 // rescue it, since the pointer type itself would still differ.
                 let was_volatile = is_volatile_qualified(boxed_type);
-                // A qualifier one level in, on what is pointed or referred to,
-                // is the position Rust would perform the access through. Asked
-                // here for the same reason as the one above: conversion peels
-                // the marker and no Rust pointer type carries it on.
-                // Asked of the raw type, because conversion makes an rvalue
-                // reference the same pointer a `T&` becomes and nothing
-                // downstream could tell them apart.
-                let was_rvalue_reference_spelling = type_is_reference(boxed_type, true);
                 let annotated_type = self.convert_boxed_type(boxed_type.clone(), ns)?;
+                // Asked of the kind the type converter reports, because
+                // conversion makes an rvalue reference the same pointer a
+                // `T&` becomes, and of nothing earlier, because an alias for
+                // one is an ordinary path until it is resolved.
+                let returns_rvalue_reference = matches!(
+                    annotated_type.kind,
+                    type_converter::TypeKind::RValueReference
+                );
+                // A qualifier one level in, on what is pointed or referred to,
+                // is the position Rust would perform the access through. The
+                // type converter says so, for the same reason as the one
+                // above: conversion peels the marker and no Rust pointer type
+                // carries it on.
                 let pointee_was_volatile = annotated_type.has_volatile_pointee;
+                // One deeper than that has no wrapper to cast it away, and
+                // C++ will not drop the qualifier by itself.
+                if annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper {
+                    return Err(ConvertErrorFromCpp::BuriedVolatile);
+                }
                 let pointee_was_volatile_rvalue_reference =
-                    pointee_was_volatile && was_rvalue_reference_spelling;
+                    pointee_was_volatile && returns_rvalue_reference;
                 let was_const = annotated_type.is_const;
                 let boxed_type = annotated_type.ty;
                 let ty: &Type = boxed_type.as_ref();
@@ -4601,7 +5315,8 @@ fn template_member_function(
 /// make the call is also what gets the `this` adjustment right for a base
 /// which does not sit at offset zero within the derived class.
 ///
-/// `through_base` names the base to make the call through, for a caller which
+/// `through_base` names the base to make the call through - its name, the C++
+/// spelling the cast writes and the receiver's constness - for a caller which
 /// wants the member settled rather than looked up on the receiver: see
 /// [`CppFunctionBody::BaseClassMethodCall`]. A `using Base::foo;` passes
 /// `None`, since the point of one may be a base, or a member, which the shim
@@ -4611,7 +5326,7 @@ fn import_member_into(
     visibility: CppVisibility,
     base_method: &ApiName,
     fun: &FuncToConvert,
-    through_base: Option<(&str, &ReceiverMutability)>,
+    through_base: Option<(&QualifiedName, &str, &ReceiverMutability)>,
 ) -> (ApiName, Box<FuncToConvert>) {
     // The importer's name in front of the base method's whole bindgen name,
     // which already names the base: this only has to be unique and to be an
@@ -4639,11 +5354,14 @@ fn import_member_into(
     fun.special_member = None;
     fun.synthetic_cpp = Some((
         match through_base {
-            Some((base, receiver_mutability)) => CppFunctionBody::BaseClassMethodCall(
-                base.to_string(),
-                base_method.cpp_name(),
-                *receiver_mutability,
-            ),
+            Some((base, base_cpp_spelling, receiver_mutability)) => {
+                CppFunctionBody::BaseClassMethodCall {
+                    base: base.clone(),
+                    base_cpp_spelling: base_cpp_spelling.to_string(),
+                    method: base_method.cpp_name(),
+                    receiver_mutability: *receiver_mutability,
+                }
+            }
             None => CppFunctionBody::FunctionCall(Namespace::new(), base_method.cpp_name()),
         },
         CppFunctionKind::Method,
@@ -4689,6 +5407,89 @@ fn ideal_rust_name(
             }
         }
     }
+}
+
+/// A note saying which C++ declaration a function came from, for a function
+/// autocxx could not give the name C++ spells it with.
+///
+/// Without one, `get1` or `new2` in the generated code means counting
+/// declarations in the header to find out which overload it is, and `type_`
+/// means guessing that C++ wrote `type`. The book says as much about the
+/// numbering: "essentially awful without rust-analyzer IDE support" - which is
+/// exactly where a doc comment shows up.
+///
+/// What is said here is deliberately less than the C++ signature a reader would
+/// most like. By this point the parameters have been through bindgen and carry
+/// Rust types - a `const int&` arrives as `*const c_int` - so writing a C++
+/// parameter list out would mean guessing at spellings autocxx no longer holds,
+/// and a plausible wrong signature is worse than a true short one. The C++ name
+/// and the position among the declarations of that name are both recorded
+/// facts, and the position is the one the Rust name loses: a suffix skips
+/// numbers taken by real functions, so `get3` need not be the fourth `get`.
+///
+/// The position is counted in the order autocxx met the declarations, and the
+/// note claims exactly that rather than the header's order, which analysis does
+/// not always follow - a member function template is met after every ordinary
+/// method. An ordinal of 0 means no earlier declaration shares the C++ name at
+/// all: the requested Rust name was taken by something else, as `type`'s
+/// keyword rename `type_` is by a genuine `type_`, and calling that an
+/// overload would number a set of one - so only the name is said.
+fn rename_doc(
+    rust_name: &str,
+    cpp_original_name: Option<&CppOriginalName>,
+    provenance: &Provenance,
+    kind: &FnKind,
+    overload_index: Option<usize>,
+) -> Vec<Attribute> {
+    if !matches!(provenance, Provenance::Bindgen) {
+        // autocxx synthesized this; there is no C++ declaration to point at.
+        return Vec::new();
+    }
+    let Some(cpp_name) = cpp_original_name.map(CppOriginalName::for_validation) else {
+        return Vec::new();
+    };
+    // A type has one destructor, so `drop` has nothing to disambiguate.
+    if matches!(
+        kind,
+        FnKind::TraitMethod {
+            kind: TraitMethodKind::Destructor,
+            ..
+        }
+    ) {
+        return Vec::new();
+    }
+    let is_constructor = matches!(
+        kind,
+        FnKind::Method {
+            method_kind: MethodKind::Constructor { .. },
+            ..
+        } | FnKind::TraitMethod {
+            kind: TraitMethodKind::CopyConstructor | TraitMethodKind::MoveConstructor,
+            ..
+        }
+    );
+    let note = match (overload_index, is_constructor) {
+        // A constructor's C++ name is the type's, so naming it says nothing the
+        // `impl` block does not; which of the constructors this is, does.
+        (Some(index @ 1..), true) => format!(
+            " C++: constructor {} of `{cpp_name}`, counting in the order autocxx met them.",
+            index + 1
+        ),
+        (Some(index @ 1..), false) => format!(
+            " C++: `{cpp_name}`, declaration {} of that name, counting in the order autocxx met \
+             them.",
+            index + 1
+        ),
+        // Renamed although no earlier declaration shares the C++ name: the
+        // requested Rust name was taken by something else. Nothing to number.
+        (Some(0), true) => format!(" C++: a constructor of `{cpp_name}`."),
+        (Some(0), false) => format!(" C++: `{cpp_name}`."),
+        // A lone constructor is the only one a reader could mean.
+        (None, true) => return Vec::new(),
+        (None, false) if rust_name != cpp_name => format!(" C++: `{cpp_name}`."),
+        (None, false) => return Vec::new(),
+    };
+    make_doc_attrs(note)
 }
 
 /// The Rust name a note left in place of a C++ member would take, or `None`
@@ -4945,6 +5746,179 @@ fn return_type_is_reference(output: &crate::minisyn::ReturnType) -> bool {
         type_is_reference(ty.as_ref(), true)
     } else {
         false
+    }
+}
+
+/// Why a reference-returning function is declined when no
+/// `returns_borrow_from!` directive settles which input the reference borrows
+/// from - or `None` where nothing needs settling.
+///
+/// cxx only allows functions to return a reference if they take exactly one
+/// reference as a parameter, which is also the only shape whose output
+/// lifetime needs no one's word. Where several counts are wrong at once, the
+/// last one computed wins, exactly as consecutive `set_ignore_reason` calls
+/// always resolved it.
+///
+/// The mutable case is a bit more subtle. We can't have:
+///    fn foo(thing: &Thing) -> &mut OtherThing
+/// because Rust doesn't allow it.
+/// We could probably allow:
+///    fn foo(thing: &mut Thing, thing2: &mut OtherThing) -> &mut OtherThing
+/// but probably cxx doesn't allow that. (I haven't checked). Even if it did,
+/// there's ambiguity here so won't allow it.
+fn undirected_reference_refusal(
+    param_details: &[ArgumentAnalysis],
+    rust_name: &str,
+    returns_mutable_reference: bool,
+) -> Option<ConvertErrorFromCpp> {
+    let mut refusal = None;
+    let num_input_references = param_details.iter().filter(|pd| pd.has_lifetime).count();
+    if num_input_references == 0 {
+        refusal = Some(ConvertErrorFromCpp::NoInputReference(rust_name.to_string()));
+    }
+    if num_input_references > 1 {
+        refusal = Some(ConvertErrorFromCpp::MultipleInputReferences(
+            rust_name.to_string(),
+        ));
+    }
+    if returns_mutable_reference {
+        let num_input_mutable_references = param_details
+            .iter()
+            .filter(|pd| pd.has_lifetime && pd.is_mutable_reference)
+            .count();
+        if num_input_mutable_references == 0 {
+            refusal = Some(ConvertErrorFromCpp::NoMutableInputReference(
+                rust_name.to_string(),
+            ));
+        }
+        if num_input_mutable_references > 1 {
+            refusal = Some(ConvertErrorFromCpp::MultipleMutableInputReferences(
+                rust_name.to_string(),
+            ));
+        }
+    }
+    refusal
+}
+
+/// Which parameter a `returns_borrow_from!` directive names, in this
+/// declaration, or why nothing here can keep the promise it makes.
+///
+/// The directive is a statement about C++ which autocxx cannot check: whether
+/// the reference really does point into that parameter is the author's word.
+/// What can be checked is whether the promise is expressible at all, and each
+/// refusal below is a shape where honouring it would produce a Rust signature
+/// which lies:
+///
+/// * a parameter passed by value, as a pointer or as an rvalue reference has
+///   no lifetime in the generated signature to give away;
+/// * a parameter the Rust wrapper converts hands C++ a temporary built from
+///   the caller's argument rather than the caller's own borrow, and the
+///   temporary dies inside the wrapper;
+/// * a mutable reference borrowed out of a const one is a `&mut` derived from
+///   a `&`, which Rust does not have and C++ reaches only through a
+///   `const_cast`.
+///
+/// A name which resolves to nothing here is not an error about the directive -
+/// it claims a whole overload set, and an overload without such a parameter is
+/// one it does not cover. The caller treats that overload as if no directive
+/// had been written, and keeps the error this returns only for the stub of one
+/// still declined; see the `resolve_borrow_source` call site.
+fn resolve_borrow_source(
+    source: &BorrowSource,
+    param_details: &[ArgumentAnalysis],
+    params: &Punctuated<FnArg, Comma>,
+    function: &str,
+    returns_mutable_reference: bool,
+) -> Result<usize, ConvertErrorFromCpp> {
+    let function = function.to_string();
+    // A position counts the parameters C++ declared, so it skips the receiver
+    // - which `self` names instead - and the pointer autocxx adds for a
+    // function which builds its result into the caller's storage.
+    let declared = || {
+        param_details
+            .iter()
+            .zip(params.iter())
+            .enumerate()
+            .filter(|(_, (pd, _))| pd.self_type.is_none() && !pd.is_placement_return_destination)
+    };
+    let not_a_parameter = || ConvertErrorFromCpp::BorrowSourceNotAParameter {
+        function: function.clone(),
+        parameter: source.to_string(),
+    };
+    let (index, (pd, param)) = match source {
+        BorrowSource::Receiver => param_details
+            .iter()
+            .zip(params.iter())
+            .enumerate()
+            .find(|(_, (pd, _))| pd.self_type.is_some())
+            .ok_or_else(|| ConvertErrorFromCpp::BorrowSourceHasNoReceiver {
+                function: function.clone(),
+                parameter: source.to_string(),
+            })?,
+        BorrowSource::Named(name) => declared()
+            .find(|(_, (pd, _))| matches!(&pd.name.0, Pat::Ident(id) if id.ident == *name))
+            .ok_or_else(not_a_parameter)?,
+        BorrowSource::Position(position) => {
+            declared().nth(*position).ok_or_else(not_a_parameter)?
+        }
+    };
+    if !pd.has_lifetime {
+        return Err(ConvertErrorFromCpp::BorrowSourceNotAReference {
+            function,
+            parameter: source.to_string(),
+            rust_type: parameter_type_description(param),
+        });
+    }
+    // `has_lifetime` records what C++ declared; whether the caller's borrow
+    // actually flows through is the conversion's to say. A parameter the Rust
+    // wrapper converts lends C++ something built for the call, which dies with
+    // the wrapper's own frame, so a signature returning `'a` from it could
+    // never compile. Of the conversions `WholeRustConversion` names, only
+    // `FromBytes` - the `impl AsCppStringView` a `const std::string_view&`
+    // parameter becomes - can coincide with `has_lifetime` today: `FromStr`,
+    // `FromValueParamToPtr`, `FromRValueParamToPtr` and `ToBoxedUpHolder` all
+    // belong to by-value or rvalue parameters the check above already refused,
+    // and the `PointerRustConversion`s arise only under
+    // `unsafe_references_wrapped` (where the directive is inert) or for
+    // pointers. Asking "does the Rust side convert at all" covers every one of
+    // them, and whatever adapter is added next.
+    if pd.conversion.rust_work_needed() {
+        return Err(ConvertErrorFromCpp::BorrowSourceIsConverted {
+            function,
+            parameter: source.to_string(),
+        });
+    }
+    if returns_mutable_reference && !pd.is_mutable_reference {
+        return Err(ConvertErrorFromCpp::BorrowSourceIsConst {
+            function,
+            parameter: source.to_string(),
+        });
+    }
+    Ok(index)
+}
+
+/// The name a directive would have been written with to reach this function,
+/// for a diagnostic about one: the class in front for a member function, and
+/// the namespaces alone for a free one. The name autocxx carries for
+/// diagnostics keeps the namespaces and drops the class, which is a name no
+/// directive can be written with.
+fn directive_name_for(kind: &FnKind, diagnostic_name: &QualifiedName) -> String {
+    match kind {
+        FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => format!(
+            "{}::{}",
+            impl_for.to_cpp_name(),
+            diagnostic_name.get_final_item()
+        ),
+        FnKind::Function => diagnostic_name.to_cpp_name(),
+    }
+}
+
+/// How the generated Rust signature spells a parameter, for a diagnostic which
+/// has to say what it is instead of a reference.
+fn parameter_type_description(param: &FnArg) -> String {
+    match &param.0 {
+        syn::FnArg::Typed(pt) => pt.ty.to_token_stream().to_string(),
+        syn::FnArg::Receiver(_) => param.to_token_stream().to_string(),
     }
 }
 

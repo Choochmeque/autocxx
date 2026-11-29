@@ -194,6 +194,25 @@ fn test_typedef_to_mutable_reference_parameter_cpprefs() {
     run_cpprefs_test("", hdr, rs, &["fx_fill"], &["fx_Sink"]);
 }
 
+/// The same where what the alias refers to is itself an alias. Plain mode
+/// covers it in `test_typedef_chain_to_reference_to_class_parameter`.
+#[test]
+fn test_typedef_chain_to_mutable_reference_parameter_cpprefs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Sink3 { uint32_t a; };
+        typedef fx_Sink3 fx_Sink3Alias;
+        typedef fx_Sink3Alias& fx_Sink3Ref;
+        inline void fx_fill3(fx_Sink3Ref sink) { sink.a = 42; }
+    "};
+    let rs = quote! {
+        let mut sink = CppPin::new(ffi::fx_Sink3 { a: 0 });
+        ffi::fx_fill3(sink.as_cpp_mut_ref());
+        assert_eq!(unsafe { sink.as_ref() }.a, 42);
+    };
+    run_cpprefs_test("", hdr, rs, &["fx_fill3"], &["fx_Sink3"]);
+}
+
 /// The same header with the reference written out, so that the two spellings
 /// are pinned to agree in this mode as well as in the plain one. They agree on
 /// `CppMutRef`: every C++ reference which crosses the bridge in this mode is a
@@ -815,6 +834,60 @@ fn test_subclass_mut_ref_return_cpprefs() {
     );
 }
 
+/// A reference return beside reference parameters, which is the arrangement
+/// a subclass is refused for when references are Rust references: nothing says
+/// which input the result borrows from. A `CppRef` carries no lifetime, so
+/// there is nothing to say and the override is generated as usual.
+#[test]
+fn test_subclass_ref_return_with_ref_params_cpprefs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_Sample { uint32_t a; };
+        class fx_Chooser {
+        public:
+            fx_Chooser() {}
+            virtual const fx_Sample& fx_choose(const fx_Sample& first, const fx_Sample& second) const = 0;
+            virtual ~fx_Chooser() {}
+        };
+        inline uint32_t fx_chosen(const fx_Chooser& c) {
+            fx_Sample first{1};
+            fx_Sample second{2};
+            return c.fx_choose(first, second).a;
+        }
+    "};
+    let rs = quote! {
+        let chooser = MyChooser::new_rust_owned(MyChooser { cpp_peer: Default::default() });
+        let chooser = chooser.borrow();
+        let sup: &ffi::fx_Chooser = chooser.as_ref();
+        assert_eq!(ffi::fx_chosen(autocxx::CppRef::from_ptr(sup)), 2);
+    };
+    run_cpprefs_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("fx_chosen")
+            generate_pod!("fx_Sample")
+            subclass!("fx_Chooser",MyChooser)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::fx_Chooser_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyChooser {}
+            impl fx_Chooser_methods for MyChooser {
+                fn fx_choose(
+                    &self,
+                    _first: autocxx::CppRef<ffi::fx_Sample>,
+                    second: autocxx::CppRef<ffi::fx_Sample>,
+                ) -> autocxx::CppRef<ffi::fx_Sample> {
+                    second
+                }
+            }
+        }),
+    );
+}
+
 /// A non-pure virtual method returning a const reference, so the peer gets a
 /// `_super` helper the Rust override can call. The `_supers` trait item
 /// returns the same `CppRef` the `_methods` one does, so the override passes
@@ -1348,4 +1421,105 @@ fn test_std_array_certificate_element_reference_cpprefs() {
         assert_eq!(ffi::fx_total(a.as_cpp_ref()), autocxx::c_int(7));
     };
     run_cpprefs_test("", hdr, rs, &["fx_total"], &[]);
+}
+
+/// A reference to a pointer is a wrapper in this mode like any other
+/// reference, and what it wraps is still a pointer C++ may dereference: the
+/// function is `unsafe`, as it is with the pointer passed by value, and as
+/// `test_mut_reference_to_pointer_param_is_unsafe` has it in plain mode.
+/// `unused_unsafe` is denied so that each `unsafe` block is the assertion.
+#[test]
+fn test_reference_to_pointer_param_is_unsafe_cpprefs() {
+    if !arbitrary_self_types_supported() {
+        // "unsafe_references_wrapped" requires arbitrary_self_types, which requires nightly.
+        return;
+    }
+    let hdr = indoc! {"
+        inline int fx_read_ptr(int* p) { return *p; }
+        inline int fx_read_mut_ref(int*& p) { return *p; }
+        inline int fx_read_const_ref(int* const& p) { return *p; }
+    "};
+    let rs = quote! {
+        let mut v = autocxx::c_int(7);
+        let p: *mut autocxx::c_int = &mut v;
+        assert_eq!(unsafe { ffi::fx_read_ptr(p) }, autocxx::c_int(7));
+        let mut slot = CppPin::new(p);
+        assert_eq!(
+            unsafe { ffi::fx_read_mut_ref(slot.as_cpp_mut_ref()) },
+            autocxx::c_int(7)
+        );
+        assert_eq!(
+            unsafe { ffi::fx_read_const_ref(slot.as_cpp_ref()) },
+            autocxx::c_int(7)
+        );
+    };
+    do_run_test(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["fx_read_ptr", "fx_read_mut_ref", "fx_read_const_ref"],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+            #![deny(unused_unsafe)]
+        }),
+    )
+    .unwrap()
+}
+
+/// `returns_borrow_from!` does nothing under `unsafe_references_wrapped`:
+/// reference parameters are lifetime-free `CppRef`s there, so no parameter has
+/// a lifetime for the promise to name. The chainable setter stays declined
+/// exactly as it is without the directive, and the directive counts as having
+/// named something, so the build does not report it as matching nothing.
+#[test]
+fn test_returns_borrow_from_is_inert_cpprefs() {
+    if !arbitrary_self_types_supported() {
+        // "unsafe_references_wrapped" requires arbitrary_self_types, which requires nightly.
+        return;
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rbf_ns {
+            class Settings {
+            public:
+                Settings& set(const uint32_t& key, const uint32_t& value) {
+                    last_ = key + value;
+                    return *this;
+                }
+                uint32_t last() const { return last_; }
+            private:
+                uint32_t last_ = 0;
+            };
+        }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::rbf_ns::Settings::new().within_unique_ptr();
+            assert_eq!(s.as_cpp_ref().last(), 0);
+        },
+        quote! {
+            generate!("rbf_ns::Settings")
+            returns_borrow_from!("rbf_ns::Settings::set", "self")
+        },
+        None,
+        Some(make_rust_code_finder(vec![quote! {
+            fn set(_uhoh: autocxx::BindingGenerationFailure)
+        }])),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap()
 }

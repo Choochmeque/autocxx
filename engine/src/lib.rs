@@ -51,8 +51,7 @@ mod cxx_version_parity;
 mod output_registry;
 
 // Public because `Error::Bindgen` carries one and a caller matching on it has
-// to be able to name the payload. It used to be nameable as
-// `autocxx_bindgen::BindgenError`; `vendored_bindgen` is private, so autocxx
+// to be able to name the payload. `vendored_bindgen` is private, so autocxx
 // re-exports the one type of bindgen's that reaches its own API.
 pub use crate::vendored_bindgen::BindgenError;
 use autocxx_parser::{ConfigHash, EnumStyle, IncludeCppConfig, UnsafePolicy};
@@ -495,7 +494,8 @@ impl IncludeCppEngine {
             .map(|t| {
                 // `Default` because we ask bindgen to derive it for the
                 // structs it generates, so that a struct containing bitfields
-                // can be built in Rust at all (see google/autocxx#1478), and
+                // can be built in Rust without naming each field bindgen
+                // added to it (see google/autocxx#1478), and
                 // bindgen assumes these types of ours are as default-able as
                 // anything else it emits - which they are, whenever what they
                 // wrap is. It has to be the `derive`, not a hand-written impl:
@@ -574,17 +574,10 @@ impl IncludeCppEngine {
             .every_module_raw_line(all_module_raw_line)
             .generate_private_functions(true)
             .dependent_qualified_types(true)
-            // Off, and staying off. Turning them on was tried in fork PR #72
-            // (CI run 34049300179), where every test and examples leg failed,
-            // for two reasons.
+            // Off, and staying off.
             //
-            // bindgen writes each assertion as `const _: () = { ... }`, and an
-            // item named `_` used to crash the error-stub generator. That part
-            // is fixed - see `ErrorContextType::is_declarable` - but it was
-            // never the interesting failure.
-            //
-            // The interesting one is that the assertions are correct and fire
-            // anyway, on the types autocxx hands bindgen a substitute for.
+            // The assertions are correct and fire anyway, on the types autocxx
+            // hands bindgen a substitute for.
             // `known_types` feeds bindgen a `replaces=` prelude in which
             // `std::vector` and `std::string` are one pointer each; bindgen
             // measures the real C++ type - 24 bytes for a `std::vector<int>` -
@@ -609,7 +602,15 @@ impl IncludeCppEngine {
             // one - calling it means choosing its template arguments - so what
             // this buys is the note which says the member is there, in place of
             // silence. See google/autocxx#109.
-            .report_member_function_templates(true);
+            .report_member_function_templates(true)
+            // The conversion functions of any class, which bindgen otherwise
+            // does not parse as members at all, and the call operators, for
+            // which it generates nothing. autocxx binds neither - a conversion
+            // and a call are C++ expressions rather than named functions - so
+            // what this buys is the note which says the member is there, in
+            // place of a class which reads as having no such thing.
+            .report_conversion_functions(true)
+            .report_call_operators(true);
 
         // 3. Passes allowlist and other options to the bindgen::Builder equivalent
         //    to --output-style=cxx --allowlist=<as passed in>
@@ -1161,8 +1162,8 @@ fn proc_macro_span_to_miette_span(span: &proc_macro2::Span) -> SourceSpan {
         let end = end.saturating_sub(1); // proc_macro::Span offsets seem to be off-by-one
         Ok((start, end.saturating_sub(start)))
     })();
-    let (start, end) = r.unwrap_or((0, 0));
-    SourceSpan::new(SourceOffset::from(start), SourceOffset::from(end))
+    let (start, len) = r.unwrap_or((0, 0));
+    SourceSpan::new(SourceOffset::from(start), len)
 }
 
 #[cfg(test)]

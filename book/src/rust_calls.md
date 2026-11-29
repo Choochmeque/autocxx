@@ -89,6 +89,8 @@ fn main() {
 )
 ```
 
+A virtual method which returns a reference can't be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn't outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through `as_ref()` if the method has a binding of its own, which one taking several references does not. Where it's pure virtual there is no subclass to be had, and the `subclass!` directive is refused with an error naming the method. A [`returns_borrow_from!`](references_etc.md#saying-which-parameter-a-returned-reference-borrows-from) directive doesn't make such a method overridable yet: the method your subclass would implement has nowhere to carry what the directive says. Naming one in that directive also takes away the binding Rust would have called it through, and for a pure virtual method is a build error of its own. Under `safety!(unsafe_references_wrapped)` an override returns a `CppRef`, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is `this`.
+
 ## Subclass ownership
 
 See [`subclass::CppSubclass`](https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html)
@@ -215,10 +217,10 @@ Subclasses implement `AsRef` to enable casting to superclasses.
 
 The superclass implements its own `_methods` trait too, so a function written
 as `fn feed(d: &impl Dinosaur_methods)` takes a `TRex`, a `Diplodocus`, or a
-C++ `Dinosaur` alike. (autocxx can't do this where one of the superclass's
+C++ `Dinosaur` alike. (The generator can't do this where one of the superclass's
 virtual methods has no binding of its own - a private or protected one, for
 instance - because there would be nothing for the implementation to call.)
 
-autocxx has not always written that impl. If you filled the gap with an
+Older releases did not write that impl. If you filled the gap with an
 `impl Dinosaur_methods for Dinosaur` of your own, delete it when you upgrade:
 Rust rejects the two together with `E0119`, conflicting implementations.

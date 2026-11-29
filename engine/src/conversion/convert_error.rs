@@ -64,6 +64,32 @@ pub enum ConvertErrorFromCpp {
     NoMutableInputReference(String),
     #[error("Function {0} has a mutable reference return value, but >1 input mutable reference parameters, so the lifetime of the output reference cannot be deduced.")]
     MultipleMutableInputReferences(String),
+    #[error("The 'returns_borrow_from' directive for {function} names the parameter '{parameter}', and this declaration of the function has none by that name, so autocxx still cannot tell which input the returned reference borrows from. A directive claims the whole overload set of a name, and this overload is one it does not cover. Name the parameter as C++ declares it, 'self' for the object a member function is called on, or '#0' for the first declared parameter by position.")]
+    BorrowSourceNotAParameter { function: String, parameter: String },
+    #[error("The 'returns_borrow_from' directive for {function} says the returned reference borrows from '{parameter}', and this declaration has no object to be called on: it is a free function or a static member function. Name one of its parameters instead.")]
+    BorrowSourceHasNoReceiver { function: String, parameter: String },
+    #[error("The 'returns_borrow_from' directive for {function} names the parameter '{parameter}', which autocxx passes as {rust_type} rather than as a Rust reference. A reference can only borrow from a reference, so this parameter has no lifetime for the returned one to take. A parameter passed by value, as a pointer, or as an rvalue reference is none of them.")]
+    BorrowSourceNotAReference {
+        function: String,
+        parameter: String,
+        rust_type: String,
+    },
+    #[error("The 'returns_borrow_from' directive for {function} says the mutable reference it returns borrows from '{parameter}', which is a const reference. Rust will not hand out a '&mut' derived from a '&', and C++ reaching a mutable reference out of a const one needs a const_cast, so this promise cannot be kept as written. If the C++ really does return a mutable reference into that parameter, declare the parameter as a mutable reference too.")]
+    BorrowSourceIsConst { function: String, parameter: String },
+    #[error("The 'returns_borrow_from' directive for {function} names the parameter '{parameter}', and what C++ receives there is a temporary the generated wrapper builds from the caller's argument, not the caller's own reference - a 'const std::string_view&' parameter, say, arrives as anything viewable as bytes and C++ is lent a view built over them for the call. That temporary is gone when the call returns, so the returned reference cannot take a lifetime from it.")]
+    BorrowSourceIsConverted { function: String, parameter: String },
+    #[error("Two 'returns_borrow_from' directives reach {function} and disagree about which parameter it borrows from: one says '{first}' and the other '{second}'. A name a directive is written with claims every function answering to it, so one of these reaches further than it was meant to.")]
+    ConflictingBorrowSources {
+        function: String,
+        first: String,
+        second: String,
+    },
+    #[error("The 'returns_borrow_from' directive for {function} is not yet supported on a virtual method of a class named in 'subclass': the method a Rust subclass would implement to override it has nowhere to say which parameter its result borrows from. {class} is named in a 'subclass' directive, so this method gets neither a binding nor an override, and a Rust subclass keeps {class}'s own implementation of it. If Rust only needs to call it, declare a non-virtual C++ function which forwards to it and name that one in the directive instead.")]
+    BorrowSourceOnSubclassVirtual { function: String, class: String },
+    #[error("The 'returns_borrow_from' directive for {function} is not yet supported on a virtual method of a class named in 'subclass', and this one is pure virtual: a Rust subclass of {class} has to override it to exist at all, and the method it would implement has nowhere to say which parameter its result borrows from. Override it in a C++ class deriving from {class}, and name that class in 'subclass' instead.")]
+    BorrowSourceOnSubclassPureVirtual { function: String, class: String },
+    #[error("Function {0} returns a reference, and a Rust subclass cannot override a method which does. The override is given the Rust object borrowed only for the duration of the call, so a reference into that object could not outlive the override which returned it.")]
+    OverrideReturnsReference(String),
     #[error("Encountered type not yet supported by autocxx: {0}")]
     UnsupportedType(String),
     #[error("Encountered type not yet known by autocxx: {0}")]
@@ -86,7 +112,7 @@ pub enum ConvertErrorFromCpp {
     StaticDataWithInternalLinkage(String),
     #[error("The public C++ data member {0} is {1}, so autocxx generates no accessor for it. Add a C++ member function which returns something autocxx can express, and use that instead.")]
     UnrepresentableDataMember(String, UnrepresentableMember),
-    #[error("The public C++ data member {0} is of type {}, which is not on the allowlist, so autocxx generates no accessor for it. autocxx generates no methods for a type it was not asked for, and hands out no references to one either; name it in a generate! or generate_pod! directive if you want to read this member.", .1.to_cpp_name())]
+    #[error("The public C++ data member {0} is of type {ty}, which is not on the allowlist, so autocxx generates no accessor for it. autocxx generates no methods for a type it was not asked for, and hands out no references to one either; name it in a generate! or generate_pod! directive if you want to read this member.", ty = .1.to_cpp_name())]
     DataMemberOfNonAllowlistedType(String, QualifiedName),
     #[error("autocxx does not know what C++ calls the variable {}, and a variable of non-POD type is reached through a getter whose C++ has to name it. bindgen reports no C++ spelling for a variable, and the name it gave this one is not the one in the mangled symbol - which is so for a static data member of a class, whose name bindgen flattens into the enclosing namespace. A member of POD type is unaffected, being re-exported through bindgen's own declaration. Add a static member function which returns the object, and bind that.", .0.to_cpp_name())]
     StaticDataWithUnknownCppName(QualifiedName),
@@ -110,18 +136,29 @@ pub enum ConvertErrorFromCpp {
     CppArrayInTemplateArgument(String),
     #[error("This function or method has a 'std::array' whose element cannot cross by value ({0}). cxx spells a Rust '[T; N]' as 'std::array<T, N>' and moves the array whole, so the element has to be a type which crosses by value itself: one of cxx's atoms; an integer whose width the platform chooses, which reaches Rust as an 'autocxx::c_*' newtype; or a class or enum autocxx passes by value, which for a class means one 'generate_pod!' accepts. A class autocxx can hold only behind a pointer is none of those - it is not known to be trivially relocatable, and moving an array of them is not moving their bytes.")]
     CppArrayElementNotSupported(String),
-    #[error("Pointer pointed to another pointer, which is not yet supported")]
-    InvalidPointerPointee,
+    #[error("This signature has an rvalue reference to a pointer (a 'T*&&'), which is not yet supported. autocxx passes an rvalue reference parameter as something safe Rust can build, and a pointer handed to C++ that way would be one nobody had promised was valid.")]
+    RValueReferenceToPointer,
+    #[error("This signature has a 'volatile' more than one pointer or reference deep - a 'volatile T**', say, or a 'volatile T*&'. The bridge has no way to write the qualifier, so the C++ autocxx generates declares the type without it and leaves C++ to convert between the two, and C++ will not: it refuses to turn a 'T**' into a 'volatile T**', and to turn a returned 'volatile T**' into anything less qualified. The one conversion it does make is for a parameter in which every level above the qualifier is 'const', as in 'volatile T* const*', and that is bound.")]
+    BuriedVolatile,
     #[error("Pointer pointed to something unsupported (autocxx only supports pointers to named types): {0}")]
     InvalidPointee(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. Perhaps this was mis-spelled or you didn't qualify the name with any namespaces? Otherwise please report a bug.")]
     DidNotGenerateAnything(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any usable code being generated, because autocxx couldn't generate bindings for it: {1}")]
     DidNotGenerateAnythingUsable(String, Box<ConvertErrorFromCpp>),
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the pure virtual method {method}, which C++ requires a subclass to override before an object of it can be created, and autocxx cannot generate that override: {err}", .superclass.to_cpp_name())]
+    SubclassCannotOverridePureVirtual {
+        subclass: String,
+        superclass: QualifiedName,
+        method: String,
+        err: Box<ConvertErrorFromCpp>,
+    },
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]
     SmartPointerDirectiveMatchedNothing(String),
+    #[error("The 'returns_borrow_from' directive for '{0}' reached no function which returns a reference, so it promised nothing about anything. Perhaps it was mis-spelled, or written without the namespace or the class which declares the function, or names something no 'generate' directive brings in - or names a function which returns something other than a reference, which has no lifetime for a directive to be about.")]
+    BorrowSourceDirectiveMatchedNothing(String),
     #[error("The '{directive}' directive for '{request}' matched nothing autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace which declares the item, or names something no 'generate' directive brings in?")]
     DirectiveMatchedNothing {
         /// The directive as written in `include_cpp!`, without its `!`.
@@ -185,6 +222,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("Found an attempt at using a type marked as blocked! ({})", .0.to_cpp_name())]
     Blocked(QualifiedName),
+    #[error("A 'block_functions!' directive names this function, so autocxx generated no binding for it. Every overload of the name the directive gives is withheld, and so is every import of the function into a class which derives from this one.")]
+    FunctionBlocked,
     /// Attached to the type, not to its uses, so the message is about the type:
     /// it reaches a user through whatever mentioned it, including
     /// [`Self::ConcreteVersionOfIgnoredTemplate`] for a specialization.
@@ -208,7 +247,7 @@ pub enum ConvertErrorFromCpp {
     UnsupportedVaList,
     #[error("{}", STD_FUNCTION_ADVICE)]
     UnsupportedStdFunction,
-    #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. The usual two causes are a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it, and std::function; any other type bindgen could not name arrives the same way. {}", STD_FUNCTION_ADVICE)]
+    #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. The usual two causes are a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it, and std::function; any other type bindgen could not name arrives the same way. {advice}", advice = STD_FUNCTION_ADVICE)]
     BindgenOpaqueBlob(String),
     #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name())]
     UnknownDependentType(QualifiedName),
@@ -271,18 +310,35 @@ pub enum ConvertErrorFromCpp {
     DefaultedButDeleted,
     #[error("This structure has an rvalue reference field (&&) which is not yet supported.")]
     RValueReferenceField,
-    #[error("A function pointer appears in this signature. cxx has no function pointer type, so autocxx has no way to declare one to it; a function pointer can only be held as struct field data, where it is copied about rather than crossing the language boundary. For C++ to call back into Rust, subclass a C++ observer class from Rust or hand C++ a named Rust function with extern_rust_function - both are described at https://google.github.io/autocxx/rust_calls.html. See https://github.com/google/autocxx/issues/1494.")]
+    #[error("A function pointer appears in this signature. cxx has no function pointer type, so autocxx has no way to declare one to it; a function pointer can only be held as struct field data, where it is copied about rather than crossing the language boundary. For C++ to call back into Rust, subclass a C++ observer class from Rust or hand C++ a named Rust function with extern_rust_function - both are described at https://autocxx.dev/rust_calls.html. See https://github.com/google/autocxx/issues/1494.")]
     FunctionPointerInSignature,
     #[error("This type was not on the allowlist, so we are not generating methods for it.")]
     MethodOfNonAllowlistedType,
     #[error("This type is templated, so we can't generate bindings. We will instead generate bindings for each instantiation.")]
     MethodOfGenericType,
+    #[error("The base class {base} declares {count} functions of this name, and autocxx inherits a base class member onto a deriving class only where the base declares exactly one. The shim it would write calls the member by name on the receiver cast to the base, and nothing autocxx is told says which of an overload set a call would pick: bindgen reports neither default arguments nor enough of the parameter types. Call the overload you want on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the overloads callable on a const receiver - or bind a C++ function of your own which takes the deriving class and picks the overload there; the mutable overloads need that route.")]
+    InheritedOverloadSet {
+        /// The base's C++ spelling: bindgen's flattened identifier for a
+        /// nested base (`Outer_Base`) names nothing in C++.
+        base: String,
+        count: usize,
+    },
+    #[error("The base class {base} declares this name both for itself and through a using-declaration, so its members of that name are a set merged with a base of its own, and autocxx inherits a base class member onto a deriving class only where the base declares exactly one member of the name. The shim it would write calls the member by name on the receiver cast to the base, and which of a merged set the call would pick is no more answerable than which of an overload set - less so, since bindgen reports the using-declaration without saying how many members it brings in. Call the member you want on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and picks the member there; the mutable ones need that route.")]
+    InheritedMergedName {
+        /// The base's C++ spelling: bindgen's flattened identifier for a
+        /// nested base (`Outer_Base`) names nothing in C++.
+        base: String,
+    },
     #[error("autocxx could not read the Rust signature bindgen reported for this member function of a class template: {0}. Nothing about the C++ decides this - bindgen renders that signature from the Rust types it would itself have generated - so there is nothing to change in the header; please report it.")]
     TemplateMemberSignatureNotRust(String),
     #[error("This is a member function template, declared with template parameters of its own ({0} of them). autocxx does not bind member function templates: a call has to reach one chosen specialization, and nothing autocxx generates can name one. Bind a non-template C++ function which calls it, choosing the template arguments there. Writing an explicit specialization or an explicit instantiation in the header is not enough on its own - libclang reports either outside the class, so autocxx does not see it as a member. See https://github.com/google/autocxx/issues/109.")]
     MemberFunctionTemplate(usize),
     #[error("The class template this type instantiates declares a member function template of this name, with template parameters of its own ({0} of them). autocxx does not bind member function templates: a call has to reach one chosen specialization, and nothing autocxx generates can name one. Bind a non-template C++ function which calls it, choosing the template arguments there; writing an explicit specialization or an explicit instantiation in the header is not enough on its own, libclang reporting either outside the class. Only the class template was read for this: bindgen reports nothing about a specialization, so an explicit specialization for these template arguments may declare something else entirely. See https://github.com/google/autocxx/issues/109.")]
     MemberFunctionTemplateOfClassTemplate(usize),
+    #[error("C++ declares a conversion operator to {0} here. autocxx does not bind one: `operator {0}` is no name Rust can spell. A class whose only reader is a conversion operator therefore arrives with nothing able to read it. Add a named C++ accessor - `{0} value() const`, say - and bind that instead.")]
+    ConversionOperator(String),
+    #[error("C++ declares a call operator here, with parameters of its own ({0} of them). autocxx does not bind one: `operator()` is no name Rust can spell. Add a named C++ method which does what the operator does, and bind that instead.")]
+    CallOperator(usize),
     #[error("This member function of a class template has a signature which mentions a template parameter, and bindgen reports nothing about a specialization, so autocxx has no way to know what that parameter became in this instantiation. Only the members whose signatures mention no template parameter can be generated for an instantiation. See https://github.com/google/autocxx/issues/723.")]
     TemplateMemberWithDependentSignature,
     #[error("bindgen generated multiple different APIs (functions/types) with this name. autocxx doesn't know how to disambiguate them, so we won't generate bindings for any of them.")]

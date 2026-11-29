@@ -22,6 +22,7 @@
 // do anything - all the magic is handled entirely by
 // autocxx_macro::include_cpp_impl.
 
+mod argv;
 mod fallible;
 mod reference_wrapper;
 mod rvalue_param;
@@ -29,6 +30,7 @@ pub mod subclass;
 mod value_param;
 mod volatile;
 
+pub use argv::{ArgvError, ArgvHolder};
 pub use fallible::{StackSlot, TryWithinBox, TryWithinUniquePtr};
 pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,
@@ -70,7 +72,7 @@ pub use volatile::{VolatileConstPtr, VolatilePtr};
 /// that's gone into the [cxx] crate, such bindings are pleasant and idiomatic to use
 /// from Rust, and usually don't require the `unsafe` keyword.
 ///
-/// For full documentation, see [the manual](https://google.github.io/autocxx/).
+/// For full documentation, see [the manual](https://autocxx.dev/).
 ///
 /// # The [`include_cpp`] macro
 ///
@@ -267,6 +269,48 @@ macro_rules! block_constructors {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
+/// Generate no binding for a named C++ function or member function, while
+/// binding everything else about the class it belongs to. What autocxx knows
+/// it cannot bind it already skips on its own; this is for the method it
+/// would bind wrongly - generating something which won't compile - or one you
+/// want withheld. Either used to cost you the whole class: `block!` names a
+/// type, and there was no way to name less than that.
+///
+/// Name the function as C++ names it: a member function with the class which
+/// declares it in front - `block_functions!("ns::Engine::set_mode")` -
+/// and a free function without a class, by its namespaces alone:
+/// `block_functions!("ns::my_function")`. The namespaces may be left off,
+/// exactly as for [`throws`], at the same cost: a name written short claims
+/// every function answering to it, in every class and every namespace. The
+/// class may not be left off: `block_functions!("ns::set_mode")` names a free
+/// function in `ns`, never a method of some class in `ns`.
+///
+/// The whole overload set of that name goes: C++ overload resolution is not
+/// something a directive naming one name could select within.
+///
+/// What is left behind is a documentation stub saying the function was
+/// blocked, in place of the binding - blocking is a decision worth a marker
+/// rather than a silence. A method blocked on a base class is not imported
+/// into classes which derive from it either. Nor does a Rust subclass get an
+/// override for a blocked virtual method, so blocking a *pure* virtual leaves
+/// the subclass's C++ peer abstract - which the C++ compiler will not accept.
+///
+/// Constructors and destructors are not named this way, and no directive
+/// withholds an explicitly declared one. [`block_constructors`] names a class
+/// and stops autocxx synthesizing the special members C++ declares implicitly
+/// for it - constructors and destructors the class declares itself are bound
+/// as usual.
+///
+/// A directive which matches no function autocxx met is a build error, since
+/// it withheld nothing.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! block_functions {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
 /// The name of the mod to be generated with the FFI code.
 /// The default is `ffi`.
 ///
@@ -322,7 +366,8 @@ macro_rules! concrete {
 /// no badness can occur. Good luck.
 ///
 /// Generated C++ APIs which use raw pointers remain `unsafe`
-/// no matter what policy you choose.
+/// no matter what policy you choose. That includes a function
+/// taking a reference to a raw pointer, such as `T*&`.
 ///
 /// There's an additional possible experimental safety
 /// policy available here:
@@ -617,10 +662,19 @@ macro_rules! smart_pointer {
 /// The syntax is:
 /// `throws!("function_name")`
 ///
-/// Qualified names are supported for namespaced functions and methods:
-/// * `throws!("do_something")` - matches any function named `do_something`
-/// * `throws!("MyClass::do_something")` - matches method `do_something` on `MyClass`
-/// * `throws!("my_namespace::do_something")` - matches `do_something` in `my_namespace`
+/// Name the function as C++ names it: a member function with the class which
+/// declares it in front, and a free function without a class, by its
+/// namespaces alone:
+/// * `throws!("MyClass::do_something")` - the method `do_something` of `MyClass`
+/// * `throws!("my_namespace::do_something")` - the free function `do_something`
+///   in `my_namespace`
+/// * `throws!("do_something")` - every function of that name, anywhere
+///
+/// The namespaces may be left off, at the cost the last of those shows: a name
+/// written short claims every function answering to it, in every class and
+/// every namespace. The class may not be left off, exactly as in
+/// [`block_functions`]: `throws!("my_namespace::do_something")` names a free
+/// function in `my_namespace`, never a method of some class in it.
 ///
 /// A designation which matches no function autocxx met is a build error. It
 /// would otherwise leave that function declared as never throwing, and an
@@ -656,6 +710,116 @@ macro_rules! smart_pointer {
 /// [include_cpp] - see [include_cpp] for general information.
 #[macro_export]
 macro_rules! throws {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
+/// Promise that the reference a C++ function returns points into one named
+/// parameter, so that the Rust binding can give the returned reference that
+/// parameter's lifetime.
+///
+/// The syntax is:
+/// `returns_borrow_from!("ns::Settings::set", "self")`
+///
+/// autocxx binds a function which returns a C++ reference only where it can
+/// tell which input the reference points into, and the only case it can tell
+/// is one input reference and no more. The receiver is one, so the chainable
+/// setter - `Settings& set(const Key&, const Value&)`, returning `*this` - has
+/// three and gets no binding at all. Nothing in the declaration says which of
+/// the three the result comes out of. Whoever reads the header knows; this is
+/// how they say so.
+///
+/// ```ignore
+/// returns_borrow_from!("ns::Settings::set", "self")
+/// ```
+///
+/// gives the setter this Rust signature, and with it the whole builder idiom:
+///
+/// ```ignore
+/// pub fn set<'a>(self: Pin<&'a mut Settings>, key: &Key, value: &Value)
+///     -> Pin<&'a mut Settings>;
+/// ```
+///
+/// The key and the value are lent for the call alone. Only the receiver's
+/// lifetime comes back out, so a chain may be written over temporaries, and the
+/// reference it ends with cannot outlive the object it came from.
+///
+/// # This is an unchecked promise
+///
+/// autocxx cannot read the C++ body, so this is your word about what it does,
+/// exactly as [`safety`]`!(unsafe_ffi)` is your word about the API as a whole -
+/// and it costs the same if it is wrong. Name the parameter the reference does
+/// *not* come out of and safe Rust is handed a reference which may dangle, with
+/// no `unsafe` block anywhere near the call. Where the reference is mutable -
+/// `T& f(T& a, T& b)` promised out of `a` and really returning `b` - safe Rust
+/// can also end up holding two live mutable references to one object. Write it
+/// only for a function you have read, or whose documentation says where the
+/// reference points.
+///
+/// What autocxx does check is that the promise is expressible at all. Each of
+/// these is refused rather than written down as a signature which lies: a
+/// parameter passed by value, as a pointer or as an rvalue reference, none of
+/// which has a lifetime to give away; a parameter autocxx rebuilds for the
+/// call - a `const std::string_view&`, which arrives as anything viewable as
+/// bytes and lends C++ a temporary view that dies with the call - whose
+/// borrow never outlives the wrapper; and a mutable reference promised out of
+/// a `const` parameter, which is a `&mut` derived from a `&`.
+///
+/// # Naming the function and the parameter
+///
+/// The function is named as [`block_functions`] names one: a member function
+/// with the class which declares it in front, a free function by its namespaces
+/// alone, and the namespaces may be left off either way at the usual cost - a
+/// name written short claims every function answering to it. The class may not
+/// be left off, so `returns_borrow_from!("ns::set", "self")` names a free
+/// function in `ns` and never a method of some class in `ns`.
+///
+/// The parameter is named one of three ways:
+///
+/// * `"self"`, or `"this"`, for the object a member function was called on;
+/// * the name C++ gives the parameter, as in `returns_borrow_from!("ns::at",
+///   "container")`;
+/// * `"#0"`, `"#1"`, ... for a parameter by position, counting the declared
+///   parameters from zero and not counting the receiver.
+///
+/// The position is there for the parameter C++ declared without a name. Such a
+/// parameter does reach Rust under a name - `arg1`, `arg2` - but those count
+/// the *unnamed* parameters rather than the declared ones, so in
+/// `f(const A&, int b, const C&)` the first parameter is `arg1` and the third
+/// is `arg2`. Writing `"#0"` and `"#2"` says what was meant.
+///
+/// The whole overload set of the name is claimed, as it is for
+/// `block_functions!`: C++ overload resolution is not something a directive
+/// naming one name could select within. The claim is monotone, though: an
+/// overload with no parameter answering to the name is analysed exactly as if
+/// the directive were not written, so one which bound on its own still binds,
+/// and one still declined gets a stub saying the directive did not cover it.
+/// `"self"` resolves on nothing a static member overload has, so such an
+/// overload is likewise left alone - but naming `"self"` for a free function
+/// is refused outright, no overload of one ever having a receiver. An
+/// overload which returns something other than a reference has no lifetime
+/// for the directive to be about, and is bound as it would have been without
+/// one.
+///
+/// A directive which reaches no function returning a reference at all is a
+/// build error, whether because the name matched nothing or because nothing it
+/// matched returns a reference: either way it promised nothing about anything.
+/// A function named by [`block_functions`] is gone whatever this says about it.
+///
+/// Under [`safety`]`!(unsafe_references_wrapped)` the directive does nothing.
+/// That mode hands a returned reference back as a `CppLtRef` with a lifetime of
+/// its own and passes reference parameters as the lifetime-free `CppRef`, so
+/// there is no parameter lifetime for a promise to name, and the functions that
+/// mode declines stay declined.
+///
+/// The directive is not yet supported on a virtual method of a class named in
+/// [`subclass!`]: such a method gets neither a binding nor an override, with a
+/// stub saying so, and a pure virtual one, which a Rust subclass has to
+/// override, is a build error.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! returns_borrow_from {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
@@ -808,6 +972,14 @@ macro_rules! ctype_newtype {
                 val.0
             }
         }
+
+        // The wrapper is over an integer, so a character type such as
+        // `c_uchar` prints its value as a number rather than as a character.
+        impl ::std::fmt::Display for $r {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                ::std::fmt::Display::fmt(&self.0, f)
+            }
+        }
     };
 }
 
@@ -871,6 +1043,10 @@ ctype_newtype!(
     "Newtype wrapper for a C++ unsigned __int128"
 );
 
+// A newtype rather than a re-export of `std::ffi::c_void`: the generated bridge
+// aliases this type inside `extern "C++"`, which asks for `cxx::ExternType`;
+// cxx implements that for no `c_void`, and a foreign trait on a foreign type is
+// E0117.
 /// Newtype wrapper for a C void. Only useful as a `*c_void`
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
@@ -919,6 +1095,14 @@ impl From<u16> for c_char16_t {
 impl From<c_char16_t> for u16 {
     fn from(val: c_char16_t) -> Self {
         val.0
+    }
+}
+
+// Numeric, not a character, like every c_* newtype: the wrapper is over an
+// integer. The other three character newtypes below do the same.
+impl ::std::fmt::Display for c_char16_t {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::std::fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -1032,6 +1216,12 @@ impl From<c_wchar_t> for wchar_t {
     }
 }
 
+impl ::std::fmt::Display for c_wchar_t {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
 /// A C++ `char32_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
@@ -1061,6 +1251,12 @@ impl From<c_char32_t> for u32 {
     }
 }
 
+impl ::std::fmt::Display for c_char32_t {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
 /// A C++20 `char8_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
@@ -1087,6 +1283,32 @@ impl From<u8> for c_char8_t {
 impl From<c_char8_t> for u8 {
     fn from(val: c_char8_t) -> Self {
         val.0
+    }
+}
+
+impl ::std::fmt::Display for c_char8_t {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        ::std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+#[cfg(test)]
+mod ctype_tests {
+    use super::{c_char16_t, c_char32_t, c_char8_t, c_i64, c_int, c_uchar, c_uint, c_wchar_t};
+
+    #[test]
+    fn display_forwards_to_the_wrapped_integer() {
+        assert_eq!(c_int(-12).to_string(), "-12");
+        assert_eq!(c_uint(13).to_string(), "13");
+        assert_eq!(c_uchar(b'A').to_string(), "65");
+        // Formatting flags reach the integer rather than being swallowed.
+        assert_eq!(format!("{:>5}", c_i64(-7)), "   -7");
+        // The character newtypes print numerically too.
+        assert_eq!(c_char8_t(200).to_string(), "200");
+        assert_eq!(c_char16_t(0x2603).to_string(), "9731");
+        assert_eq!(c_char32_t(0x1F600).to_string(), "128512");
+        assert_eq!(c_wchar_t(65).to_string(), "65");
+        assert_eq!(format!("{:04}", c_wchar_t(7)), "0007");
     }
 }
 

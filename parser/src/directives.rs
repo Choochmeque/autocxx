@@ -18,6 +18,7 @@ use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use syn::parse::ParseStream;
 
+use crate::borrow_source::{BorrowSource, BorrowSourceError};
 use crate::config::AllowlistErr;
 
 #[cfg(feature = "reproduction_case")]
@@ -34,6 +35,17 @@ pub(crate) struct DirectivesMap {
     pub(crate) need_hexathorpe: HashMap<String, Box<dyn Directive>>,
     pub(crate) need_exclamation: HashMap<String, Box<dyn Directive>>,
 }
+
+/// The name of the `block_functions!` directive. Written down in two places -
+/// the parse table below and the confirmation table in [`crate::config`] - so
+/// it is a constant rather than two literals which could drift apart.
+pub(crate) const BLOCK_FUNCTIONS: &str = "block_functions";
+
+/// The name of the `returns_borrow_from!` directive, written down in the same
+/// two places as `BLOCK_FUNCTIONS` above and a constant for the same reason. Also
+/// read by the engine, which reports a `returns_borrow_from!` nothing answered
+/// to in its own words rather than the shared ones.
+pub const RETURNS_BORROW_FROM: &str = "returns_borrow_from";
 
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
@@ -73,6 +85,13 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.constructor_blocklist,
                 |config| &config.constructor_blocklist,
+            )),
+        );
+        need_exclamation.insert(
+            BLOCK_FUNCTIONS.into(),
+            Box::new(StringList(
+                |config| &mut config.function_blocklist,
+                |config| &config.function_blocklist,
             )),
         );
         need_exclamation.insert(
@@ -123,6 +142,10 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
                 |config| &mut config.prettify,
                 |config| &config.prettify,
             )),
+        );
+        need_exclamation.insert(
+            RETURNS_BORROW_FROM.into(),
+            Box::new(ReturnsBorrowFromDirective),
         );
         need_exclamation.insert("name".into(), Box::new(ModName));
         need_exclamation.insert("concrete".into(), Box::new(Concrete));
@@ -733,5 +756,124 @@ impl Directive for DeriveDirective {
                 #cpp_name, #(#traits),*
             }
         }))
+    }
+}
+
+/// `returns_borrow_from!("ns::C::set", "self")` - promise that the reference
+/// this C++ function returns points into the named parameter, so that autocxx
+/// can give the returned Rust reference that parameter's lifetime.
+struct ReturnsBorrowFromDirective;
+
+impl Directive for ReturnsBorrowFromDirective {
+    fn parse(
+        &self,
+        args: ParseStream,
+        config: &mut IncludeCppConfig,
+        _ident_span: &Span,
+    ) -> ParseResult<()> {
+        let function: syn::LitStr = args.parse()?;
+        args.parse::<syn::token::Comma>()?;
+        let source: syn::LitStr = args.parse()?;
+        // The parameter is read here, where the string the user wrote still
+        // has a span to point at.
+        let parsed = BorrowSource::parse(&source.value()).map_err(|err| {
+            syn::Error::new(
+                source.span(),
+                match err {
+                    BorrowSourceError::NotAParameter => format!(
+                        "{:?} is not a parameter; name the parameter as C++ declares it, \
+                         \"self\" for the object a method is called on, or \"#0\" for the \
+                         first declared parameter by position",
+                        source.value()
+                    ),
+                    BorrowSourceError::NotAPosition => format!(
+                        "{:?} is not a parameter position; a position counts from zero \
+                         across the declared parameters, so the first one is \"#0\"",
+                        source.value()
+                    ),
+                },
+            )
+        })?;
+        config
+            .returns_borrow_from
+            .push(function.value(), parsed)
+            .map_err(|previous| {
+                syn::Error::new(
+                    source.span(),
+                    format!(
+                        "{} was already promised to return a borrow from {}, so it \
+                         can't also borrow from {}",
+                        function.value(),
+                        previous,
+                        source.value()
+                    ),
+                )
+            })?;
+        Ok(())
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    fn output<'a>(
+        &self,
+        config: &'a IncludeCppConfig,
+    ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
+        Box::new(config.returns_borrow_from.iter().map(|(function, source)| {
+            let source = source.to_string();
+            quote! {
+                #function, #source
+            }
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{get_directives, EnumStyle};
+
+    /// The dictionary the weekly fuzz job runs with. Its header promises it
+    /// lists every directive, and a directive missing from it costs the
+    /// mutator the bytes of the keyword before it can reach the parse code
+    /// behind it.
+    const DICT: &str = include_str!("../fuzz/parse_include_cpp.dict");
+
+    /// The dictionary's live entries only: comment lines dropped, so a
+    /// commented-out entry cannot satisfy either test below.
+    fn dict_entries() -> String {
+        DICT.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn fuzz_dictionary_lists_every_directive() {
+        let entries = dict_entries();
+        let directives = get_directives();
+        for name in directives.need_exclamation.keys() {
+            // The opening quote pins the match to the start of a dictionary
+            // value, so `rust_type` is not satisfied by `extern_rust_type`.
+            assert!(
+                entries.contains(&format!("\"{name}!(")),
+                "parse_include_cpp.dict is missing {name}!"
+            );
+        }
+        for name in directives.need_hexathorpe.keys() {
+            assert!(
+                entries.contains(&format!("\"#{name} ")),
+                "parse_include_cpp.dict is missing #{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn fuzz_dictionary_lists_every_enum_style() {
+        let entries = dict_entries();
+        for style in EnumStyle::all() {
+            assert!(
+                entries.contains(style.as_str()),
+                "parse_include_cpp.dict is missing the {} enum style",
+                style.as_str()
+            );
+        }
     }
 }

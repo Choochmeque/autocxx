@@ -11,7 +11,10 @@ use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
 use crate::minisyn::Ident;
 use crate::{
-    conversion::{api::SubclassName, type_helpers::extract_pinned_mutable_reference_type},
+    conversion::{
+        api::SubclassName,
+        type_helpers::{extract_pinned_mutable_reference_type, ptr_is_mut},
+    },
     types::{Namespace, QualifiedName},
 };
 use quote::ToTokens;
@@ -47,7 +50,7 @@ impl BridgePointer {
         match ty {
             Type::Ptr(TypePtr {
                 elem, mutability, ..
-            }) => Some(Self::to((**elem).clone(), mutability.is_some())),
+            }) => Some(Self::to((**elem).clone(), ptr_is_mut(mutability))),
             _ => None,
         }
     }
@@ -273,8 +276,7 @@ impl WholeCppConversion {
             // on the other side of the call. Answering `MoveOrCopy` would ask
             // for `::autocxx_move_or_copy` instead and cover both, but it
             // would also rewrite the C++ generated for every override which
-            // takes an ordinary copyable POD, so it is not this change's to
-            // make.
+            // takes an ordinary copyable POD.
             Self::None | Self::MoveOrCopy => Self::None,
             Self::FromUniquePtrToValue | Self::FromPtrToValue => Self::FromValueToUniquePtr,
             Self::FromValueToUniquePtr => Self::FromUniquePtrToValue,
@@ -680,14 +682,23 @@ pub(crate) enum CppFunctionBody {
     /// the receiver cast to that base so that nothing the receiver's own class
     /// declares can decide which member is called.
     ///
-    /// The base is carried as the C++ spelling of its name rather than as a
-    /// [`QualifiedName`], because the cast has to write that spelling and
-    /// nothing else here keeps the base alive: garbage collection drops a base
-    /// class nobody asked for, and the name map codegen would otherwise ask
-    /// then falls back on bindgen's flattened identifier, which names nothing
-    /// in C++. The [`ReceiverMutability`] is the cast's, the receiver being a
+    /// The base is carried twice. Its C++ spelling is what the cast writes and
+    /// is kept here because nothing else keeps it: garbage collection drops a
+    /// base class nobody asked for, and the name map codegen would otherwise
+    /// ask then falls back on bindgen's flattened identifier, which names
+    /// nothing in C++. Its [`QualifiedName`] is what a directive naming the
+    /// member on the base is matched against. That question is asked over
+    /// every spelling the base answers to - a nested base answers to two -
+    /// rather than over the one spelling the cast writes.
+    ///
+    /// The [`ReceiverMutability`] is the cast's, the receiver being a
     /// reference to `const` for a `const` member.
-    BaseClassMethodCall(String, CppEffectiveName, ReceiverMutability),
+    BaseClassMethodCall {
+        base: QualifiedName,
+        base_cpp_spelling: String,
+        method: CppEffectiveName,
+        receiver_mutability: ReceiverMutability,
+    },
     /// Read a data member off the receiver, by the name C++ gives it. This is
     /// the whole body of a synthesized field accessor; see
     /// `analysis::field_accessors`.

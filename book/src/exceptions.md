@@ -94,18 +94,26 @@ functions are marked as throwing:
 |---------|---------|
 | `throws!("do_something")` | Any function named `do_something` |
 | `throws!("MyClass::method")` | Method `method` on class `MyClass` |
-| `throws!("ns::do_something")` | Function `do_something` in namespace `ns` |
+| `throws!("ns::do_something")` | Free function `do_something` in namespace `ns` |
 | `throws!("ns::MyClass::method")` | Method on a namespaced class |
 | `throws!("Outer::Inner::method")` | Method on a nested class |
 
 A nested class may also be named by the flattened `Outer_Inner` spelling
 autocxx knows it by, exactly as in `generate!`.
 
+The class may not be left off, exactly as in `block_functions!`:
+`throws!("ns::do_something")` names a free function in `ns`, never a method of
+some class in `ns`. A designation which names only the namespace of a method
+therefore matches nothing and is refused, rather than making an unrelated
+function of that name fallible.
+
 ### Partial matching
 
 Partial matching is supported: a shorter pattern will match functions in any
 namespace. For example, `throws!("do_something")` will match both a top-level
-`do_something` and `my_namespace::do_something`.
+`do_something` and `my_namespace::do_something` - and, since what is dropped
+there is the whole qualification rather than the class alone, a
+`MyClass::do_something` as well.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -154,15 +162,17 @@ A designation autocxx matched and then could not honour counts as matched: a
 copy constructor becomes a `moveit` trait method with nowhere to put a
 `Result`, and naming one is not a mistake - see below.
 
-The same is true of `block!`, `block_constructors!` and `instantiable!`, each
-of which quietly did nothing when it matched nothing. The first two name a
-type, and a type they name is a match whether or not autocxx could act on it;
-what they catch is a name which fits nothing autocxx saw at all.
-`instantiable!` names an alias or a `concrete!` type, and a name which is
-neither is refused. Write all three as `bindgen` does - namespaces, and any
+The same is true of `block!`, `block_constructors!`, `block_functions!`,
+`returns_borrow_from!` and `instantiable!`, each of which quietly did nothing
+when it matched nothing. The
+first two name a type, and a type they name is a match whether or not autocxx
+could act on it; what they catch is a name which fits nothing autocxx saw at
+all. `instantiable!` names an alias or a `concrete!` type, and a name which is
+neither is refused. Write those three as `bindgen` does - namespaces, and any
 enclosing class flattened into the type, so `ns::Outer_Inner` - which is the
-spelling all three accept. `throws!` and `smart_pointer!` take the C++
-spelling as well.
+spelling they accept. `block_functions!` and `returns_borrow_from!` name a
+function rather than a type, exactly as `throws!` does, reading the same
+spellings; `throws!` and `smart_pointer!` take the C++ spelling as well.
 
 ## Constructors
 

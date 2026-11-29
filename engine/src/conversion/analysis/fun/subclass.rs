@@ -227,8 +227,9 @@ pub(super) fn create_subclass_function(
         sub.0.name.get_final_item(),
         name.name.get_final_item()
     );
+    let holder_arg_name = holder_arg_name(analysis.params.iter().skip(1));
     let params = std::iter::once(crate::minisyn::FnArg(parse_quote! {
-        me: & #holder_name
+        #holder_arg_name: & #holder_name
     }))
     .chain(analysis.params.iter().skip(1).cloned())
     .collect();
@@ -287,6 +288,31 @@ pub(super) fn create_subclass_function(
             cpp_super_fn_name,
         }),
     }
+}
+
+/// What the function C++ reaches a Rust override through calls its first
+/// parameter, the holder of the Rust object, given the parameters of the
+/// method being overridden which follow it.
+///
+/// Those keep the names C++ gave them, and cxx copies every name into the C++
+/// shim it writes, so this one has to differ from all of them: numbered
+/// until it does, because no name is one a C++ parameter cannot have.
+fn holder_arg_name<'a>(method_params: impl Iterator<Item = &'a crate::minisyn::FnArg>) -> Ident {
+    let taken: Vec<String> = method_params
+        .filter_map(|param| match &param.0 {
+            FnArg::Typed(PatType { pat, .. }) => match &**pat {
+                syn::Pat::Ident(pat) => Some(pat.ident.to_string()),
+                _ => None,
+            },
+            FnArg::Receiver(_) => None,
+        })
+        .collect();
+    const NAME: &str = "autocxx_gen_holder";
+    let name = std::iter::once(NAME.to_string())
+        .chain((2..).map(|n| format!("{NAME}{n}")))
+        .find(|name| !taken.contains(name))
+        .expect("an unbounded range ran out");
+    make_ident(name)
 }
 
 pub(super) fn create_subclass_constructor(

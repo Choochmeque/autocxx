@@ -37,7 +37,7 @@ jobs:
     # should be killed rather than left to the 6h default.
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           submodules: recursive
       # cargo-fuzz needs nightly: the sanitizer and coverage instrumentation
@@ -66,7 +66,7 @@ jobs:
       # them: the key is unique per run so every run saves a fresh entry, and
       # the prefix restore-key picks up the most recent one.
       - name: Corpus
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: parser/fuzz/work-corpus/parse_include_cpp
           key: fuzz-corpus-parse_include_cpp-${{ github.run_id }}
@@ -155,7 +155,7 @@ jobs:
       # that file is the whole reproducer, so it needs to leave the runner.
       - name: Upload crashing inputs
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts
           path: parser/fuzz/artifacts/parse_include_cpp

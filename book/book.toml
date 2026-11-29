@@ -17,9 +17,9 @@ command = "../target/debug/autocxx-mdbook-preprocessor"
 command = "mdbook-mermaid"
 
 [output.html]
-cname = "google.github.io/autocxx"
-git-repository-url = "https://github.com/google/autocxx"
+cname = "autocxx.dev"
+git-repository-url = "https://github.com/Choochmeque/autocxx"
 additional-js = ["mermaid.min.js", "mermaid-init.js"]
 
-[output.linkcheck]
+[output.linkcheck2]
 warning-policy = "error"

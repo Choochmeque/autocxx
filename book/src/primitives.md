@@ -27,6 +27,11 @@ fn main() {
 )
 ```
 
+Each of these integer newtypes implements `Display`, printing as the integer it
+wraps, so `println!("{}", ffi::some_count())` works without reaching for `.0`.
+A character type such as `c_uchar` prints its value as a number, which is what
+the wrapped type is.
+
 ### Inside a `unique_ptr`
 
 `cxx` will not put one of its own integer types inside a `UniquePtr`, so a
@@ -48,7 +53,8 @@ each one a transparent newtype:
 [`c_char8_t`](https://docs.rs/autocxx/latest/autocxx/struct.c_char8_t.html) and
 [`c_wchar_t`](https://docs.rs/autocxx/latest/autocxx/struct.c_wchar_t.html), each
 wrapping the Rust integer of the same width, so a value crosses with `.0` or
-`From`.
+`From`. Like the integer newtypes above, each implements `Display` and prints as
+the integer it wraps - a number, not a character.
 
 `wchar_t` is the one whose width and signedness are the target's to choose -
 `unsigned short` on Windows, `int` on Linux and macOS, `unsigned int` under
@@ -152,7 +158,7 @@ copies the view somewhere that outlives the call may be left holding a dangling
 one — whether it is depends on what you passed, and passing a borrowed `&[u8]`
 promises nothing beyond the call. It is the same bargain as letting C++ keep the
 `const char*` out of a `const std::string&` parameter, except that `string_view`
-is a type people do store. autocxx cannot see that happen, so it falls under what
+is a type people do store. The generator cannot see that happen, so it falls under what
 you vouch for with `safety!`. If the C++ keeps what it is lent, give it an owned
 `std::string` parameter instead.
 

@@ -3,17 +3,11 @@
 We'd love to accept your patches and contributions to this project. There are
 just a few small guidelines you need to follow.
 
-## Contributor License Agreement
+## Licensing
 
-Contributions to this project must be accompanied by a Contributor License
-Agreement. You (or your employer) retain the copyright to your contribution;
-this simply gives us permission to use and redistribute your contributions as
-part of the project. Head over to <https://cla.developers.google.com/> to see
-your current agreements on file or to sign a new one.
-
-You generally only need to submit a CLA once, so if you've already submitted one
-(even if it was for a different project), you probably don't need to do it
-again.
+There is no contributor licence agreement. You keep the copyright in what you
+write; opening a pull request offers that work under the terms autocxx's own
+code carries, Apache-2.0 or MIT.
 
 ## Code reviews
 
@@ -22,10 +16,24 @@ use GitHub pull requests for this purpose. Consult
 [GitHub Help](https://help.github.com/articles/about-pull-requests/) for more
 information on using pull requests.
 
-## Community Guidelines
+## Tests
 
-This project follows [Google's Open Source Community
-Guidelines](https://opensource.google/conduct/).
+A bug fix comes with a test that fails without it; a new feature comes with
+tests covering it. Documentation, comments and pure refactors don't need new
+tests.
+
+## Use of AI
+
+Use whatever tooling you like, AI assistance included; contributions are judged
+on the result. You are the author of what you submit: you must understand the
+change, be able to defend it in review and have run the tests yourself. The
+same standard applies to project members. AI slop is rejected: pull requests
+their submitter cannot explain and bug reports with no way to reproduce the
+problem are closed without further investigation.
+
+## Community guidelines
+
+This project has a [code of conduct](code-of-conduct.md).
 
 ## Directory structure
 
@@ -92,11 +100,11 @@ such as in `index.md` to see how to do this.
 
 ## Maintenance responsibilities
 
-autocxx is currently in maintenance mode. In future, it may undergo further
-feature development, but for now the job is just to keep it stable
-and functional.
+The project is under active development: C++ constructs it could not bind get
+bound, bugs get fixed, and the existing bindings are kept working as Rust,
+`bindgen` and `cxx` change underneath them.
 
-Events may occur which nonetheless require changes:
+Work also arrives from outside:
 
 * Changes to Rust
 * Changes to `bindgen`
@@ -106,7 +114,7 @@ Events may occur which nonetheless require changes:
 Here's what to do. If issues are reported, encourage the reporter
 to raise a PR with a minimized test case by pointing them at the
 ["reporting bugs"](reporting_bugs.md) page. This resolves all concerns about
-reproducibility. autocxx is quite sensitive to the environment in which it
+reproducibility: autocxx is quite sensitive to the environment in which it
 runs, e.g. standard library header files in use, and it's rare to be able
 to reproduce a reporter's bug without them raising a reproducible test case
 like this.
@@ -121,35 +129,101 @@ bug reports, try to investigate them. A fair proportion of the bug reports
 boil down to certain key known areas of technical debt or limitations,
 described below, and you can mark them as a duplicate or similar.
 
-autocxx tends to make a release every month or two, dependent on what changes
-have been made. Ideally, autocxx would release after every single pull
-request but the process takes about 15 minutes (see below) so it's not
-that frequent.
+Releases typically happen every month or two, dependent on what changes
+have been made.
 
 ## Release process
 
-To make a new release of autocxx,
+A release is a tag push. `.github/workflows/release.yml` answers a tag matching
+`v*` by publishing to crates.io and creating the github release. It authenticates
+by OIDC through crates.io trusted publishing, so there is no API token in this
+repository's secrets and nothing to rotate.
 
-* First ensure there's green CI on github.
-* Check out `main` locally and ensure it's up to date with `origin/main`.
-* Make a new branch
-* Run `tools/upgrade-version.sh OLD NEW` where `OLD` is the previous
-  released version number, and `NEW` is the new version number.
-* Commit that and make a PR; ensure it passes tests on github CI.
-* If so, merge that PR, and update locally.
-* Run `tools/publish-all.sh`. This will do the actual `cargo publish`
-  for all the various crates. It first flattens bindgen's sources out of the
-  submodule into `engine/third_party/bindgen-src`, because `cargo package`
-  cannot carry a directory containing a `Cargo.toml` and the submodule has two;
-  see "Rolling bindgen" below. That directory is left untracked on purpose, so
-  the publish runs `--allow-dirty`.
-* On [github releases](https://github.com/google/autocxx/releases),
-  choose Draft a new release. Add a tag for `v0.X.Y`. Go through
-  the process to automatically create release notes.
+Seven crates are published, and cargo works out the order from the
+dependencies: `autocxx-parser`, `autocxx-engine`, `autocxx-macro`, `autocxx`,
+`autocxx-build`, `autocxx-integration-tests`, `autocxx-gen`. The last is in the
+set because `autocxx-gen` dev-depends on it by exact version, so a release
+leaving it out cannot resolve. The other workspace members - `demo`,
+`tools/reduce`, `tools/mdbook-preprocessor`, `tools/patch-check` and
+`integration-tests/fixture-deps` - are not published, and the first three hold
+no crates.io name at all.
+
+To make a new release:
+
+* Ensure there's green CI on main.
+* Make a branch and run `tools/upgrade-version.sh OLD NEW`, where `OLD` is the
+  released version number and `NEW` is the new one. It rewrites the manifests
+  only, so run `cargo check --workspace` after it and commit the moved
+  `Cargo.lock` alongside them - CI builds `--locked`, and the release refuses a
+  working tree carrying anything the tag does not. The version bump is an
+  ordinary pull request; the workflow never edits a manifest, and refuses a tag
+  which disagrees with one.
+* Merge that pull request.
+* Tag the merged commit `vNEW` with an annotated tag, `git tag -a vNEW`, and
+  push the tag. The workflow refuses a tag pointing anywhere but main. The
+  tag's message is the hand-written opening of the release notes: what the
+  release is about, and anything the pull request list below it cannot say,
+  such as upstream work pulled in by a merge rather than a pull request.
+
+The workflow runs three jobs. `gate` holds no publishing credential: it checks
+the tag's commit and versions, then packages and builds all seven crates from
+their packaged form, which is everything the publish does except the upload. It
+hands on the flattened bindgen sources it built, so that what reaches crates.io
+is what it checked. `publish` mints a crates.io token, valid for thirty minutes,
+as its last step before uploading; it compiles nothing, because the OIDC claim a
+token is minted from is reachable by every step of the job that holds it, build
+scripts included. `github-release` creates the release: the tag's message
+first, then the list of pull requests merged since the previous release, which
+`.github/release.yml` shapes - it leaves dependabot's bumps out. A lightweight
+tag gets the list alone.
+
+`publish` runs in a github environment named `release`, which is where required
+reviewers go if you want a manual gate between the tag and the upload.
+
+The workflow can also be started by hand, from Actions → Release → Run
+workflow, on any branch or tag. That is the dry run alone: it flattens the
+bindgen sources and packages and builds all seven crates from their packaged
+form, and nothing else. The release checks - tag on main, versions equal the
+tag, published set equals the workspace's - and the `publish` and
+`github-release` jobs run only on a tag push, whatever ref a manual run
+chooses. Use it on a version-bump branch before merging, or on main before
+tagging.
+
+### crates.io setup, once per crate
+
+The workflow cannot publish anything until this is done, and it is done in the
+crates.io UI rather than here. For each of the seven crates, under Settings →
+Trusted Publishing → Add → GitHub:
+
+| Field | Value |
+| --- | --- |
+| Repository owner | `Choochmeque` |
+| Repository name | `autocxx` |
+| Workflow filename | `release.yml` |
+| Environment | `release` |
+
+You must own the crate on crates.io to add this, and the crate must already
+exist there - a name's first publish still needs an API token. Renaming the
+workflow file, the repository or the environment invalidates all seven
+configurations.
+
+Do all seven before the first tag. The dry run needs no credential, so it cannot
+tell you that the sixth crate's configuration is missing; that shows up as a
+rejected upload after five crates have already been published.
+
+### When a publish fails partway
+
+cargo's multi-crate publish is not atomic, and a crates.io publish cannot be
+undone or repeated. A run which uploads three crates and then fails leaves those
+three published; cargo warns that a version already exists rather than skipping
+it, so re-pushing the tag is not a clean retry. Publish what remains by hand -
+`tools/publish-all.sh` is the same sequence, run locally against an API token -
+and then move to a new version number rather than trying to complete the old
+one from CI.
 
 ## Rolling bindgen
 
-autocxx needs facts about C++ which bindgen does not report: access specifiers, special
+The engine needs facts about C++ which bindgen does not report: access specifiers, special
 members, virtualness, the original C++ spelling behind a flattened nested name, and markers
 telling opaque types and references apart from what they are generated as. It used to get
 them from `autocxx-bindgen`, a fork republished under its own name, which had to be rebased
@@ -178,14 +252,16 @@ Instead:
 A checkout therefore needs `git submodule update --init --recursive`, and CI jobs which
 compile the engine check out with `submodules: recursive`.
 
-Publishing needs one more step, which `tools/publish-all.sh` runs. `cargo package` prunes
-every directory below the package root which contains a `Cargo.toml`, reading it as a
-separate package; neither `include` nor `exclude` lifts that, so the submodule can never
-reach crates.io as it stands. `AUTOCXX_VENDOR_BINDGEN=1 cargo build -p autocxx-engine`
-therefore copies the sources to `engine/third_party/bindgen-src` with those manifests
-renamed, and `build.rs` prefers that directory when it exists - which in a published crate
-is always. It is left untracked, so the publish is `--allow-dirty` and no bindgen source is
-committed here.
+Publishing needs one more step, which the release workflow and
+`tools/publish-all.sh` both run. `cargo package` prunes every directory below the package
+root which contains a `Cargo.toml`, reading it as a separate package; neither `include` nor
+`exclude` lifts that, so the submodule can never reach crates.io as it stands.
+`AUTOCXX_VENDOR_BINDGEN=1 cargo build -p autocxx-engine` therefore copies the sources to
+`engine/third_party/bindgen-src` with those manifests renamed, and `build.rs` prefers the
+submodule where there is one - which in a published crate there never is. The copy is left
+untracked, so the publish is `--allow-dirty` and no bindgen source is committed here. The
+variable belongs on that one command: a packaged crate has no submodule to flatten, so a
+build script which saw it set there aborts the verification build.
 
 To move to a new bindgen release:
 
@@ -216,7 +292,7 @@ can be tackled fairly independently.
 
 Without further ado, they are:
 
-1. **Naming**. autocxx deals with lots of names - the original C++ name,
+1. **Naming**. The codebase deals with lots of names - the original C++ name,
    the name chosen by bindgen, the name we want to give to cxx, etc.
    When one kind of name is used for another purpose, certain invariants
    need to be applied, e.g. avoiding conflicting overloads, or avoiding
@@ -257,7 +333,8 @@ Without further ado, they are:
    since others are zero-sized. In `autocxx`, we give all types a size
    so they can be allocated on the stack, and so the problem is worse.
    (This is explained more
-   [here](https://github.com/google/autocxx/blob/main/engine/src/conversion/codegen_rs/non_pod_struct.rs#L41)).
+   in the comment above `generate_opaque_type` in
+   [`non_pod_struct.rs`](https://github.com/Choochmeque/autocxx/blob/main/engine/src/conversion/codegen_rs/non_pod_struct.rs)).
    The intended solution here is to cease to use Rust references to
    represent C++ references - instead using a newtype wrapper called
    `CppRef<T>`. `autocxx` can already work in this mode using

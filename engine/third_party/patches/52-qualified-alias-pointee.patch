@@ -1,0 +1,85 @@
+Subject: Read a pointee's cv-qualifiers through the alias which names it
+
+A reference to a type an alias qualified loses the qualifier. `typedef const
+int ci; void f(ci&)` comes out `*mut ci`, a mutable reference to something C++
+will not let anyone write to, while the `const int&` beside it comes out
+`*const c_int` as it should. `typedef volatile int vi; void f(vi*)` loses more:
+no marker is put on the pointee, and nothing else about a Rust pointer could
+say it. Anything which takes the address of such a function then names a
+signature the function does not have.
+
+The pointer arm of `TryToRustTy for Type` reads both qualifiers off the pointee
+item's own node. For a pointee written through an alias that node is the
+alias, which C++ did not qualify; the qualifier is on the alias's target. This
+is the same question `is_const_through_aliases` and
+`is_volatile_through_aliases` already answer for a data member, so the pointer
+arm asks it the same way.
+
+A *pointer* to a `const` alias was already right, by another road:
+`from_clang_ty` swaps a pointer's pointee for its canonical type where the two
+disagree about `const` (#2244), which finds the qualifier and drops the alias's
+name. A reference has no such swap and keeps the name, and neither has one for
+`volatile`.
+
+Reading through an alias reads through a `ResolvedTypeRef` as well, which is
+what a second use of an already parsed type is, and that exposes one node
+which was never fit to be shared. `36-std-array-as-rust-array.patch` builds the
+array a `std::array<T, N>` is lowered to with the cv-qualifiers of the use it
+was parsed for, and registered it under the class's declaration, so every
+later use resolved to it: after `const std::array<T, N>&`, a plain
+`std::array<T, N>&` pointed at a `const` node. Nothing read that far until
+now. The node is no longer registered, so each use parses its own, as an array
+written out always has.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -5684,13 +5684,19 @@
+                     });
+                 }
+ 
+-                let is_const = ctx.resolve_type(inner).is_const();
++                // Both qualifiers are read through any alias the pointee is
++                // named by: `typedef const int ci; void f(ci&)` takes a
++                // reference to a `const int`, and the node for `ci` is not
++                // itself `const` - the qualifier is on the alias's target.
++                let is_const =
++                    ctx.resolve_type(inner).is_const_through_aliases(ctx);
+                 // `*const T` carries a pointee's constness, and there is no
+                 // `*volatile T` for it to carry the other qualifier, so this
+                 // one has to be read off the pointee before resolving - which
+                 // lands on a different node - and put back on the rendered
+                 // pointee below.
+-                let is_volatile = ctx.resolve_type(inner).is_volatile();
++                let is_volatile =
++                    ctx.resolve_type(inner).is_volatile_through_aliases(ctx);
+ 
+                 let inner =
+                     inner.into_resolver().through_type_refs().resolve(ctx);
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -971,6 +971,16 @@
+                 // says it is the layout of a class. `codegen`'s decay rule for
+                 // an array *parameter* reads exactly that, because a class
+                 // passed by value does not decay to a pointer.
++                //
++                // Not registered under the class's declaration, though. This
++                // node carries the cv-qualifiers of the one use it was parsed
++                // for, and a declaration is what every later use of the class
++                // is looked up by: `const std::array<T, N>&` followed by
++                // `std::array<T, N>&` would resolve the second to the first's
++                // `const` node, and whatever reads a pointee's qualifiers
++                // through that reference would call both `const`. Each use
++                // gets a node of its own instead, as an array written out
++                // does.
+                 return Ok(ParseResult::New(
+                     Self::new(
+                         name,
+@@ -979,7 +989,7 @@
+                         ty.is_const(),
+                     )
+                     .with_volatile(ty.is_volatile()),
+-                    Some(cursor.canonical()),
++                    None,
+                 ));
+             }
+         }
