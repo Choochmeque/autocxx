@@ -89,6 +89,14 @@ pub struct ByValueChecker {
     /// bindgen emitted says the qualifier is there, and the walk over field
     /// types below cannot see it. bindgen reports it per member instead.
     volatile_bitfields: HashSet<QualifiedName>,
+    /// Types with a `volatile` member which is not a bitfield, as bindgen
+    /// reported it. The field such a member gets carries bindgen's marker only
+    /// where the qualifier is written on the member: `typedef volatile
+    /// uint32_t Reg; Reg status;` puts it on the alias's target, the field is
+    /// emitted as the alias, and the walk over field types below resolves that
+    /// to a plain `u32`. The report reads the member's type through its
+    /// aliases, so it is what says the qualifier is there.
+    volatile_members: HashSet<QualifiedName>,
 }
 
 impl ByValueChecker {
@@ -107,6 +115,7 @@ impl ByValueChecker {
             virtually_inherited: HashSet::new(),
             has_bases: HashSet::new(),
             volatile_bitfields: HashSet::new(),
+            volatile_members: HashSet::new(),
         }
     }
 
@@ -123,18 +132,21 @@ impl ByValueChecker {
             .cloned()
             .collect();
         byvalue_checker.has_bases = parse_callback_results.types_with_bases().cloned().collect();
-        byvalue_checker.volatile_bitfields = apis
-            .iter()
-            .map(|api| api.name())
-            .filter(|name| {
-                parse_callback_results
-                    .data_members(name)
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|member| member.is_bitfield && member.is_volatile)
-            })
-            .cloned()
-            .collect();
+        let with_volatile_member = |bitfield: bool| -> HashSet<QualifiedName> {
+            apis.iter()
+                .map(|api| api.name())
+                .filter(|name| {
+                    parse_callback_results
+                        .data_members(name)
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|member| member.is_bitfield == bitfield && member.is_volatile)
+                })
+                .cloned()
+                .collect()
+        };
+        byvalue_checker.volatile_bitfields = with_volatile_member(true);
+        byvalue_checker.volatile_members = with_volatile_member(false);
         for blocklisted in config.get_blocklist() {
             let tn = QualifiedName::new_from_cpp_name(blocklisted);
             let safety = PodState::UnsafeToBePod(format!("type {tn} is on the blocklist"));
@@ -339,6 +351,10 @@ impl ByValueChecker {
                  would read and write the bits as if the qualifier were not there. Add a \
                  C++ accessor which performs the volatile access, and bind that."
             ))
+        } else if self.volatile_members.contains(&tyname) {
+            // A member whose `volatile` the walk below may not find on the
+            // field: see `volatile_members`.
+            volatile_member_problem(&tyname)
         } else {
             PodState::SafeToBePod
         };
@@ -361,13 +377,7 @@ impl ByValueChecker {
                 // by-value getter performing the volatile read in C++ and
                 // refuses the rest by name.
                 None if ty_id.get_final_item() == "__bindgen_marker_Volatile" => {
-                    field_safety_problem = PodState::UnsafeToBePod(format!(
-                        "Type {tyname} could not be POD because it has a `volatile` member. \
-                         Rust has no volatile type, only volatile reads and writes, so a \
-                         Rust field of one would be accessed as if the qualifier were not \
-                         there. Add a C++ accessor which performs the volatile access, and \
-                         bind that."
-                    ));
+                    field_safety_problem = volatile_member_problem(&tyname);
                     break;
                 }
                 // A `long double` or `__float128` member. The Rust stand-in
@@ -734,6 +744,17 @@ fn marker_field_reason(
     Some(format!(
         "Type {tyname} could not be POD because {subject} {detail}. `generate!` still \
          binds {tyname}; only holding it by value is out."
+    ))
+}
+
+/// Why a struct with a `volatile` member cannot be POD.
+fn volatile_member_problem(tyname: &QualifiedName) -> PodState {
+    PodState::UnsafeToBePod(format!(
+        "Type {tyname} could not be POD because it has a `volatile` member. \
+         Rust has no volatile type, only volatile reads and writes, so a \
+         Rust field of one would be accessed as if the qualifier were not \
+         there. Add a C++ accessor which performs the volatile access, and \
+         bind that."
     ))
 }
 

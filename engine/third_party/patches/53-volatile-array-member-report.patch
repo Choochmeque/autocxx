@@ -1,0 +1,70 @@
+Subject: Report an array member's volatile through the alias which names it
+
+`denote_data_member` says whether a member is `volatile`, and reads the
+qualifier through any alias the member's type is named by: `typedef volatile
+uint32_t reg; reg status;` is reported volatile though the field is emitted as
+the alias, with no marker on it. An array stopped it. `reg gpio[4];` is an
+array whose element is an alias, `typedef volatile uint32_t bank[4]; bank
+gpio;` is an alias whose target is an array, and in neither is the member's
+own node, or an alias's, the one C++ qualified. Both were reported as plain
+members.
+
+C++ folds an element's cv-qualifiers into the array, so such a member is as
+volatile as its elements are. `is_volatile_object` reads through arrays and
+aliases together, and the report asks that. `is_volatile_through_aliases` is
+left as it was for the pointer arm of `TryToRustTy for Type`, which asks about
+a pointee: a pointer to an array of volatile elements is not rendered as a
+pointer to a volatile-marked array.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -7414,9 +7414,11 @@
+             // resolve away the wrapper which holds the `const` qualifier.
+             let is_const =
+                 ctx.resolve_type(member.ty()).is_const_through_aliases(ctx);
+-            let is_volatile = ctx
+-                .resolve_type(member.ty())
+-                .is_volatile_through_aliases(ctx);
++            // Through arrays as well as aliases: `typedef volatile int vi;
++            // vi a[4];` declares a `volatile` member, and neither the array's
++            // node nor the alias's says so.
++            let is_volatile =
++                ctx.resolve_type(member.ty()).is_volatile_object(ctx);
+             ctx.options().for_each_callback(|cb| {
+                 cb.denote_data_member(
+                     parent,
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -323,6 +323,32 @@
+                 TypeKind::Alias(inner) |
+                 TypeKind::TemplateAlias(inner, ..) => {
+                     ctx.resolve_type(inner).is_volatile_through_aliases(ctx)
++                }
++                _ => false,
++            }
++    }
++
++    /// Whether an object declared with this type is `volatile`:
++    /// [`Self::is_volatile_through_aliases`], read through arrays as well.
++    ///
++    /// C++ folds the qualifier of an element into the array, so `volatile int
++    /// a[4]` is four `volatile` objects and a `volatile` array both. An alias
++    /// can stand on either side of the array - `typedef volatile int vi; vi
++    /// a[4];`, or `typedef volatile int bank[4]; bank a;` - and then neither
++    /// the array's node nor the alias's carries the qualifier, so the two are
++    /// read through together.
++    ///
++    /// This is the question to ask of a data member. It is not the one to ask
++    /// of a pointee: a pointer to an array is a pointer to the array, and the
++    /// marker a pointee's qualifier is rendered as goes on the pointee.
++    pub(crate) fn is_volatile_object(&self, ctx: &BindgenContext) -> bool {
++        self.is_volatile ||
++            match self.kind {
++                TypeKind::ResolvedTypeRef(inner) |
++                TypeKind::Alias(inner) |
++                TypeKind::TemplateAlias(inner, ..) |
++                TypeKind::Array(inner, _) => {
++                    ctx.resolve_type(inner).is_volatile_object(ctx)
+                 }
+                 _ => false,
+             }

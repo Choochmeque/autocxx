@@ -240,11 +240,13 @@ Any other pointee is left exactly as it was rather than turned down, because
 where C++ performs the access, handing it the address is already right - a copy
 constructor taking `const volatile T&` binds as it always did.
 
-A pointee named through a type alias is read as what the alias stands for.
+A qualifier written on a type alias is read as if it were written at the use.
 With `typedef volatile uint32_t Reg;`, a `Reg*` or a `Reg&` is handed over as
 the `VolatilePtr<u32>` the written-out form gets, and so is a parameter of type
-`P` where `using P = volatile uint32_t*;`. `const` is read the same way: with
-`typedef const int CInt;`, a `CInt&` is a `&c_int`.
+`P` where `using P = volatile uint32_t*;`. A data member declared `Reg status;`
+is a `volatile` member: its struct cannot be `generate_pod!`, and under
+`generate!` it gets the getter or the refusal described above. `const` is read
+the same way: with `typedef const int CInt;`, a `CInt&` is a `&c_int`.
 
 **Refused - a `volatile` further down.** The handle covers one level: the
 pointer or reference whose own pointee is `volatile`. A qualifier beneath that,
@@ -290,11 +292,6 @@ inline int f_volatile(volatile int* const& p) { return f(p); }
 **Not yet handled.** A volatile-qualified *method* (`void f() volatile`).
 `libclang` exposes no way to ask, so where a class has both a plain and a
 volatile-qualified overload of one name, both bind to the plain one.
-
-A `generate_pod!` field which gets its `volatile` from a type alias is not seen
-either. With `typedef volatile uint32_t Reg;`, a member `Reg status;` is bound
-as an ordinary `u32` field, which Rust reads with ordinary loads, where
-`volatile uint32_t status;` is refused. Write the qualifier on the member.
 
 ## String constants
 
