@@ -7521,27 +7521,24 @@ fn test_overloads_by_const_reference_and_by_rvalue_reference_both_bind() {
     );
 }
 
-const AMBIGUOUS_METHODS: &str = indoc! {"
-    class M {
-    public:
-        M() {}
-        uint32_t g(const X& x) const { return x.n() + 1; }
-        uint32_t g(X x) const { return x.n() + 100; }
-        static uint32_t s(X&& x) { return x.n() + 1; }
-        static uint32_t s(X x) { return x.n() + 100; }
-        uint32_t other() const { return 5; }
-    };
-"};
-
-/// Method overloads by `const&` and by value. The by-value one is always
-/// called from a wrapper, by name, which C++ cannot resolve, so it is
-/// refused; so are both static overloads, an rvalue reference also needing a
-/// wrapper. The rest of the class binds.
+/// Static member overloads by `&&` and by value: both are wrapped, and both
+/// wrappers' calls tie, so both are refused and the rest of the class binds.
+/// Two instance members are never refused: a `volatile` member function, which
+/// bindgen does not report as such, would rank them.
 #[test]
-fn test_method_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
+fn test_static_member_overloads_by_reference_and_by_value_are_refused() {
+    let hdr = value_or_reference_header(indoc! {"
+        class M {
+        public:
+            M() {}
+            static uint32_t s(X&& x) { return x.n() + 1; }
+            static uint32_t s(X x) { return x.n() + 100; }
+            uint32_t other() const { return 5; }
+        };
+    "});
     run_test_ex(
         "",
-        &value_or_reference_header(AMBIGUOUS_METHODS),
+        &hdr,
         quote! {
             let m = ffi::M::new().within_unique_ptr();
             assert_eq!(m.other(), 5);
@@ -7549,32 +7546,9 @@ fn test_method_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
         directives_from_lists(&["M", "X"], &[], None),
         None,
         Some(make_string_finder(vec![
-            ambiguous_call_stub("g1"),
             ambiguous_call_stub("s"),
             ambiguous_call_stub("s1"),
             ambiguous_parameter("x"),
-        ])),
-        None,
-    );
-}
-
-/// The same with every call wrapped: the `const&` overload goes too.
-#[test]
-fn test_method_overloads_by_reference_and_by_value_refuse_the_wrapped_call_forced() {
-    run_test_ex(
-        "",
-        &value_or_reference_header(AMBIGUOUS_METHODS),
-        quote! {
-            let m = ffi::M::new().within_unique_ptr();
-            assert_eq!(m.other(), 5);
-        },
-        directives_from_lists(&["M", "X"], &[], None),
-        Some(Box::new(ForceWrapperGeneration)),
-        Some(make_string_finder(vec![
-            ambiguous_call_stub("g"),
-            ambiguous_call_stub("g1"),
-            ambiguous_call_stub("s"),
-            ambiguous_call_stub("s1"),
         ])),
         None,
     );
@@ -7831,48 +7805,6 @@ fn test_constructor_overload_by_value_beside_rvalue_reference_when_the_move_is_d
     );
 }
 
-/// A class copied only by `X(X&)` is handed to a by-value parameter as a
-/// mutable lvalue, which `Holder(X&)` binds too: both are refused.
-#[test]
-fn test_constructor_overloads_of_a_class_copied_only_from_mutable_lvalues_are_refused() {
-    let hdr = indoc! {"
-        #include <cstdint>
-        #include <string>
-        class X {
-        public:
-            X() : n_(3) {}
-            X(X& o) : n_(o.n_), s_(o.s_) {}
-            uint32_t n() const { return n_; }
-        private:
-            uint32_t n_;
-            std::string s_;
-        };
-        class Holder {
-        public:
-            Holder(uint32_t k) : which_(k) {}
-            Holder(X& x) : which_(x.n() + 1) {}
-            Holder(X x) : which_(x.n() + 100) {}
-            uint32_t which() const { return which_; }
-        private:
-            uint32_t which_;
-        };
-    "};
-    run_test_ex(
-        "",
-        hdr,
-        quote! {
-            assert_eq!(ffi::Holder::new(7).within_unique_ptr().which(), 7);
-        },
-        directives_from_lists(&["Holder", "X"], &[], None),
-        None,
-        Some(make_string_finder(vec![
-            ambiguous_constructor_stub("new1"),
-            ambiguous_constructor_stub("new2"),
-        ])),
-        None,
-    );
-}
-
 /// A `volatile` pointee makes a different C++ type from a plain one, so these
 /// two differ in more than a value/reference pair and each binding calls its
 /// own constructor.
@@ -7985,8 +7917,8 @@ fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call_forced
 }
 
 /// A Rust subclass's default implementation of a virtual method calls the
-/// superclass's own by name, with its parameters as lvalues; where a sibling
-/// overload ties for that call the directive is refused, rather than handing
+/// superclass's own by name, with its parameters as lvalues; where a static
+/// sibling ties for that call the directive is refused, rather than handing
 /// C++ a peer class it cannot compile.
 #[test]
 fn test_subclass_whose_superclass_virtual_overloads_tie_is_refused() {
@@ -7997,7 +7929,7 @@ fn test_subclass_whose_superclass_virtual_overloads_tie_is_refused() {
             Base() {}
             virtual ~Base() {}
             virtual uint32_t f(uint32_t k) const { return k + 100; }
-            virtual uint32_t f(const uint32_t& k) const { return k + 1; }
+            static uint32_t f(const uint32_t& k) { return k + 1; }
         };
     "};
     run_test_expect_fail_with_errors_ex(
@@ -8018,6 +7950,142 @@ fn test_subclass_whose_superclass_virtual_overloads_tie_is_refused() {
             &ambiguous_parameter("k"),
         ],
     );
+}
+
+/// A private virtual method gets no `_super` helper, so siblings which
+/// would tie for one do not stop a Rust subclass overriding them.
+#[test]
+fn test_subclass_of_private_virtual_overloads_which_would_tie() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            virtual ~Base() {}
+            uint32_t other() const { return 5; }
+        private:
+            virtual uint32_t f(uint32_t k) { return k + 100; }
+            virtual uint32_t f(const uint32_t& k) { return k + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(o.borrow().as_ref().other(), 5);
+        },
+        quote! { subclass!("Base", MySub) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Base_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Base_methods for MySub {
+                fn f(&mut self, k: u32) -> u32 {
+                    k + 10
+                }
+                fn f1(&mut self, k: &u32) -> u32 {
+                    *k + 20
+                }
+            }
+        }),
+    );
+}
+
+/// `&` beside `&&` on the object: the wrapper calls on an lvalue, which the
+/// `&&` sibling does not bind, so the `&` overload binds and runs.
+#[test]
+fn test_lvalue_qualified_overload_beside_rvalue_qualified_one_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class M {
+        public:
+            M() {}
+            uint32_t f(uint32_t k) & { return k + 1; }
+            uint32_t f(const uint32_t& k) && { return k + 100; }
+        };
+    "};
+    let rs = quote! {
+        let mut m = ffi::M::new().within_unique_ptr();
+        assert_eq!(m.pin_mut().f(5), 6);
+    };
+    run_test("", hdr, rs, &["M"], &[]);
+}
+
+/// A member function qualified `volatile`, which bindgen reports as if it
+/// were not, beside an unqualified one: the call on a plain object prefers
+/// the unqualified one, so it binds and runs with every call wrapped.
+#[test]
+fn test_overload_beside_volatile_qualified_one_binds_forced() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class M {
+        public:
+            M() {}
+            uint32_t f(uint32_t k) { return k + 1; }
+            uint32_t f(const uint32_t& k) volatile { return k + 100; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut m = ffi::M::new().within_unique_ptr();
+            assert_eq!(m.pin_mut().f(5), 6);
+        },
+        directives_from_lists(&["M"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        None,
+        None,
+    );
+}
+
+/// What `autocxx_move_or_copy` hands over for a class with no callable move
+/// constructor turns on constructors bindgen does not report, so a by-value
+/// overload beside a reference one is not refused for it. Here the helper
+/// hands `const X&` to the `X(const volatile X&)` class and `X&&` to the class
+/// with a constructor template, neither of which the private sibling binds,
+/// and both by-value overloads run.
+#[test]
+fn test_by_value_overloads_of_classes_without_a_callable_move_constructor_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class V {
+        public:
+            V() : n_(3) {}
+            V(const volatile V& o) : n_(o.n_) {}
+            ~V() {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+        };
+        class T {
+        public:
+            T() : n_(3) {}
+            T(T& o) : n_(o.n_) {}
+            template <typename U> T(U&&) : n_(7) {}
+            ~T() {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+        };
+        class Picker {
+        public:
+            static uint32_t pick(V v) { return v.n() + 100; }
+            static uint32_t pick(T t) { return t.n() + 200; }
+        private:
+            static uint32_t pick(V&& v) { return v.n() + 1; }
+            static uint32_t pick(T& t) { return t.n() + 2; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Picker::pick(ffi::V::new().within_unique_ptr()), 103);
+        assert_eq!(ffi::Picker::pick1(ffi::T::new().within_unique_ptr()), 207);
+    };
+    run_test("", hdr, rs, &["Picker", "V", "T"], &[]);
 }
 
 #[test]
