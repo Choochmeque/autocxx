@@ -6254,6 +6254,154 @@ fn test_map_lookup_result_blocks_pin_mut() {
     );
 }
 
+/// One std::map specialization in two `include_cpp!` blocks: each block's
+/// helpers have names of their own, so both link, and each block's methods
+/// work on the map it is handed. Each block binds a function of its own and
+/// is handed the map by pointer, as in
+/// `test_map_identity_same_specialization_in_two_bridges`.
+#[test]
+fn test_map_lookup_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <map>
+        inline const std::map<int, int>* the_map() {
+            static const std::map<int, int> m{{1, 2}};
+            return &m;
+        }
+        inline const std::map<int, int>* the_map_one() { return the_map(); }
+        inline const std::map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one: &ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi::the_map_one() };
+            let two: &ffi2::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi2::the_map_two() };
+            assert_eq!(one.len(), 1);
+            assert!(!two.is_empty());
+            assert_eq!(one.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(two.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(two.get(&autocxx::c_int(2)), None);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(DistinctMapGetShims(2))])),
+    )
+    .unwrap();
+}
+
+/// Wants `.0` `get` helpers in the generated C++, each with a name of its own.
+struct DistinctMapGetShims(usize);
+
+impl CodeCheckerFns for DistinctMapGetShims {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let names: std::collections::BTreeSet<String> = cpp
+            .iter()
+            .flat_map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| l.starts_with("inline ") && l.contains("_autocxx_get_0x"))
+                    .filter_map(|l| {
+                        l.split_whitespace()
+                            .find(|word| word.contains("_autocxx_get_0x"))
+                            .map(|word| word.split('(').next().unwrap_or(word).to_string())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if names.len() == self.0 {
+            Ok(())
+        } else {
+            eprintln!("wanted {} distinct get helpers, found {names:?}", self.0);
+            Err(TestError::CppCodeExaminationFail)
+        }
+    }
+}
+
+/// The C++ behind `get` is one `find` and an address taken in the node,
+/// behind `len` and `is_empty` the container's own `size` and `empty`, and
+/// none of them inserts, indexes or erases.
+#[test]
+fn test_map_lookup_helpers_only_read() {
+    run_map_lookup_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "_autocxx_get_0x",
+                        "const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second);",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
+                Box::new(CppLineCount(&["_autocxx_len_0x", "{ return self.size(); }"], 1)),
+                Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
+            ];
+            const FORBIDDEN: &[[&str; 2]] = &[
+                ["AutocxxConcrete_autocxx_", "insert"],
+                ["AutocxxConcrete_autocxx_", "emplace"],
+                ["AutocxxConcrete_autocxx_", "operator[]"],
+                ["AutocxxConcrete_autocxx_", ".at("],
+                ["AutocxxConcrete_autocxx_", "erase"],
+                ["AutocxxConcrete_autocxx_", "[key]"],
+            ];
+            for forbidden in FORBIDDEN {
+                checks.push(Box::new(CppLineCount(forbidden, 0)));
+            }
+            checks
+        },
+    );
+}
+
+/// A header with no std::map gets none of the helpers.
+#[test]
+fn test_map_lookup_no_map_no_helpers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <vector>
+        inline uint32_t total(const std::vector<int>& v, const std::string& s) {
+            return static_cast<uint32_t>(v.size() + s.size());
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["total"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["_autocxx_len_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_is_empty_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_get_0x"], 0)),
+            make_string_absence_finder(vec!["_autocxx_get_0x".to_string()]),
+        ])),
+        None,
+    );
+}
+
 /// A member returning an instantiation of a *member* template of the same class
 /// template. The instantiation supplies its own template argument and not the
 /// enclosing template's, so its rendering would name a parameter it does not
