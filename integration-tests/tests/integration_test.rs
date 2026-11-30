@@ -42333,32 +42333,12 @@ fn test_using_declaration_imports_each_name_it_writes() {
     );
 }
 
-/// A `using Base::foo;` in a class which also declares a `foo` of its own is
-/// the C++ idiom for merging the base's overloads into the derived class's
-/// own set, and autocxx does not attempt it: nothing is imported, and the
-/// class's own members are bound exactly as they were.
-///
-/// Which of the base's members is still callable through the derived class
-/// then depends on hiding, on ref-qualifiers and on default arguments, of
-/// which bindgen reports only the second - and answering from the name and
-/// the parameter types produced C++ which did not compile in all three cases:
-/// a return type which did not match the hidden member's, a call the derived
-/// class's own private member refused, and a call made ambiguous by a default
-/// argument.
+/// A `using Base::foo;` beside an own `foo` taking a different number of
+/// parameters: an own member hides the base's only with the same
+/// parameter-type-list, so the base's `foo()` is bound too, numbered after the
+/// class's own.
 #[test]
-fn test_using_declaration_defers_to_a_member_of_the_same_name() {
-    struct NothingImported;
-    impl CodeCheckerFns for NothingImported {
-        fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
-            if quote::quote!(#rs).to_string().contains("foo1") {
-                return Err(TestError::RsCodeExaminationFail(
-                    "a second `foo` was bound on fx_D, so the base's was imported after all"
-                        .to_string(),
-                ));
-            }
-            Ok(())
-        }
-    }
+fn test_using_declaration_imports_beside_an_own_member_of_another_arity() {
     let hdr = indoc! {"
         #include <cstdint>
         class fx_B {
@@ -42371,18 +42351,661 @@ fn test_using_declaration_defers_to_a_member_of_the_same_name() {
             uint32_t foo(uint32_t a) const { return a + 1; }
         };
     "};
+    let rs = quote! {
+        let d = ffi::fx_D::new().within_unique_ptr();
+        assert_eq!(d.foo(5), 6);
+        assert_eq!(d.foo1(), 1);
+    };
+    run_test("", hdr, rs, &["fx_D"], &[]);
+}
+
+/// The class's own `pick` is refused - variadic - and the base's, which it
+/// cannot hide, is bound beside the refusal.
+#[test]
+fn test_using_declaration_imports_beside_a_refused_own_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t x, ...) const { return x; }
+        };
+    "};
     run_test_ex(
         "",
         hdr,
         quote! {
-            let d = ffi::fx_D::new().within_unique_ptr();
-            assert_eq!(d.foo(5), 6);
+            let d = ffi::uo_D::new().within_unique_ptr();
+            assert_eq!(d.pick1(5), 55);
         },
-        directives_from_lists(&["fx_D"], &[], None),
+        directives_from_lists(&["uo_D"], &[], None),
         None,
-        Some(Box::new(NothingImported)),
+        Some(make_string_finder(vec![
+            "fn pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "Variadic functions are not supported".to_string(),
+        ])),
         None,
     );
+}
+
+/// As above with a non-`const` refused member.
+#[test]
+fn test_using_declaration_imports_beside_a_refused_mutable_own_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t x, ...) { return x; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uo_D::new().within_unique_ptr();
+            assert_eq!(d.pick1(5), 55);
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "Variadic functions are not supported".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// The same parameter types with a different `const` do not hide: C++ keeps
+/// both. Each is bound to its own declaration.
+#[test]
+fn test_using_declaration_imports_beside_an_own_member_of_another_constness() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t x) { return x + 1; }
+        };
+    "};
+    let rs = quote! {
+        let mut d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pin_mut().pick(5), 6);
+        assert_eq!(d.pick1(5), 55);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// `&` beside `&&` does not hide either. The class's own `&&` member is refused.
+#[test]
+fn test_using_declaration_imports_beside_an_own_member_of_the_other_ref_qualifier() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const & { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t x) const && { return x; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick1(5), 55);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// The class's own overloads keep the names they had before the base's member
+/// was imported; the import takes the next number.
+#[test]
+fn test_using_declaration_import_is_numbered_after_own_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+            uint32_t pick(uint32_t a, uint32_t b, uint32_t c) const { return a + b + c; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(1, 2), 3);
+        assert_eq!(d.pick1(1, 2, 3), 6);
+        assert_eq!(d.pick2(5), 55);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// An own member whose default argument makes `d.pick(x)` ambiguous in C++.
+/// The import calls through the base, where the name has one member.
+#[test]
+fn test_using_declaration_imports_beside_an_own_member_with_a_default_argument() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t a, uint32_t b = 0) const { return a + b + 1000; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(5, 0), 1005);
+        assert_eq!(d.pick1(5), 55);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// A private own member of another arity. The import calls through the base,
+/// so the private member is never what the call resolves to.
+#[test]
+fn test_using_declaration_imports_beside_a_private_own_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class uo_B {
+        public:
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        class uo_D : public uo_B {
+        public:
+            using uo_B::pick;
+            uint32_t total() const { return pick(1, 2); }
+        private:
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.total(), 3);
+        assert_eq!(d.pick1(5), 55);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// The note a declined import leaves, by its reason.
+fn uo_declined_note(reason: &str) -> Box<dyn CodeCheckerFns> {
+    make_checks(vec![
+        make_string_finder(vec![
+            "fn pick1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "uo_B's member of this name is not bound on this class".to_string(),
+            reason.to_string(),
+        ]),
+        Box::new(NoMethodNamed {
+            ty: "uo_D",
+            method: "pick1",
+        }),
+    ])
+}
+
+const UO_MAY_BE_HIDDEN: &str =
+    "none of those tells an own member of this class apart from the base's here";
+const UO_UNREACHABLE: &str = "uo_B is not a public base reached exactly once";
+
+/// The same number of parameters, as `pick(uint64_t)` beside `pick(uint32_t)`,
+/// is all autocxx can see of two members C++ may tell apart by type or may
+/// not: an own member with the same parameter types hides the base's.
+#[test]
+fn test_using_declaration_beside_an_own_member_of_the_same_arity_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint64_t a) const { return static_cast<uint32_t>(a) + 7; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uo_D::new().within_unique_ptr();
+            assert_eq!(d.pick(5u64), 12);
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(uo_declined_note(UO_MAY_BE_HIDDEN)),
+        None,
+    );
+}
+
+/// An own member which does hide the base's, its return type differing.
+#[test]
+fn test_using_declaration_hidden_by_an_own_member_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            void pick(uint32_t) const {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uo_D::new().within_unique_ptr();
+            d.pick(5);
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(uo_declined_note(UO_MAY_BE_HIDDEN)),
+        None,
+    );
+}
+
+/// A refused own member of the same arity leaves its own refusal and the note.
+#[test]
+fn test_using_declaration_beside_a_refused_own_member_of_the_same_arity_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct uo_Tpl {
+            uint32_t v;
+        };
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(const uo_Tpl<int>& t) const { return t.v; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::uo_D::new().within_unique_ptr();
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(make_checks(vec![
+            uo_declined_note(UO_MAY_BE_HIDDEN),
+            make_string_finder(vec![
+                "fn pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "uo_Tpl could not be generated".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// A static own member hides a non-static base member of the same parameter
+/// types whatever the base's `const`, so constness proves nothing beside it.
+#[test]
+fn test_using_declaration_beside_a_static_own_member_of_the_same_arity_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            static uint32_t pick(uint64_t a) { return static_cast<uint32_t>(a) + 7; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::uo_D::pick(5u64), 12);
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(uo_declined_note(UO_MAY_BE_HIDDEN)),
+        None,
+    );
+}
+
+/// Through a private base the call cannot be made on the receiver cast to the
+/// base, which is the only call an own member of the name leaves safe.
+#[test]
+fn test_using_declaration_through_a_private_base_beside_an_own_member_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class uo_B {
+        public:
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        class uo_D : private uo_B {
+        public:
+            using uo_B::pick;
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uo_D::new().within_unique_ptr();
+            assert_eq!(d.pick(1, 2), 3);
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(uo_declined_note(UO_UNREACHABLE)),
+        None,
+    );
+}
+
+/// As above with a refused own member: both are visible.
+#[test]
+fn test_using_declaration_through_a_private_base_beside_a_refused_own_member_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class uo_B {
+        public:
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        class uo_D : private uo_B {
+        public:
+            using uo_B::pick;
+            uint32_t pick(uint32_t x, ...) const { return x; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::uo_D::new().within_unique_ptr();
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(make_checks(vec![
+            uo_declined_note(UO_UNREACHABLE),
+            make_string_finder(vec![
+                "fn pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "Variadic functions are not supported".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// A `protected` base member widened by the using-declaration cannot be called
+/// through the base from outside either.
+#[test]
+fn test_using_declaration_of_a_protected_member_beside_an_own_member_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class uo_B {
+        protected:
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        class uo_D : public uo_B {
+        public:
+            using uo_B::pick;
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uo_D::new().within_unique_ptr();
+            assert_eq!(d.pick(1, 2), 3);
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(uo_declined_note("or its member is not public")),
+        None,
+    );
+}
+
+/// No using-declaration: the own member hides the base's in C++. Nothing of
+/// the base's is imported, refused own member or not.
+#[test]
+fn test_own_refused_member_without_a_using_declaration_imports_nothing() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            uint32_t pick(uint32_t x, ...) const { return x; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::uo_D::new().within_unique_ptr();
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "fn pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            ]),
+            make_string_absence_finder(vec!["pick1".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A base member literally named `foo1` is inherited as `foo1` whatever is
+/// imported beside an own `foo`: the import takes a number nothing on the
+/// class had.
+#[test]
+fn test_using_declaration_import_leaves_an_inherited_numbered_name_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t foo() const { return 10; }
+            uint32_t foo1() const { return 20; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::foo;
+            uint32_t foo(uint32_t x) const { return x; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.foo(3), 3);
+        assert_eq!(d.foo1(), 20);
+        assert_eq!(d.foo2(), 10);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// The same for a note: an own `foo()` hides the base's, and the note for it
+/// does not take the inherited `foo1`'s name.
+#[test]
+fn test_using_declaration_note_leaves_an_inherited_numbered_name_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t foo() const { return 10; }
+            uint32_t foo1() const { return 20; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::foo;
+            uint32_t foo() const { return 30; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::uo_D::new().within_unique_ptr();
+            assert_eq!(d.foo(), 30);
+            assert_eq!(d.foo1(), 20);
+        },
+        directives_from_lists(&["uo_D"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "fn foo2 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            UO_MAY_BE_HIDDEN.to_string(),
+        ])),
+        None,
+    );
+}
+
+/// An own member literally named `pick1` keeps its name.
+#[test]
+fn test_using_declaration_import_leaves_an_own_numbered_name_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick() const { return 10; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+            uint32_t pick1() const { return 40; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(1, 2), 3);
+        assert_eq!(d.pick1(), 40);
+        assert_eq!(d.pick2(), 10);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// A `pick1` inherited from a grandparent keeps its name.
+#[test]
+fn test_using_declaration_import_leaves_a_grandparent_numbered_name_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_G {
+            uint32_t pick1() const { return 20; }
+        };
+        struct uo_B : public uo_G {
+            uint32_t pick() const { return 10; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(1, 2), 3);
+        assert_eq!(d.pick1(), 20);
+        assert_eq!(d.pick2(), 10);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// A `pick1` brought in by a second using-declaration keeps its name.
+#[test]
+fn test_using_declaration_import_leaves_a_second_using_declared_name_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick() const { return 10; }
+            uint32_t pick1() const { return 20; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            using uo_B::pick1;
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(1, 2), 3);
+        assert_eq!(d.pick1(), 20);
+        assert_eq!(d.pick2(), 10);
+    };
+    run_test("", hdr, rs, &["uo_D"], &[]);
+}
+
+/// Names are numbered per class: another class's `pick1` and a free `pick1`
+/// neither move nor push the import off `pick1`.
+#[test]
+fn test_using_declaration_import_leaves_other_scopes_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick() const { return 10; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uint32_t a, uint32_t b) const { return a + b; }
+        };
+        struct uo_C {
+            uint32_t pick() const { return 60; }
+            uint32_t pick1() const { return 50; }
+        };
+        inline uint32_t pick1() { return 70; }
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(1, 2), 3);
+        assert_eq!(d.pick1(), 10);
+        let c = ffi::uo_C::new().within_unique_ptr();
+        assert_eq!(c.pick(), 60);
+        assert_eq!(c.pick1(), 50);
+        assert_eq!(ffi::pick1(), 70);
+    };
+    run_test("", hdr, rs, &["uo_D", "uo_C", "pick1"], &[]);
+}
+
+/// An own member taking the class first is an ordinary member, which differs
+/// from the base's in parameter count; so does one taking an alias of the
+/// class, of an unrelated class or of a builtin.
+#[test]
+fn test_using_declaration_imports_beside_a_member_taking_the_class_first() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_D;
+        using uo_Self = uo_D;
+        using uo_Num = uint32_t;
+        struct uo_U {
+            uint32_t v = 3;
+        };
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(const uo_D&, uint32_t x) const { return x + 1; }
+        };
+        struct uo_A : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(const uo_Self&, uint32_t x) const { return x + 2; }
+        };
+        struct uo_V : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(const uo_U& u, uint32_t x) const { return u.v + x; }
+        };
+        struct uo_E : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(uo_Num a, uint32_t b) const { return a * b; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(d.as_ref().unwrap(), 5), 6);
+        assert_eq!(d.pick1(5), 55);
+        let a = ffi::uo_A::new().within_unique_ptr();
+        assert_eq!(a.pick(d.as_ref().unwrap(), 5), 7);
+        assert_eq!(a.pick1(6), 56);
+        let v = ffi::uo_V::new().within_unique_ptr();
+        let u = ffi::uo_U::new().within_unique_ptr();
+        assert_eq!(v.pick(u.as_ref().unwrap(), 4), 7);
+        assert_eq!(v.pick1(7), 57);
+        let e = ffi::uo_E::new().within_unique_ptr();
+        assert_eq!(e.pick(3, 4), 12);
+        assert_eq!(e.pick1(8), 58);
+    };
+    run_test("", hdr, rs, &["uo_D", "uo_A", "uo_V", "uo_E", "uo_U"], &[]);
 }
 
 /// A using-declaration may name any base, not only a direct one, so the class
