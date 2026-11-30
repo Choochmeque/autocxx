@@ -4053,6 +4053,42 @@ fn test_map_identity_subclass_constructor_is_stubbed() {
     );
 }
 
+/// A `subclass!` of a class with a pure virtual method taking a map: the
+/// override would name std::map, so the directive is refused, blaming it.
+#[test]
+fn test_map_identity_subclass_pure_virtual_parameter_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual uint32_t note(const std::map<int, int>& m) const = 0;
+            virtual ~Observer() {}
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            subclass!("Observer", MyObserver)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl ffi::Observer_methods for MyObserver {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MyObserver'",
+            "pure virtual method note,",
+            MAP_REFUSAL,
+        ],
+    );
+}
+
 /// A global `struct map` beside a std::map parameter: the refusal names
 /// `std::map`, never the header's own `map`.
 #[test]
@@ -26117,6 +26153,204 @@ fn test_subclass_refused_for_pure_virtual_method_with_ambiguous_reference_return
                 "fx_choose",
                 reason,
             ],
+        );
+    }
+}
+
+/// A pure virtual method whose parameter type autocxx cannot generate - here
+/// a template whose parameter bindgen drops - has no override a Rust subclass
+/// could be given, so the `subclass!` directive is refused, carrying the
+/// reason the type could not be generated.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_taking_ungeneratable_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Tag { uint32_t x; };
+        class Observer {
+        public:
+            Observer() {}
+            virtual uint32_t note(const Tag<int>& t) const = 0;
+            virtual ~Observer() {}
+        };
+        inline void bar() {}
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bar")
+            subclass!("Observer", MyObserver)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl ffi::Observer_methods for MyObserver {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MyObserver'",
+            "pure virtual method note,",
+            "Tag could not be generated because: bindgen did not write all of the template parameters",
+        ],
+    );
+}
+
+/// As [`test_subclass_refused_for_pure_virtual_method_taking_ungeneratable_type`],
+/// for a pure virtual method returning the type.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_returning_ungeneratable_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Tag { uint32_t x; };
+        class Observer {
+        public:
+            Observer() {}
+            virtual Tag<int> note() const = 0;
+            virtual ~Observer() {}
+        };
+        inline void bar() {}
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bar")
+            subclass!("Observer", MyObserver)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl ffi::Observer_methods for MyObserver {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MyObserver'",
+            "pure virtual method note,",
+            "Tag could not be generated because: bindgen did not write all of the template parameters",
+        ],
+    );
+}
+
+/// A superclass with a non-pure virtual method `note` of the given access
+/// whose parameter type autocxx cannot generate, beside a bindable one, `ping`.
+fn virtual_taking_ungeneratable_type_hdr(access: &str) -> String {
+    format!(
+        "#include <cstdint>\n\
+         template <typename T> struct Tag {{ uint32_t x; }};\n\
+         class Observer {{\n\
+         public:\n\
+             Observer() {{}}\n\
+             virtual ~Observer() {{}}\n\
+             virtual uint32_t ping() const {{ return 1; }}\n\
+             uint32_t ask() const {{ return note(Tag<int>{{7}}); }}\n\
+         {access}:\n\
+             virtual uint32_t note(const Tag<int>& t) const {{ return t.x; }}\n\
+         }};\n\
+         inline uint32_t ask_of(Observer* o) {{ return o->ask(); }}\n\
+         inline uint32_t ping_of(Observer* o) {{ return o->ping(); }}\n"
+    )
+}
+
+/// A non-pure virtual method taking a type autocxx cannot generate gets no
+/// override, and no item in the `_methods` or `_supers` trait, for any of the
+/// subclasses of its class. Its sibling still dispatches to each subclass,
+/// and the superclass's own `note` runs.
+fn assert_virtual_taking_ungeneratable_type_is_left_to_superclass(access: &str) {
+    run_test_ex(
+        "",
+        &virtual_taking_ungeneratable_type_hdr(access),
+        quote! {
+            let mine = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            let other =
+                OtherObserver::new_rust_owned(OtherObserver { cpp_peer: Default::default() });
+            let mine_sup: *mut ffi::Observer =
+                unsafe { mine.borrow_mut().pin_mut().get_unchecked_mut() };
+            let other_sup: *mut ffi::Observer =
+                unsafe { other.borrow_mut().pin_mut().get_unchecked_mut() };
+            assert_eq!(unsafe { ffi::ping_of(mine_sup) }, 40);
+            assert_eq!(unsafe { ffi::ping_of(other_sup) }, 50);
+            assert_eq!(unsafe { ffi::ask_of(mine_sup) }, 7);
+            assert_eq!(unsafe { ffi::ask_of(other_sup) }, 7);
+        },
+        quote! {
+            generate!("ask_of")
+            generate!("ping_of")
+            subclass!("Observer", MyObserver)
+            subclass!("Observer", OtherObserver)
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "trait Observer_methods : Observer_supers { fn ping (& self) -> u32 {".into(),
+                "trait Observer_supers { fn ping_super (& self) -> u32 ; }".into(),
+            ]),
+            make_string_absence_finder(vec![
+                "fn note (& self".into(),
+                "fn note_super (& self".into(),
+                "MyObserver_note".into(),
+                "OtherObserver_note".into(),
+            ]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl Observer_methods for MyObserver {
+                fn ping(&self) -> u32 {
+                    40
+                }
+            }
+            #[autocxx::subclass::subclass]
+            pub struct OtherObserver {}
+            impl Observer_methods for OtherObserver {
+                fn ping(&self) -> u32 {
+                    50
+                }
+            }
+        }),
+    );
+}
+
+#[test]
+fn test_subclass_leaves_public_virtual_method_taking_ungeneratable_type_to_superclass() {
+    assert_virtual_taking_ungeneratable_type_is_left_to_superclass("public");
+}
+
+#[test]
+fn test_subclass_leaves_private_virtual_method_taking_ungeneratable_type_to_superclass() {
+    assert_virtual_taking_ungeneratable_type_is_left_to_superclass("private");
+}
+
+/// A Rust subclass which implements such a method anyway is told it is not
+/// part of the trait, rather than having an override which never runs.
+#[test]
+fn test_subclass_rejects_override_of_virtual_method_taking_ungeneratable_type() {
+    for access in ["public", "private"] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &virtual_taking_ungeneratable_type_hdr(access),
+            quote! {},
+            quote! {
+                generate!("ask_of")
+                subclass!("Observer", MyObserver)
+            },
+            Some(quote! {
+                use autocxx::subclass::CppSubclass;
+                use ffi::Observer_methods;
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver {}
+                impl Observer_methods for MyObserver {
+                    fn note(&self) -> u32 {
+                        0
+                    }
+                }
+            }),
+            &["method `note` is not a member of trait `Observer_methods`"],
         );
     }
 }
