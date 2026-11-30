@@ -7266,6 +7266,383 @@ fn test_overload_methods() {
     run_test(cxx, hdr, rs, &["Norma"], &["Fred", "Bob"]);
 }
 
+/// `body` after a class `X` which is not POD, for the overload tests below.
+fn value_or_reference_header(body: &str) -> String {
+    let prelude = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <utility>
+        class X {
+        public:
+            X() : n_(3) {}
+            X(const X& o) : n_(o.n_), s_(o.s_) {}
+            X(X&& o) : n_(o.n_), s_(std::move(o.s_)) {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+            std::string s_;
+        };
+        struct P {
+            uint32_t v;
+        };
+    "};
+    format!("{prelude}{body}")
+}
+
+/// The stub left for a constructor C++ cannot select, under `name`.
+fn ambiguous_constructor_stub(name: &str) -> String {
+    format!("Bind a C++ function of your own which constructs the object the way you want.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// The stub left for a method whose wrapper's call C++ cannot resolve.
+fn ambiguous_call_stub(name: &str) -> String {
+    format!("through a cast to its exact function pointer type.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// The reason's naming of the parameter the two overloads differ in.
+fn ambiguous_parameter(parameter: &str) -> String {
+    format!("one of the two takes {parameter} by value and the other by reference")
+}
+
+/// Runs `rs` against `Holder(uint32_t)` plus `constructors`, and asserts that
+/// each of `stubbed` is the stub of a constructor C++ cannot select.
+fn run_ambiguous_constructor_test(constructors: &str, stubbed: &[&str], rs: TokenStream) {
+    let hdr = value_or_reference_header(&format!(
+        "class Holder {{\npublic:\n    Holder(uint32_t k) : which_(k) {{}}\n{constructors}    uint32_t which() const {{ return which_; }}\nprivate:\n    uint32_t which_;\n}};\n"
+    ));
+    let mut wanted: Vec<String> = stubbed
+        .iter()
+        .map(|s| ambiguous_constructor_stub(s))
+        .collect();
+    wanted.push(ambiguous_parameter("x"));
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let h = ffi::Holder::new(7).within_unique_ptr();
+            assert_eq!(h.which(), 7);
+            #rs
+        },
+        directives_from_lists(&["Holder", "X"], &["P"], None),
+        None,
+        Some(make_string_finder(wanted)),
+        None,
+    );
+}
+
+/// `Holder(const X&)` and `Holder(X)`: any `X` argument binds both as an
+/// identity conversion, so no call constructs either. Both are refused, and
+/// the rest of the class binds.
+#[test]
+fn test_constructor_overloads_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const X& x) : which_(x.n() + 1) {}\n    Holder(X x) : which_(x.n() + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `Holder(X&&)` and `Holder(X)`: the same for an rvalue argument.
+#[test]
+fn test_constructor_overloads_by_rvalue_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(X&& x) : which_(x.n() + 1) {}\n    Holder(X x) : which_(x.n() + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `Holder(const X&)`, `Holder(X)` and `Holder(X&&)`: an lvalue ties the
+/// first two and an rvalue the last two, so all three are refused.
+#[test]
+fn test_constructor_overloads_by_value_and_both_references_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const X& x) : which_(x.n() + 1) {}\n    Holder(X x) : which_(x.n() + 100) {}\n    Holder(X&& x) : which_(x.n() + 1000) {}\n",
+        &["new1", "new2", "new3"],
+        quote! {},
+    );
+}
+
+/// `Holder(X&)` and `Holder(X)`: the by-value wrapper passes an rvalue, which
+/// `X&` does not bind, so only the reference overload is refused and the
+/// by-value one still constructs.
+#[test]
+fn test_constructor_overload_by_mutable_reference_beside_by_value_is_refused_alone() {
+    let hdr = value_or_reference_header(indoc! {"
+        class Holder {
+        public:
+            Holder(X& x) : which_(x.n() + 1) {}
+            Holder(X x) : which_(x.n() + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let x = ffi::X::new().within_unique_ptr();
+            let h = ffi::Holder::new1(x).within_unique_ptr();
+            assert_eq!(h.which(), 103);
+        },
+        directives_from_lists(&["Holder", "X"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![ambiguous_constructor_stub("new")]),
+            make_string_absence_finder(vec![ambiguous_constructor_stub("new1")]),
+        ])),
+        None,
+    );
+}
+
+/// A built-in type by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_builtin_by_const_reference_and_by_value_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(uint32_t k) : which_(k) {}
+            Holder(const uint64_t& x) : which_(static_cast<uint32_t>(x) + 1) {}
+            Holder(uint64_t x) : which_(static_cast<uint32_t>(x) + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Holder::new(7).within_unique_ptr();
+            assert_eq!(h.which(), 7);
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_constructor_stub("new1"),
+            ambiguous_constructor_stub("new2"),
+            ambiguous_parameter("x"),
+        ])),
+        None,
+    );
+}
+
+/// A POD by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_pod_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const P& x) : which_(x.v + 1) {}\n    Holder(P x) : which_(x.v + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `std::string`, which cxx substitutes, by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_string_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const std::string& x) : which_(static_cast<uint32_t>(x.size()) + 1) {}\n    Holder(std::string x) : which_(static_cast<uint32_t>(x.size()) + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `std::unique_ptr`, which cxx substitutes, by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_unique_ptr_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const std::unique_ptr<X>& x) : which_(x->n() + 1) {}\n    Holder(std::unique_ptr<X> x) : which_(x->n() + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// The ambiguous parameter beside identical ones, before and after it.
+#[test]
+fn test_constructor_overloads_differing_beside_other_parameters_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(uint32_t a, const X& x) : which_(a + x.n() + 1) {}\n    Holder(uint32_t a, X x) : which_(a + x.n() + 100) {}\n    Holder(const X& x, uint16_t a) : which_(static_cast<uint32_t>(a) + x.n() + 1) {}\n    Holder(X x, uint16_t a) : which_(static_cast<uint32_t>(a) + x.n() + 100) {}\n",
+        &["new1", "new2", "new3", "new4"],
+        quote! {},
+    );
+}
+
+/// A private or deleted sibling still takes part in overload resolution, so
+/// the public overload beside it is refused too.
+#[test]
+fn test_constructor_overload_beside_a_private_or_deleted_sibling_is_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const X& x) : which_(x.n() + 1) {}\n    Holder(uint32_t a, const X& x) : which_(a + x.n() + 1) {}\n    Holder(uint32_t a, X x) = delete;\nprivate:\n    Holder(X x) : which_(x.n() + 100) {}\npublic:\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `const X&` beside `X&&` is not ambiguous: an lvalue binds only the first
+/// and an rvalue prefers the second. Each binding calls its own overload, for
+/// constructors, free functions and methods alike.
+#[test]
+fn test_overloads_by_const_reference_and_by_rvalue_reference_both_bind() {
+    let hdr = value_or_reference_header(indoc! {"
+        class Holder {
+        public:
+            Holder(const X& x) : which_(x.n() + 1) {}
+            Holder(X&& x) : which_(x.n() + 100) {}
+            uint32_t which() const { return which_; }
+            uint32_t pick(const X& x) const { return x.n() + 10; }
+            uint32_t pick(X&& x) const { return x.n() + 1000; }
+        private:
+            uint32_t which_;
+        };
+        inline uint32_t choose(const X& x) { return x.n() + 20; }
+        inline uint32_t choose(X&& x) { return x.n() + 2000; }
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let x = ffi::X::new().within_unique_ptr();
+            let h = ffi::Holder::new(&x).within_unique_ptr();
+            assert_eq!(h.which(), 4);
+            let h = ffi::Holder::new1(ffi::X::new().within_unique_ptr()).within_unique_ptr();
+            assert_eq!(h.which(), 103);
+            assert_eq!(h.pick(&x), 13);
+            assert_eq!(h.pick1(ffi::X::new().within_unique_ptr()), 1003);
+            assert_eq!(ffi::choose(&x), 23);
+            assert_eq!(ffi::choose1(ffi::X::new().within_unique_ptr()), 2003);
+        },
+        directives_from_lists(&["Holder", "X", "choose", "choose1"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+const AMBIGUOUS_METHODS: &str = indoc! {"
+    class M {
+    public:
+        M() {}
+        uint32_t g(const X& x) const { return x.n() + 1; }
+        uint32_t g(X x) const { return x.n() + 100; }
+        static uint32_t s(X&& x) { return x.n() + 1; }
+        static uint32_t s(X x) { return x.n() + 100; }
+        uint32_t other() const { return 5; }
+    };
+"};
+
+/// Method overloads by `const&` and by value. The by-value one is always
+/// called from a wrapper, by name, which C++ cannot resolve, so it is
+/// refused; so are both static overloads, an rvalue reference also needing a
+/// wrapper. The rest of the class binds.
+#[test]
+fn test_method_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
+    run_test_ex(
+        "",
+        &value_or_reference_header(AMBIGUOUS_METHODS),
+        quote! {
+            let m = ffi::M::new().within_unique_ptr();
+            assert_eq!(m.other(), 5);
+        },
+        directives_from_lists(&["M", "X"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_call_stub("g1"),
+            ambiguous_call_stub("s"),
+            ambiguous_call_stub("s1"),
+            ambiguous_parameter("x"),
+        ])),
+        None,
+    );
+}
+
+/// The same with every call wrapped: the `const&` overload goes too.
+#[test]
+fn test_method_overloads_by_reference_and_by_value_refuse_the_wrapped_call_forced() {
+    run_test_ex(
+        "",
+        &value_or_reference_header(AMBIGUOUS_METHODS),
+        quote! {
+            let m = ffi::M::new().within_unique_ptr();
+            assert_eq!(m.other(), 5);
+        },
+        directives_from_lists(&["M", "X"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        Some(make_string_finder(vec![
+            ambiguous_call_stub("g"),
+            ambiguous_call_stub("g1"),
+            ambiguous_call_stub("s"),
+            ambiguous_call_stub("s1"),
+        ])),
+        None,
+    );
+}
+
+const AMBIGUOUS_FUNCTIONS: &str = indoc! {"
+    inline uint32_t f(const X& x) { return x.n() + 1; }
+    inline uint32_t f(X x) { return x.n() + 100; }
+    inline uint32_t other() { return 5; }
+"};
+
+/// Asserts that generating `refused` out of [`AMBIGUOUS_FUNCTIONS`] fails for
+/// want of an overload C++ can select.
+fn assert_ambiguous_function_refused(builder_modifier: Option<BuilderModifier>, refused: &str) {
+    let err = do_run_test(
+        "",
+        &value_or_reference_header(AMBIGUOUS_FUNCTIONS),
+        quote! {},
+        directives_from_lists(&[refused, "other", "X"], &[], None),
+        builder_modifier,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    let TestError::AutoCxx(err) = err else {
+        panic!("expected a code generation failure");
+    };
+    let reported = err.to_string();
+    for expected in [
+        format!("directive for '{refused}' did not result in any usable code"),
+        ambiguous_parameter("x"),
+    ] {
+        assert!(
+            reported.contains(&expected),
+            "{expected:?} not in {reported}"
+        );
+    }
+}
+
+/// Free function overloads by `const&` and by value: the by-value one is
+/// refused for the reason its method counterpart is, and the build, which
+/// that wrapper used to break, goes on to bind an unrelated overload.
+#[test]
+fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
+    let hdr = value_or_reference_header(&format!(
+        "{AMBIGUOUS_FUNCTIONS}inline uint32_t f(uint32_t k) {{ return k + 1000; }}\n"
+    ));
+    run_test(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::f2(5), 1005);
+            assert_eq!(ffi::other(), 5);
+        },
+        &["f", "other", "X"],
+        &[],
+    );
+}
+
+/// With every call wrapped the `const&` overload goes too, leaving nothing
+/// for the directive, whose failure gives the reason.
+#[test]
+fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call_forced() {
+    assert_ambiguous_function_refused(Some(Box::new(ForceWrapperGeneration)), "f");
+}
+
 #[test]
 fn test_ns_constructor() {
     let cxx = indoc! {"
