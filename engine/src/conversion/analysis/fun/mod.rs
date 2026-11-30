@@ -499,8 +499,8 @@ pub(crate) struct FnAnalyzer<'a> {
     /// By superclass, a virtual method whose `_super` helper C++ cannot
     /// resolve.
     ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
-    /// The virtual methods a `_super` helper is generated for.
-    super_helpers: HashSet<QualifiedName>,
+    /// The `_super` helpers made for each virtual method.
+    super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
     /// For each subclass, the overrides it was given of pure virtual methods.
     pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
@@ -629,7 +629,7 @@ impl<'a> FnAnalyzer<'a> {
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
             ambiguous_super_calls: HashMap::new(),
-            super_helpers: HashSet::new(),
+            super_helpers: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
@@ -1500,9 +1500,6 @@ impl<'a> FnAnalyzer<'a> {
                     .insert(name.get_final_item().to_string());
                 name
             });
-            if super_fn_cpp_name.is_some() && exception_specification.is_ok() {
-                self.super_helpers.insert(name.name.clone());
-            }
 
             for sub in self.subclasses_by_superclass(sup) {
                 let exception_specification = match &exception_specification {
@@ -1555,6 +1552,10 @@ impl<'a> FnAnalyzer<'a> {
                         TypeConversionSophistication::SimpleForSubclasses,
                         Some(super_fn_rust_name.get_final_item().to_string()),
                     );
+                    self.super_helpers
+                        .entry(name.name.clone())
+                        .or_default()
+                        .push(super_fn_call_api_name.clone());
                     subclass_fn_deps.push(super_fn_call_api_name);
                 }
 

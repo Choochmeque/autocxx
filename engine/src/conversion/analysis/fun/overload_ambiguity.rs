@@ -20,11 +20,11 @@
 //!
 //! | Fact | Definite when |
 //! |---|---|
-//! | the call is emitted by name | the wrapper's body is a placement new or a call by name; a `_super` helper the analysis made |
-//! | same overload set | same namespace, owner and C++ name, or both constructors of one class; same declared arity |
-//! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified ([over.match.funcs], [over.call.func]); never two instance members, whose `volatile` is not reported |
-//! | parameter types are the same C++ type | equal converted spelling, with no `volatile` anywhere and any `std::array` marked |
-//! | value category of the argument passed | read from the conversion; `autocxx_move_or_copy` only where the class's move constructor is callable |
+//! | the call is emitted by name | an externally callable function whose wrapper body is a placement new or a call by name; a `_super` helper the analysis made for a method not itself refused |
+//! | same overload set | same namespace, owner and C++ name, or both constructors of one class; same arity, every declared parameter converted and none added |
+//! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified, the object being an lvalue ([over.match.funcs], [over.call.func]); never two instance members, whose `volatile` is not reported |
+//! | parameter types are the same C++ type | equal converted spelling, with no `volatile` anywhere, any `std::array` marked and no `c_void`, which `void*` and `std::nullptr_t` share |
+//! | value category of the argument passed | read from the conversion; `autocxx_move_or_copy` only where the class has a callable `T(T&&)` and no `T(const T&&)` |
 //! | each side binds that argument | by value or `const&`: always; `&`, `&&`, `const&&`: only for a definite matching category |
 //! | no hidden candidate is better | every identical position is by value or a reference handed exactly its own category |
 
@@ -53,6 +53,7 @@ use crate::{
         ConvertErrorFromCpp,
     },
     types::{make_ident, Namespace, QualifiedName},
+    vendored_bindgen::callbacks::SpecialMemberKind,
 };
 
 /// How C++ declared a parameter, as far as telling two overloads apart goes.
@@ -87,6 +88,10 @@ impl ParamPassing {
             || annotated.unwritten_volatile != UnwrittenVolatile::Nowhere
         {
             return Self::Other(format!("volatile {}", spell(ty)));
+        }
+        // `void*` and `std::nullptr_t` are both spelled with `c_void`.
+        if spell(ty).contains("c_void") {
+            return Self::Other(spell(ty));
         }
         let (referent, mutable) = match ty {
             Type::Reference(r) => (Some(&*r.elem), r.mutability.is_some()),
@@ -215,6 +220,21 @@ fn overload<'a>(
     } else {
         Receiver::None
     };
+    // The parameters C++ declared, which the analysis may have dropped some
+    // of, having failed to convert them, or added to, for a return.
+    let params: Vec<&ArgumentAnalysis> = analysis
+        .param_details
+        .iter()
+        .filter(|p| p.self_type.is_none() && !p.is_placement_return_destination)
+        .collect();
+    let declared = fun
+        .inputs
+        .iter()
+        .filter(|arg| !matches!(&arg.0, syn::FnArg::Typed(pt) if matches!(&*pt.pat, syn::Pat::Ident(i) if i.ident == "this")))
+        .count();
+    if params.len() != declared {
+        return None;
+    }
     Some(Overload {
         key: OverloadKey {
             namespace: name.name.get_namespace().clone(),
@@ -222,11 +242,7 @@ fn overload<'a>(
             name: cpp_name,
         },
         receiver,
-        params: analysis
-            .param_details
-            .iter()
-            .filter(|p| p.self_type.is_none())
-            .collect(),
+        params,
     })
 }
 
@@ -245,21 +261,24 @@ fn calls_by_name(analysis: &FnAnalysis) -> bool {
 }
 
 /// What `::autocxx_move_or_copy` hands over for a `T` stored by Rust, where
-/// that is known: `T&&` whenever `T` has a callable move constructor, which
-/// overload resolution prefers for a `T` rvalue over every other constructor.
-/// The fallbacks turn on constructors bindgen does not report, such as
-/// templates, so they are never predicted.
+/// that is known: `T&&` whenever `T` has a callable `T(T&&)` and declares no
+/// `T(const T&&)`. Nothing else binds a `T` rvalue better, and a constructor
+/// template binding it as well loses to the non-template
+/// ([over.match.best]). A cv-qualified move constructor does not have that
+/// edge over a forwarding template, and the fallbacks turn on constructors
+/// bindgen does not report, so neither is predicted.
 fn move_or_copy_result(
     ty: &Type,
     items_found: &HashMap<QualifiedName, ItemsFound>,
+    plain_moves: &HashSet<QualifiedName>,
 ) -> Option<Argument> {
     let Type::Path(path) = ty else {
         return None;
     };
-    items_found
-        .get(&QualifiedName::from_type_path(path))?
-        .move_constructor
-        .callable_any()
+    let name = QualifiedName::from_type_path(path);
+    let found = items_found.get(&name)?;
+    let plain = found.move_constructor.exists_implicit() || plain_moves.contains(&name);
+    (plain && found.move_constructor.callable_any() && found.const_move_constructor.is_none())
         .then_some(Argument::Temporary)
 }
 
@@ -382,7 +401,9 @@ fn ambiguous_parameter(
     if this.params.len() != other.params.len() {
         return None;
     }
+    // Every generated call is made on an lvalue, if on an object at all.
     let receivers_tie = match (this.receiver, other.receiver) {
+        (Receiver::Instance { rvalue_only: true }, _) => false,
         (Receiver::None | Receiver::Instance { .. }, Receiver::None) => true,
         (Receiver::None, Receiver::Instance { rvalue_only }) => !rvalue_only,
         (Receiver::Instance { .. }, Receiver::Instance { .. }) => false,
@@ -477,7 +498,7 @@ pub(crate) struct AmbiguousSuperCall {
 pub(crate) fn refuse_ambiguous_overloads(
     apis: ApiVec<FnPrePhase1>,
     items_found: &HashMap<QualifiedName, ItemsFound>,
-    super_helpers: &HashSet<QualifiedName>,
+    super_helpers: &HashMap<QualifiedName, Vec<QualifiedName>>,
 ) -> (
     ApiVec<FnPrePhase1>,
     HashMap<QualifiedName, AmbiguousSuperCall>,
@@ -491,7 +512,40 @@ pub(crate) fn refuse_ambiguous_overloads(
             _ => None,
         })
         .collect();
-    let move_or_copy = |ty: &Type| move_or_copy_result(ty, items_found);
+    // Classes declaring a move constructor which takes exactly `T&&`.
+    let plain_moves: HashSet<QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Function { fun, analysis, .. }
+                if matches!(fun.special_member, Some(SpecialMemberKind::MoveConstructor))
+                    && analysis.param_details.iter().any(|p| {
+                        p.self_type.is_none()
+                            && matches!(
+                                p.passing,
+                                ParamPassing::Reference(_, ReferenceKind::RValue)
+                            )
+                    }) =>
+            {
+                match &analysis.kind {
+                    FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
+                        Some(impl_for.clone())
+                    }
+                    FnKind::Function => None,
+                }
+            }
+            _ => None,
+        })
+        .collect();
+    let emitted: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Function { name, analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(&name.name)
+            }
+            _ => None,
+        })
+        .collect();
+    let move_or_copy = |ty: &Type| move_or_copy_result(ty, items_found, &plain_moves);
     let wrapper = |p: &ArgumentAnalysis| wrapper_argument(p, &move_or_copy);
     let overloads: Vec<Option<Overload>> = apis
         .iter()
@@ -535,8 +589,14 @@ pub(crate) fn refuse_ambiguous_overloads(
             if analysis.deps.iter().any(|dep| ignored_types.contains(dep)) {
                 return None;
             }
+            if analysis.ignore_reason.is_err() {
+                return None;
+            }
             if let FnKind::Method { impl_for, .. } = &analysis.kind {
-                if super_helpers.contains(&name.name) && !super_calls.contains_key(impl_for) {
+                let helper_emitted = super_helpers
+                    .get(&name.name)
+                    .is_some_and(|helpers| helpers.iter().any(|h| emitted.contains(h)));
+                if helper_emitted && !super_calls.contains_key(impl_for) {
                     if let Some(parameter) = ambiguous(index, &super_argument) {
                         super_calls.insert(
                             impl_for.clone(),
@@ -548,7 +608,8 @@ pub(crate) fn refuse_ambiguous_overloads(
                     }
                 }
             }
-            if analysis.ignore_reason.is_err() || !calls_by_name(analysis) {
+            // A member nothing outside its class may call gets no wrapper.
+            if !analysis.externally_callable || !calls_by_name(analysis) {
                 return None;
             }
             Some(refusal(analysis, ambiguous(index, &wrapper)?))
