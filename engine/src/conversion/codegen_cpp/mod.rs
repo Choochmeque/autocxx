@@ -41,8 +41,8 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        Api, ConstRefShim, CustomPtrShim, HolderSurface, MapShim, Provenance, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface, MapShim, Provenance,
+        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -333,8 +333,8 @@ impl<'a> CppCodeGenerator<'a> {
                             self.generate_const_ref_shims(api.name())
                         }
                         Some(HolderSurface::Map { lookup }) => {
-                            let (get, _) = lookup.operations(&self.config.unsafe_policy);
-                            self.generate_map_shims(api.name(), get.is_ok())
+                            let (get, iter) = lookup.operations(&self.config.unsafe_policy);
+                            self.generate_map_shims(api.name(), get.is_ok(), iter.is_ok())
                         }
                         None => {}
                     }
@@ -1218,23 +1218,32 @@ impl<'a> CppCodeGenerator<'a> {
         })
     }
 
-    /// The C++ helpers behind `len`, `is_empty` and, with `get`, `get` on a
-    /// bound `std::map`.
+    /// The C++ helpers behind `len`, `is_empty` and, with `get` and `iter`,
+    /// `get` and `iter` on a bound `std::map`.
     ///
     /// Written against the typedef's member types, so no argument is spelled
     /// again. Nothing here mutates or copies: `get` is one `find`, answering
     /// the address of the mapped value in the map's own node, or null.
     /// `find` with `std::less` over the keys `get` is generated for cannot
-    /// throw. `addressof`, because a class may overload `operator&`.
-    fn generate_map_shims(&mut self, tn: &QualifiedName, get: bool) {
+    /// throw. `iter` allocates the cursor, which holds two `const_iterator`s
+    /// and is all that is allocated; `next` compares, dereferences and
+    /// increments one, none of which calls the comparator or throws.
+    /// `addressof`, because a class may overload `operator&`.
+    fn generate_map_shims(&mut self, tn: &QualifiedName, get: bool, iter: bool) {
         let holder = tn.get_final_item();
+        let cursor = map_cursor_name(tn, self.config);
         let mut shims = vec![MapShim::Len, MapShim::IsEmpty];
         if get {
             shims.push(MapShim::Get);
         }
-        let declaration = shims
-            .into_iter()
-            .map(|shim| {
+        let mut lines = Vec::new();
+        if iter {
+            lines.push(format!(
+                "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
+            ));
+            shims.extend([MapShim::Iter, MapShim::Next]);
+        }
+        let declaration = shims.into_iter().map(|shim| {
                 let name = shim.cpp_name(tn, self.config);
                 match shim {
                     MapShim::Len => format!(
@@ -1246,9 +1255,15 @@ impl<'a> CppCodeGenerator<'a> {
                     MapShim::Get => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
+                    MapShim::Iter => format!(
+                        "inline ::std::unique_ptr<{cursor}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{self.begin(), self.end()}}); }}"
+                    ),
+                    MapShim::Next => format!(
+                        "inline bool {name}({cursor}& cursor, const {holder}::key_type*& key, const {holder}::mapped_type*& value) {{ if (cursor.current == cursor.end) {{ return false; }} key = ::std::addressof(cursor.current->first); value = ::std::addressof(cursor.current->second); ++cursor.current; return true; }}"
+                    ),
                 }
-            })
-            .join("\n");
+            });
+        let declaration = lines.into_iter().chain(declaration).join("\n");
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),
             headers: vec![

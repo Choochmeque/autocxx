@@ -181,8 +181,8 @@ impl MapLookup {
     }
 }
 
-/// Why a bound `std::map` has no `get`. Displayed as the reason on the stub
-/// generated in its place.
+/// Why a bound `std::map` has no `get` or no `iter`. Displayed as the reason
+/// on the stub generated in its place.
 #[derive(Debug, Clone)]
 pub(crate) enum MapLookupRefusal {
     FloatKey(String),
@@ -202,7 +202,8 @@ pub(crate) enum MapLookupRefusal {
     WrappedReferences,
 }
 
-const MAP_KEYS: &str = "get is generated only for bool, built-in integer and std::string keys";
+const MAP_KEYS: &str =
+    "get and iter are generated only for bool, built-in integer and std::string keys";
 
 impl std::fmt::Display for MapLookupRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -213,7 +214,7 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::PointerKey(k) => write!(
                 f,
-                "the key type `{k}` is a pointer; lookup by pointer key is not supported yet"
+                "the key type `{k}` is a pointer; get and iter are not generated for pointer keys yet"
             ),
             Self::CharacterKey(k) => write!(f, "the key type `{k}` is a character type; {MAP_KEYS}"),
             Self::ContainerKey(k) => write!(f, "the key type `{k}` is a container; {MAP_KEYS}"),
@@ -238,23 +239,23 @@ impl std::fmt::Display for MapLookupRefusal {
             }
             Self::PointerValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a pointer; get is not generated for it yet"
+                "the mapped type `{v}` is a pointer; get and iter are not generated for it yet"
             ),
             Self::CharacterValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a character type; get is not generated for it yet"
+                "the mapped type `{v}` is a character type; get and iter are not generated for it yet"
             ),
             Self::ContainerValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a container; get is not generated for it yet"
+                "the mapped type `{v}` is a container; get and iter are not generated for it yet"
             ),
             Self::OtherValue(v) => write!(
                 f,
-                "the mapped type `{v}` is not supported; get is not generated for it yet"
+                "the mapped type `{v}` is not supported; get and iter are not generated for it yet"
             ),
             Self::WrappedReferences => write!(
                 f,
-                "the unsafe_references_wrapped safety policy hands C++ references to Rust as CppRef, and get would return a plain Rust reference"
+                "the unsafe_references_wrapped safety policy hands C++ references to Rust as CppRef, and get and iter would hand out plain Rust references"
             ),
         }
     }
@@ -271,6 +272,11 @@ pub(crate) enum MapShim {
     /// One `std::map::find`, answering the address of the mapped value or
     /// null.
     Get,
+    /// Makes the cursor `next` walks: the map's `begin` and `end`.
+    Iter,
+    /// Writes the addresses of the cursor's key and mapped value and
+    /// advances, or answers false at the end without advancing.
+    Next,
 }
 
 impl MapShim {
@@ -281,6 +287,8 @@ impl MapShim {
             Self::Len => "len",
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
+            Self::Iter => "iter",
+            Self::Next => "next",
         }
     }
 
@@ -337,6 +345,12 @@ impl HolderSurface {
 /// code rather than anything silent.
 fn shim_cpp_name(holder: &QualifiedName, rust_name: &str) -> String {
     format!("{}_autocxx_{rust_name}", holder.get_final_item())
+}
+
+/// The C++ struct `iter` and `next` walk a bound `std::map` with, named as
+/// [`MapShim::cpp_name`] names the functions.
+pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+    config.uniquify_name_per_mod(&shim_cpp_name(holder, "cursor"))
 }
 
 /// One of the C++ helper functions autocxx generates beside the opaque holder

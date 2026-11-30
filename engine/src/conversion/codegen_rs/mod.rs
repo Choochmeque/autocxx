@@ -55,9 +55,9 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim, HolderSurface,
-        MapLookup, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
-        WeakPtrShim, SUPER_FN_SUFFIX,
+        map_cursor_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim,
+        HolderSurface, MapLookup, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim, SUPER_FN_SUFFIX,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -1819,9 +1819,9 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     /// Declare a bound `std::map`'s C++ helpers in the bridge, and put `len`,
-    /// `is_empty` and `get` on the map itself. Where `get` is withheld, an
-    /// associated function of that name carries the reason, so `map.get(..)`
-    /// does not compile.
+    /// `is_empty`, `get` and `iter` on the map itself. Where `get` or `iter`
+    /// is withheld, an associated function of that name carries the reason,
+    /// so `map.get(..)` or `map.iter()` does not compile.
     fn generate_map_surface(
         &self,
         name: &QualifiedName,
@@ -1838,7 +1838,7 @@ impl<'a> RsCodeGenerator<'a> {
         result.extern_c_mod_items.push(parse_quote! {
             fn #is_empty_id(self_: &#bridge_id) -> bool;
         });
-        let (get, _) = lookup.operations(self.unsafe_policy);
+        let (get, iter) = lookup.operations(self.unsafe_policy);
         let get: ImplItem = match get {
             Ok((key, value)) => {
                 let (key, value): (&Type, &Type) = (key, value);
@@ -1874,6 +1874,98 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
+        let iter: ImplItem = match iter {
+            Ok((key, value)) => {
+                let (key, value): (&Type, &Type) = (key, value);
+                let cursor_id = make_ident(map_cursor_name(name, self.config));
+                let iter_id = make_ident(MapShim::Iter.cpp_name(name, self.config));
+                let next_id = make_ident(MapShim::Next.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                result.extern_c_mod_items.push(parse_quote! {
+                    type #cursor_id;
+                });
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #iter_id(self_: &#bridge_id) -> UniquePtr<#cursor_id>;
+                });
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #next_id(
+                        cursor: Pin<&mut #cursor_id>,
+                        key: &mut *const #bridge_key,
+                        value: &mut *const #bridge_value,
+                    ) -> bool;
+                });
+                let iter_type = make_ident(format!("MapIter_{holder}"));
+                let iter_type_doc = map_iter_type_doc();
+                // SAFETY: `next` answered true, so it wrote the addresses of
+                // the key and the mapped value in one node of the map this
+                // iterator borrows for 'a: `std::addressof` of the node's
+                // `first` and `second`, not copies and nothing inside the
+                // cursor. Both are non-null, aligned and point at live objects
+                // of exactly these types. A node and its contents stay put
+                // until that entry is erased or the map is cleared, assigned,
+                // swapped or destroyed; Rust reaches none of those except
+                // through `Pin<&mut>` or by dropping the owner, which the
+                // `&'a` in `map` shuts out for 'a, so the references are valid
+                // for 'a whether or not this iterator still lives. They are
+                // shared: the key is bool, a built-in integer or std::string,
+                // and the mapped type passed the checks `get`'s result passes.
+                // C++ mutating or destroying the map behind a live borrow is
+                // already the caller's to exclude under autocxx's references
+                // policy.
+                result.output_mod_items.push(parse_quote! {
+                    #[doc = #iter_type_doc]
+                    pub struct #iter_type<'a> {
+                        cursor: cxx::UniquePtr<cxxbridge::#cursor_id>,
+                        remaining: usize,
+                        map: ::core::marker::PhantomData<&'a #holder>,
+                    }
+                });
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::Iterator for #iter_type<'a> {
+                        type Item = (&'a #key, &'a #value);
+                        fn next(&mut self) -> ::core::option::Option<Self::Item> {
+                            let mut key: *const #key = ::core::ptr::null();
+                            let mut value: *const #value = ::core::ptr::null();
+                            if !cxxbridge::#next_id(self.cursor.pin_mut(), &mut key, &mut value) {
+                                return None;
+                            }
+                            self.remaining = self.remaining.saturating_sub(1);
+                            unsafe { Some((&*key, &*value)) }
+                        }
+
+                        fn size_hint(&self) -> (usize, ::core::option::Option<usize>) {
+                            (self.remaining, Some(self.remaining))
+                        }
+                    }
+                });
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::ExactSizeIterator for #iter_type<'a> {}
+                });
+                // `next` never advances past the end.
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::FusedIterator for #iter_type<'a> {}
+                });
+                let doc = map_iter_doc();
+                parse_quote! {
+                    #[doc = #doc]
+                    pub fn iter(&self) -> #iter_type<'_> {
+                        #iter_type {
+                            cursor: cxxbridge::#iter_id(self),
+                            remaining: self.len(),
+                            map: ::core::marker::PhantomData,
+                        }
+                    }
+                }
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                parse_quote! {
+                    #[doc = #doc]
+                    fn iter(_uhoh: autocxx::BindingGenerationFailure) {}
+                }
+            }
+        };
         let holder_doc = map_holder_doc();
         let len_doc = map_len_doc();
         let is_empty_doc = map_is_empty_doc();
@@ -1891,6 +1983,8 @@ impl<'a> RsCodeGenerator<'a> {
                 }
 
                 #get
+
+                #iter
             }
         });
     }
@@ -3053,9 +3147,9 @@ fn vector_holder_doc() -> String {
 }
 
 fn map_holder_doc() -> String {
-    "A C++ `std::map`, read-only from Rust: its size, and a lookup by key. \
-     Neither Send nor Sync, and owned only through a smart pointer C++ hands \
-     over."
+    "A C++ `std::map`, read-only from Rust: its size, a lookup by key and \
+     iteration. Neither Send nor Sync, and owned only through a smart pointer \
+     C++ hands over."
         .to_string()
 }
 
@@ -3072,6 +3166,19 @@ fn map_get_doc() -> String {
      A reference into the map itself, not a copy: it lives as long as the \
      borrow of the map, during which C++ must not mutate or destroy the map."
         .to_string()
+}
+
+fn map_iter_doc() -> String {
+    "Every entry, in the map's own order (its comparator's), as references \
+     into the map itself.\n\n\
+     One C++ allocation per call, for the cursor; each item is one call into \
+     C++ and copies nothing. Items borrow the map, not the iterator, so they \
+     may outlive it; while any is live C++ must not mutate or destroy the map."
+        .to_string()
+}
+
+fn map_iter_type_doc() -> String {
+    "The iterator a C++ `std::map`'s `iter` returns. Neither Send nor Sync.".to_string()
 }
 
 fn vector_len_doc() -> String {
