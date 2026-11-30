@@ -820,6 +820,10 @@ pub(crate) struct FuncToConvert {
     /// whose first parameter after bindgen's `this` is the object parameter.
     /// Always `false` for a function we synthesize ourselves.
     pub(crate) explicit_object: bool,
+    /// Whether C++ declared this member function `volatile`, which its `this`
+    /// argument does not say. Always `false` for a function we synthesize
+    /// ourselves.
+    pub(crate) is_volatile: bool,
 }
 
 /// Layers of analysis which may be applied to decorate each API.

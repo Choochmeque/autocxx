@@ -380,6 +380,7 @@ mod tests {
                 ref_qualifier: CppRefQualifier::None,
                 exception_specification: ExceptionSpecification::None,
                 explicit_object: false,
+                is_volatile: false,
             }),
             analysis: (),
         }

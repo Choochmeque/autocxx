@@ -110,6 +110,7 @@ impl<'a> ParseForeignMod<'a> {
                         .parse_callback_results
                         .get_exception_specification(&qn),
                     explicit_object: self.parse_callback_results.is_explicit_object_member(&qn),
+                    is_volatile: self.parse_callback_results.is_volatile_member(&qn),
                 });
                 Ok(())
             }

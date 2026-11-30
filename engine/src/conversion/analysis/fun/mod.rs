@@ -1438,11 +1438,18 @@ impl<'a> FnAnalyzer<'a> {
         // override, peer method or `_super` helper may do either, or by
         // rvalue reference, which an override would take by value: left to
         // the superclass, or, for a pure virtual one, refusing the subclass.
-        let override_refusal = reference_refusal.or_else(|| {
-            (analysis.passes_specialization_by_value
-                || analysis.passes_specialization_by_rvalue_reference)
-                .then_some(ConvertErrorFromCpp::SpecializationByValue)
-        });
+        // Nor for a `volatile` method, which an override declared without the
+        // qualifier would not override.
+        let override_refusal = reference_refusal
+            .or_else(|| {
+                (analysis.passes_specialization_by_value
+                    || analysis.passes_specialization_by_rvalue_reference)
+                    .then_some(ConvertErrorFromCpp::SpecializationByValue)
+            })
+            .or_else(|| {
+                fun.is_volatile
+                    .then_some(ConvertErrorFromCpp::VolatileMemberFunction)
+            });
         if let (
             FnKind::Method {
                 impl_for: sup,
@@ -3379,6 +3386,9 @@ impl<'a> FnAnalyzer<'a> {
                     if fun.explicit_object {
                         set_ignore_reason(ConvertErrorFromCpp::ExplicitObjectMemberFunction);
                     }
+                    if fun.is_volatile {
+                        set_ignore_reason(ConvertErrorFromCpp::VolatileMemberFunction);
+                    }
                     if self.is_generic_type(impl_for) {
                         set_ignore_reason(ConvertErrorFromCpp::MethodOfGenericType);
                     }
@@ -5176,6 +5186,7 @@ impl<'a> FnAnalyzer<'a> {
                         ref_qualifier: CppRefQualifier::None,
                         exception_specification: ExceptionSpecification::None,
                         explicit_object: false,
+                        is_volatile: false,
                     }),
                 )
             })
@@ -5494,6 +5505,7 @@ fn template_member_function(
         // which generates no subclass override.
         exception_specification: ExceptionSpecification::None,
         explicit_object: member.explicit_object,
+        is_volatile: member.is_volatile,
         ref_qualifier: match member.ref_qualifier {
             RefQualifier::None => CppRefQualifier::None,
             RefQualifier::LValue => CppRefQualifier::LValue,

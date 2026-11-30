@@ -277,6 +277,8 @@ pub(crate) struct TemplateMemberFunction {
     /// Whether the member takes a C++23 explicit object parameter, which is
     /// then the first of the signature's arguments.
     pub(crate) explicit_object: bool,
+    /// Whether C++ declared the member `volatile`.
+    pub(crate) is_volatile: bool,
     /// The signature, for a member whose signature names none of the
     /// template's parameters. `None` where it names one: there is then no Rust
     /// anyone outside the template can write for it, because the parameter has
@@ -440,6 +442,7 @@ pub(crate) struct UnindexedParseCallbackResults {
     deprecations: HashMap<DiscoveredItemId, Deprecation>,
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
+    volatile_members: HashSet<DiscoveredItemId>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
@@ -730,6 +733,12 @@ impl ParseCallbackResults {
     pub(crate) fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.explicit_object_members.contains(&id))
+    }
+
+    /// Whether C++ declared a member function `volatile`.
+    pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
+        self.id_by_name(name)
+            .is_some_and(|id| self.results.volatile_members.contains(&id))
     }
 
     /// What a function says about the exceptions it allows. bindgen reports
@@ -1073,6 +1082,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().explicit_object_members.insert(id);
     }
 
+    fn denote_volatile_member(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().volatile_members.insert(id);
+    }
+
     fn denote_using_declaration(&self, parent: DiscoveredItemId, using: UsingDeclarationInfo<'_>) {
         self.results
             .borrow_mut()
@@ -1151,6 +1164,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 deprecation: member.deprecation.cloned(),
                 ref_qualifier: member.ref_qualifier,
                 explicit_object: member.explicit_object,
+                is_volatile: member.is_volatile,
                 signature: member.signature.map(|signature| TemplateMemberSignature {
                     arguments: signature.arguments.to_vec(),
                     return_type: signature.return_type.map(str::to_string),
