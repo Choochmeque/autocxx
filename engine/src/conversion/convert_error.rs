@@ -329,6 +329,18 @@ pub enum ConvertErrorFromCpp {
         /// nested base (`Outer_Base`) names nothing in C++.
         base: String,
     },
+    #[error("{base}'s member of this name is not bound on this class: this class's using-declaration brings it in beside a member function of its own of the name. C++ hides it behind an own member with the same parameter types, constness and ref-qualifier. autocxx tells two members apart only by the number of parameters, a trailing `...`, constness and differing ref-qualifiers; none of those tells an own member of this class apart from the base's here. Call it on a reference to {base} instead or bind a C++ function of your own which takes this class and calls it.")]
+    UsingDeclaredMemberMayBeHidden {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("{base}'s member of this name is not bound on this class: this class's using-declaration brings it in beside a member function of its own of the name. Beside an own member autocxx calls the base's member on the receiver cast to {base}, so that the class's own members cannot change which one is called. Code outside the class cannot write that cast here: {base} is not a public base reached exactly once, or its member is not public. Bind a C++ function of your own which takes this class and calls the member there.")]
+    UsingDeclaredMemberUnreachable {
+        /// The base's C++ spelling.
+        base: String,
+    },
+    #[error("This member function takes a C++23 explicit object parameter (`this Self& self`), which autocxx does not bind: bindgen reports the object parameter as an ordinary one, and a binding made from that would pass the object twice. Bind a C++ function of your own which takes the class and calls the member there.")]
+    ExplicitObjectMemberFunction,
     #[error("autocxx could not read the Rust signature bindgen reported for this member function of a class template: {0}. Nothing about the C++ decides this - bindgen renders that signature from the Rust types it would itself have generated - so there is nothing to change in the header; please report it.")]
     TemplateMemberSignatureNotRust(String),
     #[error("This is a member function template, declared with template parameters of its own ({0} of them). autocxx does not bind member function templates: a call has to reach one chosen specialization, and nothing autocxx generates can name one. Bind a non-template C++ function which calls it, choosing the template arguments there. Writing an explicit specialization or an explicit instantiation in the header is not enough on its own - libclang reports either outside the class, so autocxx does not see it as a member. See https://github.com/google/autocxx/issues/109.")]

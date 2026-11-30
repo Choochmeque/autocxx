@@ -120,6 +120,7 @@ fn create_cast(from: &QualifiedName, to: &QualifiedName, mutable: CastMutability
             variadic: false,
             ref_qualifier: CppRefQualifier::None,
             exception_specification: ExceptionSpecification::None,
+            explicit_object: false,
         }),
         analysis: (),
     }

@@ -625,6 +625,10 @@ pub(crate) struct FuncToConvert {
     /// [`ExceptionSpecification::None`] for a function we synthesize
     /// ourselves, which C++ never declared at all.
     pub(crate) exception_specification: ExceptionSpecification,
+    /// Whether C++ declared this a C++23 explicit object member function,
+    /// whose first parameter after bindgen's `this` is the object parameter.
+    /// Always `false` for a function we synthesize ourselves.
+    pub(crate) explicit_object: bool,
 }
 
 /// Layers of analysis which may be applied to decorate each API.

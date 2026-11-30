@@ -109,6 +109,7 @@ impl<'a> ParseForeignMod<'a> {
                     exception_specification: self
                         .parse_callback_results
                         .get_exception_specification(&qn),
+                    explicit_object: self.parse_callback_results.is_explicit_object_member(&qn),
                 });
                 Ok(())
             }

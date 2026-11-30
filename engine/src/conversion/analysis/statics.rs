@@ -273,6 +273,7 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             deprecation: None,
             ref_qualifier: CppRefQualifier::None,
             exception_specification: ExceptionSpecification::None,
+            explicit_object: false,
         }),
         name,
         analysis: (),
