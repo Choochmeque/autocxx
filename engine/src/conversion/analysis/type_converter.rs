@@ -19,10 +19,11 @@ use crate::{
         inner_type_traits::inner_types_required_of_params,
         type_helpers::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
-            mentions_cpp_array, mentions_float128, mentions_long_double, mentions_volatile,
-            ptr_is_mut, strip_qualifier_markers, unqualified_array_element_type, unwrap_bitfield,
-            unwrap_const, unwrap_float128, unwrap_function_pointer, unwrap_has_opaque,
-            unwrap_long_double, unwrap_reference, unwrap_std_array, unwrap_volatile,
+            mentions_cpp_array, mentions_float128, mentions_long_double, mentions_nullptr,
+            mentions_volatile, nullptr_target, ptr_is_mut, strip_qualifier_markers,
+            unqualified_array_element_type, unwrap_bitfield, unwrap_const, unwrap_float128,
+            unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double, unwrap_nullptr,
+            unwrap_reference, unwrap_std_array, unwrap_volatile,
         },
         ConvertErrorFromCpp,
     },
@@ -853,6 +854,15 @@ impl<'a> TypeConverter<'a> {
                 return Err(ConvertErrorFromCpp::Float128);
             }
             self.convert_type(ty.clone(), ns, ctx)
+        } else if let Some(ty) = unwrap_nullptr(&typ) {
+            // C++ `std::nullptr_t`, which bindgen renders as `*const c_void`.
+            // A signature would name that back as `const void*`, a different
+            // C++ type. As field data it is a pointer's bytes; an alias's
+            // target is asked again at each use of the alias.
+            if !ctx.pointee_is_only_data() {
+                return Err(ConvertErrorFromCpp::NullPtr);
+            }
+            self.convert_type(ty.clone(), ns, ctx)
         } else if let Some(ty) = unwrap_bitfield(&typ) {
             // A bindgen bitfield unit is a `__BindgenBitfieldUnit` wrapping
             // the byte array C++ actually laid the bitfields out in. cxx has
@@ -1500,6 +1510,13 @@ impl<'a> TypeConverter<'a> {
             // the target is whatever bindgen wrote beside the alias.
             return self.convert_type(target, original_tn.get_namespace(), ctx);
         }
+        // The alias's analysed target is the bare `*const c_void`, so the
+        // marker's refusal is asked here, of what bindgen wrote.
+        if !ctx.pointee_is_only_data()
+            && nullptr_target(&Type::Path(typ.clone()), |tn| self.alias_targets.get(tn)).is_some()
+        {
+            return Err(ConvertErrorFromCpp::NullPtr);
+        }
         let mut deps = HashSet::new();
 
         // Now convert this type itself.
@@ -1798,6 +1815,11 @@ impl<'a> TypeConverter<'a> {
                 }
                 if mentions_float128(&Type::Path(typ.clone())) {
                     return Err(ConvertErrorFromCpp::Float128);
+                }
+                // Written out again, the marker's `*const c_void` names
+                // `const void*`: another specialization.
+                if mentions_nullptr(&Type::Path(typ.clone())) {
+                    return Err(ConvertErrorFromCpp::NullPtr);
                 }
                 // Same reasoning, and one step worse: writing the arguments out
                 // again drops the qualifier rather than leaking a marker name,
@@ -2841,7 +2863,9 @@ impl<'a> TypeConverter<'a> {
 
     /// What every alias in `apis` was written as pointing at, as bindgen wrote
     /// it. See the field of the same name.
-    fn find_alias_targets<A: AnalysisPhase>(apis: &ApiVec<A>) -> HashMap<QualifiedName, Type> {
+    pub(crate) fn find_alias_targets<A: AnalysisPhase>(
+        apis: &ApiVec<A>,
+    ) -> HashMap<QualifiedName, Type> {
         apis.iter()
             .filter_map(|api| match api {
                 Api::Typedef {

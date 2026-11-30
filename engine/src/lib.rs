@@ -488,7 +488,11 @@ impl IncludeCppEngine {
         // build and read, so a newtype leaves the caller holding a
         // `__bindgen_marker_StdArray<[u8; 4]>` where the array is what they
         // wrote and what they compare against.
-        let bindgen_marker_aliases = ["Const", "Volatile", "StdArray"];
+        //
+        // `NullPtr` is one so that whatever bindgen declares with it - a
+        // field, a variable, a POD struct - keeps the `*const c_void` it had.
+        // Only signatures read it, and they refuse it.
+        let bindgen_marker_aliases = ["Const", "Volatile", "StdArray", "NullPtr"];
         let raw_line = bindgen_marker_newtypes
             .iter()
             .map(|t| {
@@ -564,6 +568,7 @@ impl IncludeCppEngine {
             .use_specialization_newtype_wrapper(true)
             .use_long_double_newtype_wrapper(true)
             .use_float128_newtype_wrapper(true)
+            .use_nullptr_newtype_wrapper(true)
             .represent_cxx_operators(true)
             .represent_std_array(true)
             .use_std_array_newtype_wrapper(true)

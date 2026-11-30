@@ -6,10 +6,13 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use indexmap::set::IndexSet as HashSet;
 use syn::{
     AngleBracketedGenericArguments, GenericArgument, Path, PathArguments, PathSegment,
     PointerMutability, Type, TypePath, TypePtr, TypeReference,
 };
+
+use crate::types::QualifiedName;
 
 /// Whether a pointer is a `*mut`, as opposed to a `*const`.
 pub(crate) fn ptr_is_mut(mutability: &PointerMutability) -> bool {
@@ -179,6 +182,42 @@ pub(crate) fn mentions_float128(ty: &Type) -> bool {
     mentions_marker(ty, "__bindgen_marker_Float128")
 }
 
+/// If `ty` is a C++ `std::nullptr_t`, return the `*const c_void` bindgen
+/// renders it as, which is also a `const void*`. See
+/// [`crate::conversion::ConvertErrorFromCpp::NullPtr`].
+pub(crate) fn unwrap_nullptr(ty: &TypePath) -> Option<&syn::Type> {
+    unwrap_bindgen_marker(ty, "__bindgen_marker_NullPtr")
+}
+
+/// [`mentions_long_double`], for `std::nullptr_t`.
+pub(crate) fn mentions_nullptr(ty: &Type) -> bool {
+    mentions_marker(ty, "__bindgen_marker_NullPtr")
+}
+
+/// If `ty` is `std::nullptr_t`, directly or through aliases, return the
+/// `*const c_void` its marker wraps. `alias_target` gives the target bindgen
+/// wrote for an alias: the standard library's `std::nullptr_t` is one, and
+/// its analysed target has already lost the marker.
+pub(crate) fn nullptr_target<'a>(
+    mut ty: &'a Type,
+    alias_target: impl Fn(&QualifiedName) -> Option<&'a Type>,
+) -> Option<&'a Type> {
+    let mut seen = HashSet::new();
+    loop {
+        let Type::Path(typ) = strip_const_markers(ty) else {
+            return None;
+        };
+        if let Some(inner) = unwrap_nullptr(typ) {
+            return Some(inner);
+        }
+        let tn = QualifiedName::from_type_path(typ);
+        ty = alias_target(&tn)?;
+        if !seen.insert(tn) {
+            return None;
+        }
+    }
+}
+
 /// Whether `ty` is, or contains, a type C++ qualified `volatile` - a pointee
 /// or a template argument included.
 ///
@@ -294,15 +333,19 @@ pub(crate) fn strip_const_markers(mut ty: &Type) -> &Type {
 }
 
 /// Peels the markers which say something about a type without changing what it
-/// is laid out as: the `const` qualifier, and the `std::array` a `[T; N]` came
-/// from. Both wrap the type they describe, and both are transparent.
+/// is laid out as: the `const` qualifier, the `std::array` a `[T; N]` came
+/// from and the `std::nullptr_t` a `*const c_void` was. Each wraps the type
+/// it describes, and each is transparent.
 ///
 /// For the walks which read a struct's fields straight off bindgen's output,
 /// before the type converter has unwrapped anything for them.
 pub(crate) fn strip_layout_markers(mut ty: &Type) -> &Type {
     loop {
         let Type::Path(typ) = ty else { return ty };
-        match unwrap_const(typ).or_else(|| unwrap_std_array(typ)) {
+        match unwrap_const(typ)
+            .or_else(|| unwrap_std_array(typ))
+            .or_else(|| unwrap_nullptr(typ))
+        {
             Some(inner) => ty = inner,
             None => return ty,
         }
