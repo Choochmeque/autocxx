@@ -56,8 +56,8 @@ use super::{
     },
     api::{
         AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim, HolderSurface,
-        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
-        SUPER_FN_SUFFIX,
+        MapLookup, MapLookupRefusal, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim, SUPER_FN_SUFFIX,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -894,7 +894,9 @@ impl<'a> RsCodeGenerator<'a> {
                     Some(HolderSurface::ConstRef { payload, .. }) => {
                         self.generate_const_ref_surface(&name, &bridge_id, &payload, &mut result)
                     }
-                    Some(HolderSurface::Map { .. }) => {}
+                    Some(HolderSurface::Map { lookup }) => {
+                        self.generate_map_surface(&name, &bridge_id, &lookup, &mut result)
+                    }
                     None => {}
                 }
                 result
@@ -1812,6 +1814,94 @@ impl<'a> RsCodeGenerator<'a> {
                 pub fn iter(&self) -> impl Iterator<Item = #element> + '_ {
                     (0usize..).map_while(move |pos| self.get(pos))
                 }
+            }
+        });
+    }
+
+    /// Declare a bound `std::map`'s C++ helpers in the bridge, and put `len`,
+    /// `is_empty` and `get` on the map itself. Where `get` is withheld, an
+    /// associated function of that name carries the reason, so `map.get(..)`
+    /// does not compile.
+    fn generate_map_surface(
+        &self,
+        name: &QualifiedName,
+        bridge_id: &crate::minisyn::Ident,
+        lookup: &MapLookup,
+        result: &mut RsCodegenResult,
+    ) {
+        let holder = name.get_final_ident();
+        let len_id = make_ident(MapShim::Len.cpp_name(name, self.config));
+        let is_empty_id = make_ident(MapShim::IsEmpty.cpp_name(name, self.config));
+        result.extern_c_mod_items.push(parse_quote! {
+            fn #len_id(self_: &#bridge_id) -> usize;
+        });
+        result.extern_c_mod_items.push(parse_quote! {
+            fn #is_empty_id(self_: &#bridge_id) -> bool;
+        });
+        let lookup = match lookup {
+            MapLookup::Get { .. }
+                if matches!(
+                    self.unsafe_policy,
+                    UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+                ) =>
+            {
+                Err(MapLookupRefusal::WrappedReferences)
+            }
+            MapLookup::Get { key, value, .. } => Ok((key, value)),
+            MapLookup::Withheld(refusal) => Err(refusal.clone()),
+        };
+        let get: ImplItem = match lookup {
+            Ok((key, value)) => {
+                let (key, value): (&Type, &Type) = (key, value);
+                let get_id = make_ident(MapShim::Get.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #get_id(self_: &#bridge_id, key: &#bridge_key) -> *const #bridge_value;
+                });
+                let doc = map_get_doc();
+                // SAFETY: the shim answers null or the address of the mapped
+                // value in a node of the map `self` borrows - not a copy, and
+                // not `key`, which may go at once. A node and its value stay
+                // put until the map is mutated or destroyed, and the result
+                // borrows `self`: Rust's only route to either is
+                // `Pin<&mut Self>` or dropping the owner, both shut out while
+                // it lives. C++ doing either behind a live reference is
+                // already the caller's to exclude under autocxx's references
+                // policy.
+                parse_quote! {
+                    #[doc = #doc]
+                    pub fn get(&self, key: &#key) -> Option<&#value> {
+                        let found = cxxbridge::#get_id(self, key);
+                        unsafe { found.as_ref() }
+                    }
+                }
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                parse_quote! {
+                    #[doc = #doc]
+                    fn get(_uhoh: autocxx::BindingGenerationFailure) {}
+                }
+            }
+        };
+        let holder_doc = map_holder_doc();
+        let len_doc = map_len_doc();
+        let is_empty_doc = map_is_empty_doc();
+        result.output_mod_items.push(parse_quote! {
+            #[doc = #holder_doc]
+            impl #holder {
+                #[doc = #len_doc]
+                pub fn len(&self) -> usize {
+                    cxxbridge::#len_id(self)
+                }
+
+                #[doc = #is_empty_doc]
+                pub fn is_empty(&self) -> bool {
+                    cxxbridge::#is_empty_id(self)
+                }
+
+                #get
             }
         });
     }
@@ -2970,6 +3060,28 @@ fn vector_holder_doc() -> String {
      type's either.\n\n\
      The surface is read-only. There is no way to change the vector from Rust \
      here; C++ still can, and `len` and `get` ask it afresh every time."
+        .to_string()
+}
+
+fn map_holder_doc() -> String {
+    "A C++ `std::map`, read-only from Rust: its size, and a lookup by key. \
+     Neither Send nor Sync, and owned only through a smart pointer C++ hands \
+     over."
+        .to_string()
+}
+
+fn map_len_doc() -> String {
+    "The number of entries - `std::map::size`.".to_string()
+}
+
+fn map_is_empty_doc() -> String {
+    "Whether the map has no entries - `std::map::empty`.".to_string()
+}
+
+fn map_get_doc() -> String {
+    "The value stored under `key`, found by one `std::map::find`, or `None`.\n\n\
+     A reference into the map itself, not a copy: it lives as long as the \
+     borrow of the map, during which C++ must not mutate or destroy the map."
         .to_string()
 }
 

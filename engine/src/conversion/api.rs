@@ -278,8 +278,13 @@ impl HolderSurface {
             | Self::WeakPtr { deps, .. }
             | Self::VectorOfPointers { deps, .. }
             | Self::CustomPtr { deps, .. }
-            | Self::ConstRef { deps, .. } => Some(deps),
-            Self::Map { .. } => None,
+            | Self::ConstRef { deps, .. }
+            | Self::Map {
+                lookup: MapLookup::Get { deps, .. },
+            } => Some(deps),
+            Self::Map {
+                lookup: MapLookup::Withheld(_),
+            } => None,
         };
         deps.into_iter().flatten()
     }
