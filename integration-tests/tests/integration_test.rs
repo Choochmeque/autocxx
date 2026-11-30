@@ -5881,6 +5881,379 @@ fn test_map_lookup_bool_key_double_value() {
     );
 }
 
+/// Maps `get` is withheld from, each with a factory `make_<name>` and a
+/// consumer `count_<name>` answering its size plus 100.
+const MAP_WITHHELD_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    #include <vector>
+    namespace wh {
+    enum class Colour { Red, Green };
+    struct Key {
+        int v;
+        bool operator<(const Key& other) const { return v < other.v; }
+    };
+    struct ByDesc {
+        bool operator()(int a, int b) const { return a > b; }
+    };
+    struct Blocked { int v; };
+    }
+    #define WITHHELD(name, ...) \\
+        inline std::unique_ptr<std::map<__VA_ARGS__>> make_##name() { \\
+            return std::make_unique<std::map<__VA_ARGS__>>(); \\
+        } \\
+        inline uint32_t count_##name(const std::map<__VA_ARGS__>& m) { \\
+            return static_cast<uint32_t>(m.size() + 100); \\
+        }
+    WITHHELD(float_key, float, int)
+    WITHHELD(char_key, char, int)
+    WITHHELD(vector_key, std::vector<int>, int)
+    WITHHELD(class_key, wh::Key, int)
+    WITHHELD(enum_key, wh::Colour, int)
+    WITHHELD(transparent, int, int, std::less<>)
+    WITHHELD(user_comparator, int, int, wh::ByDesc)
+    WITHHELD(enum_value, int, wh::Colour)
+    WITHHELD(vector_value, int, std::vector<int>)
+    WITHHELD(pointer_value, int, int*)
+    WITHHELD(char_value, int, char)
+    WITHHELD(blocked_value, int, wh::Blocked)
+"};
+
+/// Every map in [`MAP_WITHHELD_FIXTURES`], with the start of the reason its
+/// `get` stub gives.
+const MAP_WITHHELD: &[(&str, &str)] = &[
+    ("float_key", "the key type `float` is floating-point"),
+    ("char_key", "the key type `char` is a character type"),
+    (
+        "vector_key",
+        "the key type `std::vector<int, std::allocator<int>>` is a container",
+    ),
+    (
+        "class_key",
+        "the key type `wh::Key` is a class or enumeration",
+    ),
+    (
+        "enum_key",
+        "the key type `wh::Colour` is a class or enumeration",
+    ),
+    (
+        "transparent",
+        "the comparator is the transparent std::less<void>",
+    ),
+    (
+        "user_comparator",
+        "the comparator `wh::ByDesc` is not std::less<Key>",
+    ),
+    ("enum_value", "the mapped type `wh::Colour` is an enum"),
+    (
+        "vector_value",
+        "the mapped type `std::vector<int, std::allocator<int>>` is a container",
+    ),
+    ("pointer_value", "the mapped type `int*` is a pointer"),
+    ("char_value", "the mapped type `char` is a character type"),
+    (
+        "blocked_value",
+        "the mapped type `wh::Blocked` has no autocxx binding",
+    ),
+];
+
+/// Wants the reason starting `.0` to be the one an associated `get` stub
+/// carries: no other function between the two.
+struct MapGetWithheld(&'static str);
+
+impl CodeCheckerFns for MapGetWithheld {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let reason = format!("autocxx bindings couldn't be generated: {}", self.0);
+        let found = toks.match_indices(&reason).any(|(i, _)| {
+            toks[i..].find("fn ").is_some_and(|f| {
+                toks[i + f..].starts_with("fn get (_uhoh : autocxx :: BindingGenerationFailure)")
+            })
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "no get stub giving the reason {:?}",
+                self.0
+            )))
+        }
+    }
+}
+
+/// Each map `get` is withheld from has a stub saying why, keeps `len` and
+/// `is_empty`, and still reaches the C++ function taking it.
+#[test]
+fn test_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _) in MAP_WITHHELD {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(m.len(), 0);
+            assert!(m.is_empty());
+            assert_eq!(ffi::#count(&m), 100);
+        });
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let directives = directives_from_lists(&generate, &[], Some(quote! { block!("wh::Blocked") }));
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&[]);
+        for (_, reason) in MAP_WITHHELD {
+            checks.push(Box::new(MapGetWithheld(reason)));
+        }
+        checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+        run_test_ex(
+            "",
+            MAP_WITHHELD_FIXTURES,
+            quote! { #(#calls)* },
+            directives.clone(),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+/// `block!` for the one class [`MAP_WITHHELD_FIXTURES`] blocks, where the
+/// map `make_<name>` makes names it.
+fn withheld_extra_directives(name: &str) -> Option<TokenStream> {
+    (name == "blocked_value").then(|| quote! { block!("wh::Blocked") })
+}
+
+/// Calling `get` on the map `make_<name>` makes does not compile: the stub
+/// is an associated function. The key is of whatever type a lookup would
+/// take, so only the missing method can be what rustc refuses.
+fn assert_withheld_get_does_not_compile(name: &str) {
+    let make = quote::format_ident!("make_{}", name);
+    let make_name = format!("make_{name}");
+    let err = do_run_test(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let m = ffi::#make();
+            let _ = m.get(key());
+        },
+        directives_from_lists(&[&make_name], &[], withheld_extra_directives(name)),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("get was callable on a map it is withheld from");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0599"),
+            "expected no method `get`, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_map_lookup_withheld_float_key() {
+    assert_withheld_get_does_not_compile("float_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_char_key() {
+    assert_withheld_get_does_not_compile("char_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_vector_key() {
+    assert_withheld_get_does_not_compile("vector_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_class_key() {
+    assert_withheld_get_does_not_compile("class_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_enum_key() {
+    assert_withheld_get_does_not_compile("enum_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_transparent_comparator() {
+    assert_withheld_get_does_not_compile("transparent");
+}
+
+#[test]
+fn test_map_lookup_withheld_user_comparator() {
+    assert_withheld_get_does_not_compile("user_comparator");
+}
+
+#[test]
+fn test_map_lookup_withheld_enum_value() {
+    assert_withheld_get_does_not_compile("enum_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_vector_value() {
+    assert_withheld_get_does_not_compile("vector_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_pointer_value() {
+    assert_withheld_get_does_not_compile("pointer_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_char_value() {
+    assert_withheld_get_does_not_compile("char_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_blocked_value() {
+    assert_withheld_get_does_not_compile("blocked_value");
+}
+
+/// Under `unsafe_references_wrapped` a C++ reference reaches Rust as a
+/// `CppRef`, so `get`, which would hand out a plain reference, is withheld
+/// and `len` stays. autocxx accepts the policy only on nightly Rust.
+#[test]
+fn test_map_lookup_withheld_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        inline std::unique_ptr<std::map<int, int>> make() {
+            auto m = std::make_unique<std::map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    "};
+    let feature = Some(quote! {
+        #![feature(arbitrary_self_types_pointers)]
+    });
+    let run = |rust: TokenStream, checks: Option<autocxx_integration_tests::CodeChecker>| {
+        do_run_test(
+            "",
+            hdr,
+            rust,
+            directives_from_lists(&["make", "count"], &[], None),
+            None,
+            checks,
+            None,
+            "unsafe_references_wrapped",
+            feature.clone(),
+        )
+    };
+    let mut checks = map_checks(&[MAP_INT_INT_TYPEDEF]);
+    checks.push(Box::new(MapGetWithheld(
+        "the unsafe_references_wrapped safety policy",
+    )));
+    checks.push(make_string_finder(vec![
+        "pub fn len (& self) -> usize".to_string()
+    ]));
+    run(quote! {}, Some(make_checks_without_building(checks))).unwrap();
+    run(
+        quote! {
+            let m = ffi::make();
+            assert_eq!(m.len(), 1);
+            assert_eq!(ffi::count(m.as_cpp_ref()), 101);
+        },
+        None,
+    )
+    .unwrap();
+    let err = run(
+        quote! {
+            let m = ffi::make();
+            let _ = m.get(&autocxx::c_int(1));
+        },
+        None,
+    )
+    .expect_err("get was callable under the wrapped-references policy");
+    assert!(
+        matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
+        "expected no method `get`, got {err:?}"
+    );
+}
+
+/// Runs `rust` against `std::map<int, int>` from `make_ints` and `fill`, and
+/// wants rustc to refuse it with `code`.
+fn assert_map_lookup_borrow_refused(rust: TokenStream, code: &str) {
+    let err = do_run_test(
+        "",
+        MAP_LOOKUP_FIXTURES,
+        rust,
+        directives_from_lists(&["make_ints", "fill"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("safe code misused a reference get handed out");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains(code),
+            "expected rustc's {code}, but it said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+/// What `get` hands out is read-only.
+#[test]
+fn test_map_lookup_result_is_read_only() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            *m.get(&autocxx::c_int(1)).unwrap() = autocxx::c_int(3);
+        },
+        "E0594",
+    );
+}
+
+/// What `get` hands out does not outlive the `UniquePtr` owning the map.
+#[test]
+fn test_map_lookup_result_does_not_outlive_the_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            drop(m);
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0505",
+    );
+}
+
+/// While what `get` handed out is live, the map cannot be passed to C++ to
+/// be written through.
+#[test]
+fn test_map_lookup_result_blocks_pin_mut() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            ffi::fill(m.pin_mut());
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0502",
+    );
+}
+
 /// A member returning an instantiation of a *member* template of the same class
 /// template. The instantiation supplies its own template argument and not the
 /// enclosing template's, so its rendering would name a parameter it does not
