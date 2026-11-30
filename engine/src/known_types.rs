@@ -12,6 +12,10 @@ use indoc::indoc;
 use once_cell::sync::OnceCell;
 use syn::{parse_quote, TypePath};
 
+/// The class templates autocxx names by every argument of a specialization.
+/// See [`TypeDatabase::is_identity_template`].
+const IDENTITY_TEMPLATES: &[&str] = &["std::map"];
+
 /// The C++ character types which no Rust primitive is, listed as
 /// `(C++ spelling, the name bindgen invents for it, our newtype's path)`.
 ///
@@ -548,6 +552,19 @@ impl TypeDatabase {
 
     pub(crate) fn is_known_type(&self, ty: &QualifiedName) -> bool {
         self.get(ty).is_some()
+    }
+
+    /// Whether autocxx names an instantiation of the class template `ty` by
+    /// every argument of the specialization, as bindgen's specialization
+    /// marker reports them, where it is used and every argument is one it
+    /// allows: see `conversion::parse::specializations`.
+    ///
+    /// Limited to the templates autocxx has been taught to bind that way: a
+    /// template bindgen writes without some of its arguments is otherwise
+    /// refused, and naming one in C++ is all the binding there is - nothing
+    /// about it has been checked beyond that.
+    pub(crate) fn is_identity_template(&self, ty: &QualifiedName) -> bool {
+        IDENTITY_TEMPLATES.contains(&ty.to_cpp_name().as_str())
     }
 
     /// Whether this is the substitute type we made for some known type.

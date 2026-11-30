@@ -1,0 +1,824 @@
+Subject: Mark a template instantiation with all of its canonical arguments
+
+bindgen writes an instantiation as its template applied to the arguments
+for the parameters the definition uses, and to no others. Where a
+definition leaves some parameters unused - an empty comparator, an
+allocator, members which live in an opaque base - instantiations which
+differ only in those come out identical: `std::map<int, int>`,
+`std::map<int, int, std::less<>>` and `std::map<int, int, ByDesc>` are all
+`root::std::map`. That is faithful to the layout. A consumer which has to
+name the instantiation back to C++, though - in a typedef, a wrapper, a
+cast to a function pointer - has lost what told them apart.
+
+`--use-specialization-newtype-wrapper` writes an instantiation whose
+arguments libclang establishes as
+`__bindgen_marker_Specialization<Written, (A0, A1, ...)>`. `Written` is
+what is emitted today. The tuple holds every argument of the
+specialization in declaration order, as clang's canonical type has them
+(`clang_Type_getTemplateArgumentAsType` on the canonical type): defaults
+filled in and typedefs resolved, so every spelling of one specialization
+carries the same tuple and different specializations do not. Each element
+is `__bindgen_marker_CppName<T, "spelling">`. `T` is the argument named
+rather than laid out: an instantiation is itself marked, a class or enum
+is its path even where it is opaque, and `const` is written as
+`__bindgen_marker_Const` whether or not that marker was asked for
+elsewhere. `spelling` is its C++ spelling, built from the declarations
+clang names rather than from bindgen's names for them, which flatten a
+nested class `Outer::Inner` to `Outer_Inner`: a class or enum by its
+qualified name, the standard library's inline namespaces left out. Like
+the opaque, reference and const markers it is a fake type for the caller
+to replace; off by default, so nothing changes unless asked.
+
+The arguments are read where an instantiation is built from a clang type,
+and traced, so that what the tuple names is generated.
+
+The tuple is only worth having if two different types never share an
+encoding and every encoding names its type back, so the marker is written
+for a narrow set of arguments and for no others, whose output is what it
+was:
+
+- every argument is a type, of a kind listed: `void`, `bool`, `char`,
+  `signed char`, `unsigned char`, the standard signed and unsigned
+  integers, `float`, `double`, a class or enum, or a pointer to one of
+  those - not to another pointer - with `const` at either level. Not
+  `volatile`, references, `std::nullptr_t`, pointers to members,
+  functions, arrays, `__int128`, `char8_t`, `char16_t`, `char32_t`,
+  `wchar_t`, `long double` or anything else bindgen's rendering would
+  merge with another type, nor anything dependent on an enclosing
+  template's parameter;
+- the template `Written` names is not an alias template bindgen kept as
+  one, whose path names the alias while the tuple holds the arguments of
+  what it aliases;
+- the list has one argument per parameter the C++ template declares, so a
+  parameter pack is declined, and the definition bindgen resolved has as
+  many parameters: a stand-in declared with fewer is not the template;
+- the specialization and every class or enum reached from an argument is
+  named, declared directly in the global namespace or a named one - not in
+  a class, a function, an unnamed namespace, or an inline namespace
+  outside `std`, which its path leaves out and where two may declare one
+  name - and not hidden by a function, variable, using-declaration or
+  enumerator of the same name in that scope;
+- each of them is complete or can be completed: it has a definition, or
+  it is an implicit specialization, not yet instantiated, of a class
+  template which is defined and none of whose partial specializations is
+  declared without a definition. An explicit specialization, which clang
+  places where it is written rather than at its template, has to be
+  defined itself.
+
+An instantiation reconstructed from a flattened argument list has no clang
+type of its own and is not marked either.
+--- a/clang.rs
++++ b/clang.rs
+@@ -2084,6 +2084,15 @@ pub(crate) struct SourceLocation {
+ }
+ 
+ impl SourceLocation {
++    /// Whether this is exactly the same location as `other`, down to where
++    /// a macro expansion put each.
++    pub(crate) fn same_as(&self, other: &SourceLocation) -> bool {
++        // SAFETY: both locations were handed out by libclang for the
++        // translation unit, which outlives every cursor and location bindgen
++        // holds.
++        unsafe { clang_equalLocations(self.x, other.x) != 0 }
++    }
++
+     /// Get the (file, line, column, byte offset) tuple for this source
+     /// location.
+     pub(crate) fn location(&self) -> (File, usize, usize, usize) {
+--- a/codegen/helpers.rs
++++ b/codegen/helpers.rs
+@@ -178,6 +178,17 @@ pub(crate) fn reference(
+     }
+ }
+ 
++/// An instantiation written as `written`, marked with every argument of its
++/// specialization.
++pub(crate) fn specialization_wrapper(
++    written: syn::Type,
++    args: &[syn::Type],
++) -> syn::Type {
++    syn::parse_quote! {
++        __bindgen_marker_Specialization < #written, ( #(#args,)* ) >
++    }
++}
++
+ /// The name of the marker newtype `const_wrapper` puts round a `const` type.
+ const CONST_MARKER: &str = "__bindgen_marker_Const";
+ 
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6142,14 +6142,149 @@ impl TryToRustTy for TemplateInstantiation {
+             })
+             .collect::<error::Result<Vec<_>>>()?;
+ 
+-        Ok(if template_args.is_empty() {
++        let written = if template_args.is_empty() {
+             syn::parse_quote! { #ty }
+         } else {
+             syn::parse_quote! { #ty<#(#template_args),*> }
+-        })
++        };
++        if !ctx.options().use_specialization_newtype_wrapper {
++            return Ok(written);
++        }
++        // A stand-in declared with fewer parameters than the template it
++        // replaces is not that template, and the arguments do not belong to
++        // it.
++        let marker = self
++            .canonical_template_arguments()
++            .filter(|args| args.len() == def_params.len())
++            .and_then(|_| self.specialization_marker(ctx, written.clone()));
++        Ok(marker.unwrap_or(written))
++    }
++}
++
++impl TemplateInstantiation {
++    /// `written` marked with every argument of this specialization, or `None`
++    /// if they were not asked for, not established, or one has no name.
++    fn specialization_marker(
++        &self,
++        ctx: &BindgenContext,
++        written: syn::Type,
++    ) -> Option<syn::Type> {
++        // An alias template bindgen kept is named by its own path, and the
++        // tuple holds the arguments of what it aliases.
++        let def = self
++            .template_definition()
++            .into_resolver()
++            .through_type_refs()
++            .resolve(ctx);
++        if def
++            .as_type()
++            .is_some_and(|ty| matches!(ty.kind(), TypeKind::TemplateAlias(..)))
++        {
++            return None;
++        }
++        let args = self
++            .canonical_template_arguments()?
++            .iter()
++            .enumerate()
++            .map(|(index, arg)| {
++                let rendered = specialization_arg_rust_ty(ctx, *arg)?;
++                let spelling = self.cpp_spelling(index)?;
++                Some(syn::parse_quote! {
++                    __bindgen_marker_CppName<#rendered, #spelling>
++                })
++            })
++            .collect::<Option<Vec<syn::Type>>>()?;
++        Some(helpers::specialization_wrapper(written, &args))
+     }
+ }
+ 
++/// One argument of a specialization, as `__bindgen_marker_Specialization`'s
++/// tuple names it: by what it is rather than how it is laid out, so a class
++/// or enum is its path even if opaque, and an instantiation is marked whether
++/// or not its definition drops anything. `None` for anything the marker does
++/// not name: see `nameable`, which turns the same kinds away at parse time.
++fn specialization_arg_rust_ty(
++    ctx: &BindgenContext,
++    arg: TypeId,
++) -> Option<syn::Type> {
++    let (ty, is_const) = specialization_arg_parts(ctx, arg)?;
++    Some(tuple_qualified(ty, is_const))
++}
++
++/// `ty` with its own `const` as the const marker writes it. Inside the tuple
++/// it is written whether or not that marker was asked for elsewhere: without
++/// it `T` and `const T` would be one encoding.
++fn tuple_qualified(ty: syn::Type, is_const: bool) -> syn::Type {
++    if is_const {
++        syn::parse_quote! { __bindgen_marker_Const<#ty> }
++    } else {
++        ty
++    }
++}
++
++/// `specialization_arg_rust_ty`'s type before its own `const`, and whether it
++/// has one.
++fn specialization_arg_parts(
++    ctx: &BindgenContext,
++    arg: TypeId,
++) -> Option<(syn::Type, bool)> {
++    let outer = ctx.resolve_type(arg);
++    let item = arg.into_resolver().through_type_refs().resolve(ctx);
++    let ty = item.expect_type();
++    if outer.is_volatile() || ty.is_volatile() {
++        return None;
++    }
++    let is_const = outer.is_const() || ty.is_const();
++    let unqualified: syn::Type = match *ty.kind() {
++        TypeKind::TemplateInstantiation(ref inst) => {
++            let def = inst
++                .template_definition()
++                .into_resolver()
++                .through_type_refs()
++                .resolve(ctx);
++            let path = def.namespace_aware_canonical_path(ctx);
++            let path = path.into_iter().map(|p| ctx.rust_ident(p));
++            inst.specialization_marker(
++                ctx,
++                syn::parse_quote! { #(#path)::* },
++            )?
++        }
++        TypeKind::Pointer(pointee) => {
++            let (pointee, pointee_is_const) =
++                specialization_arg_parts(ctx, pointee)?;
++            pointee.to_ptr(pointee_is_const)
++        }
++        TypeKind::Comp(..) | TypeKind::Enum(..) => {
++            if ty.name().is_none() {
++                return None;
++            }
++            let path = item.namespace_aware_canonical_path(ctx);
++            let path = path.into_iter().map(|p| ctx.rust_ident(p));
++            syn::parse_quote! { #(#path)::* }
++        }
++        TypeKind::Void |
++        TypeKind::Float(
++            crate::ir::ty::FloatKind::Float | crate::ir::ty::FloatKind::Double,
++        ) |
++        TypeKind::Int(
++            IntKind::Bool |
++            IntKind::Char { .. } |
++            IntKind::SChar |
++            IntKind::UChar |
++            IntKind::Short |
++            IntKind::UShort |
++            IntKind::Int |
++            IntKind::UInt |
++            IntKind::Long |
++            IntKind::ULong |
++            IntKind::LongLong |
++            IntKind::ULongLong,
++        ) => ty.try_to_unqualified_rust_ty(ctx, item).ok()?,
++        _ => return None,
++    };
++    Some((unqualified, is_const))
++}
++
+ impl TryToRustTy for FunctionSig {
+     type Extra = Item;
+ 
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -416,6 +416,10 @@ pub(crate) struct BindgenContext {
+     /// The translation unit for parsing.
+     translation_unit: clang::TranslationUnit,
+ 
++    /// What the specialization marker asks of the whole translation unit,
++    /// found on first use. See `NamespaceScopeFacts`.
++    namespace_scope_facts: Option<NamespaceScopeFacts>,
++
+     /// The translation unit for macro fallback parsing.
+     fallback_tu: Option<clang::FallbackTranslationUnit>,
+ 
+@@ -648,6 +652,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             collected_typerefs: false,
+             in_codegen: false,
+             translation_unit,
++            namespace_scope_facts: None,
+             fallback_tu: None,
+             target_info,
+             options,
+@@ -2064,7 +2069,8 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             return None;
+         }
+         let type_kind = TypeKind::TemplateInstantiation(
+-            TemplateInstantiation::new(template, args),
++            TemplateInstantiation::new(template, args)
++                .with_canonical_args_of(ty, self),
+         );
+         let name = ty.spelling();
+         let name = if name.is_empty() { None } else { Some(name) };
+@@ -2508,6 +2514,104 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         &self.translation_unit
+     }
+ 
++    /// Whether the class template `template` has a partial specialization
++    /// which the translation unit declares and never defines.
++    pub(crate) fn has_undefined_partial_specialization(
++        &mut self,
++        template: &Cursor,
++    ) -> bool {
++        let usr = template.usr();
++        let facts = self.namespace_scope_facts();
++        usr.is_some_and(|usr| {
++            facts.undefined_partial_specializations.contains(&usr)
++        })
++    }
++
++    /// Whether a function, variable or enumerator declared in the same scope
++    /// as the class or enum `declaration` has its name, and so hides it from
++    /// its plain name.
++    pub(crate) fn is_hidden_class_name(&mut self, declaration: &Cursor) -> bool {
++        let key = (
++            self.scope_key(&declaration.semantic_parent()),
++            declaration.spelling(),
++        );
++        self.namespace_scope_facts().hiding_names.contains(&key)
++    }
++
++    /// The key a scope is known by in `NamespaceScopeFacts`.
++    fn scope_key(&self, scope: &Cursor) -> String {
++        if *scope == self.translation_unit.cursor() {
++            String::new()
++        } else {
++            scope.usr().unwrap_or_default()
++        }
++    }
++
++    fn namespace_scope_facts(&mut self) -> &NamespaceScopeFacts {
++        use clang_sys::*;
++
++        if self.namespace_scope_facts.is_none() {
++            let mut facts = NamespaceScopeFacts::default();
++            let tu = self.translation_unit.cursor();
++            let scope_key = |scope: Cursor| {
++                if scope == tu {
++                    String::new()
++                } else {
++                    scope.usr().unwrap_or_default()
++                }
++            };
++            tu.visit(|cursor| match cursor.kind() {
++                CXCursor_ClassTemplatePartialSpecialization => {
++                    if cursor.definition().is_none() {
++                        if let Some(usr) = cursor
++                            .specialized()
++                            .and_then(|primary| primary.usr())
++                        {
++                            facts.undefined_partial_specializations.insert(usr);
++                        }
++                    }
++                    CXChildVisit_Continue
++                }
++                CXCursor_FunctionDecl |
++                CXCursor_FunctionTemplate |
++                CXCursor_VarDecl |
++                CXCursor_UsingDeclaration => {
++                    facts.hiding_names.insert((
++                        scope_key(cursor.semantic_parent()),
++                        cursor.spelling(),
++                    ));
++                    CXChildVisit_Continue
++                }
++                // An unscoped enum's enumerators are declared in the scope
++                // the enum is.
++                CXCursor_EnumConstantDecl => {
++                    let enumeration = cursor.semantic_parent();
++                    let scope = if enumeration.is_scoped_enum() {
++                        enumeration
++                    } else {
++                        enumeration.semantic_parent()
++                    };
++                    facts
++                        .hiding_names
++                        .insert((scope_key(scope), cursor.spelling()));
++                    CXChildVisit_Continue
++                }
++                CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_EnumDecl |
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_ClassTemplate => CXChildVisit_Recurse,
++                _ => CXChildVisit_Continue,
++            });
++            self.namespace_scope_facts = Some(facts);
++        }
++        self.namespace_scope_facts
++            .as_ref()
++            .expect("filled in just above")
++    }
++
+     /// Initialize fallback translation unit if it does not exist and
+     /// then return a mutable reference to the fallback translation unit.
+     pub(crate) fn try_ensure_fallback_translation_unit(
+@@ -3623,3 +3727,16 @@ fn unused_regex_diagnostic(item: &str, name: &str, _ctx: &BindgenContext) {
+             .display();
+     }
+ }
++
++/// Facts about the whole translation unit the specialization marker needs,
++/// gathered in one walk over it.
++#[derive(Debug, Default)]
++struct NamespaceScopeFacts {
++    /// The USRs of the class templates with a partial specialization the
++    /// translation unit declares and never defines.
++    undefined_partial_specializations: HashSet<String>,
++    /// Each scope, by `BindgenContext::scope_key`, with the name of every
++    /// function, variable, using-declaration or enumerator declared in it.
++    hiding_names: HashSet<(String, String)>,
++}
++
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -203,6 +203,12 @@ pub(crate) struct TemplateInstantiation {
+     /// The concrete template arguments, which will be substituted in the
+     /// definition for the generic template parameters.
+     args: Vec<TypeId>,
++    /// Every argument of the specialization as clang's canonical type has
++    /// it, or `None` where that is not asked for or not established. See
++    /// `canonical_spellings`.
++    canonical_args: Option<Vec<TypeId>>,
++    /// For each of `canonical_args`, its C++ spelling. See `cpp_spelling`.
++    cpp_spellings: Vec<String>,
+ }
+ 
+ impl TemplateInstantiation {
+@@ -214,9 +220,96 @@ impl TemplateInstantiation {
+         TemplateInstantiation {
+             definition,
+             args: args.into_iter().collect(),
++            canonical_args: None,
++            cpp_spellings: Vec::new(),
+         }
+     }
+ 
++    /// Record `ty`'s canonical template arguments, if they were asked for.
++    pub(crate) fn with_canonical_args_of(
++        mut self,
++        ty: &clang::Type,
++        ctx: &mut BindgenContext,
++    ) -> TemplateInstantiation {
++        if !ctx.options().use_specialization_newtype_wrapper {
++            return self;
++        }
++        let Some(canonical) = ty
++            .canonical_type()
++            .template_args()
++            .map(Iterator::collect::<Vec<_>>)
++        else {
++            return self;
++        };
++        if let Some(spellings) =
++            Self::canonical_spellings(ty, &canonical, ctx)
++        {
++            self.cpp_spellings = spellings;
++            self.canonical_args = Some(
++                canonical
++                    .into_iter()
++                    .map(|t| {
++                        Item::from_ty_or_ref(t, t.declaration(), None, ctx)
++                    })
++                    .collect(),
++            );
++        }
++        self
++    }
++
++    /// The C++ spelling of argument `index` of the specialization, where the
++    /// marker carries it.
++    pub(crate) fn cpp_spelling(&self, index: usize) -> Option<&str> {
++        self.cpp_spellings.get(index).map(String::as_str)
++    }
++
++    /// The C++ spelling of every argument of the specialization `ty` names,
++    /// `canonical`: in declaration order, defaults filled in, sugar gone, so
++    /// that every spelling of one specialization gives the same list. Built
++    /// from the declarations clang names, never from bindgen's own names for
++    /// them - see [`cpp_spelling`].
++    ///
++    /// `None` unless the template declares one parameter per argument, so a
++    /// pack, which expands to several, is declined, and the specialization
++    /// and every argument are [`nameable`].
++    fn canonical_spellings(
++        ty: &clang::Type,
++        args: &[clang::Type],
++        ctx: &mut BindgenContext,
++    ) -> Option<Vec<String>> {
++        use clang_sys::*;
++
++        let canonical = ty.canonical_type();
++        if !nameable(&canonical, ctx) ||
++            !args.iter().all(|t| nameable(t, ctx))
++        {
++            return None;
++        }
++        let template = canonical.declaration().specialized()?;
++        let mut params = 0;
++        template.visit(|child| {
++            if matches!(
++                child.kind(),
++                CXCursor_TemplateTypeParameter |
++                    CXCursor_NonTypeTemplateParameter |
++                    CXCursor_TemplateTemplateParameter
++            ) {
++                params += 1;
++            }
++            CXChildVisit_Continue
++        });
++        if params != args.len() {
++            return None;
++        }
++        args.iter().map(cpp_spelling).collect()
++    }
++
++    /// Every argument of the specialization as clang's canonical type has it,
++    /// if that was asked for and established.
++    pub(crate) fn canonical_template_arguments(&self) -> Option<&[TypeId]> {
++        self.canonical_args.as_deref()
++    }
++
+     /// Get the template definition for this instantiation.
+     pub(crate) fn template_definition(&self) -> TypeId {
+         self.definition
+@@ -303,10 +396,10 @@ impl TemplateInstantiation {
+         let template_definition =
+             Item::from_ty_or_ref(definition.cur_type(), definition, None, ctx);
+ 
+-        Some(TemplateInstantiation::new(
+-            template_definition,
+-            template_args,
+-        ))
++        Some(
++            TemplateInstantiation::new(template_definition, template_args)
++                .with_canonical_args_of(ty, ctx),
++        )
+     }
+ }
+ 
+@@ -359,5 +452,203 @@ impl Trace for TemplateInstantiation {
+         for arg in self.template_arguments() {
+             tracer.visit_kind(arg.into(), EdgeKind::TemplateArgument);
+         }
++        for arg in self.canonical_template_arguments().unwrap_or_default() {
++            tracer.visit_kind(arg.into(), EdgeKind::TemplateArgument);
++        }
++    }
++}
++
++/// The C++ spelling of the canonical type `ty`, built from what clang says
++/// each class, enum and builtin in it is: a class or enum by its qualified
++/// name, with the standard library's inline namespaces left out.
++///
++/// `None` for anything [`nameable`] turns away, and for a template argument
++/// which is not a type.
++fn cpp_spelling(ty: &clang::Type) -> Option<String> {
++    use clang_sys::*;
++
++    let unqualified = match ty.kind() {
++        CXType_Void => "void".to_owned(),
++        CXType_Bool => "bool".to_owned(),
++        CXType_Char_U | CXType_Char_S => "char".to_owned(),
++        CXType_SChar => "signed char".to_owned(),
++        CXType_UChar => "unsigned char".to_owned(),
++        CXType_Short => "short".to_owned(),
++        CXType_UShort => "unsigned short".to_owned(),
++        CXType_Int => "int".to_owned(),
++        CXType_UInt => "unsigned int".to_owned(),
++        CXType_Long => "long".to_owned(),
++        CXType_ULong => "unsigned long".to_owned(),
++        CXType_LongLong => "long long".to_owned(),
++        CXType_ULongLong => "unsigned long long".to_owned(),
++        CXType_Float => "float".to_owned(),
++        CXType_Double => "double".to_owned(),
++        CXType_Pointer => {
++            let spelled = format!("{}*", cpp_spelling(&ty.pointee_type()?)?);
++            // A pointer's own `const` follows it.
++            return Some(if ty.is_const() {
++                format!("{spelled} const")
++            } else {
++                spelled
++            });
++        }
++        CXType_Record | CXType_Enum => qualified_spelling(ty)?,
++        _ => return None,
++    };
++    Some(if ty.is_const() {
++        format!("const {unqualified}")
++    } else {
++        unqualified
++    })
++}
++
++/// The qualified C++ name of the class or enum `ty`, with its arguments if
++/// it is a specialization. See [`cpp_spelling`].
++fn qualified_spelling(ty: &clang::Type) -> Option<String> {
++    use clang_sys::*;
++
++    let declaration = ty.declaration();
++    let mut scopes = Vec::new();
++    let mut current = declaration.fallible_semantic_parent();
++    while let Some(parent) = current {
++        if parent == declaration.translation_unit() {
++            break;
++        }
++        match parent.kind() {
++            CXCursor_LinkageSpec => {}
++            CXCursor_Namespace if parent.is_inline_namespace() => {}
++            CXCursor_Namespace => scopes.push(parent.spelling()),
++            _ => return None,
++        }
++        current = parent.fallible_semantic_parent();
++    }
++    scopes.reverse();
++    scopes.push(declaration.spelling());
++    let name = scopes.join("::");
++    if let Some(args) = ty.template_args() {
++        let args = args
++            .map(|arg| cpp_spelling(&arg))
++            .collect::<Option<Vec<_>>>()?;
++        return Some(format!("{name}<{}>", args.join(", ")));
++    }
++    Some(name)
++}
++
++/// Whether the marker can name `ty` exactly, by a spelling no other C++ type
++/// has and which names `ty` from namespace scope.
++///
++/// The encoding is bindgen's Rust rendering, which is made for layout and
++/// merges some types - `std::nullptr_t` is `*const c_void`, `char16_t` is
++/// `u16`, a reference is a pointer - so the kinds are listed, not excluded:
++/// `void`, `bool`, the character and integer kinds bindgen renders by a name
++/// of their own, `float`, `double`, a pointer to any of those or to a class
++/// or enum - not to another pointer - with `const` at either level, and a
++/// class or enum which [`is_declared_in_a_namespace`], is complete or can be
++/// completed (see [`can_be_complete`]), and whose name no function, variable
++/// or enumerator hides. Nothing `volatile`.
++fn nameable(ty: &clang::Type, ctx: &mut BindgenContext) -> bool {
++    use clang_sys::*;
++
++    if ty.is_volatile() {
++        return false;
++    }
++    match ty.kind() {
++        CXType_Void | CXType_Bool | CXType_Char_U | CXType_UChar |
++        CXType_UShort | CXType_UInt | CXType_ULong | CXType_ULongLong |
++        CXType_Char_S | CXType_SChar | CXType_Short | CXType_Int |
++        CXType_Long | CXType_LongLong | CXType_Float | CXType_Double => true,
++        CXType_Pointer => ty.pointee_type().is_some_and(|pointee| {
++            pointee.kind() != CXType_Pointer && nameable(&pointee, ctx)
++        }),
++        CXType_Record | CXType_Enum => {
++            let declaration = ty.declaration();
++            !ty.spelling().contains("type-parameter") &&
++                is_declared_in_a_namespace(declaration) &&
++                can_be_complete(ty, ctx) &&
++                !ctx.is_hidden_class_name(&declaration)
++        }
++        _ => false,
++    }
++}
++
++/// Whether the class or enum `declaration` is named, and declared directly
++/// in the global namespace or a named one: not in a class, a function or an
++/// unnamed namespace, nor in an inline namespace outside `std`, whose name
++/// its path leaves out and where two may declare the same name. Within `std`
++/// inline namespaces are the implementation's own versioning namespaces,
++/// which a program may not add to and which declare each name once.
++fn is_declared_in_a_namespace(declaration: clang::Cursor) -> bool {
++    use clang_sys::*;
++
++    if declaration.is_anonymous() || declaration.spelling().is_empty() {
++        return false;
++    }
++    let mut current = declaration;
++    while let Some(parent) = current.fallible_semantic_parent() {
++        match parent.kind() {
++            _ if parent == current.translation_unit() => return true,
++            CXCursor_LinkageSpec => {}
++            CXCursor_Namespace => {
++                if parent.spelling().is_empty() ||
++                    (parent.is_inline_namespace() && !is_within_std(parent))
++                {
++                    return false;
++                }
++            }
++            _ => return false,
++        }
++        current = parent;
++    }
++    true
++}
++
++/// Whether the namespace `namespace` is `std` or nested in it.
++fn is_within_std(namespace: clang::Cursor) -> bool {
++    let mut current = namespace;
++    loop {
++        match current.fallible_semantic_parent() {
++            Some(parent) if parent.kind() == clang_sys::CXCursor_Namespace => {
++                current = parent
++            }
++            _ => return current.spelling() == "std",
++        }
++    }
++}
++
++/// Whether the class `ty` is complete, or one C++ can complete.
++///
++/// A class with a definition is - which includes a specialization explicitly
++/// instantiated, by a definition or an `extern template` declaration. An
++/// explicit specialization, which clang places where it is written rather than
++/// at its template, is complete only if it is defined. An implicit one not
++/// yet instantiated has no definition of its own, and C++ makes it from its
++/// template's - or from a partial specialization's, if one matches, which
++/// libclang does not say before instantiating; so it counts as completable
++/// only if the template is defined and every partial specialization of it is
++/// too. `F<int>` for a `template
++/// <class T> struct F;` never defined, or for a `template <> struct F<int>;`
++/// never defined, cannot be completed, and destroying something which holds
++/// one does not compile. A specialization's own arguments are its own
++/// marker's business.
++fn can_be_complete(ty: &clang::Type, ctx: &mut BindgenContext) -> bool {
++    use clang_sys::*;
++
++    if ty.kind() != CXType_Record {
++        return true;
++    }
++    let declaration = ty.declaration();
++    if declaration.definition().is_some() {
++        return true;
+     }
++    let Some(template) = declaration.specialized() else {
++        return false;
++    };
++    // The whole location, macro expansion included: an explicit
++    // specialization in another header can share a line and column with its
++    // template, and one written by the same macro as it shares the place the
++    // macro was used.
++    let is_implicit = declaration.location().same_as(&template.location());
++    is_implicit &&
++        template.definition().is_some() &&
++        !ctx.has_undefined_partial_specialization(&template)
+ }
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -526,6 +526,9 @@ struct BindgenCommand {
+     /// Wrap volatile-qualified types in a newtype marker
+     #[arg(long)]
+     use_volatile_newtype_wrapper: bool,
++    /// Mark template instantiations with all of their canonical arguments
++    #[arg(long)]
++    use_specialization_newtype_wrapper: bool,
+     /// Enables generation of vtable functions.
+     #[arg(long)]
+     vtable_generation: bool,
+@@ -747,6 +750,7 @@ where
+         use_reference_newtype_wrapper,
+         use_const_newtype_wrapper,
+         use_volatile_newtype_wrapper,
++        use_specialization_newtype_wrapper,
+         use_long_double_newtype_wrapper,
+         use_float128_newtype_wrapper,
+         vtable_generation,
+@@ -1068,6 +1072,7 @@ where
+             use_reference_newtype_wrapper,
+             use_const_newtype_wrapper,
+             use_volatile_newtype_wrapper,
++            use_specialization_newtype_wrapper,
+             use_long_double_newtype_wrapper,
+             use_float128_newtype_wrapper,
+             vtable_generation,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -375,6 +375,48 @@ options! {
+         as_args: "--use-volatile-newtype-wrapper",
+     },
+ 
++    /// Use a newtype wrapper to name a template instantiation by all of its
++    /// arguments. bindgen writes an instantiation as its template applied
++    /// only to the arguments for parameters the definition uses, so
++    /// instantiations differing only in the others come out identical, and
++    /// an argument spelled through a typedef comes out as the typedef. With
++    /// this, an instantiation is written as
++    /// `__bindgen_marker_Specialization<Written, (A0, A1, ...)>`, where
++    /// `Written` is what would otherwise be emitted and the tuple holds every
++    /// argument of the specialization, in declaration order, as clang's
++    /// canonical type has it: defaults filled in, typedefs resolved. Each
++    /// element is `__bindgen_marker_CppName<T, "spelling">`: `T` is the
++    /// argument as bindgen renders it, an instantiation marked the same way
++    /// and a class or enum named by its path even where it is opaque, and
++    /// `spelling` is its C++ spelling built from the declarations clang
++    /// names. Inside the tuple `const` is written as `__bindgen_marker_Const`
++    /// whether or not that marker was asked for elsewhere. The markers are
++    /// fake types to be replaced by post-processing the output.
++    ///
++    /// No marker is written unless the template written is the one
++    /// specialized, with one argument per declared parameter, and every
++    /// argument is `void`, `bool`, a character or integer type bindgen names
++    /// by a name of its own (not `char16_t`, `char32_t`, `char8_t`,
++    /// `wchar_t` or `__int128`), `float` or `double`, a class or enum, or a
++    /// pointer to one of those - not to another pointer - with `const`
++    /// allowed at either level and `volatile` at neither. Every class or enum
++    /// named, the specialization's own included, has to be declared directly
++    /// in the global namespace or a named one which is not inline (the
++    /// standard library's own inline namespaces excepted), not be hidden by
++    /// a function, variable or enumerator of the same name in its scope, and
++    /// be complete or able to be completed.
++    use_specialization_newtype_wrapper: bool {
++        methods: {
++            /// If this is true, mark template instantiations with a fake
++            /// newtype wrapper carrying all of their canonical arguments.
++            pub fn use_specialization_newtype_wrapper(mut self, doit: bool) -> Builder {
++                self.options.use_specialization_newtype_wrapper = doit;
++                self
++            }
++        },
++        as_args: "--use-specialization-newtype-wrapper",
++    },
++
+     /// Whether a C++ `long double` should be marked as one.
+     ///
+     /// bindgen renders `long double` by its size: `f64` where it is eight

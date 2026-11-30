@@ -125,6 +125,138 @@ pub(crate) enum HolderSurface {
         payload: Box<Type>,
         deps: HashSet<QualifiedName>,
     },
+    /// A `std::map` specialization: `len` and `is_empty` always, and `get`
+    /// where [`MapLookup`] allows it.
+    Map { lookup: MapLookup },
+}
+
+/// Whether a bound `std::map` gets `get`, and with what types.
+#[derive(Debug)]
+pub(crate) enum MapLookup {
+    Get {
+        /// The key, as the `cxx::bridge` spells it.
+        key: Box<Type>,
+        /// The mapped type, as the `cxx::bridge` spells it.
+        value: Box<Type>,
+        /// The mapped type, where it is a class, which has to be generated
+        /// for `get` to name it.
+        value_class: Option<QualifiedName>,
+        /// Every name converting the key and the mapped type met.
+        deps: HashSet<QualifiedName>,
+    },
+    Withheld(MapLookupRefusal),
+}
+
+/// Why a bound `std::map` has no `get`. Displayed as the reason on the stub
+/// generated in its place.
+#[derive(Debug, Clone)]
+pub(crate) enum MapLookupRefusal {
+    FloatKey(String),
+    PointerKey(String),
+    CharacterKey(String),
+    ContainerKey(String),
+    ClassOrEnumKey(String),
+    OtherKey(String),
+    TransparentComparator,
+    UserComparator(String),
+    EnumValue(String),
+    ValueNotGenerated { value: String, why: String },
+    PointerValue(String),
+    CharacterValue(String),
+    ContainerValue(String),
+    OtherValue(String),
+    WrappedReferences,
+}
+
+const MAP_KEYS: &str = "get is generated only for bool, built-in integer and std::string keys";
+
+impl std::fmt::Display for MapLookupRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FloatKey(k) => write!(
+                f,
+                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN does not order under std::less)"
+            ),
+            Self::PointerKey(k) => write!(
+                f,
+                "the key type `{k}` is a pointer; lookup by pointer key is not supported yet"
+            ),
+            Self::CharacterKey(k) => write!(f, "the key type `{k}` is a character type; {MAP_KEYS}"),
+            Self::ContainerKey(k) => write!(f, "the key type `{k}` is a container; {MAP_KEYS}"),
+            Self::ClassOrEnumKey(k) => {
+                write!(f, "the key type `{k}` is a class or enumeration; {MAP_KEYS}")
+            }
+            Self::OtherKey(k) => write!(f, "the key type `{k}` is not supported; {MAP_KEYS}"),
+            Self::TransparentComparator => write!(
+                f,
+                "the comparator is the transparent std::less<void>; get is generated only for the default std::less<Key>"
+            ),
+            Self::UserComparator(c) => write!(
+                f,
+                "the comparator `{c}` is not std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so get is generated only for the default comparator"
+            ),
+            Self::EnumValue(v) => write!(
+                f,
+                "the mapped type `{v}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out"
+            ),
+            Self::ValueNotGenerated { value, why } => {
+                write!(f, "the mapped type `{value}` has no autocxx binding: {why}")
+            }
+            Self::PointerValue(v) => write!(
+                f,
+                "the mapped type `{v}` is a pointer; get is not generated for it yet"
+            ),
+            Self::CharacterValue(v) => write!(
+                f,
+                "the mapped type `{v}` is a character type; get is not generated for it yet"
+            ),
+            Self::ContainerValue(v) => write!(
+                f,
+                "the mapped type `{v}` is a container; get is not generated for it yet"
+            ),
+            Self::OtherValue(v) => write!(
+                f,
+                "the mapped type `{v}` is not supported; get is not generated for it yet"
+            ),
+            Self::WrappedReferences => write!(
+                f,
+                "the unsafe_references_wrapped safety policy hands C++ references to Rust as CppRef, and get would return a plain Rust reference"
+            ),
+        }
+    }
+}
+
+/// One of the C++ helper functions autocxx generates beside a bound
+/// `std::map`.
+#[derive(Copy, Clone)]
+pub(crate) enum MapShim {
+    /// `std::map::size`.
+    Len,
+    /// `std::map::empty`.
+    IsEmpty,
+    /// One `std::map::find`, answering the address of the mapped value or
+    /// null.
+    Get,
+}
+
+impl MapShim {
+    /// What the method is called on the Rust side, and the tail of what the
+    /// C++ function is called.
+    pub(crate) fn rust_name(self) -> &'static str {
+        match self {
+            Self::Len => "len",
+            Self::IsEmpty => "is_empty",
+            Self::Get => "get",
+        }
+    }
+
+    /// The C++ function's name, and the name the `cxx::bridge` declares it
+    /// by. Unique per `include_cpp!`: cxx names the symbol after the
+    /// function alone, and two bridges binding one specialization both
+    /// declare it.
+    pub(crate) fn cpp_name(self, holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+        config.uniquify_name_per_mod(&shim_cpp_name(holder, self.rust_name()))
+    }
 }
 
 impl HolderSurface {
@@ -140,14 +272,21 @@ impl HolderSurface {
     /// collector may keep a holder whose payload it collected, and an ignored
     /// payload leaves accessors naming a type nothing declares.
     pub(crate) fn deps(&self) -> impl Iterator<Item = &QualifiedName> {
-        match self {
+        let deps = match self {
             Self::SharedPtr { deps, .. }
             | Self::UniquePtr { deps, .. }
             | Self::WeakPtr { deps, .. }
             | Self::VectorOfPointers { deps, .. }
             | Self::CustomPtr { deps, .. }
-            | Self::ConstRef { deps, .. } => deps.iter(),
-        }
+            | Self::ConstRef { deps, .. }
+            | Self::Map {
+                lookup: MapLookup::Get { deps, .. },
+            } => Some(deps),
+            Self::Map {
+                lookup: MapLookup::Withheld(_),
+            } => None,
+        };
+        deps.into_iter().flatten()
     }
 }
 
@@ -888,6 +1027,18 @@ impl SubclassName {
     }
 }
 
+/// Where the template arguments an [`Api::ConcreteType`] is named by came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConcreteProvenance {
+    /// As bindgen wrote the instantiation: the arguments for the parameters
+    /// its definition uses, under the names the header spelled them with.
+    Written,
+    /// Every argument of the specialization as clang's canonical type has
+    /// it, read from bindgen's specialization marker. Only for a template
+    /// [`crate::known_types::TypeDatabase::is_identity_template`] names.
+    CanonicalSpecialization,
+}
+
 #[derive(std::fmt::Debug)]
 /// Different types of API we might encounter.
 ///
@@ -957,6 +1108,9 @@ pub(crate) enum Api<T: AnalysisPhase> {
         /// destructor is therefore withheld: see
         /// [`ConvertErrorFromCpp::InstantiationOnIncompleteType`].
         incomplete_argument: Option<QualifiedName>,
+        /// Where the template arguments this instantiation is named by came
+        /// from.
+        provenance: ConcreteProvenance,
     },
     /// A simple note that we want to make a constructor for
     /// a `std::string` on the heap.

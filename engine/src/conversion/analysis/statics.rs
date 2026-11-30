@@ -12,7 +12,10 @@ use syn::parse_quote;
 
 use crate::{
     conversion::{
-        api::{Api, ApiName, CppVisibility, FuncToConvert, HolderSurface, Provenance, TypeKind},
+        api::{
+            Api, ApiName, ConcreteProvenance, CppVisibility, FuncToConvert, HolderSurface,
+            Provenance, TypeKind,
+        },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
         error_reporter::convert_item_apis,
@@ -227,6 +230,7 @@ fn holder_for(
         // The payload of a `const T&` holder is a type which was itself
         // converted, so an incomplete one was turned down before we got here.
         incomplete_argument: None,
+        provenance: ConcreteProvenance::Written,
     });
     Ok(name)
 }

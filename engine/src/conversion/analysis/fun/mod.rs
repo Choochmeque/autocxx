@@ -9,6 +9,8 @@
 mod bridge_name_tracker;
 pub(crate) mod function_wrapper;
 mod implicit_constructors;
+mod overload_ambiguity;
+pub(crate) use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod subclass;
 
@@ -84,6 +86,7 @@ use self::{
     implicit_constructors::{
         discard_deleted_defaulted_members, find_constructors_present, ItemsFound, WhyNoConstructors,
     },
+    overload_ambiguity::{refuse_ambiguous_overloads, ParamPassing},
     overload_tracker::OverloadTracker,
     subclass::{
         create_subclass_constructor, create_subclass_fn_wrapper, create_subclass_function,
@@ -170,6 +173,14 @@ pub(crate) enum RustRenameStrategy {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FnAnalysis {
+    /// Whether a parameter or the return is a std::map specialization by
+    /// value, whatever else refused the function. Nothing generated from the
+    /// function - a wrapper, an override, a `_super` helper - may take or
+    /// return one.
+    pub(crate) passes_specialization_by_value: bool,
+    /// Whether a parameter or the return is a std::map specialization by
+    /// rvalue reference, which a subclass override would take by value.
+    pub(crate) passes_specialization_by_rvalue_reference: bool,
     /// Each entry in the cxx::bridge needs to have a unique name, even if
     /// (from the perspective of Rust and C++) things are in different
     /// namespaces/mods.
@@ -235,6 +246,8 @@ pub(crate) struct ArgumentAnalysis {
     /// only where C++ will add the qualifier back by itself, and that is a
     /// conversion a call makes: it needs our own wrapper to be made in.
     has_buried_volatile: bool,
+    /// How C++ declared this parameter, for telling overloads apart.
+    passing: ParamPassing,
 }
 
 pub(crate) struct ReturnTypeAnalysis {
@@ -305,6 +318,22 @@ pub(crate) struct SubclassAnalysis {
     /// class which leaves a pure virtual method unimplemented, so there is no
     /// subclass to be had and the directive is refused.
     pub(crate) unoverridable_pure_virtual: Option<UnoverridablePureVirtual>,
+    /// The override of each of the superclass's pure virtual methods which
+    /// this subclass was given. One discarded later, for depending on a type
+    /// autocxx could not generate, leaves the subclass abstract just the same.
+    pub(crate) pure_virtual_overrides: Vec<PureVirtualOverride>,
+    /// A virtual method of the superclass whose `_super` helper C++ cannot
+    /// resolve, if there is one; the directive is refused.
+    pub(crate) ambiguous_super_call: Option<AmbiguousSuperCall>,
+}
+
+/// A generated override of a pure virtual method.
+#[derive(Clone, std::fmt::Debug)]
+pub(crate) struct PureVirtualOverride {
+    /// The [`Api::RustSubclassFn`] which implements it.
+    pub(crate) api: QualifiedName,
+    /// What C++ calls the method.
+    pub(crate) method: String,
 }
 
 /// A pure virtual method no Rust subclass can override, and why not.
@@ -475,6 +504,18 @@ pub(crate) struct FnAnalyzer<'a> {
     /// subclassed or not, and handed to each `subclass!` of one by
     /// [`Self::add_subclass_constructors`].
     unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
+    /// By superclass, a virtual method whose `_super` helper C++ cannot
+    /// resolve.
+    ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
+    /// Whether a type converted since this was last cleared is a std::map
+    /// specialization by value. See [`Self::convert_boxed_type`].
+    specialization_by_value: bool,
+    /// The same for a std::map specialization by rvalue reference.
+    specialization_by_rvalue_reference: bool,
+    /// The `_super` helpers made for each virtual method.
+    super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
+    /// For each subclass, the overrides it was given of pure virtual methods.
+    pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
     /// which wrote one and the name each imported. Keyed on the base because
     /// that is where the member's signature is, and a member is only visible
@@ -600,6 +641,11 @@ impl<'a> FnAnalyzer<'a> {
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
+            ambiguous_super_calls: HashMap::new(),
+            specialization_by_value: false,
+            specialization_by_rvalue_reference: false,
+            super_helpers: HashMap::new(),
+            pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             ancestry,
@@ -969,6 +1015,18 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Result<Annotated<Box<Type>>, ConvertErrorFromCpp> {
         let ctx = TypeConversionContext::OuterType {};
         let mut annotated = self.type_converter.convert_boxed_type(ty, ns, &ctx)?;
+        // Converted all the same, so that the function's parameters are
+        // complete for telling its overloads apart, and refused where its
+        // parameters and return are: see `analyze_foreign_fn`.
+        if self.type_converter.is_specialization_by_value(&annotated) {
+            self.specialization_by_value = true;
+        }
+        if self
+            .type_converter
+            .is_specialization_by_rvalue_reference(&annotated)
+        {
+            self.specialization_by_rvalue_reference = true;
+        }
         self.extra_apis.append(&mut annotated.extra_apis);
         Ok(annotated)
     }
@@ -1299,6 +1357,11 @@ impl<'a> FnAnalyzer<'a> {
             Api::enum_unchanged,
             Api::typedef_unchanged,
             |name, superclass, _| {
+                let pure_virtual_overrides = self
+                    .pure_virtual_overrides
+                    .get(&name.0.name)
+                    .cloned()
+                    .unwrap_or_default();
                 Ok(Box::new(std::iter::once(Api::Subclass {
                     name,
                     analysis: SubclassAnalysis {
@@ -1310,6 +1373,8 @@ impl<'a> FnAnalyzer<'a> {
                             .unoverridable_pure_virtuals
                             .get(&superclass)
                             .cloned(),
+                        ambiguous_super_call: self.ambiguous_super_calls.get(&superclass).cloned(),
+                        pure_virtual_overrides,
                     },
                     superclass,
                 })))
@@ -1368,6 +1433,15 @@ impl<'a> FnAnalyzer<'a> {
                     ConvertErrorFromCpp::OverrideReturnsReference(analysis.rust_name.clone())
                 })
         });
+        // Nor for a method taking or returning a std::map by value, which no
+        // override, peer method or `_super` helper may do either, or by
+        // rvalue reference, which an override would take by value: left to
+        // the superclass, or, for a pure virtual one, refusing the subclass.
+        let override_refusal = reference_refusal.or_else(|| {
+            (analysis.passes_specialization_by_value
+                || analysis.passes_specialization_by_rvalue_reference)
+                .then_some(ConvertErrorFromCpp::SpecializationByValue)
+        });
         if let (
             FnKind::Method {
                 impl_for: sup,
@@ -1375,7 +1449,7 @@ impl<'a> FnAnalyzer<'a> {
                 ..
             },
             Some(err),
-        ) = (&analysis.kind, &reference_refusal)
+        ) = (&analysis.kind, &override_refusal)
         {
             self.unoverridable_pure_virtuals
                 .entry(sup.clone())
@@ -1399,7 +1473,7 @@ impl<'a> FnAnalyzer<'a> {
                         | ConvertErrorFromCpp::BorrowSourceOnSubclassPureVirtual { .. },
                     _
                 ))
-            ) && reference_refusal.is_none() =>
+            ) && override_refusal.is_none() =>
             {
                 Some((sup, receiver_mutability))
             }
@@ -1492,7 +1566,11 @@ impl<'a> FnAnalyzer<'a> {
                 );
                 let trait_api_name = SubclassName::get_trait_api_name(sup, &analysis.rust_name);
 
-                let mut subclass_fn_deps = vec![trait_api_name.clone()];
+                // The override's own signature names these types too, so it
+                // has to go wherever they do.
+                let mut subclass_fn_deps: Vec<_> = std::iter::once(trait_api_name.clone())
+                    .chain(simpler_analysis.deps.iter().cloned())
+                    .collect();
                 if let Some(super_fn_cpp_name) = &super_fn_cpp_name {
                     // Create a C++ API representing the superclass implementation (allowing
                     // calls from Rust->C++)
@@ -1510,12 +1588,16 @@ impl<'a> FnAnalyzer<'a> {
                         TypeConversionSophistication::SimpleForSubclasses,
                         Some(super_fn_rust_name.get_final_item().to_string()),
                     );
+                    self.super_helpers
+                        .entry(name.name.clone())
+                        .or_default()
+                        .push(super_fn_call_api_name.clone());
                     subclass_fn_deps.push(super_fn_call_api_name);
                 }
 
                 // Create the Rust API representing the subclass implementation (allowing calls
                 // from C++ -> Rust)
-                results.push(create_subclass_function(
+                let subclass_fn = create_subclass_function(
                     // RustSubclassFn
                     &sub,
                     &simpler_analysis,
@@ -1530,7 +1612,17 @@ impl<'a> FnAnalyzer<'a> {
                         .as_ref()
                         .map(QualifiedName::get_final_ident),
                     fun.deprecation.is_some(),
-                ));
+                );
+                if is_pure_virtual {
+                    self.pure_virtual_overrides
+                        .entry(sub.0.name.clone())
+                        .or_default()
+                        .push(PureVirtualOverride {
+                            api: subclass_fn.name().clone(),
+                            method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                        });
+                }
+                results.push(subclass_fn);
 
                 // Create the trait item for the <superclass>_methods and <superclass>_supers
                 // traits. This is required per-superclass, not per-subclass, so don't
@@ -2727,6 +2819,8 @@ impl<'a> FnAnalyzer<'a> {
 
         // Now let's analyze all the parameters.
         // See if any have annotations which our fork of bindgen has craftily inserted...
+        self.specialization_by_value = false;
+        self.specialization_by_rvalue_reference = false;
         let (param_details, bads): (Vec<_>, Vec<_>) = fun
             .inputs
             .iter()
@@ -3208,6 +3302,8 @@ impl<'a> FnAnalyzer<'a> {
                 Ok(_) => panic!("No error in the error"),
                 Err(problem) => set_ignore_reason(problem),
             }
+        } else if self.specialization_by_value {
+            set_ignore_reason(ConvertErrorFromCpp::SpecializationByValue)
         } else if is_assignment_operator {
             // Be careful with the order of this if-else tree. Anything above here means we won't
             // treat it as an assignment operator, but anything below we still consider when
@@ -3337,6 +3433,9 @@ impl<'a> FnAnalyzer<'a> {
                 set_ignore_reason(err);
                 ReturnTypeAnalysis::default()
             });
+        if self.specialization_by_value {
+            set_ignore_reason(ConvertErrorFromCpp::SpecializationByValue);
+        }
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
 
@@ -3810,6 +3909,10 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         let analysis = FnAnalysis {
+            passes_specialization_by_value: std::mem::take(&mut self.specialization_by_value),
+            passes_specialization_by_rvalue_reference: std::mem::take(
+                &mut self.specialization_by_rvalue_reference,
+            ),
             cxxbridge_name: cxxbridge_name.clone(),
             rust_name: rust_name.clone(),
             cpp_call_name: api_name_cpp_override,
@@ -4194,6 +4297,7 @@ impl<'a> FnAnalyzer<'a> {
                     self_type.is_some(),
                     is_placement_return_destination,
                 )?;
+                let passing = ParamPassing::new(&annotated_type);
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
                 let has_buried_volatile =
                     annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
@@ -4229,6 +4333,7 @@ impl<'a> FnAnalyzer<'a> {
                         requires_unsafe,
                         is_placement_return_destination,
                         has_buried_volatile,
+                        passing,
                     },
                 )
             }
@@ -4417,7 +4522,12 @@ impl<'a> FnAnalyzer<'a> {
                     } else {
                         Ok(TypeConversionPolicy::whole(
                             ty.clone(),
-                            WholeCppConversion::FromRustBytesToStringView,
+                            WholeCppConversion::FromRustBytesToStringView {
+                                by_reference: matches!(
+                                    annotated_type.ty.as_ref(),
+                                    Type::Reference(_)
+                                ),
+                            },
                             WholeRustConversion::FromBytes,
                         ))
                     }
@@ -4563,7 +4673,9 @@ impl<'a> FnAnalyzer<'a> {
                 } else if is_rvalue_ref {
                     TypeConversionPolicy::whole(
                         (*tp.elem).clone(),
-                        WholeCppConversion::FromPtrToValue,
+                        WholeCppConversion::FromPtrToRValueReference {
+                            is_const: !ptr_is_mut(&tp.mutability),
+                        },
                         WholeRustConversion::FromRValueParamToPtr,
                     )
                 } else if matches!(
@@ -4847,6 +4959,9 @@ impl<'a> FnAnalyzer<'a> {
     /// for further analysis phases.
     fn add_constructors_present(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase2> {
         let all_items_found = find_constructors_present(&apis, &self.instantiable_concrete_types);
+        let (apis, ambiguous_super_calls) =
+            refuse_ambiguous_overloads(apis, &all_items_found, &self.super_helpers);
+        self.ambiguous_super_calls = ambiguous_super_calls;
         // The types Rust holds by value, and so the only ones for which an
         // `impl Drop` costs anything - see the destructor case below.
         let pod_types: HashSet<QualifiedName> = apis
@@ -5814,9 +5929,16 @@ impl Api<FnPhase> {
             // rewrites anything sharing a name with a built-in type back to
             // its C++ spelling - the overload named `i8` would only answer
             // to `int8_t`. The user wrote the Rust name, so offer that too.
-            Api::IgnoredItem { ctx: Some(ctx), .. } => match ctx.get_type() {
+            Api::IgnoredItem {
+                name,
+                ctx: Some(ctx),
+                ..
+            } => match ctx.get_type() {
                 ErrorContextType::Item(id) | ErrorContextType::SanitizedItem { lookup: id, .. } => {
-                    names.push(qualify(&id.to_string()))
+                    names.push(qualify(&id.to_string()));
+                    if let Some(cpp_name) = name.cpp_name_if_present() {
+                        names.push(qualify(cpp_name.for_original_name_map()));
+                    }
                 }
                 // A method answers to its type, and a type whose name
                 // collided would have been sanitized into the arm above,

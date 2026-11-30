@@ -244,6 +244,12 @@ pub(crate) enum WholeCppConversion {
     MoveOrCopy,
     FromUniquePtrToValue,
     FromPtrToValue,
+    /// `static_cast<T&&>(*p)`, or `const T&&` where `is_const`: an rvalue
+    /// reference parameter, handed exactly the type it declares so that a
+    /// sibling overload differing in constness is not chosen instead.
+    FromPtrToRValueReference {
+        is_const: bool,
+    },
     FromValueToUniquePtr,
     FromReturnValueToPlacementPtr,
     /// Build a `std::string_view` over bytes Rust lent for this call, which
@@ -258,7 +264,13 @@ pub(crate) enum WholeCppConversion {
     ///
     /// [`ConvertErrorFromCpp::StringViewOutOfCpp`]:
     ///     crate::conversion::ConvertErrorFromCpp::StringViewOutOfCpp
-    FromRustBytesToStringView,
+    ///
+    /// `by_reference` for a `const std::string_view&` parameter, which is
+    /// handed the view as a `const` lvalue: a temporary would bind a
+    /// `std::string_view&&` sibling better.
+    FromRustBytesToStringView {
+        by_reference: bool,
+    },
 }
 
 impl WholeCppConversion {
@@ -278,7 +290,9 @@ impl WholeCppConversion {
             // would also rewrite the C++ generated for every override which
             // takes an ordinary copyable POD.
             Self::None | Self::MoveOrCopy => Self::None,
-            Self::FromUniquePtrToValue | Self::FromPtrToValue => Self::FromValueToUniquePtr,
+            Self::FromUniquePtrToValue
+            | Self::FromPtrToValue
+            | Self::FromPtrToRValueReference { .. } => Self::FromValueToUniquePtr,
             Self::FromValueToUniquePtr => Self::FromUniquePtrToValue,
             // `Move` changes no type either, but it is not the same as nothing:
             // it is what a by-value parameter of a type with no copy
@@ -297,7 +311,7 @@ impl WholeCppConversion {
             // subclass whose override takes a `std::string_view` is therefore
             // turned down rather than given one, by the same reasoning which
             // refuses a `string_view` return.
-            Self::FromRustBytesToStringView => return Option::None,
+            Self::FromRustBytesToStringView { .. } => return Option::None,
         })
     }
 }
@@ -537,12 +551,14 @@ impl TypeConversionPolicy {
             } => unique_ptr_of(ty),
             // The bridge carries the bytes, not the view built from them.
             Self::Whole {
-                cpp: WholeCppConversion::FromRustBytesToStringView,
+                cpp: WholeCppConversion::FromRustBytesToStringView { .. },
                 ..
             } => parse_quote! { &[u8] },
             Self::Whole {
                 ty,
-                cpp: WholeCppConversion::FromPtrToValue,
+                cpp:
+                    WholeCppConversion::FromPtrToValue
+                    | WholeCppConversion::FromPtrToRValueReference { .. },
                 ..
             } => parse_quote! { *mut #ty },
             _ => self.cxxbridge_type(),
@@ -972,7 +988,7 @@ mod tests {
             ),
             TypeConversionPolicy::whole(
                 ty("Bob"),
-                WholeCppConversion::FromPtrToValue,
+                WholeCppConversion::FromPtrToRValueReference { is_const: false },
                 WholeRustConversion::FromRValueParamToPtr,
             ),
             // A non-POD return, and the inverses of the two above.
@@ -987,7 +1003,9 @@ mod tests {
             // A std::string_view parameter, built in C++ over bytes Rust lends.
             TypeConversionPolicy::whole(
                 ty("autocxx::CppStringView"),
-                WholeCppConversion::FromRustBytesToStringView,
+                WholeCppConversion::FromRustBytesToStringView {
+                    by_reference: false,
+                },
                 WholeRustConversion::FromBytes,
             ),
         ]
@@ -1098,7 +1116,7 @@ mod tests {
                 "FromPtrToMove",
                 "IgnoredPlacementPtrParameter",
                 "FromReturnValueToPlacementPtr",
-                "FromRustBytesToStringView",
+                "FromRustBytesToStringView { by_reference: false }",
             ]
         );
     }

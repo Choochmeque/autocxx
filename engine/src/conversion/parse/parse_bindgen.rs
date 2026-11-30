@@ -11,7 +11,10 @@ use indexmap::set::IndexSet as HashSet;
 
 use crate::{
     conversion::{
-        api::{Api, ApiName, NullPhase, StructDetails, SubclassName, TypedefKind, UnanalyzedApi},
+        api::{
+            Api, ApiName, ConcreteProvenance, NullPhase, StructDetails, SubclassName, TypedefKind,
+            UnanalyzedApi,
+        },
         apivec::ApiVec,
         check_for_fatal_attrs,
         convert_error::LocatedConvertErrorFromRust,
@@ -90,6 +93,24 @@ impl<'a> ParseBindgen<'a> {
         source_file_contents: &str,
     ) -> Result<ApiVec<NullPhase>, ConvertError> {
         let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
+        // A `concrete!` directive is keyed on the text the user wrote, so one
+        // naming a std::map specialization would be a second type for the
+        // one autocxx names by its arguments, and an instantiable one.
+        if let Some((cpp_definition, _)) =
+            self.config.concretes.0.iter().find(|(cpp_definition, _)| {
+                let template = cpp_definition
+                    .split('<')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_start_matches("::");
+                known_types().is_identity_template(&QualifiedName::new_from_cpp_name(template))
+            })
+        {
+            return Err(ConvertError::Cpp(
+                ConvertErrorFromCpp::ConcreteDirectiveForIdentityTemplate(cpp_definition.clone()),
+            ));
+        }
         if !self.config.exclude_utilities() {
             generate_utilities(&mut self.apis, self.config);
         }
@@ -155,6 +176,7 @@ impl<'a> ParseBindgen<'a> {
                         // are - which is the same thing `instantiable!` says
                         // about a typedef whose target autocxx could not see.
                         incomplete_argument: None,
+                        provenance: ConcreteProvenance::Written,
                     }
                 }),
         );

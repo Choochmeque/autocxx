@@ -3059,6 +3059,3349 @@ fn test_specialization_of_refused_template_says_which_and_why() {
     );
 }
 
+// std::map specializations. bindgen writes a std::map with none of its
+// template arguments; its specialization marker carries all of them, and
+// where every one is a builtin, a class or enum declared directly in a
+// namespace, one of a few standard library templates over those, or a pointer
+// to one, autocxx names each specialization by them in a typedef of its own.
+// Any other map is refused as it always was. A map is bound by reference or
+// through std::unique_ptr, never by value.
+
+/// Factories handing Rust the two std::maps the fixtures below are called
+/// with, each holding one entry.
+const MAP_FACTORIES: &str = indoc! {"
+    #include <functional>
+    #include <map>
+    #include <memory>
+    inline std::unique_ptr<std::map<int, int>> make_default() {
+        auto m = std::make_unique<std::map<int, int>>();
+        (*m)[1] = 2;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, int, std::less<>>> make_transparent() {
+        auto m = std::make_unique<std::map<int, int, std::less<>>>();
+        (*m)[1] = 2;
+        return m;
+    }
+"};
+
+/// `hdr` after [`MAP_FACTORIES`].
+fn with_map_factories(hdr: &str) -> String {
+    format!("{MAP_FACTORIES}{hdr}")
+}
+
+/// `generate` and the two factories.
+fn with_factory_names<'a>(generate: &[&'a str]) -> Vec<&'a str> {
+    let mut all = vec!["make_default", "make_transparent"];
+    all.extend_from_slice(generate);
+    all
+}
+
+/// What every std::map binding below wants of the generated code besides its
+/// own checks: no marker left in the bindgen mod, the map an opaque extern
+/// type with no trait implemented for it and nothing which would make or keep
+/// one by value - no allocator, no constructor, no layout assertion - and
+/// each of `typedefs` written exactly once.
+fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_tests::CodeChecker> {
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+        make_string_absence_finder(vec![
+            "__bindgen_marker_Specialization".to_string(),
+            "AutocxxConcrete_autocxx_alloc".to_string(),
+            "AutocxxConcrete_autocxx_free".to_string(),
+            "MakeCppStorage for std_map".to_string(),
+            "for std_map".to_string(),
+            "for super :: std_map".to_string(),
+            "struct std_map_".to_string(),
+        ]),
+        make_string_finder(vec!["type std_map_".to_string()]),
+        Box::new(CppMatcher::new(
+            &[],
+            &["sizeof(std_map_", "sizeof(::std_map_"],
+        )),
+    ];
+    for typedef in typedefs {
+        checks.push(Box::new(CppLineCount(std::slice::from_ref(typedef), 1)));
+    }
+    checks
+}
+
+/// Runs `rust` over `hdr` directly and through generated C++ wrappers, with
+/// [`map_checks`] for `typedefs` and `extra` checks besides.
+fn run_map_test(
+    hdr: &str,
+    generate: &[&str],
+    rust: TokenStream,
+    typedefs: &'static [&'static str],
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(typedefs);
+        checks.extend(extra());
+        run_test_ex(
+            "",
+            hdr,
+            rust.clone(),
+            directives_from_lists(generate, &[], None),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+/// Counts the generated C++ lines containing every one of `.0`, and wants
+/// exactly `.1`.
+struct CppLineCount(&'static [&'static str], usize);
+
+impl CodeCheckerFns for CppLineCount {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let found: usize = cpp
+            .iter()
+            .map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| self.0.iter().all(|part| l.contains(part)))
+                    .count()
+            })
+            .sum();
+        if found == self.1 {
+            Ok(())
+        } else {
+            eprintln!(
+                "found {found} C++ lines containing {:?}, wanted {}",
+                self.0, self.1
+            );
+            for l in cpp
+                .iter()
+                .flat_map(|f| {
+                    std::fs::read_to_string(f)
+                        .unwrap()
+                        .lines()
+                        .map(String::from)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|l| self.0.first().is_some_and(|part| l.contains(part)))
+            {
+                eprintln!("  candidate: {l}");
+            }
+            Err(TestError::CppCodeExaminationFail)
+        }
+    }
+}
+
+/// An alias for a std::map, a factory returning it in a `unique_ptr` and a
+/// `const&` consumer. Both bind, and the consumer counts what the factory
+/// made.
+#[test]
+fn test_map_identity_alias_factory_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        namespace config {
+        using Settings = std::map<std::string, std::int32_t>;
+        inline std::unique_ptr<Settings> load_settings() {
+            auto settings = std::make_unique<Settings>();
+            settings->emplace(\"workers\", 4);
+            return settings;
+        }
+        inline uint32_t count_settings(const Settings& settings) {
+            return static_cast<uint32_t>(settings.size());
+        }
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["config::load_settings", "config::count_settings"],
+        quote! {
+            let settings: cxx::UniquePtr<ffi::config::Settings> = ffi::config::load_settings();
+            cxx::let_cxx_string!(key = "workers");
+            let workers: &autocxx::c_int = settings.get(&key).unwrap();
+            assert_eq!(*workers, autocxx::c_int(4));
+            assert_eq!(settings.len(), 1);
+            assert_eq!(ffi::config::count_settings(&settings), 1);
+        },
+        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
+        Vec::new,
+    );
+}
+
+/// The alias is a Rust alias of the specialization's concrete type, so a map
+/// made under the plain std::map spelling is what the alias's consumer takes.
+#[test]
+fn test_map_identity_alias_by_const_reference_binds_as_the_specialization() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        namespace config {
+        using Settings = std::map<std::string, std::int32_t>;
+        inline uint32_t count_settings(const Settings& settings) {
+            return static_cast<uint32_t>(settings.size() + 10);
+        }
+        }
+        inline std::unique_ptr<std::map<std::string, std::int32_t>> make_plain() {
+            auto m = std::make_unique<std::map<std::string, std::int32_t>>();
+            m->emplace(\"a\", 1);
+            m->emplace(\"b\", 2);
+            return m;
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["config::count_settings", "make_plain", "config::Settings"],
+        quote! {
+            let plain = ffi::make_plain();
+            let settings: &ffi::config::Settings = &plain;
+            assert_eq!(ffi::config::count_settings(settings), 12);
+        },
+        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int,"],
+        || {
+            vec![
+                make_string_finder(vec![
+                    "pub type Settings = super :: std_map_std_basic_string_char".to_string(),
+                ]),
+                make_string_absence_finder(vec!["# [cxx_name = \"Settings\"] type Settings ;".to_string()]),
+            ]
+        },
+    );
+}
+
+/// A `const std::map<int, int>&` parameter.
+#[test]
+fn test_map_identity_const_reference_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size() + 10); }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["count"]),
+        quote! {
+            assert_eq!(ffi::count(&ffi::make_default()), 11);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// `MAP_INT_INT` written as a typedef line.
+const MAP_INT_INT_TYPEDEF: &str = "typedef std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>> std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+
+/// `MAP_INT_INT_TRANSPARENT` written as a typedef line.
+const MAP_INT_INT_TRANSPARENT_TYPEDEF: &str = "typedef std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>> std_map_int_int_std_less_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+
+/// A `std::map<int, int>&` parameter, written through.
+#[test]
+fn test_map_identity_mutable_reference_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        inline void fill(std::map<int, int>& m) { m[5] = 6; }
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["fill", "count"]),
+        quote! {
+            let mut m = ffi::make_default();
+            ffi::fill(m.pin_mut());
+            assert_eq!(ffi::count(&m), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// The default comparator and allocator spelled out: the same specialization
+/// as `std::map<int, int>`, so a default-spelled map is what it takes.
+#[test]
+fn test_map_identity_explicit_default_arguments_bind_as_the_default_specialization() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <utility>
+        inline uint32_t count(
+            const std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>& m) {
+            return static_cast<uint32_t>(m.size() + 20);
+        }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["count"]),
+        quote! {
+            assert_eq!(ffi::count(&ffi::make_default()), 21);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// The transparent comparator `std::less<>`: a specialization of its own.
+#[test]
+fn test_map_identity_transparent_comparator_binds_as_its_own_specialization() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        inline uint32_t count(const std::map<int, int, std::less<>>& m) { return static_cast<uint32_t>(m.size() + 30); }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["count"]),
+        quote! {
+            assert_eq!(ffi::count(&ffi::make_transparent()), 31);
+        },
+        &[MAP_INT_INT_TYPEDEF, MAP_INT_INT_TRANSPARENT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A comparator struct of the header's own, which orders the map backwards.
+#[test]
+fn test_map_identity_custom_comparator_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct ByDesc {
+            bool operator()(int a, int b) const { return a > b; }
+        };
+        inline std::unique_ptr<std::map<int, int, ByDesc>> make() {
+            auto m = std::make_unique<std::map<int, int, ByDesc>>();
+            (*m)[1] = 10;
+            (*m)[2] = 20;
+            return m;
+        }
+        inline int first_value(const std::map<int, int, ByDesc>& m) { return m.begin()->second; }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "first_value", "ByDesc"],
+        quote! {
+            assert_eq!(ffi::first_value(&ffi::make()), autocxx::c_int(20));
+        },
+        &["typedef std::map<int, int, ByDesc, std::allocator<std::pair<const int, int>>>"],
+        Vec::new,
+    );
+}
+
+/// An allocator template of the header's own: a user template's
+/// specialization as an argument, which autocxx does not name, so the map is
+/// refused as it always was.
+#[test]
+fn test_map_identity_custom_allocator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <functional>
+        #include <map>
+        #include <memory>
+        #include <utility>
+        template <class T> struct CountingAlloc {
+            using value_type = T;
+            CountingAlloc() = default;
+            template <class U> CountingAlloc(const CountingAlloc<U>&) {}
+            T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+            void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
+            template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
+            template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
+        };
+        inline uint32_t count(
+            const std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>>& m) {
+            return static_cast<uint32_t>(m.size() + 40);
+        }
+    "};
+    assert_map_marker_declined(hdr, &["count"], "count");
+}
+
+/// A `std::vector` as the mapped value, spelled with its allocator.
+#[test]
+fn test_map_identity_nested_vector_value_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        #include <vector>
+        inline std::unique_ptr<std::map<std::string, std::vector<int>>> make() {
+            auto m = std::make_unique<std::map<std::string, std::vector<int>>>();
+            (*m)[\"a\"] = {1, 2, 3};
+            return m;
+        }
+        inline uint32_t count(const std::map<std::string, std::vector<int>>& m) {
+            return static_cast<uint32_t>(m.size() + m.begin()->second.size());
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "count"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 4);
+        },
+        &["std::vector<int, std::allocator<int>>, std::less<"],
+        Vec::new,
+    );
+}
+
+/// A scoped enum as the key.
+#[test]
+fn test_map_identity_enum_class_key_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        enum class Colour { Red, Green };
+        inline std::unique_ptr<std::map<Colour, int>> make() {
+            auto m = std::make_unique<std::map<Colour, int>>();
+            (*m)[Colour::Green] = 7;
+            return m;
+        }
+        inline int green(const std::map<Colour, int>& m) { return m.at(Colour::Green); }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "green", "Colour"],
+        quote! {
+            assert_eq!(ffi::green(&ffi::make()), autocxx::c_int(7));
+        },
+        &["typedef std::map<Colour, int, std::less<Colour>, std::allocator<std::pair<const Colour, int>>>"],
+        Vec::new,
+    );
+}
+
+/// A mapped value whose copy constructor is deleted.
+#[test]
+fn test_map_identity_move_only_value_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Token {
+            Token() = default;
+            Token(const Token&) = delete;
+            Token& operator=(const Token&) = delete;
+            Token(Token&&) = default;
+            Token& operator=(Token&&) = default;
+            uint32_t id = 0;
+        };
+        inline std::unique_ptr<std::map<int, Token>> make() {
+            auto m = std::make_unique<std::map<int, Token>>();
+            (*m)[3].id = 9;
+            return m;
+        }
+        inline uint32_t id_of_three(const std::map<int, Token>& m) { return m.at(3).id; }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "id_of_three", "Token"],
+        quote! {
+            assert_eq!(ffi::id_of_three(&ffi::make()), 9);
+        },
+        &["typedef std::map<int, Token, std::less<int>, std::allocator<std::pair<const int, Token>>>"],
+        Vec::new,
+    );
+}
+
+/// `std::map<int, int>` and `std::map<int, int, std::less<>>` in one header:
+/// two specializations, two concrete types, each function reached with its
+/// own.
+#[test]
+fn test_map_identity_default_and_transparent_pair_bind_as_two_specializations() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        inline uint32_t count_default(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t count_transparent(const std::map<int, int, std::less<>>& m) {
+            return static_cast<uint32_t>(m.size() + 100);
+        }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["count_default", "count_transparent"]),
+        quote! {
+            assert_eq!(ffi::count_default(&ffi::make_default()), 2);
+            assert_eq!(ffi::count_transparent(&ffi::make_transparent()), 101);
+        },
+        &[MAP_INT_INT_TYPEDEF, MAP_INT_INT_TRANSPARENT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// An alias template over std::map: the specialization it names, so a map
+/// made under the plain spelling is what it takes.
+#[test]
+fn test_map_identity_alias_template_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        template <class V> using StrMap = std::map<std::string, V>;
+        inline uint32_t via_alias_template(const StrMap<int>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline std::unique_ptr<std::map<std::string, int>> make_str() {
+            auto m = std::make_unique<std::map<std::string, int>>();
+            (*m)[\"a\"] = 1;
+            return m;
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["via_alias_template", "make_str"],
+        quote! {
+            assert_eq!(ffi::via_alias_template(&ffi::make_str()), 2);
+        },
+        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int,"],
+        Vec::new,
+    );
+}
+
+/// A std::map as another std::map's value, which is not among the standard
+/// library templates an argument may instantiate: refused.
+#[test]
+fn test_map_identity_map_as_a_map_value_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        inline uint32_t via_nested(const std::map<int, std::map<int, int>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_marker_declined(hdr, &["via_nested"], "via_nested");
+}
+
+/// One `std::map<int, V>` overload set per group of value types which a
+/// layout-minded rendering would merge, each overload returning its own
+/// number. Every overload which binds reaches its own function; a map of
+/// anything outside the kinds autocxx names - wide and Unicode characters,
+/// `long double`, `std::nullptr_t`, pointers to `void`, to members and to
+/// functions - is refused rather than merged.
+#[test]
+fn test_map_identity_argument_kinds_stay_distinct() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Foo { int x; };
+        enum Plain : int { PlainA };
+        enum class Scoped : int { A };
+        #define FACTORY(name, ...) \\
+            inline std::unique_ptr<std::map<__VA_ARGS__>> name() { \\
+                return std::make_unique<std::map<__VA_ARGS__>>(); \\
+            }
+        FACTORY(make_void_ptr, int, const void*)
+        FACTORY(make_char, int, char)
+        FACTORY(make_schar, int, signed char)
+        FACTORY(make_uchar, int, unsigned char)
+        FACTORY(make_long, int, long)
+        FACTORY(make_llong, int, long long)
+        FACTORY(make_int, int, int)
+        FACTORY(make_plain, int, Plain)
+        FACTORY(make_scoped, int, Scoped)
+        FACTORY(make_ptr, int, int*)
+        FACTORY(make_const_ptr, int, const int*)
+        FACTORY(make_ptr_const, int, int* const)
+        FACTORY(make_const_ptr_const, int, const int* const)
+        FACTORY(make_wchar, int, wchar_t)
+        FACTORY(make_char16, int, char16_t)
+        FACTORY(make_char32, int, char32_t)
+        FACTORY(make_ushort, int, unsigned short)
+        FACTORY(make_uint, int, unsigned int)
+        FACTORY(make_bool, int, bool)
+        FACTORY(make_vptr, int, void*)
+        FACTORY(make_double, int, double)
+        FACTORY(make_float, int, float)
+        inline int null_or_void(const std::map<int, std::nullptr_t>&) { return 1; }
+        inline int null_or_void(const std::map<int, const void*>&) { return 2; }
+        inline int chars(const std::map<int, char>&) { return 1; }
+        inline int chars(const std::map<int, signed char>&) { return 2; }
+        inline int chars(const std::map<int, unsigned char>&) { return 3; }
+        inline int longs(const std::map<int, long>&) { return 1; }
+        inline int longs(const std::map<int, long long>&) { return 2; }
+        inline int enums(const std::map<int, int>&) { return 1; }
+        inline int enums(const std::map<int, Plain>&) { return 2; }
+        inline int enums(const std::map<int, Scoped>&) { return 3; }
+        inline int ptrs(const std::map<int, int*>&) { return 1; }
+        inline int ptrs(const std::map<int, const int*>&) { return 2; }
+        inline int ptrs(const std::map<int, int* const>&) { return 3; }
+        inline int ptrs(const std::map<int, const int* const>&) { return 4; }
+        inline int wides(const std::map<int, wchar_t>&) { return 1; }
+        inline int wides(const std::map<int, char16_t>&) { return 2; }
+        inline int wides(const std::map<int, char32_t>&) { return 3; }
+        inline int wides(const std::map<int, unsigned short>&) { return 4; }
+        inline int wides(const std::map<int, unsigned int>&) { return 5; }
+        inline int bools(const std::map<int, bool>&) { return 1; }
+        inline int bools(const std::map<int, unsigned char>&) { return 2; }
+        inline int members(const std::map<int, int Foo::*>&) { return 1; }
+        inline int members(const std::map<int, int*>&) { return 2; }
+        inline int fns(const std::map<int, void (*)(int)>&) { return 1; }
+        inline int fns(const std::map<int, void*>&) { return 2; }
+        inline int floats(const std::map<int, double>&) { return 1; }
+        inline int floats(const std::map<int, long double>&) { return 2; }
+        inline int floats(const std::map<int, float>&) { return 3; }
+    "};
+    let generate = [
+        "chars",
+        "longs",
+        "enums",
+        "ptrs",
+        "wides",
+        "bools",
+        "members",
+        "floats",
+        "Plain",
+        "Scoped",
+        "make_char",
+        "make_schar",
+        "make_uchar",
+        "make_long",
+        "make_llong",
+        "make_int",
+        "make_plain",
+        "make_scoped",
+        "make_ptr",
+        "make_const_ptr",
+        "make_ptr_const",
+        "make_const_ptr_const",
+        "make_ushort",
+        "make_uint",
+        "make_bool",
+        "make_double",
+        "make_float",
+    ];
+    run_map_test(
+        hdr,
+        &generate,
+        quote! {
+            use autocxx::c_int;
+            assert_eq!(ffi::chars(&ffi::make_char()), c_int(1));
+            assert_eq!(ffi::chars1(&ffi::make_schar()), c_int(2));
+            assert_eq!(ffi::chars2(&ffi::make_uchar()), c_int(3));
+            assert_eq!(ffi::longs(&ffi::make_long()), c_int(1));
+            assert_eq!(ffi::longs1(&ffi::make_llong()), c_int(2));
+            assert_eq!(ffi::enums(&ffi::make_int()), c_int(1));
+            assert_eq!(ffi::enums1(&ffi::make_plain()), c_int(2));
+            assert_eq!(ffi::enums2(&ffi::make_scoped()), c_int(3));
+            assert_eq!(ffi::ptrs(&ffi::make_ptr()), c_int(1));
+            assert_eq!(ffi::ptrs1(&ffi::make_const_ptr()), c_int(2));
+            assert_eq!(ffi::ptrs2(&ffi::make_ptr_const()), c_int(3));
+            assert_eq!(ffi::ptrs3(&ffi::make_const_ptr_const()), c_int(4));
+            assert_eq!(ffi::wides3(&ffi::make_ushort()), c_int(4));
+            assert_eq!(ffi::wides4(&ffi::make_uint()), c_int(5));
+            assert_eq!(ffi::bools(&ffi::make_bool()), c_int(1));
+            assert_eq!(ffi::bools1(&ffi::make_uchar()), c_int(2));
+            assert_eq!(ffi::members1(&ffi::make_ptr()), c_int(2));
+            assert_eq!(ffi::floats(&ffi::make_double()), c_int(1));
+            assert_eq!(ffi::floats2(&ffi::make_float()), c_int(3));
+        },
+        &[],
+        || {
+            vec![make_string_absence_finder(
+                ["members", "wides", "wides1", "wides2", "floats1"]
+                    .iter()
+                    .map(|f| format!("pub fn {f} ("))
+                    .collect(),
+            )]
+        },
+    );
+    // Overload sets none of whose maps is named: `std::nullptr_t` and a
+    // pointer to `void`, and a function pointer and a pointer to `void`.
+    for refused in ["null_or_void", "fns"] {
+        assert_map_marker_declined(hdr, &[refused], refused);
+    }
+}
+
+/// `__int128` beside `long long`: bindgen writes `__int128` as Rust's `i128`,
+/// which no consumer spells back, so the map of one is refused and the other
+/// overload binds. Not compiled for MSVC, which has no `__int128` at all.
+#[test]
+#[cfg(all(target_pointer_width = "64", not(target_env = "msvc")))]
+fn test_map_identity_int128_argument_is_declined() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        inline int wide_ints(const std::map<int, __int128>&) { return 1; }
+        inline int wide_ints(const std::map<int, long long>&) { return 2; }
+        inline std::unique_ptr<std::map<int, long long>> make_llong() {
+            return std::make_unique<std::map<int, long long>>();
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["wide_ints", "make_llong"],
+        quote! {
+            assert_eq!(ffi::wide_ints1(&ffi::make_llong()), autocxx::c_int(2));
+        },
+        &[],
+        || {
+            vec![make_string_absence_finder(vec![
+                "pub fn wide_ints (".to_string()
+            ])]
+        },
+    );
+}
+
+/// What a refused std::map reports: the refusal there has always been, since
+/// nothing names the map.
+const MAP_REFUSAL_REASON: &str =
+    "std::map could not be generated because: bindgen did not write all of the template parameters";
+
+/// Asserts that `generate` fails on `refused` because bindgen did not write
+/// all of std::map's arguments and autocxx did not name them either.
+fn assert_map_marker_declined(hdr: &str, generate: &[&str], refused: &str) {
+    let directive = format!("directive for '{refused}' did not result in any usable code");
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        generate,
+        &[],
+        &[&directive, MAP_REFUSAL_REASON],
+    );
+}
+
+/// A member class of a class template specialization, reached through a
+/// pointer, a pointer to `const`, a pointer to a pointer or another
+/// instantiation's argument: the list of the map's arguments would leave out
+/// `Outer`'s, so no marker names it and the map is refused.
+#[test]
+fn test_map_identity_member_of_a_specialization_is_declined_at_every_depth() {
+    for (value, name) in [
+        ("Outer<int>::Node*", "pointer"),
+        ("const Outer<int>::Node*", "const_pointer"),
+        ("Outer<int>::Node**", "pointer_to_pointer"),
+        ("std::pair<int, Outer<int>::Node*>", "nested_argument"),
+    ] {
+        let hdr = format!(
+            "#include <cstddef>\n\
+             #include <cstdint>\n\
+             #include <map>\n\
+             #include <utility>\n\
+             template <class T> struct Outer {{ struct Node {{ T v; }}; }};\n\
+             inline uint32_t {name}(const std::map<int, {value}>& m) {{ return static_cast<uint32_t>(m.size()); }}\n"
+        );
+        assert_map_marker_declined(&hdr, &[name], name);
+    }
+}
+
+/// A class template declared and never defined, as a map's value directly or
+/// inside an owning pointer: no specialization of it can be completed, so the
+/// map is refused rather than named.
+#[test]
+fn test_map_identity_value_which_cannot_be_completed_is_declined() {
+    for (value, name) in [("F<int>", "direct"), ("std::unique_ptr<F<int>>", "owned")] {
+        let hdr = format!(
+            "#include <cstddef>\n\
+             #include <cstdint>\n\
+             #include <map>\n\
+             #include <memory>\n\
+             template <class T> struct F;\n\
+             uint32_t {name}(const std::map<int, {value}>& m);\n"
+        );
+        assert_map_marker_declined(&hdr, &[name], name);
+    }
+}
+
+/// A std::map inside a user template, which bindgen writes as `W<std::map>`,
+/// naming no type, and a user template - here written through an alias
+/// template which reorders its arguments - as a std::map's value: neither is
+/// named, so each is refused.
+#[test]
+fn test_map_identity_user_templates_around_and_inside_a_map_are_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string>
+        struct X {};
+        struct Y {};
+        template <class A, class B> struct E { A a; B b; };
+        template <class A, class B> using Flip = E<B, A>;
+        template <class T> struct W { T value; };
+        template <class V> using StrMap = std::map<std::string, V>;
+        inline int strmap(const W<StrMap<int>>&) { return 7; }
+        inline int mapflip(const std::map<int, Flip<X, Y>>&) { return 8; }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["strmap"],
+        &[],
+        &[
+            "directive for 'strmap' did not result in any usable code",
+            "Found an attempt at using a specialization of std::map, a template autocxx could not generate",
+        ],
+    );
+    assert_map_marker_declined(hdr, &["mapflip"], "mapflip");
+}
+
+/// Member classes - private or protected ones reached through a public alias,
+/// and a public one - are not declared directly in a namespace, so a map of
+/// any of them is refused.
+#[test]
+fn test_map_identity_member_class_argument_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        class Outer {
+            struct Hidden { int x; };
+        protected:
+            struct Prot { int y; };
+        public:
+            using Value = Hidden;
+            using PValue = Prot;
+            struct Pub { int z; };
+        };
+        inline uint32_t inspect(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t inspect(const std::map<int, Outer::PValue>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline uint32_t inspect(const std::map<int, Outer::Pub>& m) { return static_cast<uint32_t>(m.size() + 3); }
+    "};
+    assert_map_marker_declined(hdr, &["inspect"], "inspect");
+}
+
+/// Two classes of one name in two inline namespaces: the path leaves the
+/// inline namespaces out, so a map of either is refused rather than both
+/// named `n::V`. A name in one of the standard library's own inline
+/// namespaces - every std::map above - is unaffected.
+#[test]
+fn test_map_identity_inline_namespace_argument_is_declined_not_merged() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        namespace n {
+        inline namespace a { struct V { int x; }; }
+        inline namespace b { struct V { int y; }; }
+        }
+        inline uint32_t which(const std::map<int, n::a::V>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t which(const std::map<int, n::b::V>& m) { return static_cast<uint32_t>(m.size() + 2); }
+    "};
+    assert_map_marker_declined(hdr, &["which"], "which");
+}
+
+/// A user template's specialization as a std::map's value, whether declared
+/// only, defined, or decided by a partial specialization: none is named, so
+/// each map is refused as it always was.
+#[test]
+fn test_map_identity_user_template_specialization_values_are_refused() {
+    let declared = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        template <class T> struct F { T value; };
+        template <> struct F<int>;
+        inline uint32_t declared(const std::map<int, std::unique_ptr<F<int>>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_marker_declined(declared, &["declared"], "declared");
+    let defined = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        template <class T> struct F { T value; };
+        template <> struct F<long> { long v; };
+        inline uint32_t defined(const std::map<int, F<long>>& m) { return static_cast<uint32_t>(m.size() + 1); }
+    "};
+    let partial = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        template <class T> struct P;
+        template <class T> struct P<T*> { T* t; };
+        template <class T> struct Q { T t; };
+        template <class T> struct Q<T*>;
+        inline uint32_t primary_declared(const std::map<int, P<int*>>& m) { return static_cast<uint32_t>(m.size()); }
+        inline uint32_t partial_declared(const std::map<int, Q<int*>>& m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    assert_map_marker_declined(partial, &["primary_declared"], "primary_declared");
+    assert_map_marker_declined(partial, &["partial_declared"], "partial_declared");
+    assert_map_marker_declined(defined, &["defined"], "defined");
+}
+
+/// Classes C++ reaches by other routes than their declaration's: through a
+/// using-declaration in another namespace, as an unnamed struct given a name
+/// by a typedef, and declared in an `extern "C"` block. Each is named back as
+/// C++ would name it. One in an unnamed namespace, which nothing outside this
+/// translation unit can name, is refused.
+#[test]
+fn test_map_identity_arguments_named_by_other_routes() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        namespace lib { struct V { int x; }; }
+        namespace api { using lib::V; }
+        typedef struct { int x; } Unnamed;
+        extern \"C\" { struct CStruct { int x; }; }
+        inline uint32_t via_using(const std::map<int, api::V>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t unnamed(const std::map<int, Unnamed>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline uint32_t externc(const std::map<int, CStruct>& m) { return static_cast<uint32_t>(m.size() + 4); }
+        inline std::unique_ptr<std::map<int, lib::V>> make_v() {
+            return std::make_unique<std::map<int, lib::V>>();
+        }
+        inline std::unique_ptr<std::map<int, Unnamed>> make_u() {
+            return std::make_unique<std::map<int, Unnamed>>();
+        }
+        inline std::unique_ptr<std::map<int, CStruct>> make_c() {
+            return std::make_unique<std::map<int, CStruct>>();
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["via_using", "unnamed", "externc", "make_v", "make_u", "make_c"],
+        quote! {
+            assert_eq!(ffi::via_using(&ffi::make_v()), 1);
+            assert_eq!(ffi::unnamed(&ffi::make_u()), 2);
+            assert_eq!(ffi::externc(&ffi::make_c()), 4);
+        },
+        &[
+            "typedef std::map<int, lib::V, std::less<int>, std::allocator<std::pair<const int, lib::V>>>",
+            "typedef std::map<int, Unnamed, std::less<int>, std::allocator<std::pair<const int, Unnamed>>>",
+            "typedef std::map<int, CStruct, std::less<int>, std::allocator<std::pair<const int, CStruct>>>",
+        ],
+        Vec::new,
+    );
+    let anon = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        namespace { struct Anon { int x; }; }
+        inline uint32_t anon(const std::map<int, Anon>& m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    assert_map_marker_declined(anon, &["anon"], "anon");
+}
+
+/// `Outer::Inner` beside a global `Outer_Inner`, the name bindgen flattens
+/// the nested class to, as std::map values: the nested class is not declared
+/// directly in a namespace, so `nested` is refused; the global class binds,
+/// and `flat` reaches its own overload rather than the template beside it.
+#[test]
+fn test_map_identity_nested_class_value_is_refused_beside_a_global_decoy() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        struct Outer { struct Inner { int a; }; };
+        struct Outer_Inner { int b; };
+        inline int nested(const std::map<int, Outer::Inner>&) { return 1; }
+        inline int flat(const std::map<int, Outer_Inner>&) { return 2; }
+        template <class T> int flat(const T&) { return 3; }
+        inline std::unique_ptr<std::map<int, Outer_Inner>> make_flat() {
+            return std::make_unique<std::map<int, Outer_Inner>>();
+        }
+    "};
+    assert_map_marker_declined(hdr, &["nested"], "nested");
+    run_map_test(
+        hdr,
+        &["flat", "make_flat"],
+        quote! {
+            assert_eq!(ffi::flat(&ffi::make_flat()), autocxx::c_int(2));
+        },
+        &["typedef std::map<int, Outer_Inner, std::less<int>, std::allocator<std::pair<const int, Outer_Inner>>>"],
+        || vec![Box::new(CppMatcher::new(&[], &["Outer::Inner"]))],
+    );
+}
+
+/// An explicit specialization declared, never defined, in another header at
+/// the same line and column as its template: it is not the template's
+/// implicit instantiation, cannot be completed, and a map owning one is
+/// refused.
+#[test]
+fn test_map_identity_explicit_specialization_in_another_header_is_declined() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("primary.hpp"),
+        "template<class T> struct F { T value; };\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("specialization.hpp"),
+        "template<>        struct F<int>;\n",
+    )
+    .unwrap();
+    let hdr = format!(
+        "#include <cstddef>\n\
+         #include <cstdint>\n\
+         #include <map>\n\
+         #include <memory>\n\
+         #include \"{}\"\n\
+         #include \"{}\"\n\
+         inline uint32_t declared(const std::map<int, std::unique_ptr<F<int>>>& m) {{\n\
+             return static_cast<uint32_t>(m.size());\n\
+         }}\n",
+        dir.path().join("primary.hpp").display(),
+        dir.path().join("specialization.hpp").display(),
+    );
+    assert_map_marker_declined(&hdr, &["declared"], "declared");
+}
+
+/// Namespace-scope classes of one name in two namespaces, and `A::B_C`
+/// beside `A_B::C`, as std::map values, each pair an overload set: each map
+/// is named by its own class, so each function reaches its own overload.
+#[test]
+fn test_map_identity_same_named_classes_in_two_namespaces_stay_apart() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        namespace a { struct Q { int x; }; }
+        namespace b { struct Q { int y; }; }
+        namespace A { struct B_C { int c; }; }
+        namespace A_B { struct C { int d; }; }
+        inline int f(const std::map<int, a::Q>&) { return 1; }
+        inline int f(const std::map<int, b::Q>&) { return 2; }
+        inline int g(const std::map<int, A::B_C>&) { return 3; }
+        inline int g(const std::map<int, A_B::C>&) { return 4; }
+        inline std::unique_ptr<std::map<int, a::Q>> make_a_q() {
+            return std::make_unique<std::map<int, a::Q>>();
+        }
+        inline std::unique_ptr<std::map<int, b::Q>> make_b_q() {
+            return std::make_unique<std::map<int, b::Q>>();
+        }
+        inline std::unique_ptr<std::map<int, A::B_C>> make_a() {
+            return std::make_unique<std::map<int, A::B_C>>();
+        }
+        inline std::unique_ptr<std::map<int, A_B::C>> make_ab() {
+            return std::make_unique<std::map<int, A_B::C>>();
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["f", "g", "make_a_q", "make_b_q", "make_a", "make_ab"],
+        quote! {
+            use autocxx::c_int;
+            assert_eq!(ffi::f(&ffi::make_a_q()), c_int(1));
+            assert_eq!(ffi::f1(&ffi::make_b_q()), c_int(2));
+            assert_eq!(ffi::g(&ffi::make_a()), c_int(3));
+            assert_eq!(ffi::g1(&ffi::make_ab()), c_int(4));
+        },
+        &[
+            "typedef std::map<int, a::Q,",
+            "typedef std::map<int, b::Q,",
+            "typedef std::map<int, A::B_C,",
+            "typedef std::map<int, A_B::C,",
+        ],
+        Vec::new,
+    );
+}
+
+/// A namespace-scope class as a std::map's value beside a same-named function
+/// template, which a wrongly spelled map would resolve to.
+#[test]
+fn test_map_identity_class_value_beside_a_function_template_reaches_the_function() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        struct Foo { int x; };
+        inline int pick(const std::map<int, Foo>&) { return 1; }
+        template <class T> int pick(const T&) { return 2; }
+        inline std::unique_ptr<std::map<int, Foo>> make_foo() {
+            return std::make_unique<std::map<int, Foo>>();
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["pick", "make_foo"],
+        quote! {
+            assert_eq!(ffi::pick(&ffi::make_foo()), autocxx::c_int(1));
+        },
+        &["typedef std::map<int, Foo, std::less<int>, std::allocator<std::pair<const int, Foo>>>"],
+        Vec::new,
+    );
+}
+
+/// A class whose name a function of the same name hides, as a std::map
+/// value: its plain name does not name it, so the method taking that map is
+/// refused, and the rest of the class binds and runs.
+#[test]
+fn test_map_identity_value_hidden_by_a_function_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        struct shadowed { int x; };
+        inline int shadowed(int a) { return a; }
+        struct Holder {
+            int count(const std::map<int, struct shadowed*>& m) const {
+                return static_cast<int>(m.size()) + 1;
+            }
+            int plain() const { return 5; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let holder = ffi::Holder::new().within_unique_ptr();
+            assert_eq!(holder.plain(), autocxx::c_int(5));
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "fn count (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                MAP_REFUSAL_REASON.to_string(),
+            ]),
+            Box::new(CppMatcher::new(&[], &["std::map<int, shadowed"])),
+        ])),
+        None,
+    );
+}
+
+/// A class named as a Rust name autocxx itself treats specially, as a
+/// std::map value: refused, and the rest of the class binds and runs.
+#[test]
+fn test_map_identity_value_named_like_a_rust_type_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        struct Pin { int x; };
+        struct Holder {
+            int pin(const std::map<int, Pin>&) const { return 1; }
+            int plain() const { return 5; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let holder = ffi::Holder::new().within_unique_ptr();
+            assert_eq!(holder.plain(), autocxx::c_int(5));
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "fn pin (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            MAP_REFUSAL_REASON.to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A `concrete!` directive naming a std::map specialization is refused:
+/// autocxx names those itself, and does not yet read the directive for them.
+#[test]
+fn test_map_identity_concrete_directive_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("count")
+            concrete!("std::map<int, int>", MapIntInt)
+        },
+        None,
+        &["concrete!(\"std::map<int, int>\") names a std::map specialization"],
+    );
+}
+
+/// An explicit specialization declared, never defined, by the same macro as
+/// its template: one place in the source, but not the template's implicit
+/// instantiation, so a map owning one is refused.
+#[test]
+fn test_map_identity_explicit_specialization_from_a_macro_is_declined() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #define TRAIT(N) template <class T> struct N { T t; }; template <> struct N<int>;
+        TRAIT(Holder)
+        uint32_t declared(const std::map<int, std::unique_ptr<Holder<int>>>& m);
+    "};
+    assert_map_marker_declined(hdr, &["declared"], "declared");
+}
+
+/// `A<B::C>` and `A<B_C>` flatten to one name beside a std::map: the second
+/// still gets the counter-numbered name it had, the map not counting.
+#[test]
+fn test_map_identity_does_not_renumber_a_clashing_concrete_name() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        namespace B { struct C {}; }
+        struct B_C {};
+        template <class T> struct A { T value; };
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        inline void first(const A<B::C>&) {}
+        inline void second(const A<B_C>&) {}
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["count", "first", "second"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["typedef A<B_C> AutocxxConcrete1;"],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// One std::map specialization in two `include_cpp!` blocks of one crate:
+/// each bridge has its own concrete type, and both build, link and run. Each
+/// block binds functions of its own, because cxx names a function's thunk
+/// after the function alone; and the map is handed over by pointer, because
+/// a `UniquePtr` of it would have cxx define its support functions, named
+/// after the C++ type, once per bridge.
+#[test]
+fn test_map_identity_same_specialization_in_two_bridges() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        inline const std::map<int, int>* the_map() {
+            static const std::map<int, int> m{{1, 2}};
+            return &m;
+        }
+        inline const std::map<int, int>* the_map_one() { return the_map(); }
+        inline const std::map<int, int>* the_map_two() { return the_map(); }
+        inline uint32_t count_one(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        inline uint32_t count_two(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size() + 10); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+            generate!("count_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+            generate!("count_two")
+        }
+        fn main() {
+            let one: &ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi::the_map_one() };
+            let two: &ffi2::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi2::the_map_two() };
+            assert_eq!(ffi::count_one(one), 1);
+            assert_eq!(ffi2::count_two(two), 11);
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, None).unwrap();
+}
+
+// Overload shapes around a std::map parameter. Each binds, and the runtime
+// call says which C++ function it reached: a wrong specialization would
+// select a sibling returning a different number.
+
+/// A std::map returned by value.
+#[test]
+fn test_map_identity_by_value_return_is_refused_as_by_value() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string>
+        inline std::map<std::string, std::string> settings() {
+            return std::map<std::string, std::string>();
+        }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["settings"],
+        &[],
+        &[
+            "directive for 'settings' did not result in any usable code",
+            "passing or returning one by value is not supported",
+        ],
+    );
+}
+
+/// Maps whose keys or values C++ cannot destroy - a destructor deleted,
+/// private or protected, or deleted implicitly by a member's, and under a
+/// comparator of the header's own - taken by reference: nothing autocxx
+/// writes for one destroys a map, so each binds and the bridge builds.
+/// Nothing can make such a map to call one with: constructing a std::map
+/// needs its elements' destructors too.
+/// Not compiled for MSVC, whose /W4 warns C4624 that the destructor of the
+/// `std::pair` each typedef names is implicitly deleted.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_map_identity_maps_of_undestroyable_types_bind_by_reference() {
+    let hdr = indoc! {"
+        #include <map>
+        struct Deleted { int x; ~Deleted() = delete; };
+        class Private { ~Private() = default; public: int x; };
+        class Protected { protected: ~Protected() = default; public: int x; };
+        struct Holds { Deleted d; ~Holds() = delete; };
+        struct Key { int k; ~Key() = delete; };
+        struct ByKey { bool operator()(const Key& a, const Key& b) const { return a.k < b.k; } };
+        struct ByDesc { bool operator()(int a, int b) const { return a > b; } };
+        inline int deleted(const std::map<int, Deleted>& m) { return static_cast<int>(m.size()) + 1; }
+        inline int private_(const std::map<int, Private>& m) { return static_cast<int>(m.size()) + 2; }
+        inline int protected_(const std::map<int, Protected>& m) { return static_cast<int>(m.size()) + 3; }
+        inline int holds(const std::map<int, Holds>& m) { return static_cast<int>(m.size()) + 4; }
+        inline int key(const std::map<Key, int, ByKey>& m) { return static_cast<int>(m.size()) + 5; }
+        inline int ordered(const std::map<int, Deleted, ByDesc>& m) { return static_cast<int>(m.size()) + 6; }
+        inline int plain() { return 7; }
+    "};
+    let generate = [
+        "deleted",
+        "private_",
+        "protected_",
+        "holds",
+        "key",
+        "ordered",
+        "plain",
+    ];
+    run_map_test(
+        hdr,
+        &generate,
+        quote! {
+            assert_eq!(ffi::plain(), autocxx::c_int(7));
+        },
+        &[
+            "typedef std::map<int, Deleted, std::less<int>, std::allocator<std::pair<const int, Deleted>>>",
+            "typedef std::map<int, Private, std::less<int>, std::allocator<std::pair<const int, Private>>>",
+            "typedef std::map<int, Protected, std::less<int>, std::allocator<std::pair<const int, Protected>>>",
+            "typedef std::map<int, Holds, std::less<int>, std::allocator<std::pair<const int, Holds>>>",
+            "typedef std::map<Key, int, ByKey, std::allocator<std::pair<const Key, int>>>",
+            "typedef std::map<int, Deleted, ByDesc, std::allocator<std::pair<const int, Deleted>>>",
+        ],
+        || {
+            vec![make_string_finder(
+                ["deleted", "private_", "protected_", "holds", "key", "ordered"]
+                    .iter()
+                    .map(|f| format!("pub fn {f} (m : &"))
+                    .collect(),
+            )]
+        },
+    );
+}
+
+/// A map owned through `std::unique_ptr` destroys its values when Rust drops
+/// it, once each.
+#[test]
+fn test_map_identity_map_in_a_unique_ptr_destroys_its_values() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        #include <tuple>
+        #include <utility>
+        inline int& drop_count() {
+            static int count = 0;
+            return count;
+        }
+        struct Counted {
+            int x = 0;
+            ~Counted() { ++drop_count(); }
+        };
+        inline int drops() { return drop_count(); }
+        inline std::unique_ptr<std::map<int, Counted>> make() {
+            auto m = std::make_unique<std::map<int, Counted>>();
+            m->emplace(std::piecewise_construct, std::forward_as_tuple(1), std::forward_as_tuple());
+            m->emplace(std::piecewise_construct, std::forward_as_tuple(2), std::forward_as_tuple());
+            return m;
+        }
+        inline int count(const std::map<int, Counted>& m) { return static_cast<int>(m.size()); }
+    "};
+    run_map_test(
+        hdr,
+        &["drops", "make", "count"],
+        quote! {
+            use autocxx::c_int;
+            let before = ffi::drops();
+            {
+                let m = ffi::make();
+                assert_eq!(ffi::count(&m), c_int(2));
+                assert_eq!(ffi::drops(), before);
+            }
+            assert_eq!(ffi::drops().0, before.0 + 2);
+        },
+        &["typedef std::map<int, Counted, std::less<int>, std::allocator<std::pair<const int, Counted>>>"],
+        Vec::new,
+    );
+}
+
+/// A string map ordered by a comparator of the header's own.
+#[test]
+fn test_map_identity_string_map_with_user_comparator_binds() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        #include <string>
+        #include <cstdint>
+        struct Backwards {
+            bool operator()(const std::string& a, const std::string& b) const {
+                return b < a;
+            }
+        };
+        inline std::unique_ptr<std::map<std::string, std::string, Backwards>> make() {
+            auto m = std::make_unique<std::map<std::string, std::string, Backwards>>();
+            (*m)[\"a\"] = \"first\";
+            (*m)[\"zz\"] = \"second\";
+            return m;
+        }
+        inline uint32_t take(const std::map<std::string, std::string, Backwards>& m) {
+            return static_cast<uint32_t>(m.begin()->first.size());
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "take", "Backwards"],
+        quote! {
+            assert_eq!(ffi::take(&ffi::make()), 2);
+        },
+        &["Backwards, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>>>>"],
+        Vec::new,
+    );
+}
+
+/// The body of the two overload fixtures below.
+fn run_which_overloads(hdr: &str) {
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["which"]),
+        quote! {
+            assert_eq!(ffi::which(&ffi::make_default()), 2);
+            assert_eq!(ffi::which1(&ffi::make_transparent()), 101);
+        },
+        &[MAP_INT_INT_TYPEDEF, MAP_INT_INT_TRANSPARENT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// Overloads on `std::map<int, int>` and `std::map<int, int, std::less<>>`:
+/// each binding reaches its own.
+#[test]
+fn test_map_identity_overloads_differing_only_in_comparator_select_their_overloads() {
+    run_which_overloads(indoc! {"
+        #include <cstdint>
+        inline uint32_t which(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+        inline uint32_t which(const std::map<int, int, std::less<>>& m) {
+            return static_cast<uint32_t>(m.size()) + 100;
+        }
+    "});
+}
+
+/// The same pair with different parameter names, which C++ does not overload
+/// on.
+#[test]
+fn test_map_identity_overloads_differing_in_comparator_and_parameter_name_select_their_overloads() {
+    run_which_overloads(indoc! {"
+        #include <cstdint>
+        inline uint32_t which(const std::map<int, int>& ordinary) {
+            return static_cast<uint32_t>(ordinary.size()) + 1;
+        }
+        inline uint32_t which(const std::map<int, int, std::less<>>& transparent) {
+            return static_cast<uint32_t>(transparent.size()) + 100;
+        }
+    "});
+}
+
+/// Binds `function` from `hdr` and wants `call` on a map from `factory` to
+/// return 2 - the non-template overload, which adds one to the size - rather
+/// than the template's 100.
+fn run_overload_beside_template(
+    hdr: &str,
+    generate: &[&str],
+    call: TokenStream,
+    typedefs: &'static [&'static str],
+) {
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(generate),
+        quote! {
+            assert_eq!(#call, 2);
+        },
+        typedefs,
+        Vec::new,
+    );
+}
+
+/// A `std::less<>` overload beside a same-named function template; a pointer
+/// typed with the default comparator would resolve to the template (100).
+#[test]
+fn test_map_identity_transparent_overload_beside_function_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            template <class T> uint32_t pick(const T&) { return 100; }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// A default-comparator overload beside a same-named function template.
+#[test]
+fn test_map_identity_default_overload_beside_function_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t pick(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            template <class T> uint32_t pick(const T&) { return 100; }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &[MAP_INT_INT_TYPEDEF],
+    );
+}
+
+/// The `std::less<>` overload and the template inside a named namespace.
+#[test]
+fn test_map_identity_transparent_overload_beside_function_template_in_namespace_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            namespace depot {
+                inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+                template <class T> uint32_t pick(const T&) { return 100; }
+            }
+        "},
+        &["depot::pick"],
+        quote! { ffi::depot::pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// The same with the template defined out of line at file scope; it still
+/// joins `depot::pick`'s overload set.
+#[test]
+fn test_map_identity_transparent_overload_beside_out_of_line_function_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            namespace depot {
+                template <class T> uint32_t pick(const T&);
+                inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+            }
+            template <class T> uint32_t depot::pick(const T&) { return 100; }
+        "},
+        &["depot::pick"],
+        quote! { ffi::depot::pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// A root `pick` beside `depot::pick`'s out-of-line template definition,
+/// which root lookup never sees.
+#[test]
+fn test_map_identity_overload_beside_out_of_line_template_of_another_namespace_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            namespace depot {
+                template <class T> uint32_t pick(const T&);
+            }
+            template <class T> uint32_t depot::pick(const T&) { return 100; }
+            inline uint32_t pick(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &[MAP_INT_INT_TYPEDEF],
+    );
+}
+
+/// A free `pick` beside the out-of-line definition of a member template
+/// `Chooser::pick`, which free lookup never sees.
+#[test]
+fn test_map_identity_free_function_beside_out_of_line_member_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            struct Chooser {
+                template <class T> uint32_t pick(const T&) const;
+            };
+            template <class T> uint32_t Chooser::pick(const T&) const { return 100; }
+            inline uint32_t pick(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        "},
+        &["pick", "Chooser"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &[MAP_INT_INT_TYPEDEF],
+    );
+}
+
+/// The `std::less<>` overload and the template inside an inline namespace,
+/// both visible to root lookup.
+#[test]
+fn test_map_identity_transparent_overload_beside_function_template_in_inline_namespace_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            inline namespace lib {
+                inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+                template <class T> uint32_t pick(const T&) { return 100; }
+            }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// A function template of another name, outside `take`'s overload set.
+#[test]
+fn test_map_identity_function_beside_differently_named_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            template <class T> uint32_t other(const T&) { return 100; }
+            inline uint32_t take(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        "},
+        &["take"],
+        quote! { ffi::take(&ffi::make_default()) },
+        &[MAP_INT_INT_TYPEDEF],
+    );
+}
+
+/// A same-named function template in another namespace, outside root
+/// lookup.
+#[test]
+fn test_map_identity_function_beside_template_in_another_namespace_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            namespace elsewhere {
+                template <class T> uint32_t pick(const T&) { return 100; }
+            }
+            inline uint32_t pick(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &[MAP_INT_INT_TYPEDEF],
+    );
+}
+
+/// A `std::less<>` method beside a same-named member template; a member
+/// pointer typed with the default comparator would resolve to the template.
+#[test]
+fn test_map_identity_transparent_method_beside_member_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            struct Chooser {
+                uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+        "},
+        &["Chooser"],
+        quote! { ffi::Chooser::new().within_unique_ptr().pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// The member template imported from a base by `using Base::pick;`.
+#[test]
+fn test_map_identity_transparent_method_beside_imported_member_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            struct Base {
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+            struct Derived : public Base {
+                using Base::pick;
+                uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+            };
+        "},
+        &["Base", "Derived"],
+        quote! { ffi::Derived::new().within_unique_ptr().pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// The `std::less<>` method and the member template both inherited from a
+/// base; a shim resolving `&Base::pick` sees both.
+#[test]
+fn test_map_identity_inherited_transparent_method_beside_member_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            struct Base {
+                uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+            struct Derived : public Base {};
+        "},
+        &["Derived"],
+        quote! { ffi::Derived::new().within_unique_ptr().pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// `using Mixin<int>::pick;` imports from a class template specialization
+/// whose members bindgen does not report.
+#[test]
+fn test_map_identity_transparent_method_beside_using_from_class_template_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            template <class T> struct Mixin {
+                uint32_t pick(const T&) const { return 100; }
+            };
+            struct Derived : public Mixin<int> {
+                using Mixin<int>::pick;
+                uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+            };
+            inline std::unique_ptr<Derived> make_derived() { return std::make_unique<Derived>(); }
+        "},
+        &["Derived", "make_derived"],
+        quote! { ffi::make_derived().pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// A member template two using-declarations up the hierarchy, in `Sink`'s
+/// overload set all the same.
+#[test]
+fn test_map_identity_transparent_method_beside_template_through_using_chain_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            struct Source {
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+            struct Relay : public Source {
+                using Source::pick;
+            };
+            struct Sink : public Relay {
+                using Relay::pick;
+                uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+            };
+        "},
+        &["Source", "Relay", "Sink"],
+        quote! { ffi::Sink::new().within_unique_ptr().pick(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// The same chain with no template on it: the imported `pick(uint32_t)`
+/// binds and runs beside the map overload.
+#[test]
+fn test_map_identity_method_beside_template_free_using_chain_binds() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            struct Source {
+                uint32_t pick(uint32_t x) const { return x + 50; }
+            };
+            struct Relay : public Source {
+                using Source::pick;
+            };
+            struct Sink : public Relay {
+                using Relay::pick;
+                uint32_t pick(const std::map<int, int>& m) const {
+                    return static_cast<uint32_t>(m.size()) + 1;
+                }
+            };
+        "}),
+        &with_factory_names(&["Source", "Relay", "Sink"]),
+        quote! {
+            let source = ffi::Source::new().within_unique_ptr();
+            assert_eq!(source.pick(5), 55);
+            let relay = ffi::Relay::new().within_unique_ptr();
+            assert_eq!(relay.pick(6), 56);
+            let sink = ffi::Sink::new().within_unique_ptr();
+            assert_eq!(sink.pick(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A lone `std::less<>` parameter.
+#[test]
+fn test_map_identity_lone_transparent_parameter_binds() {
+    run_overload_beside_template(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t take(const std::map<int, int, std::less<>>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        "},
+        &["take"],
+        quote! { ffi::take(&ffi::make_transparent()) },
+        &[MAP_INT_INT_TRANSPARENT_TYPEDEF],
+    );
+}
+
+/// A `std::less<>` overload beside `lure(Bait)`, where `Bait` converts from a
+/// default map; a default map argument would reach `lure(Bait)` (100).
+#[test]
+fn test_map_identity_transparent_overload_beside_converting_overload_binds() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            struct Bait {
+                Bait(const std::map<int, int>&) {}
+            };
+            inline uint32_t lure(const std::map<int, int, std::less<>>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            inline uint32_t lure(Bait) { return 100; }
+        "}),
+        &with_factory_names(&["lure", "Bait"]),
+        quote! {
+            assert_eq!(ffi::lure(&ffi::make_transparent()), 2);
+            let bait = ffi::Bait::new(&ffi::make_default()).within_unique_ptr();
+            assert_eq!(ffi::lure1(bait), 100);
+        },
+        &[MAP_INT_INT_TYPEDEF, MAP_INT_INT_TRANSPARENT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A `std::less<>` constructor beside `Holder(Bait)`; direct-initialization
+/// from a default map would reach `Holder(Bait)`.
+#[test]
+fn test_map_identity_transparent_constructor_beside_converting_constructor_binds() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            struct Bait {
+                Bait(const std::map<int, int>&) {}
+            };
+            class Holder {
+            public:
+                Holder(const std::map<int, int, std::less<>>& m)
+                    : which_(static_cast<uint32_t>(m.size()) + 1) {}
+                Holder(Bait) : which_(100) {}
+                uint32_t which() const { return which_; }
+            private:
+                uint32_t which_;
+            };
+        "}),
+        &with_factory_names(&["Holder", "Bait"]),
+        quote! {
+            let holder = ffi::Holder::new(&ffi::make_transparent()).within_unique_ptr();
+            assert_eq!(holder.which(), 2);
+            let bait = ffi::Bait::new(&ffi::make_default()).within_unique_ptr();
+            let holder = ffi::Holder::new1(bait).within_unique_ptr();
+            assert_eq!(holder.which(), 100);
+        },
+        &[MAP_INT_INT_TYPEDEF, MAP_INT_INT_TRANSPARENT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// `Holder(const std::map&)` beside `Holder(std::map)`. The by-value
+/// constructor is refused for taking a map by value; the reference one is
+/// refused too, because a `const` map lvalue matches both constructors
+/// exactly and C++ sees both whether or not autocxx bound one.
+#[test]
+fn test_map_identity_reference_constructor_beside_by_value_constructor_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(const std::map<int, int>& m)
+                : which_(static_cast<uint32_t>(m.size()) + 1) {}
+            Holder(std::map<int, int> m)
+                : which_(static_cast<uint32_t>(m.size()) + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "except that one of the two takes m by value and the other by reference".to_string(),
+                "which the override would take by value.\"] fn new1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            ]),
+            make_string_absence_finder(vec!["pub fn new <".to_string(), "pub fn new1 <".to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// Overloads taking `std::string_view` by value and by `const&` beside a
+/// map: a call with a `std::string_view` argument ties between them, as it
+/// would beside any other first parameter, so both are refused.
+#[test]
+fn test_map_identity_overloads_differing_in_string_view_spelling_are_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string_view>
+        #include <cstdint>
+        inline uint32_t pick(const std::map<int, int>& m, std::string_view v) {
+            return static_cast<uint32_t>(m.size() + v.size()) + 1;
+        }
+        inline uint32_t pick(const std::map<int, int>& m, const std::string_view& v) {
+            return static_cast<uint32_t>(m.size() + v.size()) + 100;
+        }
+    "};
+    run_test_expect_fail_with_error_modified(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["pick"], &[], None),
+        make_cpp17_adder(),
+        "except that one of the two takes v by value and the other by reference",
+    );
+}
+
+/// Overloads taking `Freight&&` and `const Freight&&` beside a map. Both
+/// bind, and each reaches its own overload: the wrapper passes each the
+/// rvalue it declares, beside the map each wrapper names as the
+/// specialization it is.
+#[test]
+fn test_map_identity_overloads_differing_in_rvalue_constness_reach_their_own_overloads() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <string>
+            #include <cstdint>
+            struct Freight {
+                std::string cargo;
+            };
+            inline uint32_t grade(const std::map<int, int>& m, Freight&& f) {
+                return static_cast<uint32_t>(m.size() + f.cargo.size()) + 1;
+            }
+            inline uint32_t grade(const std::map<int, int>& m, const Freight&& f) {
+                return static_cast<uint32_t>(m.size() + f.cargo.size()) + 100;
+            }
+        "}),
+        &with_factory_names(&["grade", "Freight"]),
+        quote! {
+            let m = ffi::make_default();
+            assert_eq!(ffi::grade(&m, ffi::Freight::new().within_unique_ptr()), 2);
+            assert_eq!(ffi::grade1(&m, ffi::Freight::new().within_unique_ptr()), 101);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// `const` and `volatile` return types beside a map parameter.
+#[test]
+fn test_map_identity_cv_qualified_returns_bind() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            inline const uint32_t csized(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            inline volatile uint32_t vsized(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 100;
+            }
+        "}),
+        &with_factory_names(&["csized", "vsized"]),
+        quote! {
+            let m = ffi::make_default();
+            assert_eq!(ffi::csized(&m), 2);
+            assert_eq!(ffi::vsized(&m), 101);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A `subclass!` of a class whose only constructor takes a map: the base's
+/// constructor and the peer's forwarding one both bind and both reach it.
+#[test]
+fn test_map_identity_subclass_constructor_binds() {
+    let hdr = with_map_factories(indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base(const std::map<int, int>& m)
+                : total_(static_cast<uint32_t>(m.size()) + 10) {}
+            virtual uint32_t total() const { return total_; }
+            virtual ~Base() {}
+        private:
+            uint32_t total_;
+        };
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let base = ffi::Base::new(&ffi::make_default()).within_unique_ptr();
+            assert_eq!(base.total(), 11);
+            let sub = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(sub.borrow().peer().total_super(), 11);
+        },
+        quote! {
+            generate!("Base")
+            generate!("make_default")
+            subclass!("Base", MySub)
+        },
+        None,
+        Some(make_checks(map_checks(&[MAP_INT_INT_TYPEDEF]))),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+            impl ffi::Base_methods for MySub {}
+            impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                    ffi::MySubCpp::new(peer_holder, &ffi::make_default())
+                }
+            }
+        }),
+    );
+}
+
+/// A `subclass!` of a class with a pure virtual method taking a map: the
+/// override takes the map by reference, and C++ calling it reaches Rust with
+/// the map C++ built.
+#[test]
+fn test_map_identity_subclass_pure_virtual_parameter_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        class Observer {
+        public:
+            Observer() {}
+            virtual uint32_t note(const std::map<int, int>& m) const = 0;
+            virtual ~Observer() {}
+        };
+        inline uint32_t notify(std::unique_ptr<Observer> o) {
+            std::map<int, int> m;
+            m[1] = 2;
+            m[3] = 4;
+            return o->note(m);
+        }
+        inline uint32_t size_of(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_cpp_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::notify(MyObserver::as_Observer_unique_ptr(obs)), 42);
+        },
+        quote! {
+            generate!("notify")
+            generate!("size_of")
+            subclass!("Observer", MyObserver)
+        },
+        None,
+        Some(make_checks(map_checks(&[MAP_INT_INT_TYPEDEF]))),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyObserver;
+            impl ffi::Observer_methods for MyObserver {
+                fn note(&self, m: &ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete) -> u32 {
+                    ffi::size_of(m) + 40
+                }
+            }
+        }),
+    );
+}
+
+/// A `subclass!` of a class whose pure virtual methods take and return a
+/// std::map by value: no override could take or return one, so the directive
+/// is refused, naming the method and why.
+#[test]
+fn test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        using Map = std::map<int, int>;
+        struct Observer {
+            Observer() = default;
+            virtual ~Observer() = default;
+            virtual void take(Map value) = 0;
+            virtual Map give() = 0;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            subclass!("Observer", MyObserver)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyObserver;
+            impl ffi::Observer_methods for MyObserver {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MyObserver'",
+            "pure virtual method take,",
+            "passing or returning one by value is not supported",
+        ],
+    );
+}
+
+/// A `subclass!` of a class whose virtual methods take and return a std::map
+/// by value, and which has a constructor taking one: neither method can be
+/// overridden, so the subclass keeps the superclass's implementations, which
+/// C++ calls reach; no override, peer method, `_super` helper or subclass
+/// constructor takes or returns a map by value.
+#[test]
+fn test_map_identity_subclass_of_virtual_by_value_map_keeps_the_superclass_implementation() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        using Map = std::map<int, int>;
+        struct Base {
+            Base() = default;
+            explicit Base(Map m) : extra_(static_cast<int>(m.size())) {}
+            virtual ~Base() = default;
+            virtual int take(Map m) { return 10 + extra_ + static_cast<int>(m.size()); }
+            virtual Map give() { Map m; m[1] = 1; m[2] = 2; return m; }
+            virtual int other() const { return 5; }
+        private:
+            int extra_ = 0;
+        };
+        inline int call_take(std::unique_ptr<Base> b) {
+            Map m;
+            m[1] = 1;
+            return b->take(m);
+        }
+        inline int call_give(std::unique_ptr<Base> b) { return static_cast<int>(b->give().size()); }
+        inline int call_other(std::unique_ptr<Base> b) { return b->other(); }
+    "};
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                use autocxx::c_int;
+                let make = || MySub::new_cpp_owned(MySub::default());
+                assert_eq!(ffi::call_take(MySub::as_Base_unique_ptr(make())), c_int(11));
+                assert_eq!(ffi::call_give(MySub::as_Base_unique_ptr(make())), c_int(2));
+                assert_eq!(ffi::call_other(MySub::as_Base_unique_ptr(make())), c_int(6));
+            },
+            quote! {
+                generate!("call_take")
+                generate!("call_give")
+                generate!("call_other")
+                subclass!("Base", MySub)
+            },
+            builder_modifier,
+            Some(make_checks(vec![make_string_absence_finder(vec![
+                "take_super".to_string(),
+                "give_super".to_string(),
+                "fn take (& self".to_string(),
+                "fn take (& mut self".to_string(),
+                "fn give (& self".to_string(),
+                "fn give (& mut self".to_string(),
+                "UniquePtr < output :: std_map".to_string(),
+            ])])),
+            Some(quote! {
+                use autocxx::subclass::prelude::*;
+                #[subclass]
+                #[derive(Default)]
+                pub struct MySub;
+                impl ffi::Base_methods for MySub {
+                    fn other(&self) -> c_int {
+                        c_int(6)
+                    }
+                }
+            }),
+        );
+    }
+}
+
+/// A `subclass!` of a class whose virtual method takes a std::map by rvalue
+/// reference, which an override would take by value: the method is not
+/// overridable, the subclass keeps the superclass's implementation, which a
+/// C++ call reaches, and nothing generated takes the map by value.
+#[test]
+fn test_map_identity_subclass_of_virtual_rvalue_reference_map_keeps_the_superclass_implementation()
+{
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        #include <utility>
+        class Base {
+        public:
+            virtual ~Base() = default;
+            virtual int take(std::map<int, int>&& m) { return 10 + static_cast<int>(m.size()); }
+            virtual int other() const { return 5; }
+        };
+        inline int call_take(std::unique_ptr<Base> b) {
+            std::map<int, int> m;
+            m[1] = 1;
+            return b->take(std::move(m));
+        }
+        inline int call_other(std::unique_ptr<Base> b) { return b->other(); }
+    "};
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                use autocxx::c_int;
+                let make = || MySub::new_cpp_owned(MySub::default());
+                assert_eq!(ffi::call_take(MySub::as_Base_unique_ptr(make())), c_int(11));
+                assert_eq!(ffi::call_other(MySub::as_Base_unique_ptr(make())), c_int(6));
+            },
+            quote! {
+                generate!("Base")
+                generate!("call_take")
+                generate!("call_other")
+                subclass!("Base", MySub)
+            },
+            builder_modifier,
+            Some(make_checks(vec![make_string_absence_finder(vec![
+                "take_super".to_string(),
+                "fn take (& self".to_string(),
+                "fn take (& mut self".to_string(),
+                "UniquePtr < output :: std_map".to_string(),
+            ])])),
+            Some(quote! {
+                use autocxx::subclass::prelude::*;
+                #[subclass]
+                #[derive(Default)]
+                pub struct MySub;
+                impl ffi::Base_methods for MySub {
+                    fn other(&self) -> c_int {
+                        c_int(6)
+                    }
+                }
+            }),
+        );
+    }
+}
+
+/// A `subclass!` of a class whose pure virtual method takes a std::map by
+/// rvalue reference is refused, naming the method and why.
+#[test]
+fn test_map_identity_subclass_of_pure_virtual_rvalue_reference_map_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        class Base {
+        public:
+            Base() = default;
+            virtual ~Base() = default;
+            virtual void take(std::map<int, int>&&) = 0;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            subclass!("Base", MySub)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+            impl ffi::Base_methods for MySub {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MySub'",
+            "pure virtual method take,",
+            "by rvalue reference",
+        ],
+    );
+}
+
+/// A free function taking a std::map by rvalue reference binds, and Rust
+/// hands it a map C++ made.
+#[test]
+fn test_map_identity_rvalue_reference_parameter_binds() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        inline int take(std::map<int, int>&& m) { return static_cast<int>(m.size()) + 1; }
+        inline std::unique_ptr<std::map<int, int>> make() {
+            auto m = std::make_unique<std::map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["take", "make"],
+        quote! {
+            assert_eq!(ffi::take(ffi::make()), autocxx::c_int(2));
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A global `struct map` beside a std::map parameter: the typedef names
+/// `std::map`, never the header's own `map`.
+#[test]
+fn test_map_identity_beside_global_struct_named_map_binds() {
+    let hdr = with_map_factories(indoc! {"
+        #include <cstdint>
+        struct map { uint32_t x; };
+        inline uint32_t use_map(const map& m) { return m.x; }
+        inline uint32_t real_map(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+    "});
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                assert_eq!(ffi::use_map(&ffi::map { x: 5 }), 5);
+                assert_eq!(ffi::real_map(&ffi::make_default()), 2);
+            },
+            directives_from_lists(
+                &["make_default", "make_transparent", "use_map", "real_map"],
+                &["map"],
+                None,
+            ),
+            builder_modifier,
+            Some(make_checks(map_checks(&[MAP_INT_INT_TYPEDEF]))),
+            None,
+        );
+    }
+}
+
+/// A global `template <typename T> struct map` beside a std::map parameter:
+/// each gets its own typedef, and both bind.
+#[test]
+fn test_map_identity_beside_global_template_named_map_binds() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            template <typename T> struct map { T value; };
+            inline map<uint32_t> make_m() {
+                map<uint32_t> m;
+                m.value = 42;
+                return m;
+            }
+            inline uint32_t unwrap(const map<uint32_t>& m) { return m.value; }
+            inline uint32_t real_map(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        "}),
+        &with_factory_names(&["make_m", "unwrap", "real_map"]),
+        quote! {
+            assert_eq!(ffi::unwrap(&ffi::make_m()), 42);
+            assert_eq!(ffi::real_map(&ffi::make_default()), 2);
+        },
+        &[
+            MAP_INT_INT_TYPEDEF,
+            "typedef map<uint32_t> map_uint32_t_AutocxxConcrete;",
+        ],
+        Vec::new,
+    );
+}
+
+/// Wants a binding `.0` whose parameter list ends in one of `.1`: the direct
+/// bridge and a generated wrapper spell the type differently.
+struct BindingTakes(String, Vec<String>);
+
+impl CodeCheckerFns for BindingTakes {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let opening = format!("fn {} (", self.0);
+        let found = toks.match_indices(&opening).any(|(i, _)| {
+            toks[i..]
+                .split_once(')')
+                .is_some_and(|(params, _)| self.1.iter().any(|ty| params.ends_with(ty)))
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "no binding {} taking any of {:?}",
+                self.0, self.1
+            )))
+        }
+    }
+}
+
+// User templates, whose arguments bindgen keeps unless their own parameters
+// go unused.
+
+/// Runs `generate` over `hdr` and insists that every one of them takes
+/// `concrete`, whose one typedef is `typedef`, and that the C++ fails to
+/// compile.
+fn assert_collapsed_typedef_fails_to_compile(
+    hdr: &str,
+    generate: &[&str],
+    concrete: &str,
+    typedef: &'static [&'static str],
+) {
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+        Box::new(CppMatcher::new(typedef, &[])),
+        Box::new(CppLineCount(&["typedef ", "AutocxxConcrete;"], 1)),
+    ];
+    for fun in generate {
+        checks.push(Box::new(BindingTakes(
+            fun.to_string(),
+            vec![format!("& {concrete}"), format!("& output :: {concrete}")],
+        )));
+    }
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(generate, &[], None),
+        None,
+        Some(make_checks(checks)),
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    assert!(
+        matches!(err, TestError::CppBuild(_)),
+        "expected the C++ build to fail, but got: {err:?}"
+    );
+}
+
+/// `W<int, E<int>>` and `W<int, E<long>>`, where bindgen drops `E`'s unused
+/// parameter: distinct instantiations share one generated typedef, which
+/// names `E` without arguments.
+#[test]
+fn test_map_identity_dropped_parameter_in_template_argument_collapses() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        template <class T> struct E {};
+        template <class A, class B> struct W {
+            A a;
+            B b;
+        };
+        inline uint32_t h_int(const W<int, E<int>>&) { return 1; }
+        inline uint32_t h_long(const W<int, E<long>>&) { return 2; }
+    "};
+    assert_collapsed_typedef_fails_to_compile(
+        hdr,
+        &["h_int", "h_long"],
+        "W_int_E_AutocxxConcrete",
+        &["typedef W<int, E> W_int_E_AutocxxConcrete;"],
+    );
+}
+
+/// `M<int, int>`, `M<int, int, std::less<int>>` and `M<int, int,
+/// std::less<>>`: distinct instantiations share one generated typedef, which
+/// names `std::less` without arguments.
+#[test]
+fn test_map_identity_comparator_template_argument_collapses() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <functional>
+        template <class K, class V, class C = std::less<K>> struct M {
+            K k;
+            V v;
+            C c;
+        };
+        inline uint32_t f_default(const M<int, int>&) { return 1; }
+        inline uint32_t f_explicit(const M<int, int, std::less<int>>&) { return 2; }
+        inline uint32_t f_transparent(const M<int, int, std::less<>>&) { return 3; }
+    "};
+    assert_collapsed_typedef_fails_to_compile(
+        hdr,
+        &["f_default", "f_explicit", "f_transparent"],
+        "M_int_int_std_less_AutocxxConcrete",
+        &["typedef M<int, int, std::less> M_int_int_std_less_AutocxxConcrete;"],
+    );
+}
+
+const KEPT_COMPARATOR_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    #include <string>
+    struct ByAsc {
+        bool operator()(int a, int b) const { return a < b; }
+    };
+    struct ByDesc {
+        bool operator()(int a, int b) const { return a > b; }
+    };
+    template <class K, class V, class C> struct M {
+        K k;
+        V v;
+        C c;
+    };
+    inline uint32_t pick(const M<int, int, ByAsc>&) { return 1; }
+    template <class T> uint32_t pick(const T&) { return 2; }
+    inline uint32_t pick(const M<int, int, ByDesc>&) { return 3; }
+    inline std::unique_ptr<M<int, int, ByAsc>> make_asc() {
+        return std::make_unique<M<int, int, ByAsc>>();
+    }
+    inline std::unique_ptr<M<int, int, ByDesc>> make_desc() {
+        return std::make_unique<M<int, int, ByDesc>>();
+    }
+    inline uint32_t pick_with_label(const M<int, int, ByDesc>& m, std::string label) {
+        return pick(m) + static_cast<uint32_t>(label.size()) * 10;
+    }
+"};
+
+fn run_kept_comparator_test(builder_modifier: Option<BuilderModifier>) {
+    run_test_ex(
+        "",
+        KEPT_COMPARATOR_HDR,
+        quote! {
+            let asc = ffi::make_asc();
+            let desc = ffi::make_desc();
+            assert_eq!(ffi::pick(asc.as_ref().unwrap()), 1);
+            assert_eq!(ffi::pick1(desc.as_ref().unwrap()), 3);
+            assert_eq!(ffi::pick_with_label(desc.as_ref().unwrap(), "ab"), 23);
+        },
+        directives_from_lists(
+            &["pick", "make_asc", "make_desc", "pick_with_label"],
+            &[],
+            None,
+        ),
+        builder_modifier,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "typedef M<int, int, ByAsc> M_int_int_ByAsc_AutocxxConcrete;",
+                "typedef M<int, int, ByDesc> M_int_int_ByDesc_AutocxxConcrete;",
+            ],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// Comparator arguments bindgen keeps (`M<int, int, ByAsc>` and `M<int, int,
+/// ByDesc>`) give one typedef each, and each binding reaches its own
+/// overload past the same-named template.
+#[test]
+fn test_map_identity_kept_comparator_arguments_select_their_overloads() {
+    run_kept_comparator_test(None);
+}
+
+/// The same through generated C++ wrappers.
+#[test]
+fn test_map_identity_kept_comparator_arguments_select_their_overloads_through_wrappers() {
+    run_kept_comparator_test(Some(Box::new(ForceWrapperGeneration)));
+}
+
+// `len`, `is_empty` and `get` on bound std::map types.
+
+/// Maps the lookup tests below make and read.
+const MAP_LOOKUP_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    namespace lk {
+    struct Pt { int x; int y; };
+    struct Token {
+        Token() = default;
+        Token(const Token&) = delete;
+        Token& operator=(const Token&) = delete;
+        Token(Token&&) = default;
+        Token& operator=(Token&&) = default;
+        uint32_t id = 0;
+    };
+    struct Hidden { int v; };
+    inline uint32_t id_of(const Token& t) { return t.id; }
+    }
+    inline std::unique_ptr<std::map<int, int>> make_ints() {
+        auto m = std::make_unique<std::map<int, int>>();
+        (*m)[1] = 2;
+        (*m)[3] = 4;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, int>> make_no_ints() {
+        return std::make_unique<std::map<int, int>>();
+    }
+    inline void fill(std::map<int, int>& m) { m[5] = 6; }
+    inline std::unique_ptr<std::map<std::string, int>> make_by_name() {
+        auto m = std::make_unique<std::map<std::string, int>>();
+        (*m)[\"a\"] = 1;
+        (*m)[\"a key much longer than any small-string buffer holds\"] = 2;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, std::string>> make_names() {
+        auto m = std::make_unique<std::map<int, std::string>>();
+        (*m)[1] = \"one\";
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, lk::Pt>> make_points() {
+        auto m = std::make_unique<std::map<int, lk::Pt>>();
+        (*m)[7] = lk::Pt{1, 2};
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, lk::Token>> make_tokens() {
+        auto m = std::make_unique<std::map<int, lk::Token>>();
+        (*m)[3].id = 9;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, lk::Hidden>> make_hidden() {
+        auto m = std::make_unique<std::map<int, lk::Hidden>>();
+        (*m)[1].v = 5;
+        return m;
+    }
+    inline std::unique_ptr<std::map<bool, double>> make_flags() {
+        auto m = std::make_unique<std::map<bool, double>>();
+        (*m)[true] = 1.5;
+        return m;
+    }
+"};
+
+/// [`run_map_test`] over [`MAP_LOOKUP_FIXTURES`], with `pods` generated as
+/// POD types.
+fn run_map_lookup_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&[]);
+        checks.extend(extra());
+        run_test_ex(
+            "",
+            MAP_LOOKUP_FIXTURES,
+            rust.clone(),
+            directives_from_lists(generate, pods, None),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+/// An int key found, missed and looked up in an empty map; `len` and
+/// `is_empty`; a lookup after C++ wrote through the map.
+#[test]
+fn test_map_lookup_int_key_hit_and_miss() {
+    run_map_lookup_test(
+        &["make_ints", "make_no_ints", "fill"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            assert_eq!(m.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(m.get(&autocxx::c_int(3)), Some(&autocxx::c_int(4)));
+            assert_eq!(m.get(&autocxx::c_int(9)), None);
+            assert_eq!(m.len(), 2);
+            assert!(!m.is_empty());
+            ffi::fill(m.pin_mut());
+            assert_eq!(m.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            assert_eq!(m.len(), 3);
+            let empty = ffi::make_no_ints();
+            assert_eq!(empty.len(), 0);
+            assert!(empty.is_empty());
+            assert_eq!(empty.get(&autocxx::c_int(1)), None);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get (& self , key : & autocxx :: c_int) -> Option < & autocxx :: c_int >"
+                    .to_string(),
+                "pub fn len (& self) -> usize".to_string(),
+                "pub fn is_empty (& self) -> bool".to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string key, dropped before the value found under it is read: the
+/// result points into the map, not at the key. One key fits a small-string
+/// buffer and one does not.
+#[test]
+fn test_map_lookup_string_key_dropped_before_the_value_is_used() {
+    run_map_lookup_test(
+        &["make_by_name"],
+        &[],
+        quote! {
+            let m = ffi::make_by_name();
+            let short = {
+                cxx::let_cxx_string!(key = "a");
+                m.get(&key).unwrap()
+            };
+            let long = {
+                cxx::let_cxx_string!(key = "a key much longer than any small-string buffer holds");
+                m.get(&key).unwrap()
+            };
+            assert_eq!(*short, autocxx::c_int(1));
+            assert_eq!(*long, autocxx::c_int(2));
+            cxx::let_cxx_string!(missing = "b");
+            assert!(m.get(&missing).is_none());
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get (& self , key : & cxx :: CxxString) -> Option < & autocxx :: c_int >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string value, read as the `CxxString` stored in the map.
+#[test]
+fn test_map_lookup_string_value() {
+    run_map_lookup_test(
+        &["make_names"],
+        &[],
+        quote! {
+            let m = ffi::make_names();
+            let name: &cxx::CxxString = m.get(&autocxx::c_int(1)).unwrap();
+            assert_eq!(name.to_str().unwrap(), "one");
+            assert!(m.get(&autocxx::c_int(2)).is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// A POD class value, whose fields Rust reads in place.
+#[test]
+fn test_map_lookup_pod_value() {
+    run_map_lookup_test(
+        &["make_points"],
+        &["lk::Pt"],
+        quote! {
+            let m = ffi::make_points();
+            let p: &ffi::lk::Pt = m.get(&autocxx::c_int(7)).unwrap();
+            assert_eq!(p.x, 1);
+            assert_eq!(p.y, 2);
+        },
+        Vec::new,
+    );
+}
+
+/// A move-only opaque class value, handed back to C++ by reference.
+#[test]
+fn test_map_lookup_opaque_move_only_value() {
+    run_map_lookup_test(
+        &["make_tokens", "lk::Token", "lk::id_of"],
+        &[],
+        quote! {
+            let m = ffi::make_tokens();
+            assert_eq!(ffi::lk::id_of(m.get(&autocxx::c_int(3)).unwrap()), 9);
+            assert!(m.get(&autocxx::c_int(4)).is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// A class value nothing but the map names is generated for `get` to name.
+#[test]
+fn test_map_lookup_value_class_named_only_by_the_map() {
+    run_map_lookup_test(
+        &["make_hidden"],
+        &[],
+        quote! {
+            let m = ffi::make_hidden();
+            let hidden: Option<&ffi::lk::Hidden> = m.get(&autocxx::c_int(1));
+            assert!(hidden.is_some());
+        },
+        Vec::new,
+    );
+}
+
+/// A bool key and a double value.
+#[test]
+fn test_map_lookup_bool_key_double_value() {
+    run_map_lookup_test(
+        &["make_flags"],
+        &[],
+        quote! {
+            let m = ffi::make_flags();
+            assert_eq!(m.get(&true), Some(&1.5));
+            assert_eq!(m.get(&false), None);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get (& self , key : & bool) -> Option < & f64 >".to_string(),
+            ])]
+        },
+    );
+}
+
+/// Maps `get` is withheld from, each with a factory `make_<name>` and a
+/// consumer `count_<name>` answering its size plus 100.
+const MAP_WITHHELD_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    #include <vector>
+    namespace wh {
+    enum class Colour { Red, Green };
+    struct Key {
+        int v;
+        bool operator<(const Key& other) const { return v < other.v; }
+    };
+    struct ByDesc {
+        bool operator()(int a, int b) const { return a > b; }
+    };
+    struct Blocked { int v; };
+    }
+    #define WITHHELD(name, ...) \\
+        inline std::unique_ptr<std::map<__VA_ARGS__>> make_##name() { \\
+            return std::make_unique<std::map<__VA_ARGS__>>(); \\
+        } \\
+        inline uint32_t count_##name(const std::map<__VA_ARGS__>& m) { \\
+            return static_cast<uint32_t>(m.size() + 100); \\
+        }
+    WITHHELD(float_key, float, int)
+    WITHHELD(char_key, char, int)
+    WITHHELD(vector_key, std::vector<int>, int)
+    WITHHELD(class_key, wh::Key, int)
+    WITHHELD(enum_key, wh::Colour, int)
+    WITHHELD(transparent, int, int, std::less<>)
+    WITHHELD(user_comparator, int, int, wh::ByDesc)
+    WITHHELD(enum_value, int, wh::Colour)
+    WITHHELD(vector_value, int, std::vector<int>)
+    WITHHELD(pointer_value, int, int*)
+    WITHHELD(char_value, int, char)
+    WITHHELD(blocked_value, int, wh::Blocked)
+"};
+
+/// Every map in [`MAP_WITHHELD_FIXTURES`], with the start of the reason its
+/// `get` stub gives.
+const MAP_WITHHELD: &[(&str, &str)] = &[
+    ("float_key", "the key type `float` is floating-point"),
+    ("char_key", "the key type `char` is a character type"),
+    (
+        "vector_key",
+        "the key type `std::vector<int, std::allocator<int>>` is a container",
+    ),
+    (
+        "class_key",
+        "the key type `wh::Key` is a class or enumeration",
+    ),
+    (
+        "enum_key",
+        "the key type `wh::Colour` is a class or enumeration",
+    ),
+    (
+        "transparent",
+        "the comparator is the transparent std::less<void>",
+    ),
+    (
+        "user_comparator",
+        "the comparator `wh::ByDesc` is not std::less<Key>",
+    ),
+    ("enum_value", "the mapped type `wh::Colour` is an enum"),
+    (
+        "vector_value",
+        "the mapped type `std::vector<int, std::allocator<int>>` is a container",
+    ),
+    ("pointer_value", "the mapped type `int*` is a pointer"),
+    ("char_value", "the mapped type `char` is a character type"),
+    (
+        "blocked_value",
+        "the mapped type `wh::Blocked` has no autocxx binding",
+    ),
+];
+
+/// Wants the reason starting `.0` to be the one an associated `get` stub
+/// carries: no other function between the two.
+struct MapGetWithheld(&'static str);
+
+impl CodeCheckerFns for MapGetWithheld {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let reason = format!("autocxx bindings couldn't be generated: {}", self.0);
+        let found = toks.match_indices(&reason).any(|(i, _)| {
+            toks[i..].find("fn ").is_some_and(|f| {
+                toks[i + f..].starts_with("fn get (_uhoh : autocxx :: BindingGenerationFailure)")
+            })
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "no get stub giving the reason {:?}",
+                self.0
+            )))
+        }
+    }
+}
+
+/// Each map `get` is withheld from has a stub saying why, keeps `len` and
+/// `is_empty`, and still reaches the C++ function taking it.
+#[test]
+fn test_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _) in MAP_WITHHELD {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(m.len(), 0);
+            assert!(m.is_empty());
+            assert_eq!(ffi::#count(&m), 100);
+        });
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let directives = directives_from_lists(&generate, &[], Some(quote! { block!("wh::Blocked") }));
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&[]);
+        for (_, reason) in MAP_WITHHELD {
+            checks.push(Box::new(MapGetWithheld(reason)));
+        }
+        checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+        run_test_ex(
+            "",
+            MAP_WITHHELD_FIXTURES,
+            quote! { #(#calls)* },
+            directives.clone(),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+/// `block!` for the one class [`MAP_WITHHELD_FIXTURES`] blocks, where the
+/// map `make_<name>` makes names it.
+fn withheld_extra_directives(name: &str) -> Option<TokenStream> {
+    (name == "blocked_value").then(|| quote! { block!("wh::Blocked") })
+}
+
+/// Calling `get` on the map `make_<name>` makes does not compile: the stub
+/// is an associated function. The key is of whatever type a lookup would
+/// take, so only the missing method can be what rustc refuses.
+fn assert_withheld_get_does_not_compile(name: &str) {
+    let make = quote::format_ident!("make_{}", name);
+    let make_name = format!("make_{name}");
+    let err = do_run_test(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let m = ffi::#make();
+            let _ = m.get(key());
+        },
+        directives_from_lists(&[&make_name], &[], withheld_extra_directives(name)),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("get was callable on a map it is withheld from");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0599"),
+            "expected no method `get`, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_map_lookup_withheld_float_key() {
+    assert_withheld_get_does_not_compile("float_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_char_key() {
+    assert_withheld_get_does_not_compile("char_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_vector_key() {
+    assert_withheld_get_does_not_compile("vector_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_class_key() {
+    assert_withheld_get_does_not_compile("class_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_enum_key() {
+    assert_withheld_get_does_not_compile("enum_key");
+}
+
+#[test]
+fn test_map_lookup_withheld_transparent_comparator() {
+    assert_withheld_get_does_not_compile("transparent");
+}
+
+#[test]
+fn test_map_lookup_withheld_user_comparator() {
+    assert_withheld_get_does_not_compile("user_comparator");
+}
+
+#[test]
+fn test_map_lookup_withheld_enum_value() {
+    assert_withheld_get_does_not_compile("enum_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_vector_value() {
+    assert_withheld_get_does_not_compile("vector_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_pointer_value() {
+    assert_withheld_get_does_not_compile("pointer_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_char_value() {
+    assert_withheld_get_does_not_compile("char_value");
+}
+
+#[test]
+fn test_map_lookup_withheld_blocked_value() {
+    assert_withheld_get_does_not_compile("blocked_value");
+}
+
+/// Under `unsafe_references_wrapped` a C++ reference reaches Rust as a
+/// `CppRef`, so `get`, which would hand out a plain reference, is withheld
+/// and `len` stays. autocxx accepts the policy only on nightly Rust.
+#[test]
+fn test_map_lookup_withheld_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        inline std::unique_ptr<std::map<int, int>> make() {
+            auto m = std::make_unique<std::map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    "};
+    let feature = Some(quote! {
+        #![feature(arbitrary_self_types_pointers)]
+    });
+    let run = |rust: TokenStream, checks: Option<autocxx_integration_tests::CodeChecker>| {
+        do_run_test(
+            "",
+            hdr,
+            rust,
+            directives_from_lists(&["make", "count"], &[], None),
+            None,
+            checks,
+            None,
+            "unsafe_references_wrapped",
+            feature.clone(),
+        )
+    };
+    let mut checks = map_checks(&[MAP_INT_INT_TYPEDEF]);
+    checks.push(Box::new(MapGetWithheld(
+        "the unsafe_references_wrapped safety policy",
+    )));
+    checks.push(make_string_finder(vec![
+        "pub fn len (& self) -> usize".to_string()
+    ]));
+    run(quote! {}, Some(make_checks_without_building(checks))).unwrap();
+    run(
+        quote! {
+            let m = ffi::make();
+            assert_eq!(m.len(), 1);
+            assert_eq!(ffi::count(m.as_cpp_ref()), 101);
+        },
+        None,
+    )
+    .unwrap();
+    let err = run(
+        quote! {
+            let m = ffi::make();
+            let _ = m.get(&autocxx::c_int(1));
+        },
+        None,
+    )
+    .expect_err("get was callable under the wrapped-references policy");
+    assert!(
+        matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
+        "expected no method `get`, got {err:?}"
+    );
+}
+
+/// Runs `rust` against `std::map<int, int>` from `make_ints` and `fill`, and
+/// wants rustc to refuse it with `code`.
+fn assert_map_lookup_borrow_refused(rust: TokenStream, code: &str) {
+    let err = do_run_test(
+        "",
+        MAP_LOOKUP_FIXTURES,
+        rust,
+        directives_from_lists(&["make_ints", "fill"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("safe code misused a reference get handed out");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains(code),
+            "expected rustc's {code}, but it said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+/// What `get` hands out is read-only.
+#[test]
+fn test_map_lookup_result_is_read_only() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            *m.get(&autocxx::c_int(1)).unwrap() = autocxx::c_int(3);
+        },
+        "E0594",
+    );
+}
+
+/// What `get` hands out does not outlive the `UniquePtr` owning the map.
+#[test]
+fn test_map_lookup_result_does_not_outlive_the_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            drop(m);
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0505",
+    );
+}
+
+/// While what `get` handed out is live, the map cannot be passed to C++ to
+/// be written through.
+#[test]
+fn test_map_lookup_result_blocks_pin_mut() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            ffi::fill(m.pin_mut());
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0502",
+    );
+}
+
+/// One std::map specialization in two `include_cpp!` blocks: each block's
+/// helpers have names of their own, so both link, and each block's methods
+/// work on the map it is handed. Each block binds a function of its own and
+/// is handed the map by pointer, as in
+/// `test_map_identity_same_specialization_in_two_bridges`.
+#[test]
+fn test_map_lookup_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <map>
+        inline const std::map<int, int>* the_map() {
+            static const std::map<int, int> m{{1, 2}};
+            return &m;
+        }
+        inline const std::map<int, int>* the_map_one() { return the_map(); }
+        inline const std::map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one: &ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi::the_map_one() };
+            let two: &ffi2::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi2::the_map_two() };
+            assert_eq!(one.len(), 1);
+            assert!(!two.is_empty());
+            assert_eq!(one.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(two.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(two.get(&autocxx::c_int(2)), None);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(DistinctMapGetShims(2))])),
+    )
+    .unwrap();
+}
+
+/// Wants `.0` `get` helpers in the generated C++, each with a name of its own.
+struct DistinctMapGetShims(usize);
+
+impl CodeCheckerFns for DistinctMapGetShims {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let names: std::collections::BTreeSet<String> = cpp
+            .iter()
+            .flat_map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| l.starts_with("inline ") && l.contains("_autocxx_get_0x"))
+                    .filter_map(|l| {
+                        l.split_whitespace()
+                            .find(|word| word.contains("_autocxx_get_0x"))
+                            .map(|word| word.split('(').next().unwrap_or(word).to_string())
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if names.len() == self.0 {
+            Ok(())
+        } else {
+            eprintln!("wanted {} distinct get helpers, found {names:?}", self.0);
+            Err(TestError::CppCodeExaminationFail)
+        }
+    }
+}
+
+/// The C++ behind `get` is one `find` and an address taken in the node,
+/// behind `len` and `is_empty` the container's own `size` and `empty`, and
+/// none of them inserts, indexes or erases.
+#[test]
+fn test_map_lookup_helpers_only_read() {
+    run_map_lookup_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "_autocxx_get_0x",
+                        "const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second);",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
+                Box::new(CppLineCount(&["_autocxx_len_0x", "{ return self.size(); }"], 1)),
+                Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
+            ];
+            const FORBIDDEN: &[[&str; 2]] = &[
+                ["AutocxxConcrete_autocxx_", "insert"],
+                ["AutocxxConcrete_autocxx_", "emplace"],
+                ["AutocxxConcrete_autocxx_", "operator[]"],
+                ["AutocxxConcrete_autocxx_", ".at("],
+                ["AutocxxConcrete_autocxx_", "erase"],
+                ["AutocxxConcrete_autocxx_", "[key]"],
+            ];
+            for forbidden in FORBIDDEN {
+                checks.push(Box::new(CppLineCount(forbidden, 0)));
+            }
+            checks
+        },
+    );
+}
+
+/// A header with no std::map gets none of the helpers.
+#[test]
+fn test_map_lookup_no_map_no_helpers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <vector>
+        inline uint32_t total(const std::vector<int>& v, const std::string& s) {
+            return static_cast<uint32_t>(v.size() + s.size());
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["total"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["_autocxx_len_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_is_empty_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_get_0x"], 0)),
+            make_string_absence_finder(vec!["_autocxx_get_0x".to_string()]),
+        ])),
+        None,
+    );
+}
+
 /// A member returning an instantiation of a *member* template of the same class
 /// template. The instantiation supplies its own template argument and not the
 /// enclosing template's, so its rendering would name a parameter it does not
@@ -6029,6 +9372,1119 @@ fn test_overload_methods() {
         a.daft4(c);
     };
     run_test(cxx, hdr, rs, &["Norma"], &["Fred", "Bob"]);
+}
+
+/// `body` after a class `X` which is not POD, for the overload tests below.
+fn value_or_reference_header(body: &str) -> String {
+    let prelude = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <utility>
+        class X {
+        public:
+            X() : n_(3) {}
+            X(const X& o) : n_(o.n_), s_(o.s_) {}
+            X(X&& o) : n_(o.n_), s_(std::move(o.s_)) {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+            std::string s_;
+        };
+        struct P {
+            uint32_t v;
+        };
+    "};
+    format!("{prelude}{body}")
+}
+
+/// The stub left for a constructor C++ cannot select, under `name`.
+fn ambiguous_constructor_stub(name: &str) -> String {
+    format!("Bind a C++ function of your own which constructs the object the way you want.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// The stub left for a method whose wrapper's call C++ cannot resolve.
+fn ambiguous_call_stub(name: &str) -> String {
+    format!("through a cast to its exact function pointer type.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// The reason's naming of the parameter the two overloads differ in.
+fn ambiguous_parameter(parameter: &str) -> String {
+    format!("one of the two takes {parameter} by value and the other by reference")
+}
+
+/// Runs `rs` against `Holder(uint32_t)` plus `constructors`, and asserts that
+/// each of `stubbed` is the stub of a constructor C++ cannot select.
+fn run_ambiguous_constructor_test(constructors: &str, stubbed: &[&str], rs: TokenStream) {
+    let hdr = value_or_reference_header(&format!(
+        "class Holder {{\npublic:\n    Holder(uint32_t k) : which_(k) {{}}\n{constructors}    uint32_t which() const {{ return which_; }}\nprivate:\n    uint32_t which_;\n}};\n"
+    ));
+    let mut wanted: Vec<String> = stubbed
+        .iter()
+        .map(|s| ambiguous_constructor_stub(s))
+        .collect();
+    wanted.push(ambiguous_parameter("x"));
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let h = ffi::Holder::new(7).within_unique_ptr();
+            assert_eq!(h.which(), 7);
+            #rs
+        },
+        directives_from_lists(&["Holder", "X"], &["P"], None),
+        None,
+        Some(make_string_finder(wanted)),
+        None,
+    );
+}
+
+/// `Holder(const X&)` and `Holder(X)`: any `X` argument binds both as an
+/// identity conversion, so no call constructs either. Both are refused, and
+/// the rest of the class binds.
+#[test]
+fn test_constructor_overloads_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const X& x) : which_(x.n() + 1) {}\n    Holder(X x) : which_(x.n() + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `Holder(X&&)` and `Holder(X)`: the same for an rvalue argument.
+#[test]
+fn test_constructor_overloads_by_rvalue_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(X&& x) : which_(x.n() + 1) {}\n    Holder(X x) : which_(x.n() + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `Holder(const X&)`, `Holder(X)` and `Holder(X&&)`: an lvalue ties the
+/// first two and an rvalue the last two, so all three are refused.
+#[test]
+fn test_constructor_overloads_by_value_and_both_references_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const X& x) : which_(x.n() + 1) {}\n    Holder(X x) : which_(x.n() + 100) {}\n    Holder(X&& x) : which_(x.n() + 1000) {}\n",
+        &["new1", "new2", "new3"],
+        quote! {},
+    );
+}
+
+/// `Holder(X&)` and `Holder(X)`: the by-value wrapper passes an rvalue, which
+/// `X&` does not bind, so only the reference overload is refused and the
+/// by-value one still constructs.
+#[test]
+fn test_constructor_overload_by_mutable_reference_beside_by_value_is_refused_alone() {
+    let hdr = value_or_reference_header(indoc! {"
+        class Holder {
+        public:
+            Holder(X& x) : which_(x.n() + 1) {}
+            Holder(X x) : which_(x.n() + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let x = ffi::X::new().within_unique_ptr();
+            let h = ffi::Holder::new1(x).within_unique_ptr();
+            assert_eq!(h.which(), 103);
+        },
+        directives_from_lists(&["Holder", "X"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![ambiguous_constructor_stub("new")]),
+            make_string_absence_finder(vec![ambiguous_constructor_stub("new1")]),
+        ])),
+        None,
+    );
+}
+
+/// A built-in type by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_builtin_by_const_reference_and_by_value_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(uint32_t k) : which_(k) {}
+            Holder(const uint64_t& x) : which_(static_cast<uint32_t>(x) + 1) {}
+            Holder(uint64_t x) : which_(static_cast<uint32_t>(x) + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Holder::new(7).within_unique_ptr();
+            assert_eq!(h.which(), 7);
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_constructor_stub("new1"),
+            ambiguous_constructor_stub("new2"),
+            ambiguous_parameter("x"),
+        ])),
+        None,
+    );
+}
+
+/// A POD by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_pod_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const P& x) : which_(x.v + 1) {}\n    Holder(P x) : which_(x.v + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `std::string`, which cxx substitutes, by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_string_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const std::string& x) : which_(static_cast<uint32_t>(x.size()) + 1) {}\n    Holder(std::string x) : which_(static_cast<uint32_t>(x.size()) + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `std::unique_ptr`, which cxx substitutes, by `const&` and by value.
+#[test]
+fn test_constructor_overloads_of_a_unique_ptr_by_const_reference_and_by_value_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const std::unique_ptr<X>& x) : which_(x->n() + 1) {}\n    Holder(std::unique_ptr<X> x) : which_(x->n() + 100) {}\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// The ambiguous parameter beside identical ones, before and after it.
+#[test]
+fn test_constructor_overloads_differing_beside_other_parameters_are_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(uint32_t a, const X& x) : which_(a + x.n() + 1) {}\n    Holder(uint32_t a, X x) : which_(a + x.n() + 100) {}\n    Holder(const X& x, uint16_t a) : which_(static_cast<uint32_t>(a) + x.n() + 1) {}\n    Holder(X x, uint16_t a) : which_(static_cast<uint32_t>(a) + x.n() + 100) {}\n",
+        &["new1", "new2", "new3", "new4"],
+        quote! {},
+    );
+}
+
+/// A private or deleted sibling still takes part in overload resolution, so
+/// the public overload beside it is refused too.
+#[test]
+fn test_constructor_overload_beside_a_private_or_deleted_sibling_is_refused() {
+    run_ambiguous_constructor_test(
+        "    Holder(const X& x) : which_(x.n() + 1) {}\n    Holder(uint32_t a, const X& x) : which_(a + x.n() + 1) {}\n    Holder(uint32_t a, X x) = delete;\nprivate:\n    Holder(X x) : which_(x.n() + 100) {}\npublic:\n",
+        &["new1", "new2"],
+        quote! {},
+    );
+}
+
+/// `const X&` beside `X&&` is not ambiguous: an lvalue binds only the first
+/// and an rvalue prefers the second. Each binding calls its own overload, for
+/// constructors, free functions and methods alike.
+#[test]
+fn test_overloads_by_const_reference_and_by_rvalue_reference_both_bind() {
+    let hdr = value_or_reference_header(indoc! {"
+        class Holder {
+        public:
+            Holder(const X& x) : which_(x.n() + 1) {}
+            Holder(X&& x) : which_(x.n() + 100) {}
+            uint32_t which() const { return which_; }
+            uint32_t pick(const X& x) const { return x.n() + 10; }
+            uint32_t pick(X&& x) const { return x.n() + 1000; }
+        private:
+            uint32_t which_;
+        };
+        inline uint32_t choose(const X& x) { return x.n() + 20; }
+        inline uint32_t choose(X&& x) { return x.n() + 2000; }
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let x = ffi::X::new().within_unique_ptr();
+            let h = ffi::Holder::new(&x).within_unique_ptr();
+            assert_eq!(h.which(), 4);
+            let h = ffi::Holder::new1(ffi::X::new().within_unique_ptr()).within_unique_ptr();
+            assert_eq!(h.which(), 103);
+            assert_eq!(h.pick(&x), 13);
+            assert_eq!(h.pick1(ffi::X::new().within_unique_ptr()), 1003);
+            assert_eq!(ffi::choose(&x), 23);
+            assert_eq!(ffi::choose1(ffi::X::new().within_unique_ptr()), 2003);
+        },
+        directives_from_lists(&["Holder", "X", "choose", "choose1"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// Static member overloads by `&&` and by value: both are wrapped, and both
+/// wrappers' calls tie, so both are refused and the rest of the class binds.
+/// Two instance members are never refused: a `volatile` member function, which
+/// bindgen does not report as such, would rank them.
+#[test]
+fn test_static_member_overloads_by_reference_and_by_value_are_refused() {
+    let hdr = value_or_reference_header(indoc! {"
+        class M {
+        public:
+            M() {}
+            static uint32_t s(X&& x) { return x.n() + 1; }
+            static uint32_t s(X x) { return x.n() + 100; }
+            uint32_t other() const { return 5; }
+        };
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let m = ffi::M::new().within_unique_ptr();
+            assert_eq!(m.other(), 5);
+        },
+        directives_from_lists(&["M", "X"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_call_stub("s"),
+            ambiguous_call_stub("s1"),
+            ambiguous_parameter("x"),
+        ])),
+        None,
+    );
+}
+
+const AMBIGUOUS_FUNCTIONS: &str = indoc! {"
+    inline uint32_t f(const X& x) { return x.n() + 1; }
+    inline uint32_t f(X x) { return x.n() + 100; }
+    inline uint32_t other() { return 5; }
+"};
+
+/// Asserts that generating `refused` out of `hdr` fails for want of an
+/// overload C++ can select, at `parameter`.
+fn assert_ambiguous_function_refused(
+    hdr: &str,
+    builder_modifier: BuilderModifier,
+    refused: &str,
+    parameter: &str,
+) {
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&[refused], &[], None),
+        Some(builder_modifier),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    let TestError::AutoCxx(err) = err else {
+        panic!("expected a code generation failure");
+    };
+    let reported = err.to_string();
+    for expected in [
+        format!("directive for '{refused}' did not result in any usable code"),
+        ambiguous_parameter(parameter),
+    ] {
+        assert!(
+            reported.contains(&expected),
+            "{expected:?} not in {reported}"
+        );
+    }
+}
+
+/// Free function overloads by `const&` and by value: the by-value one is
+/// refused for the reason its method counterpart is, and says so in a stub,
+/// and the build, which that wrapper used to break, goes on to bind an
+/// unrelated overload.
+#[test]
+fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
+    let hdr = value_or_reference_header(&format!(
+        "{AMBIGUOUS_FUNCTIONS}inline uint32_t f(uint32_t k) {{ return k + 1000; }}\n"
+    ));
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::f2(5), 1005);
+            assert_eq!(ffi::other(), 5);
+        },
+        directives_from_lists(&["f", "other", "X"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("f1"),
+            make_string_finder(vec![ambiguous_parameter("x")]),
+        ])),
+        None,
+    );
+}
+
+/// With every call wrapped the `const&` overload goes too, leaving nothing
+/// for the directive, whose failure gives the reason.
+#[test]
+fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call_forced() {
+    assert_ambiguous_function_refused(
+        &value_or_reference_header(AMBIGUOUS_FUNCTIONS),
+        Box::new(ForceWrapperGeneration),
+        "f",
+        "x",
+    );
+}
+
+/// `rust::Str` is spelled as a Rust reference, by value as well as by
+/// `const&`, and the two overloads tie like any other value/reference pair
+/// once both calls are wrapped.
+#[test]
+fn test_rust_str_overloads_by_value_and_by_reference_refuse_the_wrapped_call_forced() {
+    let hdr = indoc! {"
+        #include \"cxx.h\"
+        #include <cstdint>
+        inline uint32_t measure(rust::Str s) { return static_cast<uint32_t>(s.size()) + 100; }
+        inline uint32_t measure(const rust::Str& s) { return static_cast<uint32_t>(s.size()) + 1; }
+    "};
+    assert_ambiguous_function_refused(hdr, Box::new(ForceWrapperGeneration), "measure", "s");
+}
+
+/// `std::string_view` by value and by `const&`: both wrappers build a view
+/// and pass it, which binds both equally, so both are refused and say so.
+#[test]
+fn test_function_overloads_by_string_view_value_and_reference_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        inline uint32_t pick(std::string_view v) { return static_cast<uint32_t>(v.size()) + 1; }
+        inline uint32_t pick(const std::string_view& v) { return static_cast<uint32_t>(v.size()) + 100; }
+        inline uint32_t pick(uint32_t k) { return k + 1000; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::pick2(5), 1005);
+        },
+        directives_from_lists(&["pick"], &[], None),
+        make_cpp17_adder(),
+        Some(make_checks(vec![
+            make_error_finder("pick"),
+            make_error_finder("pick1"),
+            make_string_finder(vec![ambiguous_parameter("v")]),
+        ])),
+        None,
+    );
+}
+
+/// `const std::string_view&` beside `std::string_view&&`: the wrapper builds
+/// the view and hands it over as a `const` lvalue, which the `&&` overload
+/// does not bind, so each binding calls the `const&` overload it was made
+/// from. The `&&` overloads themselves are refused for another reason.
+#[test]
+fn test_string_view_reference_overloads_call_the_const_reference_one() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        inline uint32_t pick(const std::string_view& v) { return static_cast<uint32_t>(v.size()) + 1; }
+        inline uint32_t pick(std::string_view&& v) { return static_cast<uint32_t>(v.size()) + 100; }
+        class M {
+        public:
+            M() {}
+            uint32_t pick(const std::string_view& v) const { return static_cast<uint32_t>(v.size()) + 1; }
+            uint32_t pick(std::string_view&& v) const { return static_cast<uint32_t>(v.size()) + 100; }
+        };
+        class Holder {
+        public:
+            Holder(const std::string_view& v) : which_(static_cast<uint32_t>(v.size()) + 1) {}
+            Holder(std::string_view&& v) : which_(static_cast<uint32_t>(v.size()) + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::pick("abc"), 4);
+            assert_eq!(ffi::M::new().within_unique_ptr().pick("abc"), 4);
+            assert_eq!(ffi::Holder::new("abc").within_unique_ptr().which(), 4);
+        },
+        directives_from_lists(&["pick", "M", "Holder"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// `T&&` beside `const T&&`, for free functions, methods and constructors:
+/// each wrapper passes exactly the type its overload declares, so each
+/// binding calls its own overload rather than the better match for a
+/// non-const rvalue.
+#[test]
+fn test_overloads_by_rvalue_reference_and_const_rvalue_reference_call_their_own() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Freight {
+            Freight() : n(3) {}
+            uint32_t n;
+            std::string cargo;
+        };
+        inline uint32_t grade(Freight&& f) { return f.n + 1; }
+        inline uint32_t grade(const Freight&& f) { return f.n + 100; }
+        class M {
+        public:
+            M() {}
+            uint32_t g(Freight&& f) const { return f.n + 1; }
+            uint32_t g(const Freight&& f) const { return f.n + 100; }
+        };
+        class Holder {
+        public:
+            Holder(Freight&& f) : which_(f.n + 1) {}
+            Holder(const Freight&& f) : which_(f.n + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    let rs = quote! {
+        let freight = || ffi::Freight::new().within_unique_ptr();
+        assert_eq!(ffi::grade(freight()), 4);
+        assert_eq!(ffi::grade1(freight()), 103);
+        let m = ffi::M::new().within_unique_ptr();
+        assert_eq!(m.g(freight()), 4);
+        assert_eq!(m.g1(freight()), 103);
+        assert_eq!(ffi::Holder::new(freight()).within_unique_ptr().which(), 4);
+        assert_eq!(ffi::Holder::new1(freight()).within_unique_ptr().which(), 103);
+    };
+    run_test("", hdr, rs, &["grade", "M", "Holder", "Freight"], &[]);
+}
+
+/// A class whose move constructor is deleted is copied by the by-value
+/// wrapper, from a `const` lvalue an rvalue reference does not bind, so the
+/// by-value constructor still builds and runs. The `X&&` one, handed exactly
+/// an rvalue, ties with it and is refused.
+#[test]
+fn test_constructor_overload_by_value_beside_rvalue_reference_when_the_move_is_deleted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        class X {
+        public:
+            X() : n_(3) {}
+            X(const X& o) : n_(o.n_), s_(o.s_) {}
+            X(X&&) = delete;
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+            std::string s_;
+        };
+        class Holder {
+        public:
+            Holder(X x) : which_(x.n() + 100) {}
+            Holder(X&& x) : which_(x.n() + 1) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Holder::new(ffi::X::new().within_unique_ptr()).within_unique_ptr();
+            assert_eq!(h.which(), 103);
+        },
+        directives_from_lists(&["Holder", "X"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![ambiguous_constructor_stub("new1")]),
+            make_string_absence_finder(vec![ambiguous_constructor_stub("new")]),
+        ])),
+        None,
+    );
+}
+
+/// A `volatile` pointee makes a different C++ type from a plain one, so these
+/// two differ in more than a value/reference pair and each binding calls its
+/// own constructor.
+#[test]
+fn test_constructor_overloads_differing_in_a_volatile_pointee_both_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(uint32_t a, volatile uint32_t* p) : which_(a + 100) { (void)p; }
+            Holder(const uint32_t& a, uint32_t* p) : which_(a + 1) { (void)p; }
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    let rs = quote! {
+        let mut v = 0u32;
+        let h = unsafe { ffi::Holder::new(5, autocxx::VolatilePtr::new(&mut v as *mut u32)) }
+            .within_unique_ptr();
+        assert_eq!(h.which(), 105);
+        let h = unsafe { ffi::Holder::new1(&5, &mut v as *mut u32) }.within_unique_ptr();
+        assert_eq!(h.which(), 6);
+    };
+    run_test("", hdr, rs, &["Holder"], &[]);
+}
+
+/// A pointer by value and a reference to one tie like any other pair.
+#[test]
+fn test_constructor_overloads_by_pointer_and_by_reference_to_pointer_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(uint32_t k) : which_(k) {}
+            Holder(uint32_t* p) : which_(*p + 100) {}
+            Holder(uint32_t* const& p) : which_(*p + 1) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Holder::new(7).within_unique_ptr().which(), 7);
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_constructor_stub("new1"),
+            ambiguous_constructor_stub("new2"),
+            ambiguous_parameter("p"),
+        ])),
+        None,
+    );
+}
+
+const STATIC_BESIDE_INSTANCE: &str = indoc! {"
+    #include <cstdint>
+    class M {
+    public:
+        M() {}
+        static uint32_t h(uint32_t k) { return k + 100; }
+        uint32_t h(const uint32_t& k) const { return k + 1; }
+        uint32_t other() const { return 5; }
+    };
+"};
+
+/// A static member takes part in resolving a call on an object, and an
+/// instance member in resolving a call through the class, so a static and an
+/// instance overload tie like two of either. The static one is always
+/// wrapped, and refused.
+#[test]
+fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call() {
+    run_test_ex(
+        "",
+        STATIC_BESIDE_INSTANCE,
+        quote! {
+            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+        },
+        directives_from_lists(&["M"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_call_stub("h"),
+            ambiguous_parameter("k"),
+        ])),
+        None,
+    );
+}
+
+/// The same with every call wrapped: the instance overload goes too.
+#[test]
+fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call_forced() {
+    run_test_ex(
+        "",
+        STATIC_BESIDE_INSTANCE,
+        quote! {
+            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+        },
+        directives_from_lists(&["M"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        Some(make_string_finder(vec![
+            ambiguous_call_stub("h"),
+            ambiguous_call_stub("h1"),
+        ])),
+        None,
+    );
+}
+
+/// A Rust subclass's default implementation of a virtual method calls the
+/// superclass's own by name, with its parameters as lvalues; where a static
+/// sibling ties for that call the directive is refused, rather than handing
+/// C++ a peer class it cannot compile.
+#[test]
+fn test_subclass_whose_superclass_virtual_overloads_tie_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            virtual ~Base() {}
+            virtual uint32_t f(uint32_t k) const { return k + 100; }
+            static uint32_t f(const uint32_t& k) { return k + 1; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { subclass!("Base", MySub) },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Base_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Base_methods for MySub {}
+        }),
+        &[
+            "The 'subclass' directive for 'MySub' cannot be obeyed",
+            "declares the virtual method f",
+            &ambiguous_parameter("k"),
+        ],
+    );
+}
+
+/// A private virtual method gets no `_super` helper, so siblings which
+/// would tie for one do not stop a Rust subclass overriding them.
+#[test]
+fn test_subclass_of_private_virtual_overloads_which_would_tie() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            virtual ~Base() {}
+            uint32_t other() const { return 5; }
+        private:
+            virtual uint32_t f(uint32_t k) { return k + 100; }
+            virtual uint32_t f(const uint32_t& k) { return k + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(o.borrow().as_ref().other(), 5);
+        },
+        quote! { subclass!("Base", MySub) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Base_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Base_methods for MySub {
+                fn f(&mut self, k: u32) -> u32 {
+                    k + 10
+                }
+                fn f1(&mut self, k: &u32) -> u32 {
+                    *k + 20
+                }
+            }
+        }),
+    );
+}
+
+/// `&` beside `&&` on the object: the wrapper calls on an lvalue, which the
+/// `&&` sibling does not bind, so the `&` overload binds and runs.
+#[test]
+fn test_lvalue_qualified_overload_beside_rvalue_qualified_one_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class M {
+        public:
+            M() {}
+            uint32_t f(uint32_t k) & { return k + 1; }
+            uint32_t f(const uint32_t& k) && { return k + 100; }
+        };
+    "};
+    let rs = quote! {
+        let mut m = ffi::M::new().within_unique_ptr();
+        assert_eq!(m.pin_mut().f(5), 6);
+    };
+    run_test("", hdr, rs, &["M"], &[]);
+}
+
+/// A member function qualified `volatile`, which bindgen reports as if it
+/// were not, beside an unqualified one: the call on a plain object prefers
+/// the unqualified one, so it binds and runs with every call wrapped.
+#[test]
+fn test_overload_beside_volatile_qualified_one_binds_forced() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class M {
+        public:
+            M() {}
+            uint32_t f(uint32_t k) { return k + 1; }
+            uint32_t f(const uint32_t& k) volatile { return k + 100; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut m = ffi::M::new().within_unique_ptr();
+            assert_eq!(m.pin_mut().f(5), 6);
+        },
+        directives_from_lists(&["M"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        None,
+        None,
+    );
+}
+
+/// What `autocxx_move_or_copy` hands over for a class with no callable move
+/// constructor turns on constructors bindgen does not report, so a by-value
+/// overload beside a reference one is not refused for it. Here the helper
+/// hands `const X&` to the `X(const volatile X&)` class and `X&&` to the class
+/// with a constructor template, neither of which the private sibling binds,
+/// and both by-value overloads run.
+#[test]
+fn test_by_value_overloads_of_classes_without_a_callable_move_constructor_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class V {
+        public:
+            V() : n_(3) {}
+            V(const volatile V& o) : n_(o.n_) {}
+            ~V() {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+        };
+        class T {
+        public:
+            T() : n_(3) {}
+            T(T& o) : n_(o.n_) {}
+            template <typename U> T(U&&) : n_(7) {}
+            ~T() {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+        };
+        class Picker {
+        public:
+            static uint32_t pick(V v) { return v.n() + 100; }
+            static uint32_t pick(T t) { return t.n() + 200; }
+        private:
+            static uint32_t pick(V&& v) { return v.n() + 1; }
+            static uint32_t pick(T& t) { return t.n() + 2; }
+        };
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Picker::pick(ffi::V::new().within_unique_ptr()), 103);
+        assert_eq!(ffi::Picker::pick1(ffi::T::new().within_unique_ptr()), 207);
+    };
+    run_test("", hdr, rs, &["Picker", "V", "T"], &[]);
+}
+
+/// A `T(const T&&)` move constructor loses a `T` rvalue to a forwarding
+/// template, so what `autocxx_move_or_copy` hands over is not known and the
+/// by-value overload beside the private `X&&` one is not refused. The class
+/// does not build with autocxx at all - its vector support moves through the
+/// deleted template - so this checks the refusal without building.
+#[test]
+fn test_by_value_overload_of_a_class_moved_only_from_const_rvalues_is_not_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class X {
+        public:
+            X() {}
+            X(const X&) {}
+            X(const X&&) {}
+            template <typename U> X(U&&) = delete;
+        };
+        class Picker {
+        public:
+            static uint32_t pick(X) { return 1; }
+        private:
+            static uint32_t pick(X&&) { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Picker", "X"], &[], None),
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec!["pub fn pick".to_string()]),
+            make_string_absence_finder(vec![ambiguous_call_stub("pick")]),
+        ])),
+        None,
+    );
+}
+
+const FOO_AND_BAR: &str = indoc! {"
+    #include <cstdint>
+    class Foo {
+    public:
+        Foo() : n_(0) {}
+        Foo(uint32_t n) : n_(n) {}
+        Foo(const Foo& o) : n_(o.n_) {}
+        Foo(Foo&& o) : n_(o.n_) {}
+        ~Foo() {}
+        uint32_t n() const { return n_; }
+    private:
+        uint32_t n_;
+    };
+    struct Bar {
+        Bar() {}
+        ~Bar() {}
+    };
+"};
+
+/// A sibling whose `long double` parameter autocxx cannot convert is not a
+/// one-parameter overload: it binds no call `f(Foo)` makes, so `f(Foo)` binds
+/// and runs.
+#[test]
+fn test_overload_beside_a_sibling_with_an_unconvertible_parameter_binds() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            inline uint32_t f(Foo) { return 1; }
+            inline uint32_t f(const Foo&, long double) { return 2; }
+        "}
+    );
+    let rs = quote! {
+        assert_eq!(ffi::f(ffi::Foo::new().within_unique_ptr()), 1);
+    };
+    run_test("", &hdr, rs, &["f", "Foo"], &[]);
+}
+
+/// A by-value return is handed back through a parameter autocxx adds, which
+/// is no parameter of the C++ function: `g(const Bar&)` and `g(Bar, Foo*)`
+/// take different numbers of arguments, and both bind and run.
+#[test]
+fn test_overload_returning_by_value_beside_an_out_parameter_overload_binds() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            inline Foo g(const Bar&) { return Foo(1); }
+            inline uint32_t g(Bar, Foo* out) { return out == nullptr ? 2 : 3; }
+        "}
+    );
+    let rs = quote! {
+        let bar = ffi::Bar::new().within_unique_ptr();
+        assert_eq!(ffi::g(&bar).within_unique_ptr().n(), 1);
+        assert_eq!(
+            unsafe { ffi::g1(ffi::Bar::new().within_unique_ptr(), std::ptr::null_mut()) },
+            2
+        );
+    };
+    run_test("", &hdr, rs, &["g", "Foo", "Bar"], &[]);
+}
+
+/// Virtual methods with no `_super` helper - one refused for its `long double`
+/// return - and siblings which keep an unconvertible parameter do not stop a
+/// subclass for calls which would tie: the subclass builds and runs.
+#[test]
+fn test_subclass_beside_virtuals_without_super_helpers_builds() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            class Base {
+            public:
+                Base() {}
+                virtual ~Base() {}
+                virtual long double h(Foo) { return 1; }
+                static long double h(const Foo&) { return 2; }
+                virtual uint32_t f(Foo) { return 1; }
+                static uint32_t f(const Foo&, long double) { return 2; }
+                uint32_t other() const { return 5; }
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let o = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(o.borrow().as_ref().other(), 5);
+        },
+        quote! { subclass!("Base", MySub) generate!("Foo") },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Base_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Base_methods for MySub {}
+        }),
+    );
+}
+
+/// `std::nullptr_t` and `const void*` are both spelled with `c_void` in Rust,
+/// so a parameter of one beside a reference to the other is not taken for a
+/// tie, and with every call wrapped the `const&` overload binds and runs.
+#[test]
+fn test_overload_by_reference_beside_a_nullptr_overload_binds_forced() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t f(decltype(nullptr)) { return 1; }
+        inline uint32_t f(const void* const&) { return 2; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p: *const autocxx::c_void = std::ptr::null();
+            assert_eq!(unsafe { ffi::f1(&p) }, 2);
+        },
+        directives_from_lists(&["f"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        None,
+        None,
+    );
+}
+
+/// A protected member gets no wrapper, so overloads which would tie leave
+/// nothing behind, as before, rather than a stub.
+#[test]
+fn test_protected_overloads_which_would_tie_leave_no_stub() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            class M {
+            public:
+                M() {}
+                uint32_t other() const { return 5; }
+            protected:
+                static uint32_t g(Foo) { return 1; }
+                static uint32_t g(const Foo&) { return 2; }
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+        },
+        directives_from_lists(&["M", "Foo"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            ambiguous_call_stub("g"),
+            ambiguous_call_stub("g1"),
+        ])),
+        None,
+    );
+}
+
+const UA_X: &str = indoc! {"
+    #include <cstdint>
+    class ua_X {
+    public:
+        ua_X() {}
+        ua_X(const ua_X&) {}
+        ua_X(ua_X&&) {}
+        ~ua_X() {}
+    };
+"};
+
+/// A base's by-value/by-reference pair under `using ua_B::pick;` beside an own
+/// `pick`: the own member is resolved among the class's members and the base's
+/// pair among the base's, so the own member is not refused for the base's tie.
+/// The base's own pair stays as it was, two instance members never being
+/// refused.
+#[test]
+fn test_using_declared_pair_beside_an_own_member_leaves_the_own_member_bound() {
+    let hdr = format!(
+        "{UA_X}{}",
+        indoc! {"
+            class ua_B {
+            public:
+                uint32_t pick(ua_X) const { return 1; }
+                uint32_t pick(const ua_X&) const { return 2; }
+            };
+            class ua_D : public ua_B {
+            public:
+                using ua_B::pick;
+                uint32_t pick(uint32_t k, uint32_t j) const { return k + j; }
+            };
+        "}
+    );
+    let rs = quote! {
+        let d = ffi::ua_D::new().within_unique_ptr();
+        assert_eq!(d.pick(5, 6), 11);
+    };
+    run_test("", &hdr, rs, &["ua_D", "ua_X"], &[]);
+}
+
+/// An own by-value `pick` beside a by-reference one imported from the base:
+/// both stay bound, and each binding calls its own.
+#[test]
+fn test_own_by_value_overload_beside_an_imported_by_reference_one_binds() {
+    let hdr = format!(
+        "{UA_X}{}",
+        indoc! {"
+            class ua_B {
+            public:
+                uint32_t pick(const ua_X&, uint32_t) const { return 2; }
+            };
+            class ua_D : public ua_B {
+            public:
+                using ua_B::pick;
+                uint32_t pick(ua_X) const { return 1; }
+            };
+        "}
+    );
+    let rs = quote! {
+        let d = ffi::ua_D::new().within_unique_ptr();
+        assert_eq!(d.pick(ffi::ua_X::new().within_unique_ptr()), 1);
+        assert_eq!(d.pick1(&ffi::ua_X::new().within_unique_ptr(), 3), 2);
+    };
+    run_test("", &hdr, rs, &["ua_D", "ua_X"], &[]);
+}
+
+/// A C++23 explicit object member function reports its object as a
+/// parameter, so it is never taken for a sibling of the same shape: the
+/// static `pick` beside it is not refused.
+#[test]
+fn test_static_overload_beside_an_explicit_object_member_is_not_refused() {
+    let hdr = format!(
+        "{UA_X}{}",
+        indoc! {"
+            struct ua_M {
+                uint32_t pick(this const ua_M&, ua_X) { return 1; }
+                static uint32_t pick(const ua_M&, const ua_X&) { return 2; }
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {},
+        directives_from_lists(&["ua_M", "ua_X"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![UO_EXPLICIT_OBJECT.to_string()]),
+            make_string_absence_finder(vec![
+                ambiguous_call_stub("pick"),
+                ambiguous_call_stub("pick1"),
+            ]),
+        ])),
+        None,
+    );
 }
 
 #[test]
@@ -24918,6 +29374,204 @@ fn test_subclass_refused_for_pure_virtual_method_with_ambiguous_reference_return
                 "fx_choose",
                 reason,
             ],
+        );
+    }
+}
+
+/// A pure virtual method whose parameter type autocxx cannot generate - here
+/// a template whose parameter bindgen drops - has no override a Rust subclass
+/// could be given, so the `subclass!` directive is refused, carrying the
+/// reason the type could not be generated.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_taking_ungeneratable_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Tag { uint32_t x; };
+        class Observer {
+        public:
+            Observer() {}
+            virtual uint32_t note(const Tag<int>& t) const = 0;
+            virtual ~Observer() {}
+        };
+        inline void bar() {}
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bar")
+            subclass!("Observer", MyObserver)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl ffi::Observer_methods for MyObserver {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MyObserver'",
+            "pure virtual method note,",
+            "Tag could not be generated because: bindgen did not write all of the template parameters",
+        ],
+    );
+}
+
+/// As [`test_subclass_refused_for_pure_virtual_method_taking_ungeneratable_type`],
+/// for a pure virtual method returning the type.
+#[test]
+fn test_subclass_refused_for_pure_virtual_method_returning_ungeneratable_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Tag { uint32_t x; };
+        class Observer {
+        public:
+            Observer() {}
+            virtual Tag<int> note() const = 0;
+            virtual ~Observer() {}
+        };
+        inline void bar() {}
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bar")
+            subclass!("Observer", MyObserver)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl ffi::Observer_methods for MyObserver {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MyObserver'",
+            "pure virtual method note,",
+            "Tag could not be generated because: bindgen did not write all of the template parameters",
+        ],
+    );
+}
+
+/// A superclass with a non-pure virtual method `note` of the given access
+/// whose parameter type autocxx cannot generate, beside a bindable one, `ping`.
+fn virtual_taking_ungeneratable_type_hdr(access: &str) -> String {
+    format!(
+        "#include <cstdint>\n\
+         template <typename T> struct Tag {{ uint32_t x; }};\n\
+         class Observer {{\n\
+         public:\n\
+             Observer() {{}}\n\
+             virtual ~Observer() {{}}\n\
+             virtual uint32_t ping() const {{ return 1; }}\n\
+             uint32_t ask() const {{ return note(Tag<int>{{7}}); }}\n\
+         {access}:\n\
+             virtual uint32_t note(const Tag<int>& t) const {{ return t.x; }}\n\
+         }};\n\
+         inline uint32_t ask_of(Observer* o) {{ return o->ask(); }}\n\
+         inline uint32_t ping_of(Observer* o) {{ return o->ping(); }}\n"
+    )
+}
+
+/// A non-pure virtual method taking a type autocxx cannot generate gets no
+/// override, and no item in the `_methods` or `_supers` trait, for any of the
+/// subclasses of its class. Its sibling still dispatches to each subclass,
+/// and the superclass's own `note` runs.
+fn assert_virtual_taking_ungeneratable_type_is_left_to_superclass(access: &str) {
+    run_test_ex(
+        "",
+        &virtual_taking_ungeneratable_type_hdr(access),
+        quote! {
+            let mine = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            let other =
+                OtherObserver::new_rust_owned(OtherObserver { cpp_peer: Default::default() });
+            let mine_sup: *mut ffi::Observer =
+                unsafe { mine.borrow_mut().pin_mut().get_unchecked_mut() };
+            let other_sup: *mut ffi::Observer =
+                unsafe { other.borrow_mut().pin_mut().get_unchecked_mut() };
+            assert_eq!(unsafe { ffi::ping_of(mine_sup) }, 40);
+            assert_eq!(unsafe { ffi::ping_of(other_sup) }, 50);
+            assert_eq!(unsafe { ffi::ask_of(mine_sup) }, 7);
+            assert_eq!(unsafe { ffi::ask_of(other_sup) }, 7);
+        },
+        quote! {
+            generate!("ask_of")
+            generate!("ping_of")
+            subclass!("Observer", MyObserver)
+            subclass!("Observer", OtherObserver)
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "trait Observer_methods : Observer_supers { fn ping (& self) -> u32 {".into(),
+                "trait Observer_supers { fn ping_super (& self) -> u32 ; }".into(),
+            ]),
+            make_string_absence_finder(vec![
+                "fn note (& self".into(),
+                "fn note_super (& self".into(),
+                "MyObserver_note".into(),
+                "OtherObserver_note".into(),
+            ]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl Observer_methods for MyObserver {
+                fn ping(&self) -> u32 {
+                    40
+                }
+            }
+            #[autocxx::subclass::subclass]
+            pub struct OtherObserver {}
+            impl Observer_methods for OtherObserver {
+                fn ping(&self) -> u32 {
+                    50
+                }
+            }
+        }),
+    );
+}
+
+#[test]
+fn test_subclass_leaves_public_virtual_method_taking_ungeneratable_type_to_superclass() {
+    assert_virtual_taking_ungeneratable_type_is_left_to_superclass("public");
+}
+
+#[test]
+fn test_subclass_leaves_private_virtual_method_taking_ungeneratable_type_to_superclass() {
+    assert_virtual_taking_ungeneratable_type_is_left_to_superclass("private");
+}
+
+/// A Rust subclass which implements such a method anyway is told it is not
+/// part of the trait, rather than having an override which never runs.
+#[test]
+fn test_subclass_rejects_override_of_virtual_method_taking_ungeneratable_type() {
+    for access in ["public", "private"] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &virtual_taking_ungeneratable_type_hdr(access),
+            quote! {},
+            quote! {
+                generate!("ask_of")
+                subclass!("Observer", MyObserver)
+            },
+            Some(quote! {
+                use autocxx::subclass::CppSubclass;
+                use ffi::Observer_methods;
+                #[autocxx::subclass::subclass]
+                pub struct MyObserver {}
+                impl Observer_methods for MyObserver {
+                    fn note(&self) -> u32 {
+                        0
+                    }
+                }
+            }),
+            &["method `note` is not a member of trait `Observer_methods`"],
         );
     }
 }

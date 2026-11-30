@@ -11,6 +11,7 @@ use indexmap::set::IndexSet as HashSet;
 
 use super::deps::HasDependencies;
 use super::fun::{FnAnalysis, FnKind, FnPhase};
+use super::map_lookup::withhold_lookup_over_ignored;
 use crate::conversion::apivec::ApiVec;
 use crate::conversion::{convert_error::ErrorContext, ConvertErrorFromCpp};
 use crate::types::QualifiedName;
@@ -48,6 +49,7 @@ pub(crate) fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> Ap
         apis = apis
             .into_iter()
             .map(|api| {
+                let api = withhold_lookup_over_ignored(api, &ignored_items);
                 let ignored_dependents: HashSet<_> = api
                     .deps()
                     .filter(|dep| ignored_items.contains_key(*dep))

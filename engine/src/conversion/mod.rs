@@ -54,7 +54,8 @@ use self::{
         destructibility::remove_ownership_of_non_destructible_types,
         field_accessors::add_field_accessors,
         fun::{
-            instantiated_template, FnPhase, FnPrePhase3, SubclassAnalysis, UnoverridablePureVirtual,
+            instantiated_template, AmbiguousSuperCall, FnPhase, FnPrePhase3, SubclassAnalysis,
+            UnoverridablePureVirtual,
         },
         gc::filter_apis_by_following_edges_from_allowlist,
         pod::analyze_pod_apis,
@@ -66,7 +67,7 @@ use self::{
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
-    parse::{find_shadowed_types, ParseBindgen},
+    parse::{find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen},
 };
 
 const LOG_APIS: bool = true;
@@ -134,13 +135,18 @@ impl<'a> BridgeConverter<'a> {
     /// up by the `syn` crate).
     pub(crate) fn convert(
         &self,
-        bindgen_mod: ItemMod,
+        mut bindgen_mod: ItemMod,
         parse_callback_results: ParseCallbackResults,
         unsafe_policy: UnsafePolicy,
         inclusions: String,
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
     ) -> Result<CodegenResults, ConvertError> {
+        let analysis_items = match &bindgen_mod.content {
+            None => return Err(ConvertError::NoContent),
+            Some((_, items)) => items_for_analysis(items),
+        };
+        strip_specialization_markers(&mut bindgen_mod);
         match &bindgen_mod.content {
             None => Err(ConvertError::NoContent),
             Some((_, items)) => {
@@ -154,7 +160,7 @@ impl<'a> BridgeConverter<'a> {
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
-                let apis = parser.parse_items(items, source_file_contents)?;
+                let apis = parser.parse_items(&analysis_items, source_file_contents)?;
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
@@ -233,12 +239,16 @@ impl<'a> BridgeConverter<'a> {
                 // Remove any APIs whose names are not compatible with cxx, and
                 // settle on the name each type goes by within the bridge mod.
                 let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis);
+                // Before ignored items' dependents go, so that a mapped class
+                // which cannot be bound costs a std::map its `get` alone.
+                let analyzed_apis = analysis::map_lookup::settle_map_lookups(analyzed_apis);
                 // During parsing or subsequent processing we might have encountered
                 // items which we couldn't process due to as-yet-unsupported features.
                 // There might be other items depending on such things. Let's remove them
                 // too.
                 let analyzed_apis = filter_apis_by_ignored_dependents(analyzed_apis);
                 Self::dump_apis("removing ignored dependents", &analyzed_apis);
+                let analyzed_apis = note_discarded_pure_virtual_overrides(analyzed_apis);
 
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis =
@@ -498,14 +508,67 @@ fn confirm_all_generate_directives_still_obeyed(
     Ok(())
 }
 
+/// Record against each subclass the first pure virtual method whose override
+/// was discarded for depending on something autocxx could not generate, so
+/// that [`confirm_subclass_directives_obeyed`] refuses the directive.
+///
+/// Runs before garbage collection, which may take the discarded override with
+/// it.
+fn note_discarded_pure_virtual_overrides(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+    let overrides: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Subclass { analysis, .. } => Some(analysis.pure_virtual_overrides.iter()),
+            _ => None,
+        })
+        .flatten()
+        .map(|o| &o.api)
+        .collect();
+    let discarded: HashMap<QualifiedName, ConvertErrorFromCpp> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::IgnoredItem { err, .. } if overrides.contains(api.name()) => {
+                Some((api.name().clone(), err.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    apis.into_iter()
+        .map(|api| match api {
+            Api::Subclass {
+                name,
+                superclass,
+                mut analysis,
+            } => {
+                if analysis.unoverridable_pure_virtual.is_none() {
+                    analysis.unoverridable_pure_virtual =
+                        analysis.pure_virtual_overrides.iter().find_map(|o| {
+                            discarded.get(&o.api).map(|err| UnoverridablePureVirtual {
+                                method: o.method.clone(),
+                                err: err.clone(),
+                            })
+                        });
+                }
+                Api::Subclass {
+                    name,
+                    superclass,
+                    analysis,
+                }
+            }
+            api => api,
+        })
+        .collect()
+}
+
 /// Confirm that each `subclass!` directive names a superclass a Rust subclass
 /// can actually be made of.
 ///
-/// One thing rules that out here. A pure virtual method has to be overridden
-/// before C++ will create an object of the subclass, and autocxx generates no
-/// override for a method whose references it cannot give lifetimes to. Left
-/// alone the peer class would be abstract, and the user would hear about it
-/// from the C++ compiler, in terms of a class they never wrote.
+/// A pure virtual method has to be overridden before C++ will create an object
+/// of the subclass. autocxx generates no override for a method whose references
+/// it cannot give lifetimes to, nor keeps one whose signature names a type it
+/// could not generate. Left alone the peer class would be abstract, and the
+/// user would hear about it from the C++ compiler, in terms of a class they
+/// never wrote.
 fn confirm_subclass_directives_obeyed(apis: &ApiVec<FnPhase>) -> Result<(), ConvertErrorFromCpp> {
     for api in apis.iter() {
         if let Api::Subclass {
@@ -519,6 +582,23 @@ fn confirm_subclass_directives_obeyed(apis: &ApiVec<FnPhase>) -> Result<(), Conv
         } = api
         {
             return Err(ConvertErrorFromCpp::SubclassCannotOverridePureVirtual {
+                subclass: name.0.name.get_final_item().to_string(),
+                superclass: superclass.clone(),
+                method: method.clone(),
+                err: Box::new(err.clone()),
+            });
+        }
+        if let Api::Subclass {
+            name,
+            superclass,
+            analysis:
+                SubclassAnalysis {
+                    ambiguous_super_call: Some(AmbiguousSuperCall { method, err }),
+                    ..
+                },
+        } = api
+        {
+            return Err(ConvertErrorFromCpp::SubclassSuperCallAmbiguous {
                 subclass: name.0.name.get_final_item().to_string(),
                 superclass: superclass.clone(),
                 method: method.clone(),

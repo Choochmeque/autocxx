@@ -153,6 +153,13 @@ pub enum ConvertErrorFromCpp {
         method: String,
         err: Box<ConvertErrorFromCpp>,
     },
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the virtual method {method}, and the subclass's default implementation of it calls the superclass's own by name, which C++ cannot resolve: {err}", .superclass.to_cpp_name())]
+    SubclassSuperCallAmbiguous {
+        subclass: String,
+        superclass: QualifiedName,
+        method: String,
+        err: Box<ConvertErrorFromCpp>,
+    },
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]
@@ -316,6 +323,10 @@ pub enum ConvertErrorFromCpp {
     MethodOfNonAllowlistedType,
     #[error("This type is templated, so we can't generate bindings. We will instead generate bindings for each instantiation.")]
     MethodOfGenericType,
+    #[error("Another constructor of this class takes the same parameters, except that one of the two takes {parameter} by value and the other by reference. The argument autocxx passes fits both equally well, so C++ overload resolution cannot choose between them and the generated call would not compile. A constructor has no name or address to select it by, so no call can reach this one. Bind a C++ function of your own which constructs the object the way you want.")]
+    AmbiguousConstructorOverload { parameter: String },
+    #[error("Another overload of this name takes the same parameters, except that one of the two takes {parameter} by value and the other by reference. The argument autocxx passes fits both equally well, so C++ overload resolution cannot choose between them, and the C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
+    AmbiguousOverloadCall { parameter: String },
     #[error("The base class {base} declares {count} functions of this name, and autocxx inherits a base class member onto a deriving class only where the base declares exactly one. The shim it would write calls the member by name on the receiver cast to the base, and nothing autocxx is told says which of an overload set a call would pick: bindgen reports neither default arguments nor enough of the parameter types. Call the overload you want on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the overloads callable on a const receiver - or bind a C++ function of your own which takes the deriving class and picks the overload there; the mutable overloads need that route.")]
     InheritedOverloadSet {
         /// The base's C++ spelling: bindgen's flattened identifier for a
@@ -389,6 +400,13 @@ pub enum ConvertErrorFromCpp {
         name: QualifiedName,
         reason: Box<ConvertErrorFromCpp>,
     },
+    /// A `concrete!` directive naming a specialization autocxx names by its
+    /// arguments itself.
+    #[error("concrete!(\"{0}\") names a std::map specialization. autocxx names each std::map specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates.")]
+    ConcreteDirectiveForIdentityTemplate(String),
+    /// An identity template's specialization, passed or returned by value.
+    #[error("A std::map is bound by reference or through std::unique_ptr; passing or returning one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
+    SpecializationByValue,
     #[error("This is a typedef to a type in an anonymous namespace, not currently supported.")]
     TypedefToTypeInAnonymousNamespace,
     #[error("This type refers to a generic type parameter of an outer type, which is not yet supported.")]

@@ -19,6 +19,7 @@ pub(crate) mod doc_label;
 pub(crate) mod field_accessors;
 pub(crate) mod fun;
 pub(crate) mod gc;
+pub(crate) mod map_lookup;
 mod name_check;
 pub(crate) mod pod; // hey, that rhymes
 pub(crate) mod remove_ignored;

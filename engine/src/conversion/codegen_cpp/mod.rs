@@ -41,8 +41,8 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        Api, ConstRefShim, CustomPtrShim, HolderSurface, Provenance, SharedPtrShim, SubclassName,
-        TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        Api, ConstRefShim, CustomPtrShim, HolderSurface, MapLookup, MapShim, Provenance,
+        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -332,6 +332,10 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::ConstRef { .. }) => {
                             self.generate_const_ref_shims(api.name())
                         }
+                        Some(HolderSurface::Map { lookup }) => self.generate_map_shims(
+                            api.name(),
+                            matches!(lookup, MapLookup::Get { .. }),
+                        ),
                         None => {}
                     }
                 }
@@ -1210,6 +1214,48 @@ impl<'a> CppCodeGenerator<'a> {
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),
             headers: vec![Header::System("vector"), Header::System("cstddef")],
+            ..Default::default()
+        })
+    }
+
+    /// The C++ helpers behind `len`, `is_empty` and, with `get`, `get` on a
+    /// bound `std::map`.
+    ///
+    /// Written against the typedef's member types, so no argument is spelled
+    /// again. Nothing here mutates or copies: `get` is one `find`, answering
+    /// the address of the mapped value in the map's own node, or null.
+    /// `find` with `std::less` over the keys `get` is generated for cannot
+    /// throw. `addressof`, because a class may overload `operator&`.
+    fn generate_map_shims(&mut self, tn: &QualifiedName, get: bool) {
+        let holder = tn.get_final_item();
+        let mut shims = vec![MapShim::Len, MapShim::IsEmpty];
+        if get {
+            shims.push(MapShim::Get);
+        }
+        let declaration = shims
+            .into_iter()
+            .map(|shim| {
+                let name = shim.cpp_name(tn, self.config);
+                match shim {
+                    MapShim::Len => format!(
+                        "inline ::std::size_t {name}(const {holder}& self) {{ return self.size(); }}"
+                    ),
+                    MapShim::IsEmpty => format!(
+                        "inline bool {name}(const {holder}& self) {{ return self.empty(); }}"
+                    ),
+                    MapShim::Get => format!(
+                        "inline const {holder}::mapped_type* {name}(const {holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
+                    ),
+                }
+            })
+            .join("\n");
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(declaration),
+            headers: vec![
+                Header::System("map"),
+                Header::System("memory"),
+                Header::System("cstddef"),
+            ],
             ..Default::default()
         })
     }

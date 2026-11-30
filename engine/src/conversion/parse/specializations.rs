@@ -1,0 +1,661 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! bindgen's `__bindgen_marker_Specialization<Written, (A0, A1, ...)>`.
+//!
+//! bindgen writes a template instantiation as `Written`: its template applied
+//! to the arguments for the parameters the definition uses, under the names
+//! the header spelled them with. The marker adds every argument of the
+//! specialization as clang's canonical type has them, each as
+//! `__bindgen_marker_CppName<T, "spelling">`. It is a fake type, so nothing
+//! which reaches rustc or the analysis may still hold one: each is either
+//! written back as `Written`, which is what bindgen emits without the marker,
+//! or *completed* - written as its template applied to all of the canonical
+//! arguments, which C++ is then spelled from.
+//!
+//! Only an instantiation of an identity template
+//! ([`crate::known_types::TypeDatabase::is_identity_template`]) is completed,
+//! where it is used - a parameter, a return, an alias target, the payload of
+//! a `std::unique_ptr` or `std::shared_ptr` - and only if every argument, at
+//! every depth, is one [`allowed`] lets through. Every other marker is
+//! written back, so nothing else changes: a field, base or variable is
+//! layout, which `Written` describes; an identity template's instantiation
+//! as another template's argument is named in C++ by that template's
+//! arguments, which are as bindgen wrote them; and any other instantiation
+//! keeps the identity it always had.
+
+use crate::known_types::{known_types, CxxGenericType};
+use crate::types::QualifiedName;
+use syn::{
+    punctuated::Punctuated,
+    visit_mut::{self, VisitMut},
+    AngleBracketedGenericArguments, Expr, ExprLit, Fields, GenericArgument, Item, ItemMod, Lit,
+    PathArguments, PointerMutability, Type, TypePath, TypePtr,
+};
+
+const MARKER: &str = "__bindgen_marker_Specialization";
+const CPP_NAME: &str = "__bindgen_marker_CppName";
+const CONST: &str = "__bindgen_marker_Const";
+
+/// `Written` and the canonical arguments, if `typ` is a marker.
+fn marker_parts(typ: &TypePath) -> Option<(&Type, &Type)> {
+    let args = marker_arguments(typ, MARKER)?;
+    let mut args = args.iter();
+    match (args.next(), args.next(), args.next()) {
+        (Some(GenericArgument::Type(written)), Some(GenericArgument::Type(arguments)), None) => {
+            Some((written, arguments))
+        }
+        _ => None,
+    }
+}
+
+/// The arguments of `typ`, if it is the marker called `name`.
+fn marker_arguments<'a>(
+    typ: &'a TypePath,
+    name: &str,
+) -> Option<&'a Punctuated<GenericArgument, syn::token::Comma>> {
+    if typ.qself.is_some() || typ.path.segments.len() != 1 {
+        return None;
+    }
+    let segment = typ.path.segments.first()?;
+    if segment.ident != name {
+        return None;
+    }
+    match &segment.arguments {
+        PathArguments::AngleBracketed(args) => Some(&args.args),
+        _ => None,
+    }
+}
+
+/// Writes every marker back as its `Written`, which is what bindgen emits
+/// without the marker.
+struct Strip;
+
+impl VisitMut for Strip {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Type::Path(typ) = ty {
+            if let Some((written, _)) = marker_parts(typ) {
+                *ty = written.clone();
+                self.visit_type_mut(ty);
+                return;
+            }
+        }
+        visit_mut::visit_type_mut(self, ty);
+    }
+}
+
+/// The bindgen mod as bindgen writes it without the marker: what is emitted
+/// verbatim.
+pub(crate) fn strip_specialization_markers(module: &mut ItemMod) {
+    Strip.visit_item_mod_mut(module);
+}
+
+/// The items the analysis reads: every marker completed or written back.
+pub(crate) fn items_for_analysis(items: &[Item]) -> Vec<Item> {
+    let mut items = items.to_vec();
+    for item in &mut items {
+        Resolve.visit_item_mut(item);
+    }
+    items
+}
+
+/// Applies [`resolve`] to every type outside a field or variable.
+struct Resolve;
+
+impl VisitMut for Resolve {
+    fn visit_item_mut(&mut self, item: &mut Item) {
+        match item {
+            Item::Struct(s) => strip_fields(&mut s.fields),
+            Item::Union(u) => {
+                for field in u.fields.named.iter_mut() {
+                    Strip.visit_type_mut(&mut field.ty);
+                }
+            }
+            // A variable's type is the layout of its storage.
+            Item::Static(s) => Strip.visit_type_mut(&mut s.ty),
+            Item::Const(c) => Strip.visit_type_mut(&mut c.ty),
+            _ => visit_mut::visit_item_mut(self, item),
+        }
+    }
+
+    fn visit_foreign_item_static_mut(&mut self, item: &mut syn::ForeignItemStatic) {
+        Strip.visit_type_mut(&mut item.ty);
+    }
+
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        resolve(ty);
+    }
+}
+
+fn strip_fields(fields: &mut Fields) {
+    for field in fields.iter_mut() {
+        Strip.visit_type_mut(&mut field.ty);
+    }
+}
+
+/// Completes an identity template's instantiation in `ty`, which is a use,
+/// and writes back every other marker.
+fn resolve(ty: &mut Type) {
+    match ty {
+        Type::Path(typ) => {
+            if let Some((written, arguments)) = marker_parts(typ) {
+                if names_an_identity_template(written) && allowed_arguments(arguments, None) {
+                    *ty = complete(written, arguments);
+                } else {
+                    *ty = written.clone();
+                    resolve(ty);
+                }
+                return;
+            }
+            let holds_a_use = holds_a_use(typ);
+            for segment in typ.path.segments.iter_mut() {
+                if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
+                    for arg in args.args.iter_mut() {
+                        if let GenericArgument::Type(arg) = arg {
+                            if holds_a_use {
+                                resolve(arg);
+                            } else {
+                                Strip.visit_type_mut(arg);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Type::Ptr(p) => resolve(&mut p.elem),
+        Type::Reference(r) => resolve(&mut r.elem),
+        Type::Paren(p) => resolve(&mut p.elem),
+        Type::Group(g) => resolve(&mut g.elem),
+        Type::FnPtr(f) => {
+            for input in f.inputs.iter_mut() {
+                resolve(&mut input.ty);
+            }
+            if let syn::ReturnType::Type(_, ret) = &mut f.output {
+                resolve(ret);
+            }
+        }
+        _ => Strip.visit_type_mut(ty),
+    }
+}
+
+/// Whether the arguments of `typ` are uses of their own: those of anything
+/// outside the bindgen mod - another marker bindgen wraps a type in, or the
+/// `Option` round a function pointer - and the payload of a `std::unique_ptr`
+/// or `std::shared_ptr`. A class template's arguments, `std::vector`'s
+/// included, are named by writing them out as bindgen wrote them.
+fn holds_a_use(typ: &TypePath) -> bool {
+    let in_the_bindgen_mod = typ
+        .path
+        .segments
+        .first()
+        .is_some_and(|segment| segment.ident == "root");
+    !in_the_bindgen_mod
+        || matches!(
+            known_types().cxx_generic_behavior(&QualifiedName::from_type_path(typ)),
+            CxxGenericType::CppUniquePtr | CxxGenericType::CppSharedPtr
+        )
+}
+
+/// Whether `written` instantiates a template autocxx names by all of its
+/// arguments.
+fn names_an_identity_template(written: &Type) -> bool {
+    let Type::Path(written) = written else {
+        return false;
+    };
+    written
+        .path
+        .segments
+        .first()
+        .is_some_and(|segment| segment.ident == "root")
+        && known_types().is_identity_template(&QualifiedName::from_type_path(written))
+}
+
+/// The standard library class templates an argument may instantiate, each
+/// with the number of arguments its specialization has.
+const STD_TEMPLATES: &[(&str, usize)] = &[
+    ("basic_string", 3),
+    ("char_traits", 1),
+    ("allocator", 1),
+    ("less", 1),
+    ("pair", 2),
+    ("vector", 2),
+];
+
+/// The builtins an argument may be, by bindgen's rendering and C++ spelling.
+const BUILTINS: &[(&str, &str)] = &[
+    ("bool", "bool"),
+    ("c_char", "char"),
+    ("c_schar", "signed char"),
+    ("c_uchar", "unsigned char"),
+    ("c_short", "short"),
+    ("c_ushort", "unsigned short"),
+    ("c_int", "int"),
+    ("c_uint", "unsigned int"),
+    ("c_long", "long"),
+    ("c_ulong", "unsigned long"),
+    ("c_longlong", "long long"),
+    ("c_ulonglong", "unsigned long long"),
+    ("f32", "float"),
+    ("f64", "double"),
+];
+
+/// Names autocxx gives meaning of its own, which a class sharing one would
+/// be confused with.
+const RESERVED_NAMES: &[&str] = &[
+    "Pin",
+    "String",
+    "Box",
+    "Vec",
+    "Option",
+    "Result",
+    "UniquePtr",
+    "SharedPtr",
+    "WeakPtr",
+    "CxxString",
+    "CxxVector",
+];
+
+/// Whether every element of the marker's tuple `arguments` is [`allowed`],
+/// as arguments of the standard library template `within`, if any.
+fn allowed_arguments(arguments: &Type, within: Option<&str>) -> bool {
+    let Type::Tuple(arguments) = arguments else {
+        return false;
+    };
+    !arguments.elems.is_empty()
+        && arguments
+            .elems
+            .iter()
+            .all(|argument| allowed(argument, within))
+}
+
+/// Whether the tuple element `argument`, `__bindgen_marker_CppName<T,
+/// "spelling">`, names a type autocxx binds a std::map over, and `spelling`
+/// is what the C++ name of that type is.
+///
+/// `T` is bindgen's flattened path, and the spelling built from clang's
+/// declarations. They have to agree: a builtin listed in [`BUILTINS`]; a
+/// class or enum whose path is its C++ name - so it is declared directly in
+/// a namespace, a nested `Outer::Inner` flattened to `Outer_Inner` failing
+/// to match - which is not a template's specialization and does not share a
+/// name in [`RESERVED_NAMES`] or with a type autocxx knows; one of
+/// [`STD_TEMPLATES`]' specializations with arguments allowed in turn; `void`
+/// as `std::less`'s argument; or a pointer to any but `void` and pointers,
+/// with `const` at either level. bindgen marks only classes and enums it
+/// found complete, declared in a named or global namespace and not hidden.
+fn allowed(argument: &Type, within: Option<&str>) -> bool {
+    let Type::Path(argument) = argument else {
+        return false;
+    };
+    let Some(args) = marker_arguments(argument, CPP_NAME) else {
+        return false;
+    };
+    let mut args = args.iter();
+    let (Some(GenericArgument::Type(ty)), Some(GenericArgument::Const(spelling)), None) =
+        (args.next(), args.next(), args.next())
+    else {
+        return false;
+    };
+    let Expr::Lit(ExprLit {
+        lit: Lit::Str(spelling),
+        ..
+    }) = spelling
+    else {
+        return false;
+    };
+    expected_spelling(ty, within).is_some_and(|expected| expected == spelling.value())
+}
+
+/// The C++ spelling of `ty`, a tuple element's type, if it is one
+/// [`allowed`] lets through.
+fn expected_spelling(ty: &Type, within: Option<&str>) -> Option<String> {
+    match ty {
+        Type::Ptr(TypePtr {
+            mutability, elem, ..
+        }) => {
+            let pointee = match &**elem {
+                Type::Ptr(_) => return None,
+                pointee => expected_spelling(pointee, None)?,
+            };
+            if pointee == "void" {
+                return None;
+            }
+            Some(match mutability {
+                PointerMutability::Mut(_) => format!("{pointee}*"),
+                PointerMutability::Const(_) => format!("const {pointee}*"),
+            })
+        }
+        Type::Path(typ) => {
+            if let Some(args) = marker_arguments(typ, CONST) {
+                let mut args = args.iter();
+                let (Some(GenericArgument::Type(inner)), None) = (args.next(), args.next()) else {
+                    return None;
+                };
+                let inner_spelling = expected_spelling(inner, within)?;
+                return Some(match inner {
+                    Type::Ptr(_) => format!("{inner_spelling} const"),
+                    _ => format!("const {inner_spelling}"),
+                });
+            }
+            if let Some((written, arguments)) = marker_parts(typ) {
+                return std_specialization_spelling(written, arguments);
+            }
+            if typ.qself.is_some() {
+                return None;
+            }
+            let segments: Vec<_> = typ.path.segments.iter().collect();
+            if segments.iter().any(|s| !s.arguments.is_empty()) {
+                return None;
+            }
+            let idents: Vec<String> = segments.iter().map(|s| s.ident.to_string()).collect();
+            match idents.as_slice() {
+                [std, os, raw, builtin] if std == "std" && os == "os" && raw == "raw" => {
+                    if builtin == "c_void" {
+                        return (within == Some("less")).then(|| "void".to_string());
+                    }
+                    builtin_spelling(builtin)
+                }
+                [builtin] => builtin_spelling(builtin),
+                [root, path @ ..] if root == "root" && !path.is_empty() => {
+                    let qn = QualifiedName::from_type_path(typ);
+                    let name = path.last().expect("not empty");
+                    if path.first().is_some_and(|first| first == "std")
+                        || RESERVED_NAMES.contains(&name.as_str())
+                        || known_types().is_known_type(&qn)
+                    {
+                        return None;
+                    }
+                    Some(path.join("::"))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `T` and `spelling`, if `argument` is a completed specialization's
+/// argument `__bindgen_marker_CppName<T, "spelling">`.
+pub(crate) fn cpp_name_parts(argument: &Type) -> Option<(&Type, String)> {
+    let Type::Path(argument) = argument else {
+        return None;
+    };
+    let mut args = marker_arguments(argument, CPP_NAME)?.iter();
+    match (args.next(), args.next(), args.next()) {
+        (
+            Some(GenericArgument::Type(ty)),
+            Some(GenericArgument::Const(Expr::Lit(ExprLit {
+                lit: Lit::Str(spelling),
+                ..
+            }))),
+            None,
+        ) => Some((ty, spelling.value())),
+        _ => None,
+    }
+}
+
+fn builtin_spelling(rendered: &str) -> Option<String> {
+    BUILTINS
+        .iter()
+        .find(|(rs, _)| *rs == rendered)
+        .map(|(_, cpp)| cpp.to_string())
+}
+
+/// The spelling of the nested marker `written`, `arguments`, if it is one of
+/// [`STD_TEMPLATES`]' specializations with allowed arguments.
+fn std_specialization_spelling(written: &Type, arguments: &Type) -> Option<String> {
+    let Type::Path(written) = written else {
+        return None;
+    };
+    let idents: Vec<String> = written
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    if written.qself.is_some()
+        || idents.len() < 3
+        || idents[0] != "root"
+        || idents[1] != "std"
+        || written
+            .path
+            .segments
+            .iter()
+            .any(|s| !s.arguments.is_empty())
+    {
+        return None;
+    }
+    let name = idents.last().expect("checked above");
+    let &(_, count) = STD_TEMPLATES.iter().find(|(n, _)| n == name)?;
+    let Type::Tuple(tuple) = arguments else {
+        return None;
+    };
+    if tuple.elems.len() != count || !allowed_arguments(arguments, Some(name)) {
+        return None;
+    }
+    let spellings = tuple
+        .elems
+        .iter()
+        .map(|element| match element {
+            Type::Path(element) => {
+                let mut args = marker_arguments(element, CPP_NAME)?.iter();
+                match (args.next(), args.next()) {
+                    (
+                        _,
+                        Some(GenericArgument::Const(Expr::Lit(ExprLit {
+                            lit: Lit::Str(spelling),
+                            ..
+                        }))),
+                    ) => Some(spelling.value()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!("std::{name}<{}>", spellings.join(", ")))
+}
+
+/// `written`'s template applied to every one of `arguments`, each a
+/// `__bindgen_marker_CppName` its C++ is spelled from, and every marker
+/// within them completed in turn.
+fn complete(written: &Type, arguments: &Type) -> Type {
+    let (Type::Path(written), Type::Tuple(arguments)) = (written, arguments) else {
+        return written.clone();
+    };
+    let mut completed = written.clone();
+    let args: Punctuated<GenericArgument, syn::token::Comma> = arguments
+        .elems
+        .iter()
+        .map(|arg| {
+            let mut arg = arg.clone();
+            CompleteAll.visit_type_mut(&mut arg);
+            GenericArgument::Type(arg)
+        })
+        .collect();
+    if let Some(last) = completed.path.segments.last_mut() {
+        last.arguments = PathArguments::AngleBracketed(AngleBracketedGenericArguments {
+            colon2_token: None,
+            lt_token: Default::default(),
+            args,
+            gt_token: Default::default(),
+        });
+    }
+    Type::Path(completed)
+}
+
+/// Completes every marker.
+struct CompleteAll;
+
+impl VisitMut for CompleteAll {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Type::Path(typ) = ty {
+            if let Some((written, arguments)) = marker_parts(typ) {
+                *ty = complete(written, arguments);
+                return;
+            }
+        }
+        visit_mut::visit_type_mut(self, ty);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{items_for_analysis, strip_specialization_markers};
+    use quote::ToTokens;
+    use syn::{parse_quote, Item, ItemMod};
+
+    fn analysed(item: Item) -> String {
+        items_for_analysis(&[item])[0].to_token_stream().to_string()
+    }
+
+    /// A `std::map<int, V>` with `value` as the tuple's second element.
+    fn map(value: &syn::Type) -> syn::Type {
+        let spelling = spelling_of(value);
+        let pair = format!("std::pair<const int, {spelling}>");
+        let allocator = format!("std::allocator<{pair}>");
+        parse_quote! {
+            __bindgen_marker_Specialization<root::std::map, (
+                __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                #value,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::less,
+                    (__bindgen_marker_CppName<::std::os::raw::c_int, "int">,)>, "std::less<int>">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                    (__bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::pair, (
+                        __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">,
+                        #value,
+                    )>, #pair>,)>, #allocator>,
+            )>
+        }
+    }
+
+    /// The spelling in the tuple element `element`.
+    fn spelling_of(element: &syn::Type) -> String {
+        let text = element.to_token_stream().to_string();
+        let start = text.rfind(", \"").expect("a spelling") + 3;
+        text[start..text.len() - 3].to_string()
+    }
+
+    /// `f` taking `ty`.
+    fn taker(ty: syn::Type) -> Item {
+        parse_quote! {
+            extern "C" {
+                pub fn f(m: #ty);
+            }
+        }
+    }
+
+    fn map_taker(value: syn::Type) -> Item {
+        let map = map(&value);
+        taker(parse_quote! { *const #map })
+    }
+
+    const INT: &str = "__bindgen_marker_CppName<::std::os::raw::c_int, \"int\">";
+
+    fn completed(value: &str) -> bool {
+        let text = analysed(map_taker(syn::parse_str(value).unwrap()));
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        text.contains("root :: std :: map <")
+    }
+
+    #[test]
+    fn verbatim_mod_has_no_marker() {
+        let mut module: ItemMod = parse_quote! {
+            mod bindgen {
+                pub struct S { pub m: __bindgen_marker_Specialization<root::M, (__bindgen_marker_CppName<c_int, "int">,)> }
+                extern "C" {
+                    pub fn f(w: *const __bindgen_marker_Specialization<
+                        root::W<c_int, __bindgen_marker_Specialization<root::E, (__bindgen_marker_CppName<c_int, "int">,)>>,
+                        (__bindgen_marker_CppName<c_int, "int">,)>);
+                }
+            }
+        };
+        strip_specialization_markers(&mut module);
+        let text = module.to_token_stream().to_string();
+        assert!(!text.contains("__bindgen_marker"), "{text}");
+        assert!(text.contains("root :: W < c_int , root :: E >"), "{text}");
+    }
+
+    #[test]
+    fn map_of_allowed_arguments_is_completed() {
+        assert!(completed(INT));
+        assert!(completed(
+            "__bindgen_marker_CppName<root::ns::Value, \"ns::Value\">"
+        ));
+        assert!(completed(
+            "__bindgen_marker_CppName<*const root::Value, \"const Value*\">"
+        ));
+        assert!(completed(
+            "__bindgen_marker_CppName<__bindgen_marker_Const<*mut root::Value>, \"Value* const\">"
+        ));
+    }
+
+    #[test]
+    fn map_of_arguments_outside_the_list_is_written_back() {
+        // A nested class, which bindgen flattens to a name of its own.
+        assert!(!completed(
+            "__bindgen_marker_CppName<root::Outer_Inner, \"Outer::Inner\">"
+        ));
+        // A user template's specialization.
+        assert!(!completed(
+            "__bindgen_marker_CppName<root::W<::std::os::raw::c_int>, \"W<int>\">"
+        ));
+        assert!(!completed(
+            "__bindgen_marker_CppName<__bindgen_marker_Specialization<root::W, (__bindgen_marker_CppName<::std::os::raw::c_int, \"int\">,)>, \"W<int>\">"
+        ));
+        // A name autocxx gives a meaning of its own.
+        assert!(!completed("__bindgen_marker_CppName<root::Pin, \"Pin\">"));
+        // A pointer to a pointer, and to void.
+        assert!(!completed(
+            "__bindgen_marker_CppName<*mut *mut ::std::os::raw::c_int, \"int**\">"
+        ));
+        assert!(!completed(
+            "__bindgen_marker_CppName<*mut ::std::os::raw::c_void, \"void*\">"
+        ));
+        // A builtin which is not listed.
+        assert!(!completed("__bindgen_marker_CppName<u128, \"__int128\">"));
+    }
+
+    #[test]
+    fn map_as_another_templates_argument_is_written_back() {
+        let map = map(&syn::parse_str(INT).unwrap());
+        let text = analysed(taker(parse_quote! { *const root::W<#map> }));
+        assert!(text.contains("root :: W < root :: std :: map >"), "{text}");
+        let text = analysed(taker(parse_quote! { root::std::unique_ptr<#map> }));
+        assert!(
+            text.contains("root :: std :: unique_ptr < root :: std :: map <"),
+            "{text}"
+        );
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+    }
+
+    #[test]
+    fn other_templates_are_written_back() {
+        let text = analysed(parse_quote! {
+            extern "C" {
+                pub fn f(w: *const __bindgen_marker_Specialization<
+                    root::W<::std::os::raw::c_int>,
+                    (__bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                     __bindgen_marker_CppName<root::X, "X">,)>);
+            }
+        });
+        assert!(
+            text.contains("w : * const root :: W < :: std :: os :: raw :: c_int >"),
+            "{text}"
+        );
+        assert!(!text.contains("__bindgen_marker"), "{text}");
+    }
+
+    #[test]
+    fn fields_are_written_back() {
+        let text = analysed(parse_quote! {
+            pub struct S { pub m: __bindgen_marker_Specialization<root::std::map, (
+                __bindgen_marker_CppName<::std::os::raw::c_int, "int">,)> }
+        });
+        assert!(text.contains("pub m : root :: std :: map }"), "{text}");
+    }
+}
