@@ -218,6 +218,18 @@ pub(crate) fn nullptr_target<'a>(
     }
 }
 
+/// If `ty` is an instantiation bindgen marked as written with arguments which
+/// are not its specialization's, return what it wraps. See
+/// [`crate::conversion::ConvertErrorFromCpp::WrittenArgumentsDiffer`].
+pub(crate) fn unwrap_written_arguments_differ(ty: &TypePath) -> Option<&syn::Type> {
+    unwrap_bindgen_marker(ty, "__bindgen_marker_WrittenArgumentsDiffer")
+}
+
+/// Whether `ty` mentions such an instantiation anywhere inside it.
+pub(crate) fn mentions_written_arguments_differ(ty: &Type) -> bool {
+    mentions_marker(ty, "__bindgen_marker_WrittenArgumentsDiffer")
+}
+
 /// Whether `ty` is, or contains, a type C++ qualified `volatile` - a pointee
 /// or a template argument included.
 ///

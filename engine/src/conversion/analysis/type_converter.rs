@@ -20,10 +20,11 @@ use crate::{
         type_helpers::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
             mentions_cpp_array, mentions_float128, mentions_long_double, mentions_nullptr,
-            mentions_volatile, nullptr_target, ptr_is_mut, strip_qualifier_markers,
-            unqualified_array_element_type, unwrap_bitfield, unwrap_const, unwrap_float128,
-            unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double, unwrap_nullptr,
-            unwrap_reference, unwrap_std_array, unwrap_volatile,
+            mentions_volatile, mentions_written_arguments_differ, nullptr_target, ptr_is_mut,
+            strip_qualifier_markers, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
+            unwrap_float128, unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double,
+            unwrap_nullptr, unwrap_reference, unwrap_std_array, unwrap_volatile,
+            unwrap_written_arguments_differ,
         },
         ConvertErrorFromCpp,
     },
@@ -838,6 +839,13 @@ impl<'a> TypeConverter<'a> {
                 return Err(ConvertErrorFromCpp::LongDouble);
             }
             self.convert_type(ty.clone(), ns, ctx)
+        } else if let Some(ty) = unwrap_written_arguments_differ(&typ) {
+            // Only uses keep the mark; see `conversion::parse::specializations`.
+            // A template already refused keeps its own reason.
+            if let Type::Path(inner) = ty {
+                self.refuse_ignored_template(&QualifiedName::from_type_path(inner))?;
+            }
+            Err(ConvertErrorFromCpp::WrittenArgumentsDiffer)
         } else if let Some(ty) = unwrap_float128(&typ) {
             // C++ `__float128`. bindgen substituted `u128`, which is the right
             // size and an integer; Rust has no 128-bit float to offer instead.
@@ -1781,20 +1789,8 @@ impl<'a> TypeConverter<'a> {
                 // this a bit.
                 // Ignores the generic parameters.
                 let qn = QualifiedName::from_type_path(&typ);
-                // An identity template's instantiation arrives with every
-                // argument of the specialization, so what bindgen dropped is
-                // back and is no reason to refuse it. Any other reason is.
                 let identity = known_types().is_identity_template(&qn);
-                match self.ignored_types.get(&qn) {
-                    Some(ConvertErrorFromCpp::UnusedTemplateParam) if identity => {}
-                    Some(reason) => {
-                        return Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
-                            name: qn,
-                            reason: Box::new(reason.clone()),
-                        });
-                    }
-                    None => {}
-                }
+                self.refuse_ignored_template(&qn)?;
                 // Another template's instantiation is named in C++ by its
                 // arguments as bindgen wrote them, and an identity template
                 // among them is written without any: `W<std::map>` names no
@@ -1804,6 +1800,9 @@ impl<'a> TypeConverter<'a> {
                         name: argument,
                         reason: Box::new(ConvertErrorFromCpp::UnusedTemplateParam),
                     });
+                }
+                if mentions_written_arguments_differ(&Type::Path(typ.clone())) {
+                    return Err(ConvertErrorFromCpp::WrittenArgumentsDiffer);
                 }
                 // The concrete instantiation is named in C++ by writing its
                 // arguments out again, and this branch does not convert them
@@ -3015,6 +3014,26 @@ impl<'a> TypeConverter<'a> {
                 }
             }
             _ => ConvertErrorFromCpp::TypeContainingForwardDeclaration(qn),
+        }
+    }
+
+    /// Refuses a concrete instantiation of `qn` if `qn` was itself refused.
+    ///
+    /// An identity template's instantiation arrives with every argument of the
+    /// specialization, so what bindgen dropped is back and is no reason to
+    /// refuse it. Any other reason is.
+    fn refuse_ignored_template(&self, qn: &QualifiedName) -> Result<(), ConvertErrorFromCpp> {
+        match self.ignored_types.get(qn) {
+            Some(ConvertErrorFromCpp::UnusedTemplateParam)
+                if known_types().is_identity_template(qn) =>
+            {
+                Ok(())
+            }
+            Some(reason) => Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
+                name: qn.clone(),
+                reason: Box::new(reason.clone()),
+            }),
+            None => Ok(()),
         }
     }
 
