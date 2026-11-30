@@ -7701,6 +7701,47 @@ fn test_function_overloads_by_string_view_value_and_reference_are_refused() {
     );
 }
 
+/// `const std::string_view&` beside `std::string_view&&`: the wrapper builds
+/// the view and hands it over as a `const` lvalue, which the `&&` overload
+/// does not bind, so each binding calls the `const&` overload it was made
+/// from. The `&&` overloads themselves are refused for another reason.
+#[test]
+fn test_string_view_reference_overloads_call_the_const_reference_one() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        inline uint32_t pick(const std::string_view& v) { return static_cast<uint32_t>(v.size()) + 1; }
+        inline uint32_t pick(std::string_view&& v) { return static_cast<uint32_t>(v.size()) + 100; }
+        class M {
+        public:
+            M() {}
+            uint32_t pick(const std::string_view& v) const { return static_cast<uint32_t>(v.size()) + 1; }
+            uint32_t pick(std::string_view&& v) const { return static_cast<uint32_t>(v.size()) + 100; }
+        };
+        class Holder {
+        public:
+            Holder(const std::string_view& v) : which_(static_cast<uint32_t>(v.size()) + 1) {}
+            Holder(std::string_view&& v) : which_(static_cast<uint32_t>(v.size()) + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::pick("abc"), 4);
+            assert_eq!(ffi::M::new().within_unique_ptr().pick("abc"), 4);
+            assert_eq!(ffi::Holder::new("abc").within_unique_ptr().which(), 4);
+        },
+        directives_from_lists(&["pick", "M", "Holder"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
 /// `T&&` beside `const T&&`, for free functions, methods and constructors:
 /// each wrapper passes exactly the type its overload declares, so each
 /// binding calls its own overload rather than the better match for a
