@@ -3220,7 +3220,11 @@ fn test_map_identity_alias_factory_binds() {
         hdr,
         &["config::load_settings", "config::count_settings"],
         quote! {
-            let settings = ffi::config::load_settings();
+            let settings: cxx::UniquePtr<ffi::config::Settings> = ffi::config::load_settings();
+            cxx::let_cxx_string!(key = "workers");
+            let workers: &autocxx::c_int = settings.get(&key).unwrap();
+            assert_eq!(*workers, autocxx::c_int(4));
+            assert_eq!(settings.len(), 1);
             assert_eq!(ffi::config::count_settings(&settings), 1);
         },
         &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
@@ -5638,6 +5642,243 @@ fn test_map_identity_kept_comparator_arguments_select_their_overloads() {
 #[test]
 fn test_map_identity_kept_comparator_arguments_select_their_overloads_through_wrappers() {
     run_kept_comparator_test(Some(Box::new(ForceWrapperGeneration)));
+}
+
+// `len`, `is_empty` and `get` on bound std::map types.
+
+/// Maps the lookup tests below make and read.
+const MAP_LOOKUP_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    namespace lk {
+    struct Pt { int x; int y; };
+    struct Token {
+        Token() = default;
+        Token(const Token&) = delete;
+        Token& operator=(const Token&) = delete;
+        Token(Token&&) = default;
+        Token& operator=(Token&&) = default;
+        uint32_t id = 0;
+    };
+    struct Hidden { int v; };
+    inline uint32_t id_of(const Token& t) { return t.id; }
+    }
+    inline std::unique_ptr<std::map<int, int>> make_ints() {
+        auto m = std::make_unique<std::map<int, int>>();
+        (*m)[1] = 2;
+        (*m)[3] = 4;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, int>> make_no_ints() {
+        return std::make_unique<std::map<int, int>>();
+    }
+    inline void fill(std::map<int, int>& m) { m[5] = 6; }
+    inline std::unique_ptr<std::map<std::string, int>> make_by_name() {
+        auto m = std::make_unique<std::map<std::string, int>>();
+        (*m)[\"a\"] = 1;
+        (*m)[\"a key much longer than any small-string buffer holds\"] = 2;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, std::string>> make_names() {
+        auto m = std::make_unique<std::map<int, std::string>>();
+        (*m)[1] = \"one\";
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, lk::Pt>> make_points() {
+        auto m = std::make_unique<std::map<int, lk::Pt>>();
+        (*m)[7] = lk::Pt{1, 2};
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, lk::Token>> make_tokens() {
+        auto m = std::make_unique<std::map<int, lk::Token>>();
+        (*m)[3].id = 9;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, lk::Hidden>> make_hidden() {
+        auto m = std::make_unique<std::map<int, lk::Hidden>>();
+        (*m)[1].v = 5;
+        return m;
+    }
+    inline std::unique_ptr<std::map<bool, double>> make_flags() {
+        auto m = std::make_unique<std::map<bool, double>>();
+        (*m)[true] = 1.5;
+        return m;
+    }
+"};
+
+/// [`run_map_test`] over [`MAP_LOOKUP_FIXTURES`], with `pods` generated as
+/// POD types.
+fn run_map_lookup_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&[]);
+        checks.extend(extra());
+        run_test_ex(
+            "",
+            MAP_LOOKUP_FIXTURES,
+            rust.clone(),
+            directives_from_lists(generate, pods, None),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+/// An int key found, missed and looked up in an empty map; `len` and
+/// `is_empty`; a lookup after C++ wrote through the map.
+#[test]
+fn test_map_lookup_int_key_hit_and_miss() {
+    run_map_lookup_test(
+        &["make_ints", "make_no_ints", "fill"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            assert_eq!(m.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(m.get(&autocxx::c_int(3)), Some(&autocxx::c_int(4)));
+            assert_eq!(m.get(&autocxx::c_int(9)), None);
+            assert_eq!(m.len(), 2);
+            assert!(!m.is_empty());
+            ffi::fill(m.pin_mut());
+            assert_eq!(m.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            assert_eq!(m.len(), 3);
+            let empty = ffi::make_no_ints();
+            assert_eq!(empty.len(), 0);
+            assert!(empty.is_empty());
+            assert_eq!(empty.get(&autocxx::c_int(1)), None);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get (& self , key : & autocxx :: c_int) -> Option < & autocxx :: c_int >"
+                    .to_string(),
+                "pub fn len (& self) -> usize".to_string(),
+                "pub fn is_empty (& self) -> bool".to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string key, dropped before the value found under it is read: the
+/// result points into the map, not at the key. One key fits a small-string
+/// buffer and one does not.
+#[test]
+fn test_map_lookup_string_key_dropped_before_the_value_is_used() {
+    run_map_lookup_test(
+        &["make_by_name"],
+        &[],
+        quote! {
+            let m = ffi::make_by_name();
+            let short = {
+                cxx::let_cxx_string!(key = "a");
+                m.get(&key).unwrap()
+            };
+            let long = {
+                cxx::let_cxx_string!(key = "a key much longer than any small-string buffer holds");
+                m.get(&key).unwrap()
+            };
+            assert_eq!(*short, autocxx::c_int(1));
+            assert_eq!(*long, autocxx::c_int(2));
+            cxx::let_cxx_string!(missing = "b");
+            assert!(m.get(&missing).is_none());
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get (& self , key : & cxx :: CxxString) -> Option < & autocxx :: c_int >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string value, read as the `CxxString` stored in the map.
+#[test]
+fn test_map_lookup_string_value() {
+    run_map_lookup_test(
+        &["make_names"],
+        &[],
+        quote! {
+            let m = ffi::make_names();
+            let name: &cxx::CxxString = m.get(&autocxx::c_int(1)).unwrap();
+            assert_eq!(name.to_str().unwrap(), "one");
+            assert!(m.get(&autocxx::c_int(2)).is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// A POD class value, whose fields Rust reads in place.
+#[test]
+fn test_map_lookup_pod_value() {
+    run_map_lookup_test(
+        &["make_points"],
+        &["lk::Pt"],
+        quote! {
+            let m = ffi::make_points();
+            let p: &ffi::lk::Pt = m.get(&autocxx::c_int(7)).unwrap();
+            assert_eq!(p.x, 1);
+            assert_eq!(p.y, 2);
+        },
+        Vec::new,
+    );
+}
+
+/// A move-only opaque class value, handed back to C++ by reference.
+#[test]
+fn test_map_lookup_opaque_move_only_value() {
+    run_map_lookup_test(
+        &["make_tokens", "lk::Token", "lk::id_of"],
+        &[],
+        quote! {
+            let m = ffi::make_tokens();
+            assert_eq!(ffi::lk::id_of(m.get(&autocxx::c_int(3)).unwrap()), 9);
+            assert!(m.get(&autocxx::c_int(4)).is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// A class value nothing but the map names is generated for `get` to name.
+#[test]
+fn test_map_lookup_value_class_named_only_by_the_map() {
+    run_map_lookup_test(
+        &["make_hidden"],
+        &[],
+        quote! {
+            let m = ffi::make_hidden();
+            let hidden: Option<&ffi::lk::Hidden> = m.get(&autocxx::c_int(1));
+            assert!(hidden.is_some());
+        },
+        Vec::new,
+    );
+}
+
+/// A bool key and a double value.
+#[test]
+fn test_map_lookup_bool_key_double_value() {
+    run_map_lookup_test(
+        &["make_flags"],
+        &[],
+        quote! {
+            let m = ffi::make_flags();
+            assert_eq!(m.get(&true), Some(&1.5));
+            assert_eq!(m.get(&false), None);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get (& self , key : & bool) -> Option < & f64 >".to_string(),
+            ])]
+        },
+    );
 }
 
 /// A member returning an instantiation of a *member* template of the same class
