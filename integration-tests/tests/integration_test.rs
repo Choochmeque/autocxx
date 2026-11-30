@@ -7586,15 +7586,20 @@ const AMBIGUOUS_FUNCTIONS: &str = indoc! {"
     inline uint32_t other() { return 5; }
 "};
 
-/// Asserts that generating `refused` out of [`AMBIGUOUS_FUNCTIONS`] fails for
-/// want of an overload C++ can select.
-fn assert_ambiguous_function_refused(builder_modifier: Option<BuilderModifier>, refused: &str) {
+/// Asserts that generating `refused` out of `hdr` fails for want of an
+/// overload C++ can select, at `parameter`.
+fn assert_ambiguous_function_refused(
+    hdr: &str,
+    builder_modifier: BuilderModifier,
+    refused: &str,
+    parameter: &str,
+) {
     let err = do_run_test(
         "",
-        &value_or_reference_header(AMBIGUOUS_FUNCTIONS),
+        hdr,
         quote! {},
-        directives_from_lists(&[refused, "other", "X"], &[], None),
-        builder_modifier,
+        directives_from_lists(&[refused], &[], None),
+        Some(builder_modifier),
         None,
         None,
         "unsafe_ffi",
@@ -7607,7 +7612,7 @@ fn assert_ambiguous_function_refused(builder_modifier: Option<BuilderModifier>, 
     let reported = err.to_string();
     for expected in [
         format!("directive for '{refused}' did not result in any usable code"),
-        ambiguous_parameter("x"),
+        ambiguous_parameter(parameter),
     ] {
         assert!(
             reported.contains(&expected),
@@ -7640,7 +7645,26 @@ fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
 /// for the directive, whose failure gives the reason.
 #[test]
 fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call_forced() {
-    assert_ambiguous_function_refused(Some(Box::new(ForceWrapperGeneration)), "f");
+    assert_ambiguous_function_refused(
+        &value_or_reference_header(AMBIGUOUS_FUNCTIONS),
+        Box::new(ForceWrapperGeneration),
+        "f",
+        "x",
+    );
+}
+
+/// `rust::Str` is spelled as a Rust reference, by value as well as by
+/// `const&`, and the two overloads tie like any other value/reference pair
+/// once both calls are wrapped.
+#[test]
+fn test_rust_str_overloads_by_value_and_by_reference_refuse_the_wrapped_call_forced() {
+    let hdr = indoc! {"
+        #include \"cxx.h\"
+        #include <cstdint>
+        inline uint32_t measure(rust::Str s) { return static_cast<uint32_t>(s.size()) + 100; }
+        inline uint32_t measure(const rust::Str& s) { return static_cast<uint32_t>(s.size()) + 1; }
+    "};
+    assert_ambiguous_function_refused(hdr, Box::new(ForceWrapperGeneration), "measure", "s");
 }
 
 /// `T&&` beside `const T&&`, for free functions, methods and constructors:
@@ -7685,6 +7709,204 @@ fn test_overloads_by_rvalue_reference_and_const_rvalue_reference_call_their_own(
         assert_eq!(ffi::Holder::new1(freight()).within_unique_ptr().which(), 103);
     };
     run_test("", hdr, rs, &["grade", "M", "Holder", "Freight"], &[]);
+}
+
+/// A class whose move constructor is deleted is copied by the by-value
+/// wrapper, from a `const` lvalue an rvalue reference does not bind, so the
+/// by-value constructor still builds and runs. The `X&&` one, handed exactly
+/// an rvalue, ties with it and is refused.
+#[test]
+fn test_constructor_overload_by_value_beside_rvalue_reference_when_the_move_is_deleted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        class X {
+        public:
+            X() : n_(3) {}
+            X(const X& o) : n_(o.n_), s_(o.s_) {}
+            X(X&&) = delete;
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+            std::string s_;
+        };
+        class Holder {
+        public:
+            Holder(X x) : which_(x.n() + 100) {}
+            Holder(X&& x) : which_(x.n() + 1) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Holder::new(ffi::X::new().within_unique_ptr()).within_unique_ptr();
+            assert_eq!(h.which(), 103);
+        },
+        directives_from_lists(&["Holder", "X"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![ambiguous_constructor_stub("new1")]),
+            make_string_absence_finder(vec![ambiguous_constructor_stub("new")]),
+        ])),
+        None,
+    );
+}
+
+/// A class copied only by `X(X&)` is handed to a by-value parameter as a
+/// mutable lvalue, which `Holder(X&)` binds too: both are refused.
+#[test]
+fn test_constructor_overloads_of_a_class_copied_only_from_mutable_lvalues_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        class X {
+        public:
+            X() : n_(3) {}
+            X(X& o) : n_(o.n_), s_(o.s_) {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+            std::string s_;
+        };
+        class Holder {
+        public:
+            Holder(uint32_t k) : which_(k) {}
+            Holder(X& x) : which_(x.n() + 1) {}
+            Holder(X x) : which_(x.n() + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Holder::new(7).within_unique_ptr().which(), 7);
+        },
+        directives_from_lists(&["Holder", "X"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_constructor_stub("new1"),
+            ambiguous_constructor_stub("new2"),
+        ])),
+        None,
+    );
+}
+
+/// A `volatile` pointee makes a different C++ type from a plain one, so these
+/// two differ in more than a value/reference pair and each binding calls its
+/// own constructor.
+#[test]
+fn test_constructor_overloads_differing_in_a_volatile_pointee_both_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(uint32_t a, volatile uint32_t* p) : which_(a + 100) { (void)p; }
+            Holder(const uint32_t& a, uint32_t* p) : which_(a + 1) { (void)p; }
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    let rs = quote! {
+        let mut v = 0u32;
+        let h = unsafe { ffi::Holder::new(5, autocxx::VolatilePtr::new(&mut v as *mut u32)) }
+            .within_unique_ptr();
+        assert_eq!(h.which(), 105);
+        let h = unsafe { ffi::Holder::new1(&5, &mut v as *mut u32) }.within_unique_ptr();
+        assert_eq!(h.which(), 6);
+    };
+    run_test("", hdr, rs, &["Holder"], &[]);
+}
+
+/// A pointer by value and a reference to one tie like any other pair.
+#[test]
+fn test_constructor_overloads_by_pointer_and_by_reference_to_pointer_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(uint32_t k) : which_(k) {}
+            Holder(uint32_t* p) : which_(*p + 100) {}
+            Holder(uint32_t* const& p) : which_(*p + 1) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Holder::new(7).within_unique_ptr().which(), 7);
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_constructor_stub("new1"),
+            ambiguous_constructor_stub("new2"),
+            ambiguous_parameter("p"),
+        ])),
+        None,
+    );
+}
+
+const STATIC_BESIDE_INSTANCE: &str = indoc! {"
+    #include <cstdint>
+    class M {
+    public:
+        M() {}
+        static uint32_t h(uint32_t k) { return k + 100; }
+        uint32_t h(const uint32_t& k) const { return k + 1; }
+        uint32_t other() const { return 5; }
+    };
+"};
+
+/// A static member takes part in resolving a call on an object, and an
+/// instance member in resolving a call through the class, so a static and an
+/// instance overload tie like two of either. The static one is always
+/// wrapped, and refused.
+#[test]
+fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call() {
+    run_test_ex(
+        "",
+        STATIC_BESIDE_INSTANCE,
+        quote! {
+            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+        },
+        directives_from_lists(&["M"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            ambiguous_call_stub("h"),
+            ambiguous_parameter("k"),
+        ])),
+        None,
+    );
+}
+
+/// The same with every call wrapped: the instance overload goes too.
+#[test]
+fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call_forced() {
+    run_test_ex(
+        "",
+        STATIC_BESIDE_INSTANCE,
+        quote! {
+            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+        },
+        directives_from_lists(&["M"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        Some(make_string_finder(vec![
+            ambiguous_call_stub("h"),
+            ambiguous_call_stub("h1"),
+        ])),
+        None,
+    );
 }
 
 #[test]
