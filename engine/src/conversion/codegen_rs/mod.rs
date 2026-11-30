@@ -1864,7 +1864,7 @@ impl<'a> RsCodeGenerator<'a> {
                 // policy.
                 parse_quote! {
                     #[doc = #doc]
-                    pub fn get(&self, key: &#key) -> Option<&#value> {
+                    pub fn get(&self, key: &#key) -> ::core::option::Option<&#value> {
                         let found = cxxbridge::#get_id(self, key);
                         unsafe { found.as_ref() }
                     }
@@ -1897,7 +1897,7 @@ impl<'a> RsCodeGenerator<'a> {
             // to exclude under autocxx's references policy.
             parse_quote! {
                 #[doc = #doc]
-                pub fn get_str(&self, key: &str) -> Option<&#value> {
+                pub fn get_str(&self, key: &::core::primitive::str) -> ::core::option::Option<&#value> {
                     let found = cxxbridge::#get_str_id(self, key);
                     unsafe { found.as_ref() }
                 }
@@ -1945,8 +1945,8 @@ impl<'a> RsCodeGenerator<'a> {
                 result.output_mod_items.push(parse_quote! {
                     #[doc = #iter_type_doc]
                     pub struct #iter_type<'a> {
-                        cursor: cxx::UniquePtr<cxxbridge::#cursor_id>,
-                        remaining: usize,
+                        cursor: ::cxx::UniquePtr<cxxbridge::#cursor_id>,
+                        remaining: ::core::primitive::usize,
                         map: ::core::marker::PhantomData<&'a #holder>,
                     }
                 });
@@ -1957,14 +1957,14 @@ impl<'a> RsCodeGenerator<'a> {
                             let mut key: *const #key = ::core::ptr::null();
                             let mut value: *const #value = ::core::ptr::null();
                             if !cxxbridge::#next_id(self.cursor.pin_mut(), &mut key, &mut value) {
-                                return None;
+                                return ::core::option::Option::None;
                             }
                             self.remaining = self.remaining.saturating_sub(1);
-                            unsafe { Some((&*key, &*value)) }
+                            unsafe { ::core::option::Option::Some((&*key, &*value)) }
                         }
 
-                        fn size_hint(&self) -> (usize, ::core::option::Option<usize>) {
-                            (self.remaining, Some(self.remaining))
+                        fn size_hint(&self) -> (::core::primitive::usize, ::core::option::Option<::core::primitive::usize>) {
+                            (self.remaining, ::core::option::Option::Some(self.remaining))
                         }
                     }
                 });
@@ -2002,12 +2002,12 @@ impl<'a> RsCodeGenerator<'a> {
             #[doc = #holder_doc]
             impl #holder {
                 #[doc = #len_doc]
-                pub fn len(&self) -> usize {
+                pub fn len(&self) -> ::core::primitive::usize {
                     cxxbridge::#len_id(self)
                 }
 
                 #[doc = #is_empty_doc]
-                pub fn is_empty(&self) -> bool {
+                pub fn is_empty(&self) -> ::core::primitive::bool {
                     cxxbridge::#is_empty_id(self)
                 }
 
