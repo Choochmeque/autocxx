@@ -264,7 +264,13 @@ pub(crate) enum WholeCppConversion {
     ///
     /// [`ConvertErrorFromCpp::StringViewOutOfCpp`]:
     ///     crate::conversion::ConvertErrorFromCpp::StringViewOutOfCpp
-    FromRustBytesToStringView,
+    ///
+    /// `by_reference` for a `const std::string_view&` parameter, which is
+    /// handed the view as a `const` lvalue: a temporary would bind a
+    /// `std::string_view&&` sibling better.
+    FromRustBytesToStringView {
+        by_reference: bool,
+    },
 }
 
 impl WholeCppConversion {
@@ -305,7 +311,7 @@ impl WholeCppConversion {
             // subclass whose override takes a `std::string_view` is therefore
             // turned down rather than given one, by the same reasoning which
             // refuses a `string_view` return.
-            Self::FromRustBytesToStringView => return Option::None,
+            Self::FromRustBytesToStringView { .. } => return Option::None,
         })
     }
 }
@@ -545,7 +551,7 @@ impl TypeConversionPolicy {
             } => unique_ptr_of(ty),
             // The bridge carries the bytes, not the view built from them.
             Self::Whole {
-                cpp: WholeCppConversion::FromRustBytesToStringView,
+                cpp: WholeCppConversion::FromRustBytesToStringView { .. },
                 ..
             } => parse_quote! { &[u8] },
             Self::Whole {
@@ -997,7 +1003,9 @@ mod tests {
             // A std::string_view parameter, built in C++ over bytes Rust lends.
             TypeConversionPolicy::whole(
                 ty("autocxx::CppStringView"),
-                WholeCppConversion::FromRustBytesToStringView,
+                WholeCppConversion::FromRustBytesToStringView {
+                    by_reference: false,
+                },
                 WholeRustConversion::FromBytes,
             ),
         ]
@@ -1108,7 +1116,7 @@ mod tests {
                 "FromPtrToMove",
                 "IgnoredPlacementPtrParameter",
                 "FromReturnValueToPlacementPtr",
-                "FromRustBytesToStringView",
+                "FromRustBytesToStringView { by_reference: false }",
             ]
         );
     }

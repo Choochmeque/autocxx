@@ -275,7 +275,9 @@ fn wrapper_argument(
             TypeConversionPolicy::Whole {
                 cpp:
                     WholeCppConversion::Move
-                    | WholeCppConversion::FromRustBytesToStringView
+                    | WholeCppConversion::FromRustBytesToStringView {
+                        by_reference: false,
+                    }
                     | WholeCppConversion::FromPtrToRValueReference { .. },
                 ..
             }

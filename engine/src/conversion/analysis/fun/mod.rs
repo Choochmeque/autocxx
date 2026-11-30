@@ -4468,7 +4468,12 @@ impl<'a> FnAnalyzer<'a> {
                     } else {
                         Ok(TypeConversionPolicy::whole(
                             ty.clone(),
-                            WholeCppConversion::FromRustBytesToStringView,
+                            WholeCppConversion::FromRustBytesToStringView {
+                                by_reference: matches!(
+                                    annotated_type.ty.as_ref(),
+                                    Type::Reference(_)
+                                ),
+                            },
                             WholeRustConversion::FromBytes,
                         ))
                     }

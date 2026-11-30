@@ -43,7 +43,7 @@ impl TypeConversionPolicy {
             // rather than derived from the bridge type, because the type this
             // conversion is *about* is the `std::string_view` it produces.
             Self::Whole {
-                cpp: WholeCppConversion::FromRustBytesToStringView,
+                cpp: WholeCppConversion::FromRustBytesToStringView { .. },
                 ..
             } => Ok(RUST_BYTE_SLICE.to_string()),
             // `&var`. What this conversion is handed is the C++ reference;
@@ -209,13 +209,20 @@ impl TypeConversionPolicy {
             // something C++ promises anything about, so an empty slice becomes
             // an empty view rather than a view over that address.
             Self::Whole {
-                cpp: WholeCppConversion::FromRustBytesToStringView,
+                cpp: WholeCppConversion::FromRustBytesToStringView { by_reference },
                 ..
-            } => Some(format!(
-                "({var_name}.empty() ? ::std::string_view() \
-                 : ::std::string_view(reinterpret_cast<const char*>({var_name}.data()), \
-                 {var_name}.size()))"
-            )),
+            } => {
+                let view = format!(
+                    "({var_name}.empty() ? ::std::string_view() \
+                     : ::std::string_view(reinterpret_cast<const char*>({var_name}.data()), \
+                     {var_name}.size()))"
+                );
+                Some(if *by_reference {
+                    format!("static_cast<const ::std::string_view&>({view})")
+                } else {
+                    view
+                })
+            }
             Self::Pointer {
                 cpp: PointerCppConversion::IgnoredPlacementPtrParameter,
                 ..
@@ -316,7 +323,7 @@ impl TypeConversionPolicy {
         matches!(
             self,
             Self::Whole {
-                cpp: WholeCppConversion::FromRustBytesToStringView,
+                cpp: WholeCppConversion::FromRustBytesToStringView { .. },
                 ..
             }
         )
