@@ -27870,6 +27870,203 @@ fn test_alias_template_two_hop_chain() {
     run_generate_all_test(hdr);
 }
 
+/// Templates and alias templates for the written-arguments tests. `Flip`
+/// reorders `E`'s arguments, `Fix` fixes one, `Dflt` defaults one out of
+/// place, `Flip2` aliases `Flip` and `Second` passes its second argument as
+/// `One`'s first; `Same` maps them as written, and `Tagged` discards its
+/// second.
+const WRITTEN_ARGUMENTS_TEMPLATES: &str = "
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    struct X { uint32_t x; };
+    struct Y { uint32_t y; };
+    template <class A, class B> struct E { A a; B b; };
+    template <class T> struct W { T t; };
+    template <class A, class B> using Flip = E<B, A>;
+    template <class T> using Fix = E<int, T>;
+    template <class A, class B = X> using Dflt = E<B, A>;
+    template <class A, class B> using Flip2 = Flip<A, B>;
+    template <class T> using Same = E<T, T>;
+    template <class T> struct One { T value; };
+    template <class A, class B> using Second = One<B>;
+    template <class T, class Tag> using Tagged = One<T>;
+";
+
+/// What a refusal of an instantiation written through such an alias says.
+const WRITTEN_ARGUMENTS_REFUSAL: &str =
+    "bindgen writes such a use with the alias's own arguments in the aliased template's parameters";
+
+/// `Flip<X, Y>` is `E<Y, X>`, and would be named back to C++ as `E<X, Y>`.
+/// Each use of a reordering, fixing or defaulting alias is refused, so none
+/// reaches a function taking the specialization the wrong spelling names:
+/// `pick`'s overload for `W<E<X, Y>>` is the one `pick1` binds. `Same` maps
+/// its argument as written and still binds.
+#[test]
+fn test_alias_template_reordering_arguments_is_refused() {
+    let hdr = format!(
+        "{WRITTEN_ARGUMENTS_TEMPLATES}{}",
+        indoc! {"
+            namespace al {
+            inline uint32_t pick(const W<Flip<X, Y>>&) { return 1; }
+            inline uint32_t pick(const W<E<X, Y>>&) { return 2; }
+            inline uint32_t top(const Flip<X, Y>&) { return 3; }
+            inline uint32_t top_plain(const E<X, Y>&) { return 4; }
+            inline uint32_t fix(const W<Fix<X>>&) { return 5; }
+            inline uint32_t same(const W<Same<X>>&) { return 6; }
+            inline uint32_t dflt(const W<Dflt<Y>>&) { return 7; }
+            inline uint32_t flip2(const W<Flip2<X, Y>>&) { return 8; }
+            inline uint32_t second(const W<Second<X, Y>>&) { return 9; }
+            inline uint32_t second(const W<One<X>>&) { return 10; }
+            inline std::unique_ptr<W<E<X, Y>>> make_w_xy() {
+                return std::unique_ptr<W<E<X, Y>>>(new W<E<X, Y>>());
+            }
+            inline std::unique_ptr<E<X, Y>> make_e_xy() {
+                return std::unique_ptr<E<X, Y>>(new E<X, Y>());
+            }
+            inline std::unique_ptr<W<E<X, X>>> make_w_xx() {
+                return std::unique_ptr<W<E<X, X>>>(new W<E<X, X>>());
+            }
+            inline std::unique_ptr<W<One<X>>> make_w_one_x() {
+                return std::unique_ptr<W<One<X>>>(new W<One<X>>());
+            }
+            }
+        "}
+    );
+    let rs = quote! {
+        assert_eq!(ffi::al::pick1(&ffi::al::make_w_xy()), 2);
+        assert_eq!(ffi::al::top_plain(&ffi::al::make_e_xy()), 4);
+        assert_eq!(ffi::al::same(&ffi::al::make_w_xx()), 6);
+        assert_eq!(ffi::al::second1(&ffi::al::make_w_one_x()), 10);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            &hdr,
+            rs.clone(),
+            quote! { generate_ns!("al") },
+            builder_modifier,
+            Some(make_checks(vec![
+                make_error_finder("pick"),
+                make_error_finder("top"),
+                make_error_finder("fix"),
+                make_error_finder("dflt"),
+                make_error_finder("flip2"),
+                make_error_finder("second"),
+                make_string_finder(vec![WRITTEN_ARGUMENTS_REFUSAL.to_string()]),
+            ])),
+            None,
+        );
+    }
+}
+
+/// `Tagged<uint32_t, double>` is `One<uint32_t>`: the argument the alias
+/// discards is not one bindgen writes, so it binds, and reads its own value.
+#[test]
+fn test_alias_template_discarding_an_argument_binds() {
+    let hdr = format!(
+        "{WRITTEN_ARGUMENTS_TEMPLATES}{}",
+        indoc! {"
+            inline uint32_t read(const Tagged<uint32_t, double>& e) { return e.value; }
+            inline std::unique_ptr<One<uint32_t>> make_one() {
+                std::unique_ptr<One<uint32_t>> one(new One<uint32_t>());
+                one->value = 7;
+                return one;
+            }
+        "}
+    );
+    let rs = quote! {
+        assert_eq!(ffi::read(&ffi::make_one()), 7);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            &hdr,
+            rs.clone(),
+            directives_from_lists(&["read", "make_one"], &[], None),
+            builder_modifier,
+            Some(make_string_absence_finder(vec![
+                WRITTEN_ARGUMENTS_REFUSAL.to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// A std::map through an alias template which reorders its arguments is
+/// named by its canonical arguments, which are right whatever the alias
+/// wrote, so it binds and reaches its own function rather than the overload
+/// for the map the written arguments would spell.
+#[test]
+fn test_alias_template_reordering_std_map_arguments_still_binds() {
+    let hdr = format!(
+        "{WRITTEN_ARGUMENTS_TEMPLATES}{}",
+        indoc! {"
+            template <class V, class K> using RMap = std::map<K, V>;
+            inline uint32_t size_of(const RMap<X, int>& m) { return static_cast<uint32_t>(m.size() + 40); }
+            inline uint32_t size_of(const std::map<int, Y>& m) { return static_cast<uint32_t>(m.size() + 80); }
+            inline std::unique_ptr<std::map<int, X>> make_map() {
+                std::unique_ptr<std::map<int, X>> m(new std::map<int, X>());
+                (*m)[1] = X();
+                (*m)[2] = X();
+                return m;
+            }
+        "}
+    );
+    run_map_test(
+        &hdr,
+        &["size_of", "make_map"],
+        quote! {
+            assert_eq!(ffi::size_of(&ffi::make_map()), 42);
+        },
+        &["typedef std::map<int, X, std::less<int>, std::allocator<std::pair<const int, X>>>"],
+        Vec::new,
+    );
+}
+
+/// A data member whose type is spelled through a reordering alias is
+/// layout, which is unaffected: the class keeps binding and its methods run.
+#[test]
+fn test_alias_template_reordering_field_is_unaffected() {
+    let hdr = format!(
+        "{WRITTEN_ARGUMENTS_TEMPLATES}{}",
+        indoc! {"
+            class Holder {
+            public:
+                Holder() : f(), n(9) { f.a.y = 7; }
+                uint32_t get() const { return f.a.y + n; }
+            private:
+                Flip<X, Y> f;
+                uint32_t n;
+            };
+        "}
+    );
+    let rs = quote! {
+        let h = ffi::Holder::new().within_unique_ptr();
+        assert_eq!(h.get(), 16);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            &hdr,
+            rs.clone(),
+            directives_from_lists(&["Holder"], &[], None),
+            builder_modifier,
+            None,
+            None,
+        );
+    }
+}
+
 #[test]
 fn test_concrete_typedef_of_erased_alias_still_generated() {
     // Cascade boundary: a CONCRETE instantiation (typedef B<3>) of an

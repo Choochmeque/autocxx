@@ -694,6 +694,90 @@ mod tests {
         assert!(!text.contains("__bindgen_marker"), "{text}");
     }
 
+    /// `E<Y, X>` written `root::E<root::X, root::Y>`, marked as such.
+    const FLIPPED: &str = "__bindgen_marker_WrittenArgumentsDiffer<__bindgen_marker_Specialization<
+        root::E<root::X, root::Y>,
+        (__bindgen_marker_CppName<root::Y, \"Y\">, __bindgen_marker_CppName<root::X, \"X\">,)>>";
+
+    const KEPT: &str =
+        "__bindgen_marker_WrittenArgumentsDiffer < root :: E < root :: X , root :: Y > >";
+
+    fn flipped() -> syn::Type {
+        syn::parse_str(FLIPPED).unwrap()
+    }
+
+    #[test]
+    fn written_arguments_differ_is_dropped_from_layout() {
+        let flipped = flipped();
+        let mut module: ItemMod = parse_quote! {
+            mod bindgen {
+                pub struct S { pub m: #flipped }
+                pub type T = #flipped;
+                extern "C" {
+                    pub fn f(w: *const #flipped);
+                    pub static mut v: #flipped;
+                }
+            }
+        };
+        strip_specialization_markers(&mut module);
+        let text = module.to_token_stream().to_string();
+        assert!(!text.contains("__bindgen_marker"), "{text}");
+        let text = analysed(parse_quote! {
+            pub struct S { pub m: #flipped }
+        });
+        assert!(
+            text.contains("pub m : root :: E < root :: X , root :: Y > }"),
+            "{text}"
+        );
+        let text = analysed(parse_quote! {
+            extern "C" { pub static mut v: #flipped; }
+        });
+        assert!(!text.contains("__bindgen_marker"), "{text}");
+    }
+
+    #[test]
+    fn written_arguments_differ_is_kept_in_uses() {
+        let flipped = flipped();
+        let uses: [syn::Type; 5] = [
+            parse_quote! { *const #flipped },
+            parse_quote! { *const __bindgen_marker_Specialization<
+            root::W<#flipped>,
+            (__bindgen_marker_CppName<root::E<root::Y, root::X>, "E<Y, X>">,)> },
+            parse_quote! { root::std::unique_ptr<#flipped> },
+            parse_quote! { ::std::option::Option<unsafe extern "C" fn(a: *const #flipped)> },
+            parse_quote! { [#flipped; 2] },
+        ];
+        for ty in uses {
+            let text = analysed(taker(ty));
+            assert!(text.contains(KEPT), "{text}");
+            assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        }
+        let text = analysed(parse_quote! { pub type T = #flipped; });
+        assert!(text.contains(KEPT), "{text}");
+    }
+
+    #[test]
+    fn written_arguments_differ_on_a_map_is_completed() {
+        let allowed = map(&syn::parse_str(INT).unwrap());
+        let text = analysed(taker(parse_quote! {
+            *const __bindgen_marker_WrittenArgumentsDiffer<#allowed>
+        }));
+        assert!(text.contains("root :: std :: map <"), "{text}");
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        assert!(!text.contains("WrittenArgumentsDiffer"), "{text}");
+        let outside = map(&syn::parse_str(
+            "__bindgen_marker_CppName<root::Outer_Inner, \"Outer::Inner\">",
+        )
+        .unwrap());
+        let text = analysed(taker(parse_quote! {
+            *const __bindgen_marker_WrittenArgumentsDiffer<#outside>
+        }));
+        assert!(
+            text.contains("__bindgen_marker_WrittenArgumentsDiffer < root :: std :: map >"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn fields_are_written_back() {
         let text = analysed(parse_quote! {
