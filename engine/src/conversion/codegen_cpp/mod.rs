@@ -12,6 +12,7 @@ mod new_and_delete_prelude;
 mod string_view_prelude;
 pub(crate) mod type_to_cpp;
 
+use crate::conversion::generated_names;
 use crate::{
     conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
     types::QualifiedName,
@@ -569,7 +570,7 @@ impl<'a> CppCodeGenerator<'a> {
     }
 
     fn generate_string_constructor(&mut self) {
-        let makestring_name = self.config.get_makestring_name();
+        let makestring_name = generated_names::make_string_function(self.config);
         let declaration = Some(format!("inline std::unique_ptr<std::string> {makestring_name}(::rust::Str str) {{ return std::make_unique<std::string>(std::string(str)); }}"));
         self.additional_functions.push(ExtraCpp {
             declaration,

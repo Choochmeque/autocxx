@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use indexmap::set::IndexSet as HashSet;
 
 use crate::minisyn::Ident;
@@ -637,7 +638,10 @@ impl ErrorContext {
             // that remains how we look this error up.
             Some(_) => Self(
                 Box::new(ErrorContextType::SanitizedItem {
-                    display: make_ident(format!("{self_ty}_{method}")),
+                    display: make_ident(generated_names::member_item(
+                        &self_ty.to_string(),
+                        &method.to_string(),
+                    )),
                     lookup: self_ty,
                 }),
                 PhantomSanitized,
@@ -650,7 +654,10 @@ impl ErrorContext {
     fn sanitize_error_ident(id: &Ident) -> Option<Ident> {
         let qn = QualifiedName::new(&Namespace::new(), id.clone());
         if known_types().conflicts_with_built_in_type(&qn) {
-            Some(make_ident(format!("{}_autocxx_error", qn.get_final_item())))
+            Some(make_ident(generated_names::companion(
+                qn.get_final_item(),
+                "error",
+            )))
         } else {
             None
         }

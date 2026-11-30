@@ -8,6 +8,7 @@
 
 //! The triviality certificate cxx will not write for an array element.
 
+use crate::conversion::generated_names;
 use autocxx_parser::{stable_hash, IncludeCppConfig};
 use indexmap::set::IndexSet;
 use syn::{FnArg, PatType, ReturnType, Type};
@@ -139,11 +140,13 @@ fn note_element(ty: &Type, witnesses: &mut IndexSet<QualifiedName>) {
 /// `src/syntax/ident.rs:15` - and a class called `Elem_` would otherwise make
 /// one when the rest of the name is appended.
 pub(crate) fn witness_name(config: &IncludeCppConfig, ty: &QualifiedName) -> String {
-    config.uniquify_name_per_mod(&format!(
-        "{}_autocxx_array_element_{:x}",
-        single_underscores(ty.get_final_item()),
-        stable_hash(&ty.to_cpp_name())
-    ))
+    generated_names::per_bridge(
+        config,
+        &generated_names::companion(
+            &single_underscores(ty.get_final_item()),
+            &format!("array_element_{:x}", stable_hash(&ty.to_cpp_name())),
+        ),
+    )
 }
 
 /// `name` with every run of underscores reduced to one and any trailing

@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use autocxx_parser::IncludeCppConfig;
 
 use super::{
@@ -25,6 +26,9 @@ pub(crate) fn generate_utilities(apis: &mut ApiVec<NullPhase>, config: &IncludeC
     // and we always generate an additional C++ file for our bindings additions,
     // unless the include_cpp macro has specified ExcludeUtilities.
     apis.push(UnanalyzedApi::StringConstructor {
-        name: ApiName::new(&Namespace::new(), make_ident(config.get_makestring_name())),
+        name: ApiName::new(
+            &Namespace::new(),
+            make_ident(generated_names::make_string_function(config)),
+        ),
     });
 }

@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use std::collections::{HashMap, HashSet};
 
 type Offsets = HashMap<String, usize>;
@@ -147,7 +148,7 @@ impl OverloadTracker {
         }
         let mut n = this_offset.max(1);
         loop {
-            let candidate = format!("{cpp_method_name}{n}");
+            let candidate = generated_names::numbered(&cpp_method_name, n);
             if !reserved_names.contains(&candidate) && !scope.assigned.contains(&candidate) {
                 scope.assigned.insert(candidate.clone());
                 return (candidate, declaration_ordinal);

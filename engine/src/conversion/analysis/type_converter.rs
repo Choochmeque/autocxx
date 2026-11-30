@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use crate::{
     conversion::{
         analysis::map_lookup::{lookup_arguments, LookupArgument, MapArguments},
@@ -30,10 +31,9 @@ use crate::{
     types::{is_va_list, make_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::SpecialMemberKind,
 };
-use autocxx_parser::{stable_hash, IncludeCppConfig};
+use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
-use itertools::Itertools;
 use proc_macro2::Ident;
 use quote::ToTokens;
 use std::borrow::Borrow;
@@ -2499,7 +2499,7 @@ impl<'a> TypeConverter<'a> {
         match e {
             Some(tn) => Ok((tn.clone(), None)),
             None => {
-                let synthetic_ident = concrete_type_ident(&cpp_definition);
+                let synthetic_ident = generated_names::concrete_type(&cpp_definition);
                 // Ensure we're not duplicating some existing concrete template name.
                 // If so, we'll invent a name which is guaranteed to be unique.
                 let synthetic_ident = match self
@@ -2512,9 +2512,11 @@ impl<'a> TypeConverter<'a> {
                     // A std::map specialization, new here, takes a name derived
                     // from its definition, which depends on nothing else.
                     Some(_) => match provenance {
-                        ConcreteProvenance::Written => format!("AutocxxConcrete{count}"),
+                        ConcreteProvenance::Written => {
+                            generated_names::concrete_type_numbered(count)
+                        }
                         ConcreteProvenance::CanonicalSpecialization => {
-                            format!("AutocxxConcrete_{:x}", stable_hash(&cpp_definition))
+                            generated_names::concrete_type_hashed(&cpp_definition)
                         }
                     },
                 };
@@ -3304,18 +3306,6 @@ fn refuse_aliased_atom_payload(
         }
     }
     Ok(())
-}
-
-/// The identifier autocxx gives a concrete type it manufactures for a C++ type
-/// cxx cannot spell, derived from that type's C++ definition so that the same
-/// definition always earns the same name.
-pub(crate) fn concrete_type_ident(cpp_definition: &str) -> String {
-    let ident = format!(
-        "{}_AutocxxConcrete",
-        cpp_definition.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
-    );
-    // Remove runs of multiple _s. Trying to avoid a dependency on regex.
-    ident.split('_').filter(|s| !s.is_empty()).join("_")
 }
 
 /// Whether `typ` instantiates a template with arguments bindgen's

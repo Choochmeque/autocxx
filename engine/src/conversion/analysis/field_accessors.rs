@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::MethodKind as CppMethodKind;
 use autocxx_parser::IncludeCppConfig;
 use indexmap::set::IndexSet as HashSet;
@@ -46,7 +47,7 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 /// name carries the suffix; the method the user calls is named from the field,
 /// and the overload machinery settles it if the class has a method of that name
 /// too.
-const ACCESSOR_SUFFIX: &str = "_autocxx_field";
+const ACCESSOR_ROLE: &str = "field";
 
 /// Give every public data member of a generated non-POD type a getter, so that
 /// Rust can read a field of a type it is not allowed to see the layout of.
@@ -442,12 +443,15 @@ fn first_free_name(
     field_name: &str,
     names_taken: &HashSet<QualifiedName>,
 ) -> QualifiedName {
-    let stem = format!("{}_{field_name}{ACCESSOR_SUFFIX}", self_ty.get_final_item());
+    let stem = generated_names::companion(
+        &generated_names::member_item(self_ty.get_final_item(), field_name),
+        ACCESSOR_ROLE,
+    );
     let ns = self_ty.get_namespace();
     let mut candidate = QualifiedName::new(ns, make_ident(&stem));
     let mut n = 1;
     while names_taken.contains(&candidate) {
-        candidate = QualifiedName::new(ns, make_ident(format!("{stem}{n}")));
+        candidate = QualifiedName::new(ns, make_ident(generated_names::numbered(&stem, n)));
         n += 1;
     }
     candidate

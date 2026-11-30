@@ -16,6 +16,7 @@ mod non_pod_struct;
 pub(crate) mod unqualify;
 mod utils;
 
+use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -57,7 +58,7 @@ use super::{
     api::{
         map_cursor_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim,
         HolderSurface, MapLookup, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim, SUPER_FN_SUFFIX,
+        VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -100,10 +101,10 @@ fn super_fn_names(methods: &[SuperclassMethod]) -> Vec<Ident> {
         .iter()
         .map(|m| {
             let mut marks = String::new();
-            let mut candidate = format!("{}{}{}", m.name, marks, SUPER_FN_SUFFIX);
+            let mut candidate = generated_names::super_fn(&m.name.to_string(), &marks);
             while taken.contains(&candidate) {
                 marks.push_str("_autocxx");
-                candidate = format!("{}{}{}", m.name, marks, SUPER_FN_SUFFIX);
+                candidate = generated_names::super_fn(&m.name.to_string(), &marks);
             }
             taken.insert(candidate.clone());
             make_ident(candidate).0
@@ -639,7 +640,8 @@ impl<'a> RsCodeGenerator<'a> {
         let bridge_id = self.bridge_type_names.get(&name);
         match api {
             Api::StringConstructor { .. } => {
-                let make_string_name = make_ident(self.config.get_makestring_name());
+                let make_string_name =
+                    make_ident(generated_names::make_string_function(self.config));
                 RsCodegenResult {
                     extern_c_mod_items: vec![ForeignItem::Fn(parse_quote!(
                         /// Make a C++ [`cxx::UniquePtr`] to a [`cxx::CxxString`]
@@ -1139,11 +1141,11 @@ impl<'a> RsCodeGenerator<'a> {
         };
 
         // Once for each superclass, in future...
-        let as_id = make_ident(format!("As_{super_name}"));
+        let as_id = make_ident(generated_names::subclass_as(super_name, ""));
         extern_c_mod_items.push(parse_quote! {
             fn #as_id(self: &#cpp_id) -> &#super_cxxxbridge_id;
         });
-        let as_mut_id = make_ident(format!("As_{super_name}_mut"));
+        let as_mut_id = make_ident(generated_names::subclass_as(super_name, "_mut"));
         extern_c_mod_items.push(parse_quote! {
             fn #as_mut_id(self: Pin<&mut #cpp_id>) -> Pin<&mut #super_cxxxbridge_id>;
         });
@@ -1177,11 +1179,13 @@ impl<'a> RsCodeGenerator<'a> {
                 Some(CppVisibility::Public)
             )
         {
-            let as_unique_ptr_id = make_ident(format!("{cpp_id}_As_{super_name}_UniquePtr"));
+            let (as_unique_ptr, rs_as_unique_ptr) =
+                generated_names::subclass_as_unique_ptr(&cpp_id.to_string(), super_name);
+            let as_unique_ptr_id = make_ident(as_unique_ptr);
             extern_c_mod_items.push(parse_quote! {
                 fn #as_unique_ptr_id(u: UniquePtr<#cpp_id>) -> UniquePtr<#super_cxxxbridge_id>;
             });
-            let rs_as_unique_ptr_id = make_ident(format!("as_{super_name}_unique_ptr"));
+            let rs_as_unique_ptr_id = make_ident(rs_as_unique_ptr);
             output_mod_items.push(parse_quote! {
                 impl super::#id {
                     pub fn #rs_as_unique_ptr_id(u: cxx::UniquePtr<#cpp_id>) -> cxx::UniquePtr<cxxbridge::#super_cxxxbridge_id> {

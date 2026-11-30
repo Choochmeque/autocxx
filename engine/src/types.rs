@@ -386,7 +386,10 @@ pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String 
                 // name is engine-internal (user-visible names come from
                 // the C++ original-name annotation plus the overload
                 // tracker), so make it collision-proof by construction.
-                format!("{stem}_autocxx_dedup_{overload_digits}")
+                crate::conversion::generated_names::companion(
+                    stem,
+                    &format!("dedup_{overload_digits}"),
+                )
             }
         })
         .unwrap_or_else(|| effective_fun_name.to_string())

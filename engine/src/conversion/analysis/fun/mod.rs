@@ -14,6 +14,7 @@ pub(crate) use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod subclass;
 
+use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
     Explicitness, MethodKind as CppMethodKind, RefQualifier, SpecialMemberKind, Virtualness,
@@ -1542,11 +1543,12 @@ impl<'a> FnAnalyzer<'a> {
                     Ok(exception_specification) => *exception_specification,
                     Err(err) => {
                         results.push(Api::IgnoredItem {
-                            name: ApiName::new_in_root_namespace(make_ident(format!(
-                                "{}_{}",
-                                sub.0.name.get_final_item(),
-                                name.name.get_final_item()
-                            ))),
+                            name: ApiName::new_in_root_namespace(make_ident(
+                                generated_names::member_item(
+                                    sub.0.name.get_final_item(),
+                                    name.name.get_final_item(),
+                                ),
+                            )),
                             err: err.clone(),
                             ctx: None,
                         });
@@ -2309,14 +2311,17 @@ impl<'a> FnAnalyzer<'a> {
             let Some(rust_name) = note_rust_name(&cpp_name) else {
                 continue;
             };
-            let stem = format!("{}_{}", derived.get_final_item(), base_method_ident);
+            let stem = generated_names::member_item(
+                derived.get_final_item(),
+                &base_method_ident.to_string(),
+            );
             let mut ident = stem.clone();
             let mut suffix = 1;
             while !taken.insert(QualifiedName::new(
                 derived.get_namespace(),
                 make_ident(&ident),
             )) {
-                ident = format!("{stem}{suffix}");
+                ident = generated_names::numbered(&stem, suffix);
                 suffix += 1;
             }
             // No declaration key: the note stands for a whole family of the
@@ -2603,14 +2608,17 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(rust_name) = note_rust_name(&cpp_name) else {
                     continue;
                 };
-                let stem = format!("{}_{}", self_ty.get_final_item(), member.name);
+                let stem = generated_names::member_item(
+                    self_ty.get_final_item(),
+                    &member.name.to_string(),
+                );
                 let mut ident = stem.clone();
                 let mut suffix = 1;
                 while !taken.insert(QualifiedName::new(
                     self_ty.get_namespace(),
                     make_ident(&ident),
                 )) {
-                    ident = format!("{stem}{suffix}");
+                    ident = generated_names::numbered(&stem, suffix);
                     suffix += 1;
                 }
                 let api_name = ApiName::new_with_cpp_name(
@@ -2731,14 +2739,14 @@ impl<'a> FnAnalyzer<'a> {
 
         let mut results = apis;
         for (self_ty, stem_name, err) in notes {
-            let stem = format!("{}_{stem_name}", self_ty.get_final_item());
+            let stem = generated_names::member_item(self_ty.get_final_item(), stem_name);
             let mut ident = stem.clone();
             let mut suffix = 1;
             while !taken.insert(QualifiedName::new(
                 self_ty.get_namespace(),
                 make_ident(&ident),
             )) {
-                ident = format!("{stem}{suffix}");
+                ident = generated_names::numbered(&stem, suffix);
                 suffix += 1;
             }
             let name = ApiName::new(self_ty.get_namespace(), make_ident(ident));
@@ -3753,15 +3761,10 @@ impl<'a> FnAnalyzer<'a> {
         let cpp_wrapper = if wrapper_function_needed {
             // Generate a new layer of C++ code to wrap/unwrap parameters
             // and return values into/out of std::unique_ptrs.
-            let joiner = if cxxbridge_name.to_string().ends_with('_') {
-                ""
-            } else {
-                "_"
-            };
-            cxxbridge_name = make_ident(
-                self.config
-                    .uniquify_name_per_mod(&format!("{cxxbridge_name}{joiner}autocxx_wrapper")),
-            );
+            cxxbridge_name = make_ident(generated_names::function_wrapper(
+                self.config,
+                &cxxbridge_name.to_string(),
+            ));
             let (payload, cpp_function_kind) = match fun.synthetic_cpp.as_ref().cloned() {
                 Some((payload, cpp_function_kind)) => (payload, cpp_function_kind),
                 None => match kind {
@@ -5122,11 +5125,11 @@ impl<'a> FnAnalyzer<'a> {
         inputs: Punctuated<FnArg, Comma>,
     ) {
         let self_ty = items_found.name.as_ref().unwrap();
-        let ident = make_ident(self.config.uniquify_name_per_mod(&format!(
-            "{}_synthetic_{}",
+        let ident = make_ident(generated_names::synthetic_special_member(
+            self.config,
             self_ty.name.get_final_item(),
-            label
-        )));
+            label,
+        ));
         let cpp_name = if matches!(special_member, SpecialMemberKind::DefaultConstructor) {
             // Constructors (other than move or copy) are identified in `analyze_foreign_fn` by
             // being suffixed with the cpp_name, so we have to produce that.
@@ -5630,10 +5633,9 @@ fn import_member_into(
     // identifier, because the Rust name comes from the C++ name below.
     let name = ApiName::new_with_cpp_name(
         importer.get_namespace(),
-        make_ident(format!(
-            "{}_{}",
+        make_ident(generated_names::member_item(
             importer.get_final_item(),
-            base_method.name.get_final_item()
+            base_method.name.get_final_item(),
         )),
         base_method.cpp_name_if_present().cloned(),
     );

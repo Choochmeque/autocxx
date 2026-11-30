@@ -38,6 +38,7 @@ use super::{
         ReceiverMutability,
     },
     convert_error::{ConvertErrorWithContext, ErrorContext},
+    generated_names,
     parse::CppRefQualifier,
     ConvertErrorFromCpp, CppEffectiveName,
 };
@@ -297,7 +298,7 @@ impl MapShim {
     /// function alone, and two bridges binding one specialization both
     /// declare it.
     pub(crate) fn cpp_name(self, holder: &QualifiedName, config: &IncludeCppConfig) -> String {
-        config.uniquify_name_per_mod(&shim_cpp_name(holder, self.rust_name()))
+        generated_names::per_bridge(config, &shim_cpp_name(holder, self.rust_name()))
     }
 }
 
@@ -344,13 +345,13 @@ impl HolderSurface {
 /// writes by accident, and a collision is a Rust compile error in generated
 /// code rather than anything silent.
 fn shim_cpp_name(holder: &QualifiedName, rust_name: &str) -> String {
-    format!("{}_autocxx_{rust_name}", holder.get_final_item())
+    generated_names::companion(holder.get_final_item(), rust_name)
 }
 
 /// The C++ struct `iter` and `next` walk a bound `std::map` with, named as
 /// [`MapShim::cpp_name`] names the functions.
 pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
-    config.uniquify_name_per_mod(&shim_cpp_name(holder, "cursor"))
+    generated_names::per_bridge(config, &shim_cpp_name(holder, "cursor"))
 }
 
 /// One of the C++ helper functions autocxx generates beside the opaque holder
@@ -983,10 +984,6 @@ impl std::fmt::Debug for ApiName {
 #[derive(Clone, Hash, PartialEq, Eq, Debug)]
 pub(crate) struct SubclassName(pub(crate) ApiName);
 
-/// What we append to a method name to name the means of calling the
-/// superclass's own implementation of it.
-pub(crate) const SUPER_FN_SUFFIX: &str = "_super";
-
 impl SubclassName {
     pub(crate) fn new(id: Ident) -> Self {
         Self(ApiName::new_in_root_namespace(id))
@@ -1013,15 +1010,17 @@ impl SubclassName {
         self.with_suffix("_remove_ownership")
     }
     fn with_suffix(&self, suffix: &str) -> Ident {
-        make_ident(format!("{}{}", self.0.name.get_final_item(), suffix))
+        make_ident(generated_names::subclass_item(
+            self.0.name.get_final_item(),
+            suffix,
+        ))
     }
     pub(crate) fn get_trait_api_name(sup: &QualifiedName, method_name: &str) -> QualifiedName {
         QualifiedName::new(
             sup.get_namespace(),
-            make_ident(format!(
-                "{}_{}_trait_item",
+            make_ident(generated_names::subclass_trait_item(
                 sup.get_final_item(),
-                method_name
+                method_name,
             )),
         )
     }
@@ -1031,7 +1030,7 @@ impl SubclassName {
     /// Nothing else on the peer class can collide with it: the peer's C++
     /// overrides of the superclass's methods are called from C++ only.
     pub(crate) fn get_super_fn_name(superclass_namespace: &Namespace, id: &str) -> QualifiedName {
-        let id = make_ident(format!("{id}{SUPER_FN_SUFFIX}"));
+        let id = make_ident(generated_names::super_fn(id, ""));
         QualifiedName::new(superclass_namespace, id)
     }
     /// The C++ name of that same method, which has to differ: the peer class
@@ -1055,7 +1054,7 @@ impl SubclassName {
         let mut candidate;
         loop {
             marks.push_str("_autocxx");
-            candidate = format!("{id}{marks}{SUPER_FN_SUFFIX}");
+            candidate = generated_names::super_fn(id, &marks);
             if !is_taken(&candidate) {
                 break;
             }
@@ -1070,7 +1069,7 @@ impl SubclassName {
     }
 
     fn with_qualified_name_suffix(name: &QualifiedName, suffix: &str) -> QualifiedName {
-        let id = make_ident(format!("{}_{}", name.get_final_item(), suffix));
+        let id = make_ident(generated_names::member_item(name.get_final_item(), suffix));
         QualifiedName::new(name.get_namespace(), id)
     }
 }

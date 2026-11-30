@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use crate::minisyn::FnArg;
 use itertools::Itertools;
 use quote::quote;
@@ -136,12 +137,7 @@ fn name_for_cast(
         CastMutability::MutToConst => "_to_const",
         CastMutability::MutToMut => "_mut",
     };
-    let name = format!(
-        "cast_{}_to_{}{}",
-        from.get_final_item(),
-        to.get_final_item(),
-        suffix
-    );
+    let name = generated_names::cast(from.get_final_item(), to.get_final_item(), suffix);
     let name = make_ident(name);
     QualifiedName::new(from.get_namespace(), name)
 }

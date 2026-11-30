@@ -1,0 +1,133 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Every name autocxx generates, as opposed to the names it takes from C++.
+//!
+//! Each helper states its pattern and what may collide with it. Callers
+//! that retry on a collision (numbering, marking) build each candidate here.
+
+use autocxx_parser::{stable_hash, IncludeCppConfig};
+use itertools::Itertools;
+
+/// `<base>_autocxx_<role>`: a companion of `base`, such as a holder's shims
+/// and cursor, an allocator, an accessor or a stub filed aside. A user name
+/// may equal one; the families which can meet one retry or refuse where they
+/// are made.
+pub(crate) fn companion(base: &str, role: &str) -> String {
+    format!("{base}_autocxx_{role}")
+}
+
+/// `name` with this `include_cpp!`'s configuration hash appended,
+/// `<name>_0x<hash>`, for C++ symbols two bridges in one binary would
+/// otherwise share. Two bridges with an identical configuration still
+/// collide.
+pub(crate) fn per_bridge(config: &IncludeCppConfig, name: &str) -> String {
+    config.uniquify_name_per_mod(name)
+}
+
+/// The C++ function making a `std::string` from Rust,
+/// `autocxx_make_string_0x<hash>`. The parser crate owns the spelling.
+pub(crate) fn make_string_function(config: &IncludeCppConfig) -> String {
+    config.get_makestring_name()
+}
+
+/// A concrete type manufactured for `cpp_definition`, a C++ type cxx cannot
+/// spell: the definition flattened to one underscore between words, then
+/// `_AutocxxConcrete`. Two definitions may flatten alike; the caller falls
+/// back to [`concrete_type_numbered`] or [`concrete_type_hashed`].
+pub(crate) fn concrete_type(cpp_definition: &str) -> String {
+    let ident = format!(
+        "{}_AutocxxConcrete",
+        cpp_definition.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
+    );
+    ident.split('_').filter(|s| !s.is_empty()).join("_")
+}
+
+/// `AutocxxConcrete<count>`: a written concrete type whose
+/// [`concrete_type`] is taken. Depends on declaration order.
+pub(crate) fn concrete_type_numbered(count: usize) -> String {
+    format!("AutocxxConcrete{count}")
+}
+
+/// `AutocxxConcrete_<hash>`: a canonical specialization whose
+/// [`concrete_type`] is taken, from its definition alone.
+pub(crate) fn concrete_type_hashed(cpp_definition: &str) -> String {
+    format!("AutocxxConcrete_{:x}", stable_hash(&cpp_definition))
+}
+
+/// `<stem><n>`: the `n`th retry of a name which was taken.
+pub(crate) fn numbered(stem: &str, n: usize) -> String {
+    format!("{stem}{n}")
+}
+
+/// `<stem>_autocxx<n>`: the `n`th retry of a bridge name which was taken.
+pub(crate) fn numbered_bridge_name(stem: &str, n: usize) -> String {
+    format!("{stem}_autocxx{n}")
+}
+
+/// `<owner>_<member>`: a member filed as an item of its own, such as a
+/// method's stub or a subclass's copy of a superclass method. May equal a
+/// user's free item of that spelling.
+pub(crate) fn member_item(owner: &str, member: &str) -> String {
+    format!("{owner}_{member}")
+}
+
+/// The C++ wrapper around `cxxbridge_name`,
+/// `<name>[_]autocxx_wrapper_0x<hash>`: no second underscore after a name
+/// ending in one, which cxx would refuse.
+pub(crate) fn function_wrapper(config: &IncludeCppConfig, cxxbridge_name: &str) -> String {
+    let joiner = if cxxbridge_name.ends_with('_') {
+        ""
+    } else {
+        "_"
+    };
+    per_bridge(config, &format!("{cxxbridge_name}{joiner}autocxx_wrapper"))
+}
+
+/// A special member autocxx synthesizes for `ty`,
+/// `<ty>_synthetic_<label>_0x<hash>`.
+pub(crate) fn synthetic_special_member(config: &IncludeCppConfig, ty: &str, label: &str) -> String {
+    per_bridge(config, &format!("{ty}_synthetic_{label}"))
+}
+
+/// `cast_<from>_to_<to><suffix>`: an upcast.
+pub(crate) fn cast(from: &str, to: &str, suffix: &str) -> String {
+    format!("cast_{from}_to_{to}{suffix}")
+}
+
+/// `<subclass><suffix>`: the subclass's C++ peer (`Cpp`), its holder
+/// (`Holder`) and their ownership helpers. Reserved by the parser against the
+/// user's names.
+pub(crate) fn subclass_item(subclass: &str, suffix: &str) -> String {
+    format!("{subclass}{suffix}")
+}
+
+/// `<superclass>_<method>_trait_item`.
+pub(crate) fn subclass_trait_item(superclass: &str, method: &str) -> String {
+    format!("{superclass}_{method}_trait_item")
+}
+
+/// `<method><marks>_super`: the means of calling the superclass's own
+/// `method`, where `marks` is empty or repeated `_autocxx` until free.
+pub(crate) fn super_fn(method: &str, marks: &str) -> String {
+    format!("{method}{marks}_super")
+}
+
+/// The peer's upcast to `superclass`, `As_<superclass>[_mut]`.
+pub(crate) fn subclass_as(superclass: &str, suffix: &str) -> String {
+    format!("As_{superclass}{suffix}")
+}
+
+/// The peer's `UniquePtr` upcast, `<peer>_As_<superclass>_UniquePtr`, and its
+/// Rust method `as_<superclass>_unique_ptr`.
+pub(crate) fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, String) {
+    (
+        format!("{peer}_As_{superclass}_UniquePtr"),
+        format!("as_{superclass}_unique_ptr"),
+    )
+}
