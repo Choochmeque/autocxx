@@ -3059,6 +3059,424 @@ fn test_specialization_of_refused_template_says_which_and_why() {
     );
 }
 
+// std::map specializations as they are treated today. bindgen writes a
+// std::map with none of its template arguments, so a function spelling one
+// out is refused or stubbed with the reason below, whatever its comparator or
+// allocator. One reached through an alias binds by reference as that alias.
+
+/// What every std::map refusal below reports as its cause.
+const MAP_REFUSAL: &str =
+    "std::map could not be generated because: bindgen did not write all of the template parameters";
+
+/// Asserts that `generate` fails on `refused`, blaming std::map.
+fn assert_map_refused(hdr: &str, generate: &[&str], refused: &str) {
+    let directive = format!("directive for '{refused}' did not result in any usable code");
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        generate,
+        &[],
+        &[&directive, MAP_REFUSAL],
+    );
+}
+
+/// Counts the generated C++ lines containing every one of `.0`, and wants
+/// exactly `.1`.
+struct CppLineCount(&'static [&'static str], usize);
+
+impl CodeCheckerFns for CppLineCount {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let found: usize = cpp
+            .iter()
+            .map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| self.0.iter().all(|part| l.contains(part)))
+                    .count()
+            })
+            .sum();
+        if found == self.1 {
+            Ok(())
+        } else {
+            eprintln!(
+                "found {found} C++ lines containing {:?}, wanted {}",
+                self.0, self.1
+            );
+            for l in cpp
+                .iter()
+                .flat_map(|f| {
+                    std::fs::read_to_string(f)
+                        .unwrap()
+                        .lines()
+                        .map(String::from)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|l| self.0.first().is_some_and(|part| l.contains(part)))
+            {
+                eprintln!("  candidate: {l}");
+            }
+            Err(TestError::CppCodeExaminationFail)
+        }
+    }
+}
+
+/// Wants a binding `.0` whose parameter list ends in one of `.1`: the direct
+/// bridge and a generated wrapper spell the type differently.
+struct BindingTakes(String, Vec<String>);
+
+impl CodeCheckerFns for BindingTakes {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let opening = format!("fn {} (", self.0);
+        let found = toks.match_indices(&opening).any(|(i, _)| {
+            toks[i..]
+                .split_once(')')
+                .is_some_and(|(params, _)| self.1.iter().any(|ty| params.ends_with(ty)))
+        });
+        if found {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "no binding {} taking any of {:?}",
+                self.0, self.1
+            )))
+        }
+    }
+}
+
+/// An alias for a std::map, a factory returning it in a `unique_ptr` and a
+/// `const&` consumer. The `unique_ptr` refuses the factory.
+#[test]
+fn test_map_identity_alias_factory_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        namespace config {
+        using Settings = std::map<std::string, std::int32_t>;
+        inline std::unique_ptr<Settings> load_settings() {
+            auto settings = std::make_unique<Settings>();
+            settings->emplace(\"workers\", 4);
+            return settings;
+        }
+        inline std::size_t count_settings(const Settings& settings) {
+            return settings.size();
+        }
+        }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["config::load_settings", "config::count_settings"],
+        &[],
+        &[
+            "directive for 'config::load_settings' did not result in any usable code",
+            "Found an attempt at using config::Settings, which autocxx replaced with an opaque type because it could not generate std::map",
+            "only the ones it found used in a definition",
+        ],
+    );
+}
+
+/// The `const&` consumer of that alias alone binds, taking the alias as an
+/// opaque type: the glue names `config::Settings`, never a std::map spelling.
+#[test]
+fn test_map_identity_alias_by_const_reference_binds_opaque() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        namespace config {
+        using Settings = std::map<std::string, std::int32_t>;
+        inline std::unique_ptr<Settings> load_settings() {
+            auto settings = std::make_unique<Settings>();
+            settings->emplace(\"workers\", 4);
+            return settings;
+        }
+        inline std::size_t count_settings(const Settings& settings) {
+            return settings.size();
+        }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["config::count_settings"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "# [cxx_name = \"Settings\"] type Settings ;".to_string()
+            ]),
+            Box::new(BindingTakes(
+                "count_settings".to_string(),
+                vec![
+                    "& Settings".to_string(),
+                    "& output :: config :: Settings".to_string(),
+                ],
+            )),
+            Box::new(CppLineCount(
+                &["count_settings", "(::config::Settings const &settings"],
+                1,
+            )),
+            Box::new(CppMatcher::new(&[], &["std::map<"])),
+        ])),
+        None,
+    );
+}
+
+/// A `const std::map<int, int>&` parameter.
+#[test]
+fn test_map_identity_const_reference_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <map>
+        inline std::size_t count(const std::map<int, int>& m) { return m.size(); }
+    "};
+    assert_map_refused(hdr, &["count"], "count");
+}
+
+/// A `std::map<int, int>&` parameter.
+#[test]
+fn test_map_identity_mutable_reference_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        inline void fill(std::map<int, int>& m) { m[1] = 2; }
+    "};
+    assert_map_refused(hdr, &["fill"], "fill");
+}
+
+/// The default comparator and allocator spelled out.
+#[test]
+fn test_map_identity_explicit_default_arguments_are_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <functional>
+        #include <map>
+        #include <memory>
+        #include <utility>
+        inline std::size_t count(
+            const std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>& m) {
+            return m.size();
+        }
+    "};
+    assert_map_refused(hdr, &["count"], "count");
+}
+
+/// The transparent comparator `std::less<>`.
+#[test]
+fn test_map_identity_transparent_comparator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <functional>
+        #include <map>
+        inline std::size_t count(const std::map<int, int, std::less<>>& m) { return m.size(); }
+    "};
+    assert_map_refused(hdr, &["count"], "count");
+}
+
+/// A comparator struct of the header's own.
+#[test]
+fn test_map_identity_custom_comparator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <map>
+        struct ByDesc {
+            bool operator()(int a, int b) const { return a > b; }
+        };
+        inline std::size_t count(const std::map<int, int, ByDesc>& m) { return m.size(); }
+    "};
+    assert_map_refused(hdr, &["count", "ByDesc"], "count");
+}
+
+/// An allocator template of the header's own.
+#[test]
+fn test_map_identity_custom_allocator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <functional>
+        #include <map>
+        #include <memory>
+        #include <utility>
+        template <class T> struct CountingAlloc {
+            using value_type = T;
+            CountingAlloc() = default;
+            template <class U> CountingAlloc(const CountingAlloc<U>&) {}
+            T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+            void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
+            template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
+            template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
+        };
+        inline std::size_t count(
+            const std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>>& m) {
+            return m.size();
+        }
+    "};
+    assert_map_refused(hdr, &["count"], "count");
+}
+
+/// A `std::vector` as the mapped value.
+#[test]
+fn test_map_identity_nested_vector_value_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <map>
+        #include <string>
+        #include <vector>
+        inline std::size_t count(const std::map<std::string, std::vector<int>>& m) {
+            return m.size();
+        }
+    "};
+    assert_map_refused(hdr, &["count"], "count");
+}
+
+/// A scoped enum as the key.
+#[test]
+fn test_map_identity_enum_class_key_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <map>
+        enum class Colour { Red, Green };
+        inline std::size_t count(const std::map<Colour, int>& m) { return m.size(); }
+    "};
+    assert_map_refused(hdr, &["count", "Colour"], "count");
+}
+
+/// A mapped value whose copy constructor is deleted.
+#[test]
+fn test_map_identity_move_only_value_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        struct Token {
+            Token() = default;
+            Token(const Token&) = delete;
+            Token& operator=(const Token&) = delete;
+            Token(Token&&) = default;
+            Token& operator=(Token&&) = default;
+            uint32_t id = 0;
+        };
+        inline std::size_t count(const std::map<int, Token>& m) { return m.size(); }
+    "};
+    assert_map_refused(hdr, &["count", "Token"], "count");
+}
+
+/// `std::map<int, int>` and `std::map<int, int, std::less<>>` in one header,
+/// two distinct types bindgen writes identically.
+#[test]
+fn test_map_identity_default_and_transparent_pair_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <functional>
+        #include <map>
+        inline std::size_t count_default(const std::map<int, int>& m) { return m.size(); }
+        inline std::size_t count_transparent(const std::map<int, int, std::less<>>& m) {
+            return m.size();
+        }
+    "};
+    assert_map_refused(
+        hdr,
+        &["count_default", "count_transparent"],
+        "count_default",
+    );
+    assert_map_refused(hdr, &["count_transparent"], "count_transparent");
+}
+
+// User templates, whose arguments bindgen keeps unless their own parameters
+// go unused.
+
+/// Runs `generate` over `hdr` and insists that every one of them takes
+/// `concrete`, whose one typedef is `typedef`, and that the C++ fails to
+/// compile.
+fn assert_collapsed_typedef_fails_to_compile(
+    hdr: &str,
+    generate: &[&str],
+    concrete: &str,
+    typedef: &'static [&'static str],
+) {
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+        Box::new(CppMatcher::new(typedef, &[])),
+        Box::new(CppLineCount(&["typedef ", "AutocxxConcrete;"], 1)),
+    ];
+    for fun in generate {
+        checks.push(Box::new(BindingTakes(
+            fun.to_string(),
+            vec![format!("& {concrete}"), format!("& output :: {concrete}")],
+        )));
+    }
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(generate, &[], None),
+        None,
+        Some(make_checks(checks)),
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    assert!(
+        matches!(err, TestError::CppBuild(_)),
+        "expected the C++ build to fail, but got: {err:?}"
+    );
+}
+
+/// `W<int, E<int>>` and `W<int, E<long>>`, where bindgen drops `E`'s unused
+/// parameter: distinct instantiations share one generated typedef, which
+/// names `E` without arguments.
+#[test]
+fn test_map_identity_dropped_parameter_in_template_argument_collapses() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        template <class T> struct E {};
+        template <class A, class B> struct W {
+            A a;
+            B b;
+        };
+        inline std::size_t h_int(const W<int, E<int>>&) { return 1; }
+        inline std::size_t h_long(const W<int, E<long>>&) { return 2; }
+    "};
+    assert_collapsed_typedef_fails_to_compile(
+        hdr,
+        &["h_int", "h_long"],
+        "W_int_E_AutocxxConcrete",
+        &["typedef W<int, E> W_int_E_AutocxxConcrete;"],
+    );
+}
+
+/// `M<int, int>`, `M<int, int, std::less<int>>` and `M<int, int,
+/// std::less<>>`: distinct instantiations share one generated typedef, which
+/// names `std::less` without arguments.
+#[test]
+fn test_map_identity_comparator_template_argument_collapses() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <functional>
+        template <class K, class V, class C = std::less<K>> struct M {
+            K k;
+            V v;
+            C c;
+        };
+        inline std::size_t f_default(const M<int, int>&) { return 1; }
+        inline std::size_t f_explicit(const M<int, int, std::less<int>>&) { return 2; }
+        inline std::size_t f_transparent(const M<int, int, std::less<>>&) { return 3; }
+    "};
+    assert_collapsed_typedef_fails_to_compile(
+        hdr,
+        &["f_default", "f_explicit", "f_transparent"],
+        "M_int_int_std_less_AutocxxConcrete",
+        &["typedef M<int, int, std::less> M_int_int_std_less_AutocxxConcrete;"],
+    );
+}
+
 /// A member returning an instantiation of a *member* template of the same class
 /// template. The instantiation supplies its own template argument and not the
 /// enclosing template's, so its rendering would name a parameter it does not
