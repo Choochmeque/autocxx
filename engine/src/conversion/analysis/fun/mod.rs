@@ -5869,9 +5869,16 @@ impl Api<FnPhase> {
             // rewrites anything sharing a name with a built-in type back to
             // its C++ spelling - the overload named `i8` would only answer
             // to `int8_t`. The user wrote the Rust name, so offer that too.
-            Api::IgnoredItem { ctx: Some(ctx), .. } => match ctx.get_type() {
+            Api::IgnoredItem {
+                name,
+                ctx: Some(ctx),
+                ..
+            } => match ctx.get_type() {
                 ErrorContextType::Item(id) | ErrorContextType::SanitizedItem { lookup: id, .. } => {
-                    names.push(qualify(&id.to_string()))
+                    names.push(qualify(&id.to_string()));
+                    if let Some(cpp_name) = name.cpp_name_if_present() {
+                        names.push(qualify(cpp_name.for_original_name_map()));
+                    }
                 }
                 // A method answers to its type, and a type whose name
                 // collided would have been sanitized into the arm above,

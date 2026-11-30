@@ -25,6 +25,7 @@ use crate::{
             tdef::{resolve_typedefs, typedef_targets},
         },
         api::{ApiName, TypeKind},
+        convert_error::{ConvertErrorWithContext, ErrorContextType},
         error_reporter::{convert_apis, convert_item_apis},
         ConvertErrorFromCpp, CppEffectiveName,
     },
@@ -424,6 +425,23 @@ pub(crate) fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase
         apis,
         &mut apis_new,
         |name, fun, analysis| {
+            // A refused free function keeps the C++ name it shares with its
+            // overloads, so that the directive naming that keeps its stub.
+            if let (FnKind::Function, Err(ConvertErrorWithContext(err, Some(ctx)))) =
+                (&analysis.kind, &analysis.ignore_reason)
+            {
+                if let ErrorContextType::Item(id) = ctx.get_type() {
+                    return Ok(Box::new(std::iter::once(Api::IgnoredItem {
+                        name: ApiName::new_with_cpp_name(
+                            name.name.get_namespace(),
+                            id.clone(),
+                            fun.original_name.clone(),
+                        ),
+                        err: err.clone(),
+                        ctx: Some(ctx.clone()),
+                    })));
+                }
+            }
             analysis.ignore_reason.clone()?;
             Ok(Box::new(std::iter::once(Api::Function {
                 name,
