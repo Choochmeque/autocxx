@@ -6681,12 +6681,14 @@ fn test_map_lookup_no_map_no_helpers() {
             Box::new(CppLineCount(&["_autocxx_is_empty_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_get_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_get_str_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_index_mut_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_cursor_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_iter_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_next_0x"], 0)),
             make_string_absence_finder(vec![
                 "_autocxx_get_0x".to_string(),
                 "_autocxx_get_str_0x".to_string(),
+                "_autocxx_index_mut_0x".to_string(),
                 "_autocxx_cursor_0x".to_string(),
                 "_autocxx_iterator".to_string(),
             ]),
@@ -7804,6 +7806,473 @@ fn test_map_surface_beside_prelude_names() {
         },
         Vec::new,
     );
+}
+
+// `index_mut` on bound std::map types.
+
+/// Maps and readers only the `index_mut` tests below use, beside
+/// [`MAP_LOOKUP_FIXTURES`].
+const MAP_MUT_FIXTURES: &str = indoc! {"
+    inline uint32_t int_at(const std::map<int, int>& m, int key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+    }
+    inline uint32_t flag_tenths(const std::map<bool, double>& m, bool key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second * 10.0);
+    }
+    inline uint32_t name_length(const std::map<int, std::string>& m, int key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second.size());
+    }
+    inline uint32_t by_name_at(const std::map<std::string, int>& m, const std::string& key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+    }
+    inline uint32_t pt_sum(const std::map<int, lk::Pt>& m, int key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second.x + found->second.y);
+    }
+    namespace lk {
+    inline void bump(Token& t) { t.id += 1u; }
+    }
+    inline std::unique_ptr<std::map<int, const int>> make_const_values() {
+        auto m = std::make_unique<std::map<int, const int>>();
+        m->emplace(1, 2);
+        return m;
+    }
+    inline uint32_t count_const_values(const std::map<int, const int>& m) {
+        return static_cast<uint32_t>(m.size());
+    }
+"};
+
+/// [`MAP_LOOKUP_FIXTURES`] and [`MAP_MUT_FIXTURES`].
+fn map_mut_fixtures() -> String {
+    format!("{MAP_LOOKUP_FIXTURES}{MAP_MUT_FIXTURES}")
+}
+
+/// [`run_map_fixture_test`] over [`map_mut_fixtures`].
+fn run_map_mut_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test(&map_mut_fixtures(), generate, pods, rust, extra)
+}
+
+/// An int value changed through `m.pin_mut().index_mut(&k)` is what C++
+/// then reads; a miss answers `None` and inserts nothing.
+#[test]
+fn test_map_index_mut_int_value_seen_by_cpp() {
+    run_map_mut_test(
+        &["make_ints", "int_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            *m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(20);
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 20);
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(3)), 4);
+            let v: &mut autocxx::c_int = m.pin_mut().index_mut(&autocxx::c_int(3)).unwrap();
+            v.0 += 1;
+            assert_eq!(m.get(&autocxx::c_int(3)), Some(&autocxx::c_int(5)));
+            assert!(m.pin_mut().index_mut(&autocxx::c_int(2)).is_none());
+            assert_eq!(m.len(), 2);
+            assert_eq!(m.get(&autocxx::c_int(2)), None);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "# [doc (alias = \"get_mut\")] pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < & 'a mut autocxx :: c_int >"
+                    .to_string(),
+                "pub fn get (& self , key : & autocxx :: c_int) -> :: core :: option :: Option < & autocxx :: c_int >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A bool key and a double value.
+#[test]
+fn test_map_index_mut_bool_key_double_value() {
+    run_map_mut_test(
+        &["make_flags", "flag_tenths"],
+        &[],
+        quote! {
+            let mut m = ffi::make_flags();
+            *m.pin_mut().index_mut(&true).unwrap() += 1.0;
+            assert_eq!(m.get(&true), Some(&2.5));
+            assert_eq!(ffi::flag_tenths(&m, true), 25);
+            assert!(m.pin_mut().index_mut(&false).is_none());
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & bool) -> :: core :: option :: Option < & 'a mut f64 >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string value is handed out pinned and changed through cxx's own
+/// mutators.
+#[test]
+fn test_map_index_mut_string_value() {
+    run_map_mut_test(
+        &["make_names", "name_length"],
+        &[],
+        quote! {
+            let mut m = ffi::make_names();
+            m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap().push_str("!");
+            assert_eq!(ffi::name_length(&m, autocxx::c_int(1)), 4);
+            assert_eq!(m.get(&autocxx::c_int(1)).unwrap().to_str(), Ok("one!"));
+            assert!(m.pin_mut().index_mut(&autocxx::c_int(2)).is_none());
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "# [doc (alias = \"get_mut\")] pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < :: core :: pin :: Pin < & 'a mut cxx :: CxxString > >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string key, longer than any small-string buffer.
+#[test]
+fn test_map_index_mut_string_key() {
+    run_map_mut_test(
+        &["make_by_name", "by_name_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_by_name();
+            cxx::let_cxx_string!(key = "a key much longer than any small-string buffer holds");
+            *m.pin_mut().index_mut(&key).unwrap() = autocxx::c_int(7);
+            assert_eq!(m.get(&key), Some(&autocxx::c_int(7)));
+            assert_eq!(ffi::by_name_at(&m, &key), 7);
+            cxx::let_cxx_string!(missing = "b");
+            assert!(m.pin_mut().index_mut(&missing).is_none());
+            assert_eq!(m.len(), 2);
+        },
+        Vec::new,
+    );
+}
+
+/// A POD value: a field written through the `Pin`.
+#[test]
+fn test_map_index_mut_pod_value() {
+    run_map_mut_test(
+        &["make_points", "pt_sum"],
+        &["lk::Pt"],
+        quote! {
+            let mut m = ffi::make_points();
+            let mut p: ::core::pin::Pin<&mut ffi::lk::Pt> =
+                m.pin_mut().index_mut(&autocxx::c_int(7)).unwrap();
+            p.x = 10;
+            assert_eq!(ffi::pt_sum(&m, autocxx::c_int(7)), 12);
+            assert_eq!(m.get(&autocxx::c_int(7)).unwrap().x, 10);
+        },
+        Vec::new,
+    );
+}
+
+/// An opaque move-only value, handed pinned to a C++ function which mutates
+/// it.
+#[test]
+fn test_map_index_mut_opaque_value() {
+    run_map_mut_test(
+        &["make_tokens", "lk::Token", "lk::id_of", "lk::bump"],
+        &[],
+        quote! {
+            let mut m = ffi::make_tokens();
+            ffi::lk::bump(m.pin_mut().index_mut(&autocxx::c_int(3)).unwrap());
+            assert_eq!(ffi::lk::id_of(m.get(&autocxx::c_int(3)).unwrap()), 10);
+            assert!(m.pin_mut().index_mut(&autocxx::c_int(4)).is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// A const mapped type has neither `get` nor `index_mut`, each a stub with
+/// the reason, and no C++ behind them; the map still binds.
+#[test]
+fn test_map_index_mut_const_value_is_a_stub() {
+    run_map_mut_test(
+        &["make_const_values", "count_const_values"],
+        &[],
+        quote! {
+            let m = ffi::make_const_values();
+            assert_eq!(m.len(), 1);
+            assert_eq!(ffi::count_const_values(&m), 1);
+        },
+        || {
+            vec![
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the mapped type `const int` is not supported",
+                )),
+                Box::new(MapStubWithheld(
+                    "index_mut",
+                    "the mapped type `const int` is not supported",
+                )),
+                Box::new(CppLineCount(&["_autocxx_index_mut_0x"], 0)),
+            ]
+        },
+    );
+}
+
+/// Two results of `index_mut` are not live at once.
+#[test]
+fn test_map_index_mut_two_live_results() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let a = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+            let b = m.pin_mut().index_mut(&autocxx::c_int(3)).unwrap();
+            *a = autocxx::c_int(5);
+            *b = autocxx::c_int(6);
+        },
+        "E0499",
+    );
+}
+
+/// `get` is refused while a result of `index_mut` is live.
+#[test]
+fn test_map_index_mut_blocks_get() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let a = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+            let _ = m.get(&autocxx::c_int(3));
+            *a = autocxx::c_int(5);
+        },
+        "E0502",
+    );
+}
+
+/// `iter` is refused while a result of `index_mut` is live.
+#[test]
+fn test_map_index_mut_blocks_iter() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let a = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+            let _ = m.iter().count();
+            *a = autocxx::c_int(5);
+        },
+        "E0502",
+    );
+}
+
+/// `index_mut` takes the map pinned and mutable, not by shared reference.
+#[test]
+fn test_map_index_mut_through_shared_reference() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let _ = m.index_mut(&autocxx::c_int(1));
+        },
+        "E0599",
+    );
+}
+
+/// Pinning the map for `index_mut` needs a mutable owner.
+#[test]
+fn test_map_index_mut_needs_mut_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let _ = m.pin_mut().index_mut(&autocxx::c_int(1));
+        },
+        "E0596",
+    );
+}
+
+/// What `index_mut` hands out does not outlive the `UniquePtr` owning the
+/// map.
+#[test]
+fn test_map_index_mut_does_not_outlive_the_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+            drop(m);
+            *v = autocxx::c_int(5);
+        },
+        "E0505",
+    );
+}
+
+/// Each map `get` is withheld from has an `index_mut` stub giving the same
+/// reason, no C++ behind it, and `m.pin_mut().index_mut(..)` does not
+/// compile.
+#[test]
+fn test_map_index_mut_withheld_is_a_stub() {
+    let mut generate: Vec<String> = Vec::new();
+    for (name, _, _) in MAP_WITHHELD {
+        generate.push(format!("make_{name}"));
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let mut checks = map_checks(&[]);
+    for (_, reason, _) in MAP_WITHHELD {
+        checks.push(Box::new(MapStubWithheld("index_mut", reason)));
+    }
+    checks.push(Box::new(CppLineCount(&["_autocxx_index_mut_0x"], 0)));
+    run_test_ex(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {},
+        directives_from_lists(&generate, &[], Some(quote! { block!("wh::Blocked") })),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+    for (name, _, _) in MAP_WITHHELD {
+        assert_withheld_method_does_not_compile(
+            name,
+            "index_mut",
+            quote! {
+                fn key<K>() -> &'static K {
+                    unimplemented!()
+                }
+                let mut m = m;
+                let _ = m.pin_mut().index_mut(key());
+            },
+        );
+    }
+}
+
+/// Under `unsafe_references_wrapped`, where `get` is withheld, `index_mut`
+/// is a stub giving the same reason, with no C++ behind it. autocxx accepts
+/// the policy only on nightly Rust.
+#[test]
+fn test_map_index_mut_withheld_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let mut checks = map_checks(&[]);
+    checks.push(Box::new(MapStubWithheld(
+        "index_mut",
+        "the unsafe_references_wrapped safety policy",
+    )));
+    checks.push(Box::new(CppLineCount(&["_autocxx_index_mut_0x"], 0)));
+    do_run_test(
+        "",
+        MAP_LOOKUP_FIXTURES,
+        quote! {},
+        directives_from_lists(&["make_ints"], &[], None),
+        None,
+        Some(make_checks_without_building(checks)),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+/// The C++ behind `index_mut` is one `find` on the map taken by mutable
+/// reference and an address taken in the node; it inserts, indexes and
+/// erases nothing.
+#[test]
+fn test_map_index_mut_helper_is_one_find() {
+    run_map_mut_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "inline std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type* ",
+                        "_autocxx_index_mut_0x",
+                        "(std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key) { const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_index_mut_0x"], 1)),
+            ];
+            const FORBIDDEN: &[[&str; 2]] = &[
+                ["_autocxx_index_mut_0x", "insert"],
+                ["_autocxx_index_mut_0x", "emplace"],
+                ["_autocxx_index_mut_0x", "operator[]"],
+                ["_autocxx_index_mut_0x", ".at("],
+                ["_autocxx_index_mut_0x", "erase"],
+                ["_autocxx_index_mut_0x", "[key]"],
+            ];
+            for forbidden in FORBIDDEN {
+                checks.push(Box::new(CppLineCount(forbidden, 0)));
+            }
+            checks
+        },
+    );
+}
+
+/// One std::map specialization in two `include_cpp!` blocks: each block's
+/// `index_mut` helper has a name of its own, so both link, and a value
+/// changed through one block is what the other reads. Each block binds a
+/// function of its own and is handed the map by pointer.
+#[test]
+fn test_map_index_mut_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <map>
+        inline std::map<int, int>* the_map() {
+            static std::map<int, int> m{{1, 2}};
+            return &m;
+        }
+        inline std::map<int, int>* the_map_one() { return the_map(); }
+        inline std::map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            {
+                // SAFETY: a function-local static, alive for the whole
+                // program, never moved, and referenced by nothing else in
+                // this block.
+                let one = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi::the_map_one()) };
+                *one.index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(7);
+            }
+            {
+                // SAFETY: as above; the block before has ended.
+                let mut two = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi2::the_map_two()) };
+                assert_eq!(two.get(&autocxx::c_int(1)), Some(&autocxx::c_int(7)));
+                *two.as_mut().index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(8);
+                assert!(two.as_mut().index_mut(&autocxx::c_int(2)).is_none());
+                assert_eq!(two.len(), 1);
+            }
+            // SAFETY: as above; no mutable reference is live.
+            let one = unsafe { &*ffi::the_map_one() };
+            assert_eq!(one.get(&autocxx::c_int(1)), Some(&autocxx::c_int(8)));
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(DistinctCppNames {
+            prefix: "inline ",
+            parts: &["_autocxx_index_mut_0x"],
+            count: 2,
+        })])),
+    )
+    .unwrap();
 }
 
 /// A member returning an instantiation of a *member* template of the same class
