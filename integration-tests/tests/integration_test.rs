@@ -5717,6 +5717,17 @@ fn run_map_lookup_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
+    run_map_fixture_test(MAP_LOOKUP_FIXTURES, generate, pods, rust, extra)
+}
+
+/// [`run_map_lookup_test`] over `hdr`.
+fn run_map_fixture_test(
+    hdr: &str,
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
     for builder_modifier in [
         None,
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
@@ -5725,7 +5736,7 @@ fn run_map_lookup_test(
         checks.extend(extra());
         run_test_ex(
             "",
-            MAP_LOOKUP_FIXTURES,
+            hdr,
             rust.clone(),
             directives_from_lists(generate, pods, None),
             builder_modifier,
@@ -5959,25 +5970,29 @@ const MAP_WITHHELD: &[(&str, &str)] = &[
     ),
 ];
 
-/// Wants the reason starting `.0` to be the one an associated `get` stub
-/// carries: no other function between the two.
-struct MapGetWithheld(&'static str);
+/// Wants the reason starting `.1` to be the one an associated stub named
+/// `.0` carries: no other function between the two.
+struct MapStubWithheld(&'static str, &'static str);
 
-impl CodeCheckerFns for MapGetWithheld {
+impl CodeCheckerFns for MapStubWithheld {
     fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
         let toks = rs.to_token_stream().to_string();
-        let reason = format!("autocxx bindings couldn't be generated: {}", self.0);
+        let reason = format!("autocxx bindings couldn't be generated: {}", self.1);
+        let stub = format!(
+            "fn {} (_uhoh : autocxx :: BindingGenerationFailure)",
+            self.0
+        );
         let found = toks.match_indices(&reason).any(|(i, _)| {
-            toks[i..].find("fn ").is_some_and(|f| {
-                toks[i + f..].starts_with("fn get (_uhoh : autocxx :: BindingGenerationFailure)")
-            })
+            toks[i..]
+                .find("fn ")
+                .is_some_and(|f| toks[i + f..].starts_with(&stub))
         });
         if found {
             Ok(())
         } else {
             Err(TestError::RsCodeExaminationFail(format!(
-                "no get stub giving the reason {:?}",
-                self.0
+                "no {} stub giving the reason {:?}",
+                self.0, self.1
             )))
         }
     }
@@ -6009,7 +6024,7 @@ fn test_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
     ] {
         let mut checks = map_checks(&[]);
         for (_, reason) in MAP_WITHHELD {
-            checks.push(Box::new(MapGetWithheld(reason)));
+            checks.push(Box::new(MapStubWithheld("get", reason)));
         }
         checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
         run_test_ex(
@@ -6159,7 +6174,8 @@ fn test_map_lookup_withheld_under_wrapped_references() {
         )
     };
     let mut checks = map_checks(&[MAP_INT_INT_TYPEDEF]);
-    checks.push(Box::new(MapGetWithheld(
+    checks.push(Box::new(MapStubWithheld(
+        "get",
         "the unsafe_references_wrapped safety policy",
     )));
     checks.push(make_string_finder(vec![
@@ -6399,6 +6415,312 @@ fn test_map_lookup_no_map_no_helpers() {
             make_string_absence_finder(vec!["_autocxx_get_0x".to_string()]),
         ])),
         None,
+    );
+}
+
+// `iter` on bound std::map types.
+
+/// Maps only the iteration tests below make and read, beside
+/// [`MAP_LOOKUP_FIXTURES`].
+const MAP_ITER_FIXTURES: &str = indoc! {"
+    #include <functional>
+    namespace itr {
+    struct ByDesc {
+        bool operator()(int a, int b) const { return a > b; }
+    };
+    }
+    inline std::unique_ptr<std::map<int, int, itr::ByDesc>> make_desc() {
+        auto m = std::make_unique<std::map<int, int, itr::ByDesc>>();
+        (*m)[1] = 10;
+        (*m)[2] = 20;
+        (*m)[3] = 30;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, int, std::less<>>> make_transparent() {
+        auto m = std::make_unique<std::map<int, int, std::less<>>>();
+        (*m)[1] = 10;
+        (*m)[2] = 20;
+        (*m)[3] = 30;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, int>> make_many(uint32_t n) {
+        auto m = std::make_unique<std::map<int, int>>();
+        for (uint32_t i = 0; i < n; ++i) {
+            (*m)[static_cast<int>(n - i)] = static_cast<int>(i * 3u);
+        }
+        return m;
+    }
+    inline uint32_t checksum(const std::map<int, int>& m) {
+        uint32_t sum = 0;
+        for (const auto& kv : m) {
+            sum = sum * 31u + static_cast<uint32_t>(kv.first) * 7u + static_cast<uint32_t>(kv.second);
+        }
+        return sum;
+    }
+"};
+
+/// [`run_map_fixture_test`] over [`MAP_LOOKUP_FIXTURES`] and
+/// [`MAP_ITER_FIXTURES`].
+fn run_map_iter_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test(
+        &format!("{MAP_LOOKUP_FIXTURES}{MAP_ITER_FIXTURES}"),
+        generate,
+        pods,
+        rust,
+        extra,
+    )
+}
+
+/// Int keys in key order, before and after C++ wrote through the map;
+/// `size_hint` and `len` count down as items are taken.
+#[test]
+fn test_map_iter_int_key_order_and_size() {
+    run_map_iter_test(
+        &["make_ints", "fill"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            let items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, vec![(1, 2), (3, 4)]);
+            ffi::fill(m.pin_mut());
+            let mut it = m.iter();
+            assert_eq!(it.size_hint(), (3, Some(3)));
+            assert_eq!(it.len(), 3);
+            assert_eq!(it.next().map(|(k, v)| (k.0, v.0)), Some((1, 2)));
+            assert_eq!(it.len(), 2);
+            assert_eq!(it.next().map(|(k, v)| (k.0, v.0)), Some((3, 4)));
+            assert_eq!(it.len(), 1);
+            assert_eq!(it.next().map(|(k, v)| (k.0, v.0)), Some((5, 6)));
+            assert_eq!(it.size_hint(), (0, Some(0)));
+            assert!(it.next().is_none());
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn iter (& self) -> MapIter_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete < '_ >"
+                    .to_string(),
+                "type Item = (& 'a autocxx :: c_int , & 'a autocxx :: c_int) ;".to_string(),
+            ])]
+        },
+    );
+}
+
+/// An empty map's iterator answers `None` and keeps answering it.
+#[test]
+fn test_map_iter_empty_map_is_fused() {
+    run_map_iter_test(
+        &["make_no_ints", "make_ints"],
+        &[],
+        quote! {
+            fn fused<I: ::core::iter::FusedIterator>(_: &I) {}
+            let m = ffi::make_no_ints();
+            let mut it = m.iter();
+            fused(&it);
+            assert_eq!(it.len(), 0);
+            assert!(it.next().is_none());
+            assert!(it.next().is_none());
+            let full = ffi::make_ints();
+            let mut it = full.iter();
+            assert_eq!(it.by_ref().count(), 2);
+            assert!(it.next().is_none());
+            assert!(it.next().is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// Items borrow the map, not the iterator: they are used after it is gone,
+/// and are the very values `get` finds, not copies.
+#[test]
+fn test_map_iter_items_outlive_the_iterator() {
+    run_map_iter_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            let m = ffi::make_ints();
+            let first = {
+                let mut it = m.iter();
+                it.next().unwrap()
+            };
+            assert_eq!(first.0 .0, 1);
+            assert!(std::ptr::eq(first.1, m.get(&autocxx::c_int(1)).unwrap()));
+            let all: Vec<_> = m.iter().collect();
+            assert_eq!(all.len(), 2);
+            assert_eq!(all[1].0 .0, 3);
+            assert!(std::ptr::eq(all[1].1, m.get(&autocxx::c_int(3)).unwrap()));
+        },
+        Vec::new,
+    );
+}
+
+/// An iterator nothing reads any more may still be in scope when its map is
+/// destroyed; its cursor is destroyed after the map.
+#[test]
+fn test_map_iter_unused_iterator_may_outlive_the_map() {
+    run_map_iter_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            let _it;
+            {
+                let m = ffi::make_ints();
+                _it = m.iter();
+                drop(m);
+            }
+        },
+        Vec::new,
+    );
+}
+
+/// std::string keys in order, one of them longer than a small-string buffer.
+#[test]
+fn test_map_iter_string_keys_in_order() {
+    run_map_iter_test(
+        &["make_by_name"],
+        &[],
+        quote! {
+            let m = ffi::make_by_name();
+            let items: Vec<(&str, i32)> = m
+                .iter()
+                .map(|(k, v): (&cxx::CxxString, &autocxx::c_int)| (k.to_str().unwrap(), v.0))
+                .collect();
+            assert_eq!(
+                items,
+                vec![("a", 1), ("a key much longer than any small-string buffer holds", 2)]
+            );
+        },
+        Vec::new,
+    );
+}
+
+/// A map reached through a namespaced alias iterates as the specialization.
+#[test]
+fn test_map_iter_settings_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        namespace config {
+        using Settings = std::map<std::string, std::int32_t>;
+        inline std::unique_ptr<Settings> load_settings() {
+            auto settings = std::make_unique<Settings>();
+            settings->emplace(\"workers\", 4);
+            settings->emplace(\"threads\", 2);
+            return settings;
+        }
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["config::load_settings"],
+        quote! {
+            let settings: cxx::UniquePtr<ffi::config::Settings> = ffi::config::load_settings();
+            let items: Vec<(String, i32)> = settings
+                .iter()
+                .map(|(k, v)| (k.to_str().unwrap().to_string(), v.0))
+                .collect();
+            assert_eq!(items, vec![("threads".to_string(), 2), ("workers".to_string(), 4)]);
+        },
+        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
+        Vec::new,
+    );
+}
+
+/// Mapped values of every kind `get` hands out: std::string, a POD read in
+/// place, a move-only opaque class handed back to C++, a class only the map
+/// names; and a bool key with a double value.
+#[test]
+fn test_map_iter_values() {
+    run_map_iter_test(
+        &[
+            "make_names",
+            "make_points",
+            "make_tokens",
+            "lk::Token",
+            "lk::id_of",
+            "make_hidden",
+            "make_flags",
+        ],
+        &["lk::Pt"],
+        quote! {
+            let names = ffi::make_names();
+            let names: Vec<(i32, &str)> =
+                names.iter().map(|(k, v)| (k.0, v.to_str().unwrap())).collect();
+            assert_eq!(names, vec![(1, "one")]);
+            let points = ffi::make_points();
+            let (k, p): (&autocxx::c_int, &ffi::lk::Pt) = points.iter().next().unwrap();
+            assert_eq!((k.0, p.x, p.y), (7, 1, 2));
+            let tokens = ffi::make_tokens();
+            let ids: Vec<(i32, u32)> = tokens.iter().map(|(k, v)| (k.0, ffi::lk::id_of(v))).collect();
+            assert_eq!(ids, vec![(3, 9)]);
+            let hidden = ffi::make_hidden();
+            let hidden: Vec<&ffi::lk::Hidden> = hidden.iter().map(|(_, v)| v).collect();
+            assert_eq!(hidden.len(), 1);
+            let flags = ffi::make_flags();
+            let flags: Vec<(&bool, &f64)> = flags.iter().collect();
+            assert_eq!(flags, vec![(&true, &1.5)]);
+        },
+        Vec::new,
+    );
+}
+
+/// `get` is withheld for a user comparator and for std::less<void>; both
+/// maps still iterate, in their comparator's order.
+#[test]
+fn test_map_iter_comparators_get_withholds() {
+    run_map_iter_test(
+        &["make_desc", "make_transparent"],
+        &[],
+        quote! {
+            let desc = ffi::make_desc();
+            let desc: Vec<(i32, i32)> = desc.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(desc, vec![(3, 30), (2, 20), (1, 10)]);
+            let transparent = ffi::make_transparent();
+            let transparent: Vec<(i32, i32)> =
+                transparent.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(transparent, vec![(1, 10), (2, 20), (3, 30)]);
+        },
+        || {
+            vec![
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the comparator `itr::ByDesc` is not std::less<Key>",
+                )),
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the comparator is the transparent std::less<void>",
+                )),
+            ]
+        },
+    );
+}
+
+/// Rust's fold over the items equals C++'s over the same map, for no entry,
+/// one and many.
+#[test]
+fn test_map_iter_checksum_matches_cpp() {
+    run_map_iter_test(
+        &["make_many", "checksum"],
+        &[],
+        quote! {
+            for n in [0u32, 1, 1000] {
+                let m = ffi::make_many(n);
+                assert_eq!(m.iter().len(), n as usize);
+                assert_eq!(m.iter().count(), n as usize);
+                let sum = m.iter().fold(0u32, |sum, (k, v)| {
+                    sum.wrapping_mul(31)
+                        .wrapping_add((k.0 as u32).wrapping_mul(7))
+                        .wrapping_add(v.0 as u32)
+                });
+                assert_eq!(sum, ffi::checksum(&m));
+            }
+        },
+        Vec::new,
     );
 }
 
