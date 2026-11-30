@@ -9,6 +9,7 @@
 mod bridge_name_tracker;
 pub(crate) mod function_wrapper;
 mod implicit_constructors;
+mod overload_ambiguity;
 mod overload_tracker;
 mod subclass;
 
@@ -84,6 +85,7 @@ use self::{
     implicit_constructors::{
         discard_deleted_defaulted_members, find_constructors_present, ItemsFound, WhyNoConstructors,
     },
+    overload_ambiguity::{refuse_ambiguous_overloads, ParamPassing},
     overload_tracker::OverloadTracker,
     subclass::{
         create_subclass_constructor, create_subclass_fn_wrapper, create_subclass_function,
@@ -235,6 +237,8 @@ pub(crate) struct ArgumentAnalysis {
     /// only where C++ will add the qualifier back by itself, and that is a
     /// conversion a call makes: it needs our own wrapper to be made in.
     has_buried_volatile: bool,
+    /// How C++ declared this parameter, for telling overloads apart.
+    passing: ParamPassing,
 }
 
 pub(crate) struct ReturnTypeAnalysis {
@@ -664,6 +668,7 @@ impl<'a> FnAnalyzer<'a> {
         // Last of the methods, so that every name the importer had before is
         // taken before these are numbered.
         let results = me.add_imports_beside_own_members(results, beside_own_members);
+        let results = refuse_ambiguous_overloads(results);
         let results = me.add_constructors_present(results);
         let mut results = me.add_subclass_constructors(results);
         results.extend(me.extra_apis.into_iter().map(add_analysis));
@@ -4230,6 +4235,7 @@ impl<'a> FnAnalyzer<'a> {
                     self_type.is_some(),
                     is_placement_return_destination,
                 )?;
+                let passing = ParamPassing::new(&annotated_type.kind, &annotated_type.ty);
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
                 let has_buried_volatile =
                     annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
@@ -4265,6 +4271,7 @@ impl<'a> FnAnalyzer<'a> {
                         requires_unsafe,
                         is_placement_return_destination,
                         has_buried_volatile,
+                        passing,
                     },
                 )
             }

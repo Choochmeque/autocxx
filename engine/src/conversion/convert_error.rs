@@ -316,6 +316,10 @@ pub enum ConvertErrorFromCpp {
     MethodOfNonAllowlistedType,
     #[error("This type is templated, so we can't generate bindings. We will instead generate bindings for each instantiation.")]
     MethodOfGenericType,
+    #[error("Another constructor of this class takes the same parameters, except that one of the two takes {parameter} by value and the other by reference. The argument autocxx passes fits both equally well, so C++ overload resolution cannot choose between them and the generated call would not compile. A constructor has no name or address to select it by, so no call can reach this one. Bind a C++ function of your own which constructs the object the way you want.")]
+    AmbiguousConstructorOverload { parameter: String },
+    #[error("Another overload of this name takes the same parameters, except that one of the two takes {parameter} by value and the other by reference. The argument autocxx passes fits both equally well, so C++ overload resolution cannot choose between them, and the C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
+    AmbiguousOverloadCall { parameter: String },
     #[error("The base class {base} declares {count} functions of this name, and autocxx inherits a base class member onto a deriving class only where the base declares exactly one. The shim it would write calls the member by name on the receiver cast to the base, and nothing autocxx is told says which of an overload set a call would pick: bindgen reports neither default arguments nor enough of the parameter types. Call the overload you want on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the overloads callable on a const receiver - or bind a C++ function of your own which takes the deriving class and picks the overload there; the mutable overloads need that route.")]
     InheritedOverloadSet {
         /// The base's C++ spelling: bindgen's flattened identifier for a
