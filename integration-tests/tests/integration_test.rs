@@ -3098,9 +3098,10 @@ fn with_factory_names<'a>(generate: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// What every std::map binding below wants of the generated code besides its
-/// own checks: no marker left in the bindgen mod, nothing which would make or
-/// keep a map by value - no allocator, no constructor, no layout assertion -
-/// and each of `typedefs` written exactly once.
+/// own checks: no marker left in the bindgen mod, the map an opaque extern
+/// type with no trait implemented for it and nothing which would make or keep
+/// one by value - no allocator, no constructor, no layout assertion - and
+/// each of `typedefs` written exactly once.
 fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_tests::CodeChecker> {
     let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
         make_string_absence_finder(vec![
@@ -3108,8 +3109,11 @@ fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_test
             "AutocxxConcrete_autocxx_alloc".to_string(),
             "AutocxxConcrete_autocxx_free".to_string(),
             "MakeCppStorage for std_map".to_string(),
-            "impl std_map".to_string(),
+            "for std_map".to_string(),
+            "for super :: std_map".to_string(),
+            "struct std_map_".to_string(),
         ]),
+        make_string_finder(vec!["type std_map_".to_string()]),
         Box::new(CppMatcher::new(
             &[],
             &["sizeof(std_map_", "sizeof(::std_map_"],
