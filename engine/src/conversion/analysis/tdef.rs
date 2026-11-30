@@ -22,8 +22,8 @@ use crate::{
             },
         },
         api::{
-            AnalysisPhase, Api, ApiName, NestedCppNames, NullPhase, OpaqueTypedefReason,
-            TypedefKind,
+            AnalysisPhase, Api, ApiName, ConcreteProvenance, NestedCppNames, NullPhase,
+            OpaqueTypedefReason, TypedefKind,
         },
         apivec::ApiVec,
         check_for_fatal_attrs,
@@ -439,12 +439,17 @@ pub(crate) fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = Typ
                 rs_definition,
                 cpp_definition,
                 holder_surface,
+                provenance,
                 ..
             } => Some((
                 name.name.clone(),
                 ConcreteInstantiation {
                     cpp_definition,
+                    // An identity template's instantiation is reached by
+                    // reference or through a holder, never made or kept by
+                    // value from Rust.
                     can_be_instantiable: holder_surface.is_none()
+                        && *provenance != ConcreteProvenance::CanonicalSpecialization
                         && !instantiates_smart_pointer(
                             config,
                             rs_definition.as_deref(),

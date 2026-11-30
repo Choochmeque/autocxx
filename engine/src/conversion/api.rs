@@ -894,6 +894,10 @@ pub(crate) enum ConcreteProvenance {
     /// As bindgen wrote the instantiation: the arguments for the parameters
     /// its definition uses, under the names the header spelled them with.
     Written,
+    /// Every argument of the specialization as clang's canonical type has
+    /// it, read from bindgen's specialization marker. Only for a template
+    /// [`crate::known_types::TypeDatabase::is_identity_template`] names.
+    CanonicalSpecialization,
 }
 
 #[derive(std::fmt::Debug)]

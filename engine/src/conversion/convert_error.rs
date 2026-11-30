@@ -400,6 +400,13 @@ pub enum ConvertErrorFromCpp {
         name: QualifiedName,
         reason: Box<ConvertErrorFromCpp>,
     },
+    /// A `concrete!` directive naming a specialization autocxx names by its
+    /// arguments itself.
+    #[error("concrete!(\"{0}\") names a std::map specialization. autocxx names each std::map specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates.")]
+    ConcreteDirectiveForIdentityTemplate(String),
+    /// An identity template's specialization, passed or returned by value.
+    #[error("A std::map is bound by reference or through std::unique_ptr; passing or returning one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
+    SpecializationByValue,
     #[error("This is a typedef to a type in an anonymous namespace, not currently supported.")]
     TypedefToTypeInAnonymousNamespace,
     #[error("This type refers to a generic type parameter of an outer type, which is not yet supported.")]

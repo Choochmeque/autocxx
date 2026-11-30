@@ -55,8 +55,9 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        AnalysisPhase, Api, ConstRefShim, CustomPtrShim, HolderSurface, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim, SUPER_FN_SUFFIX,
+        AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim, HolderSurface,
+        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        SUPER_FN_SUFFIX,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -824,6 +825,7 @@ impl<'a> RsCodeGenerator<'a> {
             Api::ConcreteType {
                 holder_surface,
                 incomplete_argument,
+                provenance,
                 ..
             } => {
                 // A template instantiation built on a type this header only
@@ -854,7 +856,13 @@ impl<'a> RsCodeGenerator<'a> {
                     bridge_id.clone(),
                     TypeKind::Abstract,
                     false, // assume for now that these types can't be kept in a Vector
-                    incomplete_argument.is_none(),
+                    // A std::map's destructor destroys its keys and values,
+                    // which may not be destructible: it is instantiated only
+                    // where the bridge's own signatures hold the map in a
+                    // smart pointer, for which cxx writes the support
+                    // itself.
+                    incomplete_argument.is_none()
+                        && provenance != ConcreteProvenance::CanonicalSpecialization,
                     || None,
                     doc_attrs,
                     associated_methods,

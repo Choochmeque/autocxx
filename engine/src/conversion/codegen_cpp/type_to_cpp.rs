@@ -240,6 +240,13 @@ impl CppNameMap {
                 if let Some(inner) = unwrap_volatile(typ) {
                     return self.qualified("volatile", inner);
                 }
+                // An argument of a specialization bindgen named by its C++
+                // spelling, built from the declarations clang names: that
+                // spelling is the argument, and the Rust path beside it -
+                // bindgen's flattened name - is not consulted.
+                if let Some(spelling) = cpp_name_of(typ) {
+                    return Ok(spelling);
+                }
                 // If this is a std::unique_ptr we do need to pass
                 // its argument through.
                 let qual_name = QualifiedName::from_type_path(typ);
@@ -401,6 +408,25 @@ fn unaliased_cpp_name(
     } else {
         qual_name.to_cpp_name()
     }
+}
+
+/// The C++ spelling bindgen gave a specialization's argument, if `typ` is
+/// its `__bindgen_marker_CppName<T, "spelling">`.
+fn cpp_name_of(typ: &syn::TypePath) -> Option<String> {
+    let last = typ.path.segments.last()?;
+    if last.ident != "__bindgen_marker_CppName" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    args.args.iter().find_map(|arg| match arg {
+        syn::GenericArgument::Const(syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(spelling),
+            ..
+        })) => Some(spelling.value()),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
