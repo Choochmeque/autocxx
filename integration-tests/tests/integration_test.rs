@@ -3182,6 +3182,18 @@ fn run_map_test(
     typedefs: &'static [&'static str],
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
+    run_map_test_with_cxx("", hdr, generate, rust, typedefs, extra)
+}
+
+/// [`run_map_test`] with `cxx` compiled beside the header.
+fn run_map_test_with_cxx(
+    cxx: &str,
+    hdr: &str,
+    generate: &[&str],
+    rust: TokenStream,
+    typedefs: &'static [&'static str],
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
     for builder_modifier in [
         None,
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
@@ -3189,7 +3201,7 @@ fn run_map_test(
         let mut checks = map_checks(typedefs);
         checks.extend(extra());
         run_test_ex(
-            "",
+            cxx,
             hdr,
             rust.clone(),
             directives_from_lists(generate, &[], None),
@@ -3499,6 +3511,119 @@ fn test_map_identity_nested_vector_value_binds() {
         },
         &["std::vector<int, std::allocator<int>>, std::less<"],
         Vec::new,
+    );
+}
+
+/// `std::map<int, std::vector<bool>>` written as a typedef line.
+const MAP_INT_VECTOR_BOOL_TYPEDEF: &str = "typedef std::map<int, std::vector<bool, std::allocator<bool>>, std::less<int>, std::allocator<std::pair<const int, std::vector<bool, std::allocator<bool>>>>> std_map_int_std_vector_bool_std_allocator_bool_std_less_int_std_allocator_std_pair_const_int_std_vector_bool_std_allocator_bool_AutocxxConcrete;";
+
+/// A `get` and an `iter` stub, each giving the reason starting `reason`.
+fn get_and_iter_withheld(reason: &'static str) -> Vec<autocxx_integration_tests::CodeChecker> {
+    ["get", "iter"]
+        .into_iter()
+        .map(|method| {
+            Box::new(MapStubWithheld(method, reason)) as autocxx_integration_tests::CodeChecker
+        })
+        .collect()
+}
+
+/// The stubs of a map whose value is a `std::vector<bool>`.
+fn vector_bool_value_withheld() -> Vec<autocxx_integration_tests::CodeChecker> {
+    get_and_iter_withheld(
+        "the mapped type `std::vector<bool, std::allocator<bool>>` is a container",
+    )
+}
+
+/// A `std::vector<bool>` value, the map instantiated by the header's factory,
+/// which makes `std::vector<bool>` from its partial specialization. It binds
+/// as the map only declared does.
+#[test]
+fn test_map_identity_vector_bool_value_binds_when_instantiated() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <vector>
+        inline std::unique_ptr<std::map<int, std::vector<bool>>> make() {
+            auto m = std::make_unique<std::map<int, std::vector<bool>>>();
+            (*m)[1] = std::vector<bool>(3, true);
+            return m;
+        }
+        inline uint32_t count(const std::map<int, std::vector<bool>>& m) {
+            return static_cast<uint32_t>(m.size() + m.begin()->second.size() + 10);
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "count"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 14);
+        },
+        &[MAP_INT_VECTOR_BOOL_TYPEDEF],
+        vector_bool_value_withheld,
+    );
+}
+
+/// The map of [`test_map_identity_vector_bool_value_binds_when_instantiated`]
+/// with its functions only declared in the header.
+#[test]
+fn test_map_identity_vector_bool_value_binds_when_only_declared() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <vector>
+        std::unique_ptr<std::map<int, std::vector<bool>>> make();
+        uint32_t count(const std::map<int, std::vector<bool>>& m);
+    "};
+    let cxx = indoc! {"
+        std::unique_ptr<std::map<int, std::vector<bool>>> make() {
+            auto m = std::make_unique<std::map<int, std::vector<bool>>>();
+            (*m)[1] = std::vector<bool>(3, true);
+            return m;
+        }
+        uint32_t count(const std::map<int, std::vector<bool>>& m) {
+            return static_cast<uint32_t>(m.size() + m.begin()->second.size() + 10);
+        }
+    "};
+    run_map_test_with_cxx(
+        cxx,
+        hdr,
+        &["make", "count"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 14);
+        },
+        &[MAP_INT_VECTOR_BOOL_TYPEDEF],
+        vector_bool_value_withheld,
+    );
+}
+
+/// A pointer key, the map instantiated by the header's factory. libstdc++
+/// then makes `std::less<int*>` from its partial specialization; the map
+/// binds on every library, `get` and `iter` withheld for the pointer key.
+#[test]
+fn test_map_identity_pointer_key_binds_when_instantiated() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        inline std::unique_ptr<std::map<int*, int>> make() {
+            auto m = std::make_unique<std::map<int*, int>>();
+            (*m)[nullptr] = 5;
+            return m;
+        }
+        inline uint32_t count(const std::map<int*, int>& m) {
+            return static_cast<uint32_t>(m.size()) + static_cast<uint32_t>(m.begin()->second);
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "count"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 6);
+        },
+        &["typedef std::map<int*, int, std::less<int*>, std::allocator<std::pair<int* const, int>>> std_map_int_int_std_less_int_std_allocator_std_pair_int_const_int_AutocxxConcrete;"],
+        || get_and_iter_withheld("the key type `int*` is a pointer"),
     );
 }
 
@@ -3981,6 +4106,27 @@ fn test_map_identity_user_template_specialization_values_are_refused() {
     assert_map_marker_declined(partial, &["primary_declared"], "primary_declared");
     assert_map_marker_declined(partial, &["partial_declared"], "partial_declared");
     assert_map_marker_declined(defined, &["defined"], "defined");
+}
+
+/// A user template's specialization made from a partial specialization, the
+/// map holding it instantiated: it is named by its primary template, which is
+/// not one autocxx names, so the map is refused.
+#[test]
+fn test_map_identity_user_template_partial_specialization_value_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        template <class T> struct W { T a; };
+        template <class T> struct W<T*> { int b; };
+        inline std::unique_ptr<std::map<int, W<int*>>> make() {
+            return std::make_unique<std::map<int, W<int*>>>();
+        }
+        inline uint32_t count(const std::map<int, W<int*>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_marker_declined(hdr, &["count"], "count");
 }
 
 /// Classes C++ reaches by other routes than their declaration's: through a
@@ -27957,6 +28103,55 @@ fn test_alias_template_reordering_arguments_is_refused() {
                 make_error_finder("flip2"),
                 make_error_finder("second"),
                 make_string_finder(vec![WRITTEN_ARGUMENTS_REFUSAL.to_string()]),
+            ])),
+            None,
+        );
+    }
+}
+
+/// `PFlip<Y, X>` is `P<X, Y>`, which C++ makes from the partial
+/// specialization `P<X, B>`: a use of it is refused as written with another
+/// specialization's arguments, as one of a primary template's is. A
+/// std::map whose value comes from a partial specialization still binds.
+#[test]
+fn test_alias_template_reordering_over_a_partial_specialization_is_refused() {
+    let hdr = format!(
+        "{WRITTEN_ARGUMENTS_TEMPLATES}{}",
+        indoc! {"
+            #include <vector>
+            template <class A, class B> struct P { A a; B b; };
+            template <class B> struct P<X, B> { B b; uint32_t extra; };
+            template <class A, class B> using PFlip = P<B, A>;
+            namespace pa {
+            inline uint32_t flipped(const W<PFlip<Y, X>>&) { return 1; }
+            inline std::unique_ptr<std::map<int, std::vector<bool>>> make_map() {
+                auto m = std::make_unique<std::map<int, std::vector<bool>>>();
+                (*m)[1] = std::vector<bool>(2, false);
+                return m;
+            }
+            inline uint32_t count(const std::map<int, std::vector<bool>>& m) {
+                return static_cast<uint32_t>(m.size() + m.begin()->second.size());
+            }
+            }
+        "}
+    );
+    let rs = quote! {
+        assert_eq!(ffi::pa::count(&ffi::pa::make_map()), 3);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            &hdr,
+            rs.clone(),
+            quote! { generate_ns!("pa") },
+            builder_modifier,
+            Some(make_checks(vec![
+                make_error_finder("flipped"),
+                make_string_finder(vec![WRITTEN_ARGUMENTS_REFUSAL.to_string()]),
+                Box::new(CppLineCount(&[MAP_INT_VECTOR_BOOL_TYPEDEF], 1)),
             ])),
             None,
         );
