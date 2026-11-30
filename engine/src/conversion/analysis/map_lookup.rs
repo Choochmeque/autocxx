@@ -224,32 +224,33 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
 ///
 /// Run before ignored items' dependents are removed, so that a mapped class
 /// which cannot be bound costs the map its `get` and not the map itself.
-pub(crate) fn settle_map_lookups(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
-    let not_generated: HashMap<QualifiedName, MapLookupRefusal> = apis
+pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+    let classes: HashMap<QualifiedName, Option<MapLookupRefusal>> = apis
         .iter()
-        .filter_map(|api| {
-            let value = api.name().to_cpp_name();
-            let refusal = match api {
-                Api::Struct { .. } => return None,
-                Api::Enum { .. } => MapLookupRefusal::EnumValue(value),
-                Api::IgnoredItem { err, .. } => MapLookupRefusal::ValueNotGenerated {
-                    value,
-                    why: err.to_string(),
-                },
-                _ => MapLookupRefusal::ValueNotGenerated {
-                    value,
-                    why: "it is not a class autocxx generates".to_string(),
-                },
-            };
-            Some((api.name().clone(), refusal))
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                holder_surface:
+                    Some(HolderSurface::Map {
+                        lookup:
+                            MapLookup::Get {
+                                value_class: Some(class),
+                                ..
+                            },
+                    }),
+                ..
+            } => Some(class.clone()),
+            _ => None,
+        })
+        .map(|class| {
+            let refusal = refusal_for_class(&apis, &class);
+            (class, refusal)
         })
         .collect();
-    let generated: Vec<QualifiedName> = apis
-        .iter()
-        .filter(|api| matches!(api, Api::Struct { .. }))
-        .map(|api| api.name().clone())
-        .collect();
-    apis.into_iter()
+    if classes.values().all(Option::is_none) {
+        return apis;
+    }
+    apis = apis
+        .into_iter()
         .map(|mut api| {
             if let Some(lookup) = map_lookup_mut(&mut api) {
                 if let MapLookup::Get {
@@ -257,20 +258,28 @@ pub(crate) fn settle_map_lookups(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                     ..
                 } = lookup
                 {
-                    if !generated.contains(class) {
-                        let refusal = not_generated.get(class).cloned().unwrap_or_else(|| {
-                            MapLookupRefusal::ValueNotGenerated {
-                                value: class.to_cpp_name(),
-                                why: "nothing declares it".to_string(),
-                            }
-                        });
-                        *lookup = MapLookup::Withheld(refusal);
+                    if let Some(Some(refusal)) = classes.get(class) {
+                        *lookup = MapLookup::Withheld(refusal.clone());
                     }
                 }
             }
             api
         })
-        .collect()
+        .collect();
+    apis
+}
+
+/// Why `class`, a mapped class, cannot be named by `get`, if it cannot.
+fn refusal_for_class(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> Option<MapLookupRefusal> {
+    let value = class.to_cpp_name();
+    let why = match apis.iter().find(|api| api.name() == class) {
+        Some(Api::Struct { .. }) => return None,
+        Some(Api::Enum { .. }) => return Some(MapLookupRefusal::EnumValue(value)),
+        Some(Api::IgnoredItem { err, .. }) => err.to_string(),
+        Some(_) => "it is not a class autocxx generates".to_string(),
+        None => "nothing declares it".to_string(),
+    };
+    Some(MapLookupRefusal::ValueNotGenerated { value, why })
 }
 
 /// Withholds `get` from a map which depends on an item `ignored` lists,
