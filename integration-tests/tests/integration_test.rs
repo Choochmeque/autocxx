@@ -36276,6 +36276,175 @@ fn test_long_double_field() {
     run_test("", hdr, rs, &["Holder", "make_holder", "tag_of"], &[]);
 }
 
+/// `std::nullptr_t` and `const void*` are both rendered as `*const c_void`, so
+/// a binding for the `std::nullptr_t` overload of `f` used to be declared as
+/// taking `const void*` and to call the other overload. It is refused by name
+/// instead, and the `const void*` overload keeps its binding.
+#[test]
+fn test_nullptr_parameter_beside_a_const_void_pointer_overload_is_refused() {
+    assert_nullptr_overload_refused(None);
+}
+
+/// [`test_nullptr_parameter_beside_a_const_void_pointer_overload_is_refused`]
+/// with every call wrapped.
+#[test]
+fn test_nullptr_parameter_beside_a_const_void_pointer_overload_is_refused_forced() {
+    assert_nullptr_overload_refused(Some(Box::new(ForceWrapperGeneration)));
+}
+
+fn assert_nullptr_overload_refused(modifier: Option<BuilderModifier>) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t f(decltype(nullptr)) { return 1; }
+        inline uint32_t f(const void*) { return 2; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::f1(std::ptr::null()) }, 2);
+        },
+        directives_from_lists(&["f"], &[], None),
+        modifier,
+        Some(make_checks(vec![
+            make_error_finder("f"),
+            make_string_finder(vec![NULLPTR_REASON.to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// Part of the reason a `std::nullptr_t` is refused with.
+const NULLPTR_REASON: &str = "which bindgen renders as `*const c_void`";
+
+/// The standard library's spelling, a typedef of `decltype(nullptr)`, is
+/// refused the same way. Alone, the parameter used to fail the C++ build.
+#[test]
+fn test_std_nullptr_t_typedef_parameter_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        inline uint32_t g(std::nullptr_t) { return 3; }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["g"],
+        &[],
+        &["nullptr_t", NULLPTR_REASON],
+    );
+}
+
+/// A `std::nullptr_t` return is refused too: the binding would declare a
+/// `const void*` return C++ never wrote. Unwrapped that failed the C++ build;
+/// wrapped it converted, and is refused all the same.
+#[test]
+fn test_nullptr_return_is_refused() {
+    let hdr = indoc! {"
+        inline decltype(nullptr) r() { return nullptr; }
+    "};
+    let modifiers: [Option<BuilderModifier>; 2] = [None, Some(Box::new(ForceWrapperGeneration))];
+    for modifier in modifiers {
+        run_test_expect_fail_with_error_modified(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&["r"], &[], None),
+            modifier,
+            NULLPTR_REASON,
+        );
+    }
+}
+
+/// A concrete instantiation is named in C++ by writing its arguments out
+/// again, so `Holder<decltype(nullptr)>` used to be named `Holder<const
+/// void*>`: a different specialization, whose overload of `h` was called
+/// instead. It is refused, and the `Holder<const void*>` overload keeps its
+/// binding.
+#[test]
+fn test_nullptr_template_argument_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        template <class T> struct Holder { T p; uint32_t n; };
+        inline std::unique_ptr<Holder<const void*>> make_decoy() {
+            return std::unique_ptr<Holder<const void*>>(new Holder<const void*>{nullptr, 0u});
+        }
+        inline uint32_t h(const Holder<decltype(nullptr)>& x) { return x.n + 1u; }
+        inline uint32_t h(const Holder<const void*>& x) { return x.n + 2u; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let decoy = ffi::make_decoy();
+            assert_eq!(ffi::h1(decoy.as_ref().unwrap()), 2);
+        },
+        directives_from_lists(&["h", "make_decoy"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("h"),
+            make_string_finder(vec![NULLPTR_REASON.to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// A `std::nullptr_t` member is a pointer's bytes, whichever way it is
+/// spelled: a struct holding one stays POD, and a non-POD class's accessor
+/// for one returns the null pointer it holds.
+#[test]
+fn test_nullptr_field_is_unaffected() {
+    assert_nullptr_fields_unaffected(None);
+}
+
+/// [`test_nullptr_field_is_unaffected`] with every call wrapped.
+#[test]
+fn test_nullptr_field_is_unaffected_forced() {
+    assert_nullptr_fields_unaffected(Some(Box::new(ForceWrapperGeneration)));
+}
+
+fn assert_nullptr_fields_unaffected(modifier: Option<BuilderModifier>) {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct NullHolder { decltype(nullptr) p; uint32_t tag; };
+        struct StdNullHolder { std::nullptr_t p; uint32_t tag; };
+        inline uint32_t tag_of(const NullHolder& h) { return h.tag; }
+        inline uint32_t std_tag_of(const StdNullHolder& h) { return h.tag; }
+        class NullMembers {
+        public:
+            NullMembers() : p(nullptr), q(nullptr) {}
+            ~NullMembers() {}
+            decltype(nullptr) p;
+            std::nullptr_t q;
+        };
+    "};
+    let rs = quote! {
+        let h = ffi::NullHolder { p: std::ptr::null(), tag: 7 };
+        assert_eq!(ffi::tag_of(&h), 7);
+        let s = ffi::StdNullHolder { p: std::ptr::null(), tag: 8 };
+        assert_eq!(ffi::std_tag_of(&s), 8);
+        let m = ffi::NullMembers::new().within_unique_ptr();
+        assert!(m.p().is_null());
+        assert!(m.q().is_null());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["tag_of", "std_tag_of", "NullMembers"],
+            &["NullHolder", "StdNullHolder"],
+            None,
+        ),
+        modifier,
+        None,
+        None,
+    );
+}
+
 #[test]
 fn test_issue_1143() {
     let hdr = indoc! {
