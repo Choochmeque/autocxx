@@ -7622,22 +7622,28 @@ fn assert_ambiguous_function_refused(
 }
 
 /// Free function overloads by `const&` and by value: the by-value one is
-/// refused for the reason its method counterpart is, and the build, which
-/// that wrapper used to break, goes on to bind an unrelated overload.
+/// refused for the reason its method counterpart is, and says so in a stub,
+/// and the build, which that wrapper used to break, goes on to bind an
+/// unrelated overload.
 #[test]
 fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
     let hdr = value_or_reference_header(&format!(
         "{AMBIGUOUS_FUNCTIONS}inline uint32_t f(uint32_t k) {{ return k + 1000; }}\n"
     ));
-    run_test(
+    run_test_ex(
         "",
         &hdr,
         quote! {
             assert_eq!(ffi::f2(5), 1005);
             assert_eq!(ffi::other(), 5);
         },
-        &["f", "other", "X"],
-        &[],
+        directives_from_lists(&["f", "other", "X"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("f1"),
+            make_string_finder(vec![ambiguous_parameter("x")]),
+        ])),
+        None,
     );
 }
 
@@ -7665,6 +7671,34 @@ fn test_rust_str_overloads_by_value_and_by_reference_refuse_the_wrapped_call_for
         inline uint32_t measure(const rust::Str& s) { return static_cast<uint32_t>(s.size()) + 1; }
     "};
     assert_ambiguous_function_refused(hdr, Box::new(ForceWrapperGeneration), "measure", "s");
+}
+
+/// `std::string_view` by value and by `const&`: both wrappers build a view
+/// and pass it, which binds both equally, so both are refused and say so.
+#[test]
+fn test_function_overloads_by_string_view_value_and_reference_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string_view>
+        inline uint32_t pick(std::string_view v) { return static_cast<uint32_t>(v.size()) + 1; }
+        inline uint32_t pick(const std::string_view& v) { return static_cast<uint32_t>(v.size()) + 100; }
+        inline uint32_t pick(uint32_t k) { return k + 1000; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::pick2(5), 1005);
+        },
+        directives_from_lists(&["pick"], &[], None),
+        make_cpp17_adder(),
+        Some(make_checks(vec![
+            make_error_finder("pick"),
+            make_error_finder("pick1"),
+            make_string_finder(vec![ambiguous_parameter("v")]),
+        ])),
+        None,
+    );
 }
 
 /// `T&&` beside `const T&&`, for free functions, methods and constructors:
