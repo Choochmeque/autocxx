@@ -9,8 +9,8 @@
 use crate::{
     conversion::{
         api::{
-            AnalysisPhase, Api, ApiName, HolderSurface, NullPhase, OpaqueTypedefReason,
-            TypedefKind, UnanalyzedApi,
+            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, NullPhase,
+            OpaqueTypedefReason, TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
@@ -2351,6 +2351,7 @@ impl<'a> TypeConverter<'a> {
                 rs_definition,
                 cpp_definition,
                 incomplete_argument,
+                provenance,
                 ..
             }) => extra_apis.push(Api::ConcreteType {
                 name,
@@ -2359,6 +2360,7 @@ impl<'a> TypeConverter<'a> {
                 holder_surface: surface,
                 constructor_and_allocator_deps: Vec::new(),
                 incomplete_argument,
+                provenance,
             }),
             _ => {
                 if let Some(surface) = surface {
@@ -2447,6 +2449,7 @@ impl<'a> TypeConverter<'a> {
                     holder_surface: None,
                     constructor_and_allocator_deps: Vec::new(),
                     incomplete_argument: incomplete_argument.clone(),
+                    provenance: ConcreteProvenance::Written,
                 };
                 if let Some(argument) = incomplete_argument {
                     self.instantiations_on_incomplete_types
@@ -2947,6 +2950,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                 holder_surface: None,
                 constructor_and_allocator_deps,
                 incomplete_argument,
+                provenance,
             } => {
                 let holder_surface = surfaces.shift_remove(&name.name);
                 Api::ConcreteType {
@@ -2956,6 +2960,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                     holder_surface,
                     constructor_and_allocator_deps,
                     incomplete_argument,
+                    provenance,
                 }
             }
             _ => api,
@@ -2972,6 +2977,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             holder_surface,
             constructor_and_allocator_deps,
             incomplete_argument,
+            provenance,
         } => Api::ConcreteType {
             name,
             rs_definition,
@@ -2979,6 +2985,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             holder_surface,
             constructor_and_allocator_deps,
             incomplete_argument,
+            provenance,
         },
         Api::IgnoredItem { name, err, ctx } => Api::IgnoredItem { name, err, ctx },
         _ => panic!("Function analysis created an unexpected type of extra API"),

@@ -559,6 +559,9 @@ impl IncludeCppEngine {
             .use_reference_newtype_wrapper(true)
             .use_const_newtype_wrapper(true)
             .use_volatile_newtype_wrapper(true)
+            // Read off the syntax and stripped before anything else sees it:
+            // see `conversion::parse::specializations`.
+            .use_specialization_newtype_wrapper(true)
             .use_long_double_newtype_wrapper(true)
             .use_float128_newtype_wrapper(true)
             .represent_cxx_operators(true)
@@ -1250,5 +1253,72 @@ mod dependent_qualified_type_tests {
     fn off_by_default_leaves_the_blob() {
         let rs = generate(false);
         assert!(!rs.contains("__bindgen_has_inner_type"), "{rs}");
+    }
+}
+
+#[cfg(test)]
+mod specialization_marker_tests {
+    //! bindgen's specialization marker asked for alone, without the const or
+    //! character-type options: its tuple still keeps apart what those would,
+    //! or writes no marker.
+
+    use super::bindgen;
+
+    const HDR: &str = "
+        template <class T> struct E {};
+        void by_value(const E<int>&);
+        void by_const(const E<const int>&);
+        void by_pointer(const E<int*>&);
+        void by_pointer_to_const(const E<const int*>&);
+        void by_const_pointer(const E<int* const>&);
+        void by_unsigned_short(const E<unsigned short>&);
+        void by_volatile(const E<volatile int>&);
+        void by_reference(const E<int&>&);
+        void by_char16(const E<char16_t>&);
+    ";
+
+    fn tuple_of(rs: &str, function: &str) -> Option<String> {
+        let start = rs.find(&format!("pub fn {function}"))?;
+        let signature = &rs[start..start + rs[start..].find(';')?];
+        let marker = signature.find("__bindgen_marker_Specialization")?;
+        Some(signature[marker..].replace(' ', ""))
+    }
+
+    #[test]
+    fn tuple_keeps_qualifiers_apart_on_its_own() {
+        let rs = bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++14"])
+            .enable_cxx_namespaces()
+            .formatter(bindgen::Formatter::None)
+            .use_specialization_newtype_wrapper(true)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string();
+        let tuples: Vec<_> = [
+            "by_value",
+            "by_const",
+            "by_pointer",
+            "by_pointer_to_const",
+            "by_const_pointer",
+            "by_unsigned_short",
+        ]
+        .iter()
+        .map(|f| tuple_of(&rs, f).unwrap_or_else(|| panic!("no marker for {f}: {rs}")))
+        .collect();
+        for (i, a) in tuples.iter().enumerate() {
+            for b in &tuples[i + 1..] {
+                assert_ne!(a, b, "{rs}");
+            }
+        }
+        assert!(tuples[1].contains("__bindgen_marker_Const<"), "{rs}");
+        // bindgen renders these as it renders another type: `volatile int` as
+        // `int`, a reference as a pointer, and, without its own option,
+        // `char16_t` as `u16`, which is what `unsigned short` is spelled back
+        // as. None of them is marked.
+        for f in ["by_volatile", "by_reference", "by_char16"] {
+            assert!(rs.contains(&format!("pub fn {f}")), "{rs}");
+            assert_eq!(tuple_of(&rs, f), None, "{rs}");
+        }
     }
 }

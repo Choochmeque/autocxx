@@ -888,6 +888,14 @@ impl SubclassName {
     }
 }
 
+/// Where the template arguments an [`Api::ConcreteType`] is named by came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ConcreteProvenance {
+    /// As bindgen wrote the instantiation: the arguments for the parameters
+    /// its definition uses, under the names the header spelled them with.
+    Written,
+}
+
 #[derive(std::fmt::Debug)]
 /// Different types of API we might encounter.
 ///
@@ -957,6 +965,9 @@ pub(crate) enum Api<T: AnalysisPhase> {
         /// destructor is therefore withheld: see
         /// [`ConvertErrorFromCpp::InstantiationOnIncompleteType`].
         incomplete_argument: Option<QualifiedName>,
+        /// Where the template arguments this instantiation is named by came
+        /// from.
+        provenance: ConcreteProvenance,
     },
     /// A simple note that we want to make a constructor for
     /// a `std::string` on the heap.

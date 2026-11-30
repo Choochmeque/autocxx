@@ -67,7 +67,7 @@ use self::{
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
-    parse::{find_shadowed_types, ParseBindgen},
+    parse::{find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen},
 };
 
 const LOG_APIS: bool = true;
@@ -135,13 +135,18 @@ impl<'a> BridgeConverter<'a> {
     /// up by the `syn` crate).
     pub(crate) fn convert(
         &self,
-        bindgen_mod: ItemMod,
+        mut bindgen_mod: ItemMod,
         parse_callback_results: ParseCallbackResults,
         unsafe_policy: UnsafePolicy,
         inclusions: String,
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
     ) -> Result<CodegenResults, ConvertError> {
+        let analysis_items = match &bindgen_mod.content {
+            None => return Err(ConvertError::NoContent),
+            Some((_, items)) => items_for_analysis(items),
+        };
+        strip_specialization_markers(&mut bindgen_mod);
         match &bindgen_mod.content {
             None => Err(ConvertError::NoContent),
             Some((_, items)) => {
@@ -155,7 +160,7 @@ impl<'a> BridgeConverter<'a> {
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
-                let apis = parser.parse_items(items, source_file_contents)?;
+                let apis = parser.parse_items(&analysis_items, source_file_contents)?;
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later

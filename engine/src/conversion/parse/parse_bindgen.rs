@@ -11,7 +11,10 @@ use indexmap::set::IndexSet as HashSet;
 
 use crate::{
     conversion::{
-        api::{Api, ApiName, NullPhase, StructDetails, SubclassName, TypedefKind, UnanalyzedApi},
+        api::{
+            Api, ApiName, ConcreteProvenance, NullPhase, StructDetails, SubclassName, TypedefKind,
+            UnanalyzedApi,
+        },
         apivec::ApiVec,
         check_for_fatal_attrs,
         convert_error::LocatedConvertErrorFromRust,
@@ -155,6 +158,7 @@ impl<'a> ParseBindgen<'a> {
                         // are - which is the same thing `instantiable!` says
                         // about a typedef whose target autocxx could not see.
                         incomplete_argument: None,
+                        provenance: ConcreteProvenance::Written,
                     }
                 }),
         );
