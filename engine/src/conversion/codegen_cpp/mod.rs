@@ -337,7 +337,14 @@ impl<'a> CppCodeGenerator<'a> {
                             let policy = &self.config.unsafe_policy;
                             let (get, iter) = lookup.operations(policy);
                             let get_str = lookup.get_str(policy).is_some();
-                            self.generate_map_shims(api.name(), get.is_ok(), get_str, iter.is_ok())
+                            let index_mut = lookup.index_mut(policy).is_ok();
+                            self.generate_map_shims(
+                                api.name(),
+                                get.is_ok(),
+                                get_str,
+                                index_mut,
+                                iter.is_ok(),
+                            )
                         }
                         None => {}
                     }
@@ -1234,8 +1241,17 @@ impl<'a> CppCodeGenerator<'a> {
     /// `addressof`, because a class may overload `operator&`. `get_str` is
     /// `get` over a `std::string` made from the `&str`'s bytes: one
     /// allocation beyond the small-string buffer, aborting if it fails, as
-    /// cxx's thunks are `noexcept`.
-    fn generate_map_shims(&mut self, tn: &QualifiedName, get: bool, get_str: bool, iter: bool) {
+    /// cxx's thunks are `noexcept`. `index_mut` is `get` on a mutable map,
+    /// answering a `mapped_type*`: for a const `mapped_type` that is a
+    /// pointer to const, which cxx's typed function pointer refuses.
+    fn generate_map_shims(
+        &mut self,
+        tn: &QualifiedName,
+        get: bool,
+        get_str: bool,
+        index_mut: bool,
+        iter: bool,
+    ) {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = vec![MapShim::Len, MapShim::IsEmpty];
@@ -1244,6 +1260,9 @@ impl<'a> CppCodeGenerator<'a> {
         }
         if get_str {
             shims.push(MapShim::GetStr);
+        }
+        if index_mut {
+            shims.push(MapShim::IndexMut);
         }
         let mut lines = Vec::new();
         if iter {
@@ -1266,6 +1285,9 @@ impl<'a> CppCodeGenerator<'a> {
                     ),
                     MapShim::GetStr => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, ::rust::Str key) {{ const auto found = self.find({holder}::key_type(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
+                    ),
+                    MapShim::IndexMut => format!(
+                        "inline {holder}::mapped_type* {name}({holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
                     MapShim::Iter => format!(
                         "inline ::std::unique_ptr<{cursor}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{self.begin(), self.end()}}); }}"

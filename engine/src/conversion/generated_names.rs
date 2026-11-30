@@ -162,7 +162,15 @@ mod tests {
     fn holder_companions_are_reserved_and_distinct() {
         let holder = concrete_type("std::map<int, int>");
         let roles = [
-            "len", "is_empty", "get", "get_str", "iter", "next", "cursor", "iterator",
+            "len",
+            "is_empty",
+            "get",
+            "get_str",
+            "index_mut",
+            "iter",
+            "next",
+            "cursor",
+            "iterator",
         ];
         let names: std::collections::HashSet<String> = roles
             .iter()

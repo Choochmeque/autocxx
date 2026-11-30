@@ -150,8 +150,19 @@ pub(crate) enum MapLookup {
         get_withheld: Option<MapLookupRefusal>,
         /// Whether the key is `std::string`, so `get` has a `&str` sibling.
         string_key: bool,
+        /// How `index_mut` hands out the mapped value.
+        value_mut: MutableValue,
     },
     Withheld(MapLookupRefusal),
+}
+
+/// How `index_mut` hands out a mapped value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MutableValue {
+    /// `&mut V`: bool, a built-in integer, f32 or f64.
+    Plain,
+    /// `Pin<&mut V>`: std::string or a class.
+    Pinned,
 }
 
 /// One operation's (key, mapped) bridge types, or why it is withheld.
@@ -194,6 +205,19 @@ impl MapLookup {
                 },
             ) => Some(value),
             _ => None,
+        }
+    }
+
+    /// `index_mut`'s bridge types and return form: exactly where `get` is
+    /// generated, and otherwise `get`'s refusal.
+    pub(crate) fn index_mut(
+        &self,
+        policy: &UnsafePolicy,
+    ) -> Result<(&Type, &Type, MutableValue), MapLookupRefusal> {
+        let (key, value) = self.operations(policy).0?;
+        match self {
+            Self::Typed { value_mut, .. } => Ok((key, value, *value_mut)),
+            Self::Withheld(refusal) => Err(refusal.clone()),
         }
     }
 }
@@ -291,6 +315,8 @@ pub(crate) enum MapShim {
     Get,
     /// [`MapShim::Get`] with the key made from a `&str`'s bytes.
     GetStr,
+    /// [`MapShim::Get`] on a mutable map, answering a mutable address.
+    IndexMut,
     /// Makes the cursor `next` walks: the map's `begin` and `end`.
     Iter,
     /// Writes the addresses of the cursor's key and mapped value and
@@ -307,6 +333,7 @@ impl MapShim {
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
             Self::GetStr => "get_str",
+            Self::IndexMut => "index_mut",
             Self::Iter => "iter",
             Self::Next => "next",
         }

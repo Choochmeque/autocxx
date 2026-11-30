@@ -2583,6 +2583,7 @@ impl<'a> TypeConverter<'a> {
             value,
             comparator,
             string_key,
+            value_mut,
         } = match lookup_arguments(map) {
             Ok(arguments) => arguments,
             Err(refusal) => return MapLookup::Withheld(refusal),
@@ -2613,6 +2614,7 @@ impl<'a> TypeConverter<'a> {
             deps,
             get_withheld: comparator.err(),
             string_key,
+            value_mut,
         }
     }
 

@@ -17,7 +17,7 @@ use indexmap::map::IndexMap as HashMap;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
-    api::{Api, HolderSurface, MapLookup, MapLookupRefusal},
+    api::{Api, HolderSurface, MapLookup, MapLookupRefusal, MutableValue},
     apivec::ApiVec,
     parse::cpp_name_parts,
     ConvertErrorFromCpp,
@@ -106,6 +106,8 @@ pub(crate) struct MapArguments {
     pub(crate) comparator: Result<(), MapLookupRefusal>,
     /// Whether the key is `std::string`, which `get_str` needs.
     pub(crate) string_key: bool,
+    /// How `index_mut` hands out the mapped value.
+    pub(crate) value_mut: MutableValue,
 }
 
 /// The key and mapped type `get` and `iter` are generated over for the
@@ -140,6 +142,13 @@ pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefu
         Kind::Class(_) => return Err(MapLookupRefusal::ClassOrEnumKey(key_cpp)),
         Kind::Other => return Err(MapLookupRefusal::OtherKey(key_cpp)),
     };
+    // Only the kinds the match below accepts reach `index_mut`: a
+    // cv-qualified mapped type is a `__bindgen_marker_Const` or
+    // `__bindgen_marker_Volatile`, so `Kind::Other`, and refused there.
+    let value_mut = match kind(value, &value_cpp) {
+        Kind::Integral | Kind::Float => MutableValue::Plain,
+        _ => MutableValue::Pinned,
+    };
     let value = match kind(value, &value_cpp) {
         Kind::Integral | Kind::Float => LookupArgument {
             ty: value.clone(),
@@ -163,6 +172,7 @@ pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefu
         value,
         comparator,
         string_key,
+        value_mut,
     })
 }
 
@@ -340,7 +350,8 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{lookup_arguments, LookupArgument};
-    use crate::conversion::api::MapLookupRefusal;
+    use crate::conversion::api::{MapLookup, MapLookupRefusal, MutableValue};
+    use autocxx_parser::UnsafePolicy;
     use syn::{parse_quote, Type};
 
     fn int() -> Type {
@@ -518,5 +529,79 @@ mod tests {
             let text = refusal(int(), value);
             assert!(text.contains(why), "{text}");
         }
+    }
+
+    fn value_mut(value: Type) -> MutableValue {
+        let key = int();
+        let comparator = less(&key);
+        lookup_arguments(&map(&key, &value, &comparator))
+            .unwrap()
+            .value_mut
+    }
+
+    #[test]
+    fn plain_values_are_plain_and_string_and_class_values_pinned() {
+        assert_eq!(value_mut(int()), MutableValue::Plain);
+        assert_eq!(
+            value_mut(parse_quote! { __bindgen_marker_CppName<bool, "bool"> }),
+            MutableValue::Plain
+        );
+        assert_eq!(
+            value_mut(parse_quote! { __bindgen_marker_CppName<f64, "double"> }),
+            MutableValue::Plain
+        );
+        assert_eq!(value_mut(string()), MutableValue::Pinned);
+        assert_eq!(
+            value_mut(parse_quote! { __bindgen_marker_CppName<root::ns::V, "ns::V"> }),
+            MutableValue::Pinned
+        );
+    }
+
+    /// `index_mut` never sees a const mapped type: it is refused with `get`.
+    #[test]
+    fn a_const_value_is_refused() {
+        for value in [
+            parse_quote! {
+                __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">
+            },
+            parse_quote! {
+                __bindgen_marker_CppName<__bindgen_marker_Const<root::ns::V>, "const ns::V">
+            },
+        ] {
+            assert!(matches!(
+                lookup(int(), value),
+                Err(MapLookupRefusal::OtherValue(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn index_mut_follows_get() {
+        let typed = |get_withheld| MapLookup::Typed {
+            key: Box::new(parse_quote! { ::std::os::raw::c_int }),
+            value: Box::new(parse_quote! { root::std::string }),
+            value_class: None,
+            deps: Default::default(),
+            get_withheld,
+            string_key: false,
+            value_mut: MutableValue::Pinned,
+        };
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        assert!(matches!(
+            typed(None).index_mut(&safe),
+            Ok((_, _, MutableValue::Pinned))
+        ));
+        assert!(matches!(
+            typed(Some(MapLookupRefusal::TransparentComparator)).index_mut(&safe),
+            Err(MapLookupRefusal::TransparentComparator)
+        ));
+        assert!(matches!(
+            typed(None).index_mut(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(MapLookupRefusal::WrappedReferences)
+        ));
+        assert!(matches!(
+            MapLookup::Withheld(MapLookupRefusal::TransparentComparator).index_mut(&safe),
+            Err(MapLookupRefusal::TransparentComparator)
+        ));
     }
 }

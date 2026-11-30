@@ -57,8 +57,8 @@ use super::{
     },
     api::{
         map_cursor_name, map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CustomPtrShim, HolderSurface, MapLookup, MapShim, SharedPtrShim, SubclassName, TypeKind,
-        UniquePtrShim, VectorShim, WeakPtrShim,
+        CustomPtrShim, HolderSurface, MapLookup, MapShim, MutableValue, SharedPtrShim,
+        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -1823,9 +1823,10 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     /// Declare a bound `std::map`'s C++ helpers in the bridge, and put `len`,
-    /// `is_empty`, `get` and `iter` on the map itself. Where `get` or `iter`
-    /// is withheld, an associated function of that name carries the reason,
-    /// so `map.get(..)` or `map.iter()` does not compile.
+    /// `is_empty`, `get`, `index_mut` and `iter` on the map itself. Where
+    /// `get`, `index_mut` or `iter` is withheld, an associated function of
+    /// that name carries the reason, so `map.get(..)`, `map.index_mut(..)` or
+    /// `map.iter()` does not compile.
     fn generate_map_surface(
         &self,
         name: &QualifiedName,
@@ -1903,6 +1904,68 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         });
+        let index_mut: ImplItem = match lookup.index_mut(self.unsafe_policy) {
+            Ok((key, value, form)) => {
+                let (key, value): (&Type, &Type) = (key, value);
+                let index_mut_id = make_ident(MapShim::IndexMut.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #index_mut_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> *mut #bridge_value;
+                });
+                let doc = map_index_mut_doc();
+                match form {
+                    // SAFETY: the shim answers null or `addressof` the mapped
+                    // value in a node of the map `self` pins - not a copy, not
+                    // `key`. A node stays put until its entry is erased or the
+                    // map is cleared, assigned, swapped or destroyed; `self`
+                    // is the only reference to the map for 'a, so Rust reaches
+                    // none of those, nor any other reference into the map,
+                    // while the result lives. Keys are const in the node and
+                    // the comparator reads only keys, so writing the value
+                    // cannot disturb the ordering. The value is bool, a
+                    // built-in integer (the `c_*` newtypes are
+                    // repr(transparent) plain data) or a float: any bits Rust
+                    // writes are a valid C++ value. A const mapped type is a
+                    // pointer to const, which cxx refuses for `*mut`. C++
+                    // touching the map behind a live reference is the
+                    // caller's to exclude under autocxx's references policy.
+                    MutableValue::Plain => parse_quote! {
+                        #[doc = #doc]
+                        #[doc(alias = "get_mut")]
+                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: &#key) -> ::core::option::Option<&'a mut #value> {
+                            let found = cxxbridge::#index_mut_id(self, key);
+                            unsafe { found.as_mut() }
+                        }
+                    },
+                    // SAFETY: the address and the exclusive borrow as for a
+                    // plain value. Pinning: the value lives in a node, which
+                    // never moves, and C++ destroys it in place when the
+                    // entry is erased or the map destroyed, so it is not moved
+                    // or reused before its destructor runs. A POD is Unpin, so
+                    // the Pin adds nothing and Rust may overwrite the whole
+                    // value without C++'s assignment operator - the exposure
+                    // every by-value POD already has, which generate_pod!
+                    // bounds by asserting IsRelocatable and
+                    // is_trivially_destructible.
+                    MutableValue::Pinned => parse_quote! {
+                        #[doc = #doc]
+                        #[doc(alias = "get_mut")]
+                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: &#key) -> ::core::option::Option<::core::pin::Pin<&'a mut #value>> {
+                            let found = cxxbridge::#index_mut_id(self, key);
+                            unsafe { found.as_mut().map(|v| ::core::pin::Pin::new_unchecked(v)) }
+                        }
+                    },
+                }
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                parse_quote! {
+                    #[doc = #doc]
+                    fn index_mut(_uhoh: autocxx::BindingGenerationFailure) {}
+                }
+            }
+        };
         let iter: ImplItem = match iter {
             Ok((key, value)) => {
                 let (key, value): (&Type, &Type) = (key, value);
@@ -2014,6 +2077,8 @@ impl<'a> RsCodeGenerator<'a> {
                 #get
 
                 #get_str
+
+                #index_mut
 
                 #iter
             }
@@ -3178,9 +3243,9 @@ fn vector_holder_doc() -> String {
 }
 
 fn map_holder_doc() -> String {
-    "A C++ `std::map`, read-only from Rust: its size, a lookup by key and \
-     iteration. Neither Send nor Sync, and owned only through a smart pointer \
-     C++ hands over."
+    "A C++ `std::map`: its size, a lookup by key and iteration; values (not \
+     keys) may be changed in place with `index_mut`. Neither Send nor Sync, \
+     and owned only through a smart pointer C++ hands over."
         .to_string()
 }
 
@@ -3207,6 +3272,15 @@ fn map_get_str_doc() -> String {
      In a loop, build the key once with `cxx::let_cxx_string!` and call \
      `get`. `key` may contain NUL bytes; keys stored in C++ which are not \
      UTF-8 are reachable only through `get`."
+        .to_string()
+}
+
+fn map_index_mut_doc() -> String {
+    "The value stored under `key`, for changing in place, or `None` if \
+     absent: nothing is inserted. One `std::map::find`.\n\n\
+     Needs the map pinned: `map.pin_mut().index_mut(&k)`. Named like \
+     `CxxVector::index_mut` because `Pin::get_mut` takes `get_mut`. While \
+     the result lives C++ must not mutate or destroy the map."
         .to_string()
 }
 
