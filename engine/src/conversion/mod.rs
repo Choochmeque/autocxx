@@ -239,6 +239,7 @@ impl<'a> BridgeConverter<'a> {
                 // too.
                 let analyzed_apis = filter_apis_by_ignored_dependents(analyzed_apis);
                 Self::dump_apis("removing ignored dependents", &analyzed_apis);
+                let analyzed_apis = note_discarded_pure_virtual_overrides(analyzed_apis);
 
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis =
@@ -498,14 +499,67 @@ fn confirm_all_generate_directives_still_obeyed(
     Ok(())
 }
 
+/// Record against each subclass the first pure virtual method whose override
+/// was discarded for depending on something autocxx could not generate, so
+/// that [`confirm_subclass_directives_obeyed`] refuses the directive.
+///
+/// Runs before garbage collection, which may take the discarded override with
+/// it.
+fn note_discarded_pure_virtual_overrides(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+    let overrides: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Subclass { analysis, .. } => Some(analysis.pure_virtual_overrides.iter()),
+            _ => None,
+        })
+        .flatten()
+        .map(|o| &o.api)
+        .collect();
+    let discarded: HashMap<QualifiedName, ConvertErrorFromCpp> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::IgnoredItem { err, .. } if overrides.contains(api.name()) => {
+                Some((api.name().clone(), err.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    apis.into_iter()
+        .map(|api| match api {
+            Api::Subclass {
+                name,
+                superclass,
+                mut analysis,
+            } => {
+                if analysis.unoverridable_pure_virtual.is_none() {
+                    analysis.unoverridable_pure_virtual =
+                        analysis.pure_virtual_overrides.iter().find_map(|o| {
+                            discarded.get(&o.api).map(|err| UnoverridablePureVirtual {
+                                method: o.method.clone(),
+                                err: err.clone(),
+                            })
+                        });
+                }
+                Api::Subclass {
+                    name,
+                    superclass,
+                    analysis,
+                }
+            }
+            api => api,
+        })
+        .collect()
+}
+
 /// Confirm that each `subclass!` directive names a superclass a Rust subclass
 /// can actually be made of.
 ///
-/// One thing rules that out here. A pure virtual method has to be overridden
-/// before C++ will create an object of the subclass, and autocxx generates no
-/// override for a method whose references it cannot give lifetimes to. Left
-/// alone the peer class would be abstract, and the user would hear about it
-/// from the C++ compiler, in terms of a class they never wrote.
+/// A pure virtual method has to be overridden before C++ will create an object
+/// of the subclass. autocxx generates no override for a method whose references
+/// it cannot give lifetimes to, nor keeps one whose signature names a type it
+/// could not generate. Left alone the peer class would be abstract, and the
+/// user would hear about it from the C++ compiler, in terms of a class they
+/// never wrote.
 fn confirm_subclass_directives_obeyed(apis: &ApiVec<FnPhase>) -> Result<(), ConvertErrorFromCpp> {
     for api in apis.iter() {
         if let Api::Subclass {

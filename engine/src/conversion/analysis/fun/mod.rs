@@ -305,6 +305,19 @@ pub(crate) struct SubclassAnalysis {
     /// class which leaves a pure virtual method unimplemented, so there is no
     /// subclass to be had and the directive is refused.
     pub(crate) unoverridable_pure_virtual: Option<UnoverridablePureVirtual>,
+    /// The override of each of the superclass's pure virtual methods which
+    /// this subclass was given. One discarded later, for depending on a type
+    /// autocxx could not generate, leaves the subclass abstract just the same.
+    pub(crate) pure_virtual_overrides: Vec<PureVirtualOverride>,
+}
+
+/// A generated override of a pure virtual method.
+#[derive(Clone, std::fmt::Debug)]
+pub(crate) struct PureVirtualOverride {
+    /// The [`Api::RustSubclassFn`] which implements it.
+    pub(crate) api: QualifiedName,
+    /// What C++ calls the method.
+    pub(crate) method: String,
 }
 
 /// A pure virtual method no Rust subclass can override, and why not.
@@ -475,6 +488,8 @@ pub(crate) struct FnAnalyzer<'a> {
     /// subclassed or not, and handed to each `subclass!` of one by
     /// [`Self::add_subclass_constructors`].
     unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
+    /// For each subclass, the overrides it was given of pure virtual methods.
+    pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
     /// which wrote one and the name each imported. Keyed on the base because
     /// that is where the member's signature is, and a member is only visible
@@ -600,6 +615,7 @@ impl<'a> FnAnalyzer<'a> {
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
+            pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             ancestry,
@@ -1299,6 +1315,11 @@ impl<'a> FnAnalyzer<'a> {
             Api::enum_unchanged,
             Api::typedef_unchanged,
             |name, superclass, _| {
+                let pure_virtual_overrides = self
+                    .pure_virtual_overrides
+                    .get(&name.0.name)
+                    .cloned()
+                    .unwrap_or_default();
                 Ok(Box::new(std::iter::once(Api::Subclass {
                     name,
                     analysis: SubclassAnalysis {
@@ -1310,6 +1331,7 @@ impl<'a> FnAnalyzer<'a> {
                             .unoverridable_pure_virtuals
                             .get(&superclass)
                             .cloned(),
+                        pure_virtual_overrides,
                     },
                     superclass,
                 })))
@@ -1492,7 +1514,11 @@ impl<'a> FnAnalyzer<'a> {
                 );
                 let trait_api_name = SubclassName::get_trait_api_name(sup, &analysis.rust_name);
 
-                let mut subclass_fn_deps = vec![trait_api_name.clone()];
+                // The override's own signature names these types too, so it
+                // has to go wherever they do.
+                let mut subclass_fn_deps: Vec<_> = std::iter::once(trait_api_name.clone())
+                    .chain(simpler_analysis.deps.iter().cloned())
+                    .collect();
                 if let Some(super_fn_cpp_name) = &super_fn_cpp_name {
                     // Create a C++ API representing the superclass implementation (allowing
                     // calls from Rust->C++)
@@ -1515,7 +1541,7 @@ impl<'a> FnAnalyzer<'a> {
 
                 // Create the Rust API representing the subclass implementation (allowing calls
                 // from C++ -> Rust)
-                results.push(create_subclass_function(
+                let subclass_fn = create_subclass_function(
                     // RustSubclassFn
                     &sub,
                     &simpler_analysis,
@@ -1530,7 +1556,17 @@ impl<'a> FnAnalyzer<'a> {
                         .as_ref()
                         .map(QualifiedName::get_final_ident),
                     fun.deprecation.is_some(),
-                ));
+                );
+                if is_pure_virtual {
+                    self.pure_virtual_overrides
+                        .entry(sub.0.name.clone())
+                        .or_default()
+                        .push(PureVirtualOverride {
+                            api: subclass_fn.name().clone(),
+                            method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                        });
+                }
+                results.push(subclass_fn);
 
                 // Create the trait item for the <superclass>_methods and <superclass>_supers
                 // traits. This is required per-superclass, not per-subclass, so don't
