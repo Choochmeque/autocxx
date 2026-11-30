@@ -6455,11 +6455,17 @@ fn test_map_lookup_withheld_under_wrapped_references() {
 /// Runs `rust` against `std::map<int, int>` from `make_ints` and `fill`, and
 /// wants rustc to refuse it with `code`.
 fn assert_map_lookup_borrow_refused(rust: TokenStream, code: &str) {
+    assert_map_borrow_refused(&["make_ints", "fill"], rust, code)
+}
+
+/// Runs `rust` against [`MAP_LOOKUP_FIXTURES`] with `generate`, and wants
+/// rustc to refuse it with `code`.
+fn assert_map_borrow_refused(generate: &[&str], rust: TokenStream, code: &str) {
     let err = do_run_test(
         "",
         MAP_LOOKUP_FIXTURES,
         rust,
-        directives_from_lists(&["make_ints", "fill"], &[], None),
+        directives_from_lists(generate, &[], None),
         None,
         None,
         None,
@@ -6673,11 +6679,13 @@ fn test_map_lookup_no_map_no_helpers() {
             Box::new(CppLineCount(&["_autocxx_len_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_is_empty_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_get_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_get_str_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_cursor_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_iter_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_next_0x"], 0)),
             make_string_absence_finder(vec![
                 "_autocxx_get_0x".to_string(),
+                "_autocxx_get_str_0x".to_string(),
                 "_autocxx_cursor_0x".to_string(),
                 "_autocxx_iterator".to_string(),
             ]),
@@ -7426,6 +7434,332 @@ fn test_map_iter_holders_whose_names_flatten_alike() {
             ]
         },
     );
+}
+
+// `get_str` on bound std::map types.
+
+/// Maps only the `get_str` tests below make and read, beside
+/// [`MAP_LOOKUP_FIXTURES`].
+const MAP_GET_STR_FIXTURES: &str = indoc! {"
+    #include <functional>
+    inline std::unique_ptr<std::map<std::string, int>> make_with_nul() {
+        auto m = std::make_unique<std::map<std::string, int>>();
+        (*m)[std::string(\"x\\0y\", 3)] = 3;
+        (*m)[\"x\"] = 4;
+        return m;
+    }
+    inline std::unique_ptr<std::map<std::string, std::string>> make_labels() {
+        auto m = std::make_unique<std::map<std::string, std::string>>();
+        (*m)[\"k\"] = \"v\";
+        return m;
+    }
+    inline std::unique_ptr<std::map<std::string, int, std::less<>>> make_transparent_names() {
+        auto m = std::make_unique<std::map<std::string, int, std::less<>>>();
+        (*m)[\"a\"] = 1;
+        return m;
+    }
+"};
+
+/// [`MAP_LOOKUP_FIXTURES`] and [`MAP_GET_STR_FIXTURES`].
+fn map_get_str_fixtures() -> String {
+    format!("{MAP_LOOKUP_FIXTURES}{MAP_GET_STR_FIXTURES}")
+}
+
+/// [`run_map_fixture_test`] over [`map_get_str_fixtures`].
+fn run_map_get_str_test(
+    generate: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test(&map_get_str_fixtures(), generate, &[], rust, extra)
+}
+
+/// A key found and missed by `&str`, one key longer than any small-string
+/// buffer and the empty one among them; `get` keeps its signature.
+#[test]
+fn test_map_get_str_hit_and_miss() {
+    run_map_get_str_test(
+        &["make_by_name"],
+        quote! {
+            let m = ffi::make_by_name();
+            assert_eq!(m.get_str("a"), Some(&autocxx::c_int(1)));
+            assert_eq!(
+                m.get_str("a key much longer than any small-string buffer holds"),
+                Some(&autocxx::c_int(2))
+            );
+            assert_eq!(m.get_str("b"), None);
+            assert_eq!(m.get_str(""), None);
+            assert_eq!(m.get_str("a key much longer than any small-string buffer"), None);
+            cxx::let_cxx_string!(key = "a");
+            assert!(std::ptr::eq(m.get(&key).unwrap(), m.get_str("a").unwrap()));
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get_str (& self , key : & str) -> Option < & autocxx :: c_int >"
+                    .to_string(),
+                "pub fn get (& self , key : & cxx :: CxxString) -> Option < & autocxx :: c_int >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// The result borrows the map, not the key: it is read after the `String`
+/// the key was borrowed from is gone.
+#[test]
+fn test_map_get_str_result_outlives_the_key() {
+    run_map_get_str_test(
+        &["make_by_name"],
+        quote! {
+            let m = ffi::make_by_name();
+            let k = String::from("a");
+            let v = m.get_str(&k).unwrap();
+            drop(k);
+            assert_eq!(*v, autocxx::c_int(1));
+        },
+        Vec::new,
+    );
+}
+
+/// Every byte of the key is compared, NUL included.
+#[test]
+fn test_map_get_str_embedded_nul() {
+    run_map_get_str_test(
+        &["make_with_nul"],
+        quote! {
+            let m = ffi::make_with_nul();
+            assert_eq!(m.len(), 2);
+            assert_eq!(m.get_str("x\0y"), Some(&autocxx::c_int(3)));
+            assert_eq!(m.get_str("x"), Some(&autocxx::c_int(4)));
+            assert_eq!(m.get_str("x\0"), None);
+        },
+        Vec::new,
+    );
+}
+
+/// A map reached through a namespaced alias.
+#[test]
+fn test_map_get_str_settings_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        namespace config {
+        using Settings = std::map<std::string, std::int32_t>;
+        inline std::unique_ptr<Settings> load_settings() {
+            auto settings = std::make_unique<Settings>();
+            settings->emplace(\"workers\", 4);
+            return settings;
+        }
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["config::load_settings"],
+        quote! {
+            let settings: cxx::UniquePtr<ffi::config::Settings> = ffi::config::load_settings();
+            assert_eq!(settings.get_str("workers"), Some(&autocxx::c_int(4)));
+            assert_eq!(settings.get_str("threads"), None);
+        },
+        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::less<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>>"],
+        Vec::new,
+    );
+}
+
+/// A std::string value, read as the `CxxString` stored in the map.
+#[test]
+fn test_map_get_str_string_value() {
+    run_map_get_str_test(
+        &["make_labels"],
+        quote! {
+            let m = ffi::make_labels();
+            let label: &cxx::CxxString = m.get_str("k").unwrap();
+            assert_eq!(label.to_str(), Ok("v"));
+            assert!(m.get_str("v").is_none());
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get_str (& self , key : & str) -> Option < & cxx :: CxxString >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// What `get_str` hands out does not outlive the `UniquePtr` owning the map.
+#[test]
+fn test_map_get_str_result_does_not_outlive_the_owner() {
+    assert_map_borrow_refused(
+        &["make_by_name"],
+        quote! {
+            let m = ffi::make_by_name();
+            let v = m.get_str("a").unwrap();
+            drop(m);
+            assert_eq!(*v, autocxx::c_int(1));
+        },
+        "E0505",
+    );
+}
+
+/// `get_str` on the map `make` makes does not compile: there is no such
+/// method, not even a stub.
+fn assert_map_get_str_missing(make: &str) {
+    let make_id = quote::format_ident!("{}", make);
+    let err = do_run_test(
+        "",
+        &map_get_str_fixtures(),
+        quote! {
+            let m = ffi::#make_id();
+            let _ = m.get_str("a");
+        },
+        directives_from_lists(&[make], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("get_str was callable");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0599") && diagnostics.contains("get_str"),
+            "expected no method `get_str`, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+/// Only a std::string key under `std::less<std::string>` has `get_str`: an
+/// int-keyed map and a `std::less<>` string-keyed map have neither the
+/// method, a stub, nor the C++ behind it.
+#[test]
+fn test_map_get_str_absent() {
+    assert_map_get_str_missing("make_ints");
+    assert_map_get_str_missing("make_transparent_names");
+    run_map_get_str_test(
+        &["make_ints", "make_transparent_names"],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+            assert_eq!(ffi::make_transparent_names().len(), 1);
+        },
+        || {
+            vec![
+                make_string_absence_finder(vec!["get_str".to_string()]),
+                Box::new(CppLineCount(&["_autocxx_get_str_0x"], 0)),
+                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
+            ]
+        },
+    );
+}
+
+/// Under `unsafe_references_wrapped`, where `get` is withheld, a string-keyed
+/// map has no `get_str` either. autocxx accepts the policy only on nightly
+/// Rust.
+#[test]
+fn test_map_get_str_absent_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let mut checks = map_checks(&[]);
+    checks.push(Box::new(MapStubWithheld(
+        "get",
+        "the unsafe_references_wrapped safety policy",
+    )));
+    checks.push(make_string_absence_finder(vec!["get_str".to_string()]));
+    checks.push(Box::new(CppLineCount(&["_autocxx_get_str_0x"], 0)));
+    do_run_test(
+        "",
+        &map_get_str_fixtures(),
+        quote! {},
+        directives_from_lists(&["make_by_name"], &[], None),
+        None,
+        Some(make_checks_without_building(checks)),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+/// The C++ behind `get_str` is one line: a `std::string` made from the
+/// `&str`'s bytes, one `find` and an address taken in the node.
+#[test]
+fn test_map_get_str_helper_text() {
+    run_map_get_str_test(
+        &["make_by_name"],
+        quote! {
+            assert_eq!(ffi::make_by_name().len(), 2);
+        },
+        || {
+            vec![
+                Box::new(CppLineCount(
+                    &[
+                        "inline const ",
+                        "::mapped_type* ",
+                        "_autocxx_get_str_0x",
+                        "::rust::Str key) { const auto found = self.find(",
+                        "::key_type(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_get_str_0x"], 1)),
+            ]
+        },
+    );
+}
+
+/// One string-keyed std::map specialization in two `include_cpp!` blocks:
+/// each block's `get_str` helper has a name of its own, so both link. Each
+/// block binds a function of its own and is handed the map by pointer.
+#[test]
+fn test_map_get_str_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string>
+        inline const std::map<std::string, int>* the_map() {
+            static const std::map<std::string, int> m{{\"a\", 1}};
+            return &m;
+        }
+        inline const std::map<std::string, int>* the_map_one() { return the_map(); }
+        inline const std::map<std::string, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one = unsafe { &*ffi::the_map_one() };
+            let two = unsafe { &*ffi2::the_map_two() };
+            assert_eq!(one.get_str("a"), Some(&autocxx::c_int(1)));
+            assert_eq!(two.get_str("a"), Some(&autocxx::c_int(1)));
+            assert_eq!(two.get_str("b"), None);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(DistinctCppNames {
+            prefix: "inline ",
+            parts: &["_autocxx_get_str_0x"],
+            count: 2,
+        })])),
+    )
+    .unwrap();
 }
 
 /// A member returning an instantiation of a *member* template of the same class
