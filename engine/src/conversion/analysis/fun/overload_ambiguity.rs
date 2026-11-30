@@ -21,7 +21,7 @@
 //! | Fact | Definite when |
 //! |---|---|
 //! | the call is emitted by name | an externally callable function whose wrapper body is a placement new or a call by name; a `_super` helper the analysis made for a method not itself refused |
-//! | same overload set | same namespace, owner and C++ name, or both constructors of one class; same arity, every declared parameter converted and none added |
+//! | same overload set | same namespace, owner and C++ name, or both constructors of one class, a using-declared import calling through its base resolving among the base's members; not an explicit object member function; same arity, every declared parameter converted and none added |
 //! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified, the object being an lvalue ([over.match.funcs], [over.call.func]); never two instance members, whose `volatile` is not reported |
 //! | parameter types are the same C++ type | equal converted spelling, with no `volatile` anywhere, any `std::array` marked and no `c_void`, which `void*` and `std::nullptr_t` share |
 //! | value category of the argument passed | read from the conversion; `autocxx_move_or_copy` only where the class has a callable `T(T&&)` and no `T(const T&&)` |
@@ -193,6 +193,9 @@ struct OverloadKey {
 
 struct Overload<'a> {
     key: OverloadKey,
+    /// The set a call by name on a base class resolves in, for a member a
+    /// using-declaration imported and which calls it through that base.
+    calls_into: Option<OverloadKey>,
     receiver: Receiver,
     params: Vec<&'a ArgumentAnalysis>,
 }
@@ -211,6 +214,18 @@ fn overload<'a>(
         } => (Some(impl_for.clone()), None),
         FnKind::Method { impl_for, .. } => (Some(impl_for.clone()), cpp_name()),
         FnKind::TraitMethod { .. } => return None,
+    };
+    // Its object is a parameter bindgen reports like any other.
+    if fun.explicit_object {
+        return None;
+    }
+    let calls_into = match analysis.cpp_wrapper.as_ref().map(|w| &w.payload) {
+        Some(CppFunctionBody::BaseClassMethodCall { base, .. }) => Some(OverloadKey {
+            namespace: base.get_namespace().clone(),
+            owner: Some(base.clone()),
+            name: cpp_name.clone(),
+        }),
+        _ => None,
     };
     let has_object = analysis.param_details.iter().any(|p| p.self_type.is_some());
     let receiver = if cpp_name.is_some() && has_object {
@@ -241,6 +256,7 @@ fn overload<'a>(
             owner,
             name: cpp_name,
         },
+        calls_into,
         receiver,
         params,
     })
@@ -562,6 +578,9 @@ pub(crate) fn refuse_ambiguous_overloads(
     for (index, overload) in overloads.iter().enumerate() {
         if let Some(overload) = overload {
             sets.entry(&overload.key).or_default().push(index);
+            if let Some(calls_into) = &overload.calls_into {
+                sets.entry(calls_into).or_default().push(index);
+            }
         }
     }
     sets.retain(|_, members| {
@@ -573,7 +592,7 @@ pub(crate) fn refuse_ambiguous_overloads(
     });
     let ambiguous = |index: usize, argument: &dyn Fn(&ArgumentAnalysis) -> Option<Argument>| {
         let this = overloads[index].as_ref()?;
-        sets.get(&this.key)?
+        sets.get(this.calls_into.as_ref().unwrap_or(&this.key))?
             .iter()
             .filter(|other| **other != index)
             .find_map(|other| ambiguous_parameter(this, overloads[*other].as_ref()?, argument))
