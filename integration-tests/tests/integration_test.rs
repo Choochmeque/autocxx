@@ -4187,6 +4187,77 @@ fn test_map_identity_comparator_template_argument_collapses() {
     );
 }
 
+const KEPT_COMPARATOR_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    #include <string>
+    struct ByAsc {
+        bool operator()(int a, int b) const { return a < b; }
+    };
+    struct ByDesc {
+        bool operator()(int a, int b) const { return a > b; }
+    };
+    template <class K, class V, class C> struct M {
+        K k;
+        V v;
+        C c;
+    };
+    inline uint32_t pick(const M<int, int, ByAsc>&) { return 1; }
+    template <class T> uint32_t pick(const T&) { return 2; }
+    inline uint32_t pick(const M<int, int, ByDesc>&) { return 3; }
+    inline std::unique_ptr<M<int, int, ByAsc>> make_asc() {
+        return std::make_unique<M<int, int, ByAsc>>();
+    }
+    inline std::unique_ptr<M<int, int, ByDesc>> make_desc() {
+        return std::make_unique<M<int, int, ByDesc>>();
+    }
+    inline uint32_t pick_with_label(const M<int, int, ByDesc>& m, std::string label) {
+        return pick(m) + static_cast<uint32_t>(label.size()) * 10;
+    }
+"};
+
+fn run_kept_comparator_test(builder_modifier: Option<BuilderModifier>) {
+    run_test_ex(
+        "",
+        KEPT_COMPARATOR_HDR,
+        quote! {
+            let asc = ffi::make_asc();
+            let desc = ffi::make_desc();
+            assert_eq!(ffi::pick(asc.as_ref().unwrap()), 1);
+            assert_eq!(ffi::pick1(desc.as_ref().unwrap()), 3);
+            assert_eq!(ffi::pick_with_label(desc.as_ref().unwrap(), "ab"), 23);
+        },
+        directives_from_lists(
+            &["pick", "make_asc", "make_desc", "pick_with_label"],
+            &[],
+            None,
+        ),
+        builder_modifier,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "typedef M<int, int, ByAsc> M_int_int_ByAsc_AutocxxConcrete;",
+                "typedef M<int, int, ByDesc> M_int_int_ByDesc_AutocxxConcrete;",
+            ],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// Comparator arguments bindgen keeps (`M<int, int, ByAsc>` and `M<int, int,
+/// ByDesc>`) give one typedef each, and each binding reaches its own
+/// overload past the same-named template.
+#[test]
+fn test_map_identity_kept_comparator_arguments_select_their_overloads() {
+    run_kept_comparator_test(None);
+}
+
+/// The same through generated C++ wrappers.
+#[test]
+fn test_map_identity_kept_comparator_arguments_select_their_overloads_through_wrappers() {
+    run_kept_comparator_test(Some(Box::new(ForceWrapperGeneration)));
+}
+
 /// A member returning an instantiation of a *member* template of the same class
 /// template. The instantiation supplies its own template argument and not the
 /// enclosing template's, so its rendering would name a parameter it does not
