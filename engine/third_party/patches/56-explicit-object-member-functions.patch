@@ -1,0 +1,418 @@
+Subject: Report member functions which take a C++23 explicit object parameter
+
+C++23 lets a member function name its object parameter explicitly:
+`int f(this const S& self, int x)`. Such a function is called like any other
+member, `s.f(x)`, with `s` passed as `self`, but it is not an implicit object
+member function: `&S::f` is an ordinary pointer to function,
+`int (*)(const S&, int)`, and the function has no `this`.
+
+bindgen does not tell it apart. It generates the function as it does any
+other non-static method, a `this` pointer followed by every declared
+parameter, the object parameter included, so the result looks like a method
+whose first parameter merely has the class's type. A consumer which binds
+methods through a pointer to member, or which reasons about which members
+hide which, then gets it wrong, and nothing in the output says so.
+
+libclang has no query for it, up to release 21 at least. The declaration says
+it, though: an explicit object parameter is the only parameter C++ writes with
+the `this` keyword, after any attributes. It is read twice. libclang's
+pretty-printed parameter (`clang_getCursorPrettyPrinted`, libclang 7 and
+later) is printed from the AST and so keeps a `this` spelled through a macro;
+attribute groups in front of it are passed over with string and character
+literals inside them read whole, and one holding a raw string literal leaves
+that reading undecided. The parameter's own tokens are the second reading, for
+a libclang whose printer leaves the keyword out: attribute groups are passed
+over by their bracket tokens and the next token must be the keyword `this`.
+The tokens alone miss a macro defined in another file, whose expansion
+libclang does not tokenize. Record the fact at parse time and report it
+through an additive
+`ParseCallbacks::denote_explicit_object_member`, and on
+`TemplateMemberFunctionInfo` for a member of a class template, which bindgen
+reports without generating it. The generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -559,6 +559,16 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report that a C++ member function takes a C++23 explicit object
++    /// parameter: `int f(this const S& self, int x)`.
++    ///
++    /// bindgen generates such a function as it does any other non-static
++    /// method, a `this` pointer followed by every declared parameter, the
++    /// object parameter included. Nothing in that output tells it apart from a
++    /// method whose first parameter merely has the class's type, and the two
++    /// are called differently: `s.f(x)` passes `s` as the object parameter.
++    fn denote_explicit_object_member(&self, _id: DiscoveredItemId) {}
++
+     // TODO add callback for ResolvedTypeRef
+ }
+ 
+@@ -890,6 +900,12 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// all.
+     pub ref_qualifier: RefQualifier,
+ 
++    /// Whether the member takes a C++23 explicit object parameter, as
++    /// [`ParseCallbacks::denote_explicit_object_member`] reports for one
++    /// bindgen did generate. Its object parameter is then the first of the
++    /// arguments in the signature.
++    pub explicit_object: bool,
++
+     /// The signature, where it can be written down outside the template;
+     /// `None` where it cannot. See [`TemplateMemberFunctionSignature`].
+     pub signature: Option<TemplateMemberFunctionSignature<'a>>,
+--- a/clang.rs
++++ b/clang.rs
+@@ -102,6 +102,18 @@ impl Cursor {
+         unsafe { cxstring_into_string(clang_getCursorSpelling(self.x)) }
+     }
+ 
++    /// The declaration this cursor refers to, as libclang's pretty-printer
++    /// writes it from the AST with the default printing policy.
++    pub(crate) fn pretty_printed(&self) -> String {
++        unsafe {
++            let policy = clang_getCursorPrintingPolicy(self.x);
++            let printed =
++                cxstring_into_string(clang_getCursorPrettyPrinted(self.x, policy));
++            clang_PrintingPolicy_dispose(policy);
++            printed
++        }
++    }
++
+     /// Get this cursor's referent's display name.
+     ///
+     /// This is not necessarily a valid identifier. It includes extra
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6379,6 +6379,11 @@ impl CodeGenerator for Function {
+                 cb.denote_deprecation(discovered_id, deprecation);
+             });
+         }
++        if self.explicit_object() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_explicit_object_member(discovered_id);
++            });
++        }
+         let exception_specifications = self.exception_specifications();
+         if exception_specifications.declared != ExceptionSpecification::None {
+             ctx.options().for_each_callback(|cb| {
+@@ -7979,6 +7984,7 @@ pub(crate) mod utils {
+                 },
+                 deprecation: function.deprecation(),
+                 ref_qualifier: function.ref_qualifier(),
++                explicit_object: function.explicit_object(),
+                 signature: writable.then_some(
+                     crate::callbacks::TemplateMemberFunctionSignature {
+                         arguments: &rendered_arguments,
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -188,6 +188,249 @@ fn exception_specification(
+     }
+ }
+ 
++/// Whether a method's first parameter is a C++23 explicit object parameter.
++///
++/// libclang has no query for it, so the declaration is read: an explicit
++/// object parameter is the only one C++ writes with the `this` keyword, after
++/// any attributes. It is read twice. libclang's pretty-printer writes the
++/// parameter from the AST, so a keyword spelled through a macro is still
++/// there; the parameter's own tokens are read as well, for a libclang whose
++/// printer leaves it out. libclang tokenizes nothing for an extent which
++/// begins in a macro defined in another file, which is why the tokens alone
++/// do not do.
++fn has_explicit_object_parameter(cursor: &clang::Cursor) -> bool {
++    let Some(first) = cursor.args().and_then(|args| args.into_iter().next())
++    else {
++        return false;
++    };
++    if printed_parameter_is_explicit_object(&first.pretty_printed()) ==
++        Some(true)
++    {
++        return true;
++    }
++    let tokens: Vec<_> = first
++        .tokens()
++        .iter()
++        .map(|token| (token.kind, token.spelling().to_vec()))
++        .collect();
++    let tokens: Vec<_> = tokens
++        .iter()
++        .map(|(kind, spelling)| (*kind, spelling.as_slice()))
++        .collect();
++    tokens_begin_with_this(&tokens)
++}
++
++/// Whether a parameter as libclang's pretty-printer writes it begins with the
++/// `this` keyword once attributes in front of it are passed over; `None` where
++/// an attribute holds a raw string literal, which this does not read.
++///
++/// The printer separates the keyword from the type after it with a space, so
++/// `this` followed by ASCII whitespace or by nothing is the keyword, and
++/// followed by anything else is the start of a longer identifier.
++fn printed_parameter_is_explicit_object(printed: &str) -> Option<bool> {
++    let mut rest = printed.trim_start();
++    loop {
++        let group = if rest.starts_with("[[") {
++            rest
++        } else if let Some(after) = ["__attribute__", "__declspec", "alignas"]
++            .iter()
++            .find_map(|intro| rest.strip_prefix(intro))
++        {
++            after.trim_start()
++        } else {
++            break;
++        };
++        rest = skip_group(group)?.trim_start();
++    }
++    Some(rest.strip_prefix("this").is_some_and(|after| {
++        after.is_empty() || after.starts_with(|c: char| c.is_ascii_whitespace())
++    }))
++}
++
++/// `text` after the bracketed group it begins with, string and character
++/// literals inside it passed over whole. `None` if it begins with no bracket,
++/// is not closed, or holds a raw string literal.
++fn skip_group(text: &str) -> Option<&str> {
++    let mut depth = 0usize;
++    let mut chars = text.char_indices();
++    if !matches!(text.chars().next(), Some('(' | '[')) {
++        return None;
++    }
++    let mut previous = None;
++    while let Some((offset, c)) = chars.next() {
++        match c {
++            '(' | '[' => depth += 1,
++            ')' | ']' => {
++                depth = depth.checked_sub(1)?;
++                if depth == 0 {
++                    return Some(&text[offset + 1..]);
++                }
++            }
++            '"' if previous == Some('R') => return None,
++            '"' | '\'' => loop {
++                match chars.next()?.1 {
++                    '\\' => {
++                        chars.next()?;
++                    }
++                    closing if closing == c => break,
++                    _ => {}
++                }
++            },
++            _ => {}
++        }
++        previous = Some(c);
++    }
++    None
++}
++
++/// Whether a parameter's tokens begin with the `this` keyword once attribute
++/// groups in front of it are passed over. A literal is one token, so nothing
++/// inside one can be taken for a bracket.
++fn tokens_begin_with_this(tokens: &[(clang_sys::CXTokenKind, &[u8])]) -> bool {
++    use clang_sys::{CXToken_Identifier, CXToken_Keyword, CXToken_Punctuation};
++    let is = |index: usize, kind, spelling: &[u8]| {
++        tokens
++            .get(index)
++            .is_some_and(|&(k, s)| k == kind && s == spelling)
++    };
++    let mut index = 0;
++    loop {
++        let open = if is(index, CXToken_Punctuation, b"[") &&
++            is(index + 1, CXToken_Punctuation, b"[")
++        {
++            index
++        } else if [b"__attribute__".as_slice(), b"__declspec", b"alignas"]
++            .iter()
++            .any(|intro| {
++                is(index, CXToken_Identifier, intro) ||
++                    is(index, CXToken_Keyword, intro)
++            }) &&
++            is(index + 1, CXToken_Punctuation, b"(")
++        {
++            index + 1
++        } else {
++            break;
++        };
++        let mut depth = 0usize;
++        let mut close = None;
++        for (offset, &(kind, spelling)) in tokens[open..].iter().enumerate() {
++            if kind != CXToken_Punctuation {
++                continue;
++            }
++            match spelling {
++                b"(" | b"[" => depth += 1,
++                b")" | b"]" => {
++                    depth -= 1;
++                    if depth == 0 {
++                        close = Some(open + offset);
++                        break;
++                    }
++                }
++                _ => {}
++            }
++        }
++        let Some(close) = close else {
++            return false;
++        };
++        index = close + 1;
++    }
++    is(index, CXToken_Keyword, b"this")
++}
++
++#[cfg(test)]
++mod explicit_object_parameter_tests {
++    use super::*;
++    use clang_sys::{
++        CXToken_Identifier, CXToken_Keyword, CXToken_Literal,
++        CXToken_Punctuation,
++    };
++
++    #[test]
++    fn printed_reading() {
++        let read = printed_parameter_is_explicit_object;
++        assert_eq!(read("this const S &self"), Some(true));
++        assert_eq!(read("this S"), Some(true));
++        assert_eq!(read("[[maybe_unused]] this const S &self"), Some(true));
++        assert_eq!(read(r#"[[clang::annotate("[")]] this S &self"#), Some(true));
++        assert_eq!(read(r#"[[clang::annotate("\"]")]] this S &self"#), Some(true));
++        assert_eq!(read("__attribute__((unused)) this S &self"), Some(true));
++        assert_eq!(
++            read(r#"__attribute__((annotate(")))this "))) int x"#),
++            Some(false)
++        );
++        assert_eq!(read("__attribute__((unused)) int y"), Some(false));
++        assert_eq!(read("const S &thisone"), Some(false));
++        assert_eq!(read("this_t x"), Some(false));
++        assert_eq!(read("this\u{305} x"), Some(false));
++        assert_eq!(read("int x"), Some(false));
++        assert_eq!(read(""), Some(false));
++        assert_eq!(read(r#"[[clang::annotate(R"(])")]] this S &s"#), None);
++        assert_eq!(read("[[maybe_unused this S &s"), None);
++    }
++
++    #[test]
++    fn token_reading() {
++        let p = |s: &'static str| (CXToken_Punctuation, s.as_bytes());
++        let k = |s: &'static str| (CXToken_Keyword, s.as_bytes());
++        let i = |s: &'static str| (CXToken_Identifier, s.as_bytes());
++        let l = |s: &'static str| (CXToken_Literal, s.as_bytes());
++        let reads = tokens_begin_with_this;
++        assert!(reads(&[k("this"), i("S"), p("&"), i("self")]));
++        assert!(reads(&[
++            p("["),
++            p("["),
++            i("maybe_unused"),
++            p("]"),
++            p("]"),
++            k("this"),
++            i("S"),
++            p("&"),
++            i("self"),
++        ]));
++        assert!(reads(&[
++            p("["),
++            p("["),
++            i("clang"),
++            p("::"),
++            i("annotate"),
++            p("("),
++            l("\"[\""),
++            p(")"),
++            p("]"),
++            p("]"),
++            k("this"),
++            i("S"),
++        ]));
++        assert!(reads(&[
++            i("__attribute__"),
++            p("("),
++            p("("),
++            i("unused"),
++            p(")"),
++            p(")"),
++            k("this"),
++            i("S"),
++        ]));
++        assert!(!reads(&[
++            i("__attribute__"),
++            p("("),
++            p("("),
++            i("annotate"),
++            p("("),
++            l("\")))this \""),
++            p(")"),
++            p(")"),
++            p(")"),
++            k("int"),
++            i("x"),
++        ]));
++        assert!(!reads(&[i("this_t"), i("x")]));
++        assert!(!reads(&[k("const"), i("S"), p("&"), i("thisone")]));
++        assert!(!reads(&[k("int"), i("x")]));
++        assert!(!reads(&[]));
++    }
++}
++
+ /// Extra C++ facts autocxx needs which vanilla bindgen does not record.
+ #[derive(Debug)]
+ pub(crate) struct AutocxxFuncInfo {
+@@ -203,6 +446,8 @@ pub(crate) struct AutocxxFuncInfo {
+     ref_qualifier: RefQualifier,
+     /// What C++ said about the exceptions the function allows.
+     exception_specifications: ExceptionSpecifications,
++    /// Whether the first parameter is a C++23 explicit object parameter.
++    explicit_object: bool,
+ }
+ 
+ impl AutocxxFuncInfo {
+@@ -213,6 +458,7 @@ impl AutocxxFuncInfo {
+         is_defaulted: bool,
+         ref_qualifier: RefQualifier,
+         exception_specifications: ExceptionSpecifications,
++        explicit_object: bool,
+     ) -> Self {
+         Self {
+             special_member,
+@@ -221,6 +467,7 @@ impl AutocxxFuncInfo {
+             is_defaulted,
+             ref_qualifier,
+             exception_specifications,
++            explicit_object,
+         }
+     }
+ 
+@@ -253,6 +500,11 @@ impl AutocxxFuncInfo {
+     pub fn exception_specifications(&self) -> ExceptionSpecifications {
+         self.exception_specifications
+     }
++
++    /// Whether the first parameter is a C++23 explicit object parameter.
++    pub fn explicit_object(&self) -> bool {
++        self.explicit_object
++    }
+ }
+ 
+ /// A deprecation marker on a C++ declaration, and what it was written with.
+@@ -420,6 +672,12 @@ impl Function {
+     pub fn exception_specifications(&self) -> ExceptionSpecifications {
+         self.autocxx.exception_specifications()
+     }
++
++    /// Whether this member function's first parameter is a C++23 explicit
++    /// object parameter, `this Self& self`.
++    pub fn explicit_object(&self) -> bool {
++        self.autocxx.explicit_object()
++    }
+ }
+ 
+ impl DotAttributes for Function {
+@@ -1143,6 +1401,8 @@ impl ClangSubItemParser for Function {
+                     cursor.cur_type().canonical_type().exception_specification(),
+                 ),
+             },
++            cursor.kind() == CXCursor_CXXMethod &&
++                has_explicit_object_parameter(&cursor),
+         );
+ 
+         let function = Self::new(
