@@ -8,7 +8,7 @@
 
 use crate::{
     conversion::{
-        analysis::map_lookup::{lookup_arguments, LookupArgument},
+        analysis::map_lookup::{lookup_arguments, LookupArgument, MapArguments},
         api::{
             AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapLookup,
             MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind, UnanalyzedApi,
@@ -2552,10 +2552,14 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
-    /// Whether the `std::map` specialization `map` gets `get`, and with
-    /// what bridge types. See `analysis::map_lookup`.
+    /// Whether the `std::map` specialization `map` gets `get` and `iter`,
+    /// and with what bridge types. See `analysis::map_lookup`.
     fn map_lookup(&mut self, map: &Type) -> MapLookup {
-        let (key, value) = match lookup_arguments(map) {
+        let MapArguments {
+            key,
+            value,
+            comparator,
+        } = match lookup_arguments(map) {
             Ok(arguments) => arguments,
             Err(refusal) => return MapLookup::Withheld(refusal),
         };
@@ -2578,11 +2582,12 @@ impl<'a> TypeConverter<'a> {
                 })
             }
         };
-        MapLookup::Get {
+        MapLookup::Typed {
             key: key_ty,
             value: value_ty,
             value_class: value.class,
             deps,
+            get_withheld: comparator.err(),
         }
     }
 

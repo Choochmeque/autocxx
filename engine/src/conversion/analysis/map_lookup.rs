@@ -6,12 +6,12 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Whether a bound `std::map` gets `get`.
+//! Whether a bound `std::map` gets `get` and `iter`.
 //!
 //! Decided from the specialization's arguments when its concrete type is
 //! made ([`lookup_arguments`]), and settled against the mapped class once
 //! analysis is done ([`settle_map_lookups`], [`withhold_lookup_over_ignored`]).
-//! Either way only `get` is withheld: the map itself stays bound.
+//! Either way only `get` and `iter` are withheld: the map itself stays bound.
 
 use indexmap::map::IndexMap as HashMap;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
@@ -43,7 +43,8 @@ const INTEGERS: &[&str] = &[
     "c_ulonglong",
 ];
 
-/// A key or mapped type `get` is generated over, before conversion.
+/// A key or mapped type `get` and `iter` are generated over, before
+/// conversion.
 #[derive(Debug, PartialEq)]
 pub(crate) struct LookupArgument {
     /// What to convert for the bridge.
@@ -96,15 +97,22 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
     }
 }
 
-/// The key and mapped type `get` is generated over for the completed
-/// `std::map` specialization `map`, or why it is not generated.
+/// What [`lookup_arguments`] found in a `std::map` specialization.
+#[derive(Debug)]
+pub(crate) struct MapArguments {
+    pub(crate) key: LookupArgument,
+    pub(crate) value: LookupArgument,
+    /// Whether the comparator is `std::less<Key>`, which only `get` needs.
+    pub(crate) comparator: Result<(), MapLookupRefusal>,
+}
+
+/// The key and mapped type `get` and `iter` are generated over for the
+/// completed `std::map` specialization `map`, or why neither is generated.
 ///
 /// Keys are those whose `std::less` is the built-in `<` or
-/// `std::string`'s `noexcept` comparison, so `find` cannot throw; and only
-/// under that comparator.
-pub(crate) fn lookup_arguments(
-    map: &Type,
-) -> Result<(LookupArgument, LookupArgument), MapLookupRefusal> {
+/// `std::string`'s `noexcept` comparison, so `find` cannot throw; and `get`
+/// only under that comparator.
+pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefusal> {
     let arguments = template_arguments(map);
     let [key, value, comparator, _allocator] = arguments.as_slice() else {
         return Err(MapLookupRefusal::OtherKey(
@@ -129,7 +137,6 @@ pub(crate) fn lookup_arguments(
         Kind::Class(_) => return Err(MapLookupRefusal::ClassOrEnumKey(key_cpp)),
         Kind::Other => return Err(MapLookupRefusal::OtherKey(key_cpp)),
     };
-    check_comparator(comparator, comparator_cpp, &key.cpp)?;
     let value = match kind(value, &value_cpp) {
         Kind::Integral | Kind::Float => LookupArgument {
             ty: value.clone(),
@@ -147,7 +154,12 @@ pub(crate) fn lookup_arguments(
         Kind::Container => return Err(MapLookupRefusal::ContainerValue(value_cpp)),
         Kind::Other => return Err(MapLookupRefusal::OtherValue(value_cpp)),
     };
-    Ok((key, value))
+    let comparator = check_comparator(comparator, comparator_cpp, &key.cpp);
+    Ok(MapArguments {
+        key,
+        value,
+        comparator,
+    })
 }
 
 fn string_argument(cpp: String) -> LookupArgument {
@@ -219,11 +231,12 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
     }
 }
 
-/// Withholds `get` from every map whose mapped class did not come through
-/// analysis as a class autocxx generates.
+/// Withholds `get` and `iter` from every map whose mapped class did not come
+/// through analysis as a class autocxx generates.
 ///
 /// Run before ignored items' dependents are removed, so that a mapped class
-/// which cannot be bound costs the map its `get` and not the map itself.
+/// which cannot be bound costs the map its `get` and `iter` and not the map
+/// itself.
 pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     let classes: HashMap<QualifiedName, Option<MapLookupRefusal>> = apis
         .iter()
@@ -232,7 +245,7 @@ pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                 holder_surface:
                     Some(HolderSurface::Map {
                         lookup:
-                            MapLookup::Get {
+                            MapLookup::Typed {
                                 value_class: Some(class),
                                 ..
                             },
@@ -253,7 +266,7 @@ pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
         .into_iter()
         .map(|mut api| {
             if let Some(lookup) = map_lookup_mut(&mut api) {
-                if let MapLookup::Get {
+                if let MapLookup::Typed {
                     value_class: Some(class),
                     ..
                 } = lookup
@@ -269,7 +282,8 @@ pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     apis
 }
 
-/// Why `class`, a mapped class, cannot be named by `get`, if it cannot.
+/// Why `class`, a mapped class, cannot be named by `get` and `iter`, if it
+/// cannot.
 fn refusal_for_class(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> Option<MapLookupRefusal> {
     let value = class.to_cpp_name();
     let why = match apis.iter().find(|api| api.name() == class) {
@@ -282,15 +296,15 @@ fn refusal_for_class(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> Option<Ma
     Some(MapLookupRefusal::ValueNotGenerated { value, why })
 }
 
-/// Withholds `get` from a map which depends on an item `ignored` lists,
-/// which only its mapped class can be, rather than leave the map to be
+/// Withholds `get` and `iter` from a map which depends on an item `ignored`
+/// lists, which only its mapped class can be, rather than leave the map to be
 /// ignored with it.
 pub(crate) fn withhold_lookup_over_ignored(
     mut api: Api<FnPhase>,
     ignored: &HashMap<QualifiedName, ConvertErrorFromCpp>,
 ) -> Api<FnPhase> {
     if let Some(lookup) = map_lookup_mut(&mut api) {
-        if let MapLookup::Get {
+        if let MapLookup::Typed {
             deps, value_class, ..
         } = lookup
         {
@@ -361,7 +375,9 @@ mod tests {
         value: Type,
     ) -> Result<(LookupArgument, LookupArgument), MapLookupRefusal> {
         let comparator = less(&key);
-        lookup_arguments(&map(&key, &value, &comparator))
+        let arguments = lookup_arguments(&map(&key, &value, &comparator))?;
+        assert!(arguments.comparator.is_ok());
+        Ok((arguments.key, arguments.value))
     }
 
     fn refusal(key: Type, value: Type) -> String {
@@ -419,25 +435,43 @@ mod tests {
         }
     }
 
+    /// The comparator refuses `get` alone: the arguments still come back.
+    fn comparator_refusal(comparator: &Type) -> MapLookupRefusal {
+        let arguments = lookup_arguments(&map(&int(), &int(), comparator)).unwrap();
+        assert_eq!(arguments.key.ty, parse_quote! { ::std::os::raw::c_int });
+        arguments.comparator.unwrap_err()
+    }
+
     #[test]
     fn comparators_other_than_less_of_the_key_are_refused() {
         let transparent: Type = parse_quote! {
             __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::less<void>">
         };
         assert!(matches!(
-            lookup_arguments(&map(&int(), &int(), &transparent)),
-            Err(MapLookupRefusal::TransparentComparator)
+            comparator_refusal(&transparent),
+            MapLookupRefusal::TransparentComparator
         ));
         let user: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
         assert!(matches!(
-            lookup_arguments(&map(&int(), &int(), &user)),
-            Err(MapLookupRefusal::UserComparator(c)) if c == "ByDesc"
+            comparator_refusal(&user),
+            MapLookupRefusal::UserComparator(c) if c == "ByDesc"
         ));
         let other_less =
             less(&parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_long, "long"> });
         assert!(matches!(
-            lookup_arguments(&map(&int(), &int(), &other_less)),
-            Err(MapLookupRefusal::UserComparator(_))
+            comparator_refusal(&other_less),
+            MapLookupRefusal::UserComparator(_)
+        ));
+    }
+
+    #[test]
+    fn a_refused_value_is_reported_before_the_comparator() {
+        let user: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
+        let char_value: Type =
+            parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_char, "char"> };
+        assert!(matches!(
+            lookup_arguments(&map(&int(), &char_value, &user)),
+            Err(MapLookupRefusal::CharacterValue(_))
         ));
     }
 

@@ -56,8 +56,8 @@ use super::{
     },
     api::{
         AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim, HolderSurface,
-        MapLookup, MapLookupRefusal, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim, SUPER_FN_SUFFIX,
+        MapLookup, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
+        WeakPtrShim, SUPER_FN_SUFFIX,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -1838,19 +1838,8 @@ impl<'a> RsCodeGenerator<'a> {
         result.extern_c_mod_items.push(parse_quote! {
             fn #is_empty_id(self_: &#bridge_id) -> bool;
         });
-        let lookup = match lookup {
-            MapLookup::Get { .. }
-                if matches!(
-                    self.unsafe_policy,
-                    UnsafePolicy::ReferencesWrappedAllFunctionsSafe
-                ) =>
-            {
-                Err(MapLookupRefusal::WrappedReferences)
-            }
-            MapLookup::Get { key, value, .. } => Ok((key, value)),
-            MapLookup::Withheld(refusal) => Err(refusal.clone()),
-        };
-        let get: ImplItem = match lookup {
+        let (get, _) = lookup.operations(self.unsafe_policy);
+        let get: ImplItem = match get {
             Ok((key, value)) => {
                 let (key, value): (&Type, &Type) = (key, value);
                 let get_id = make_ident(MapShim::Get.cpp_name(name, self.config));

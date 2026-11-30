@@ -24,7 +24,7 @@ use crate::{
     },
     parse_callbacks::CppOriginalName,
 };
-use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath};
+use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath, UnsafePolicy};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
@@ -126,25 +126,59 @@ pub(crate) enum HolderSurface {
         deps: HashSet<QualifiedName>,
     },
     /// A `std::map` specialization: `len` and `is_empty` always, and `get`
-    /// where [`MapLookup`] allows it.
+    /// and `iter` where [`MapLookup`] allows them.
     Map { lookup: MapLookup },
 }
 
-/// Whether a bound `std::map` gets `get`, and with what types.
+/// Whether a bound `std::map` hands out references to its keys and mapped
+/// values, and with what types.
 #[derive(Debug)]
 pub(crate) enum MapLookup {
-    Get {
+    Typed {
         /// The key, as the `cxx::bridge` spells it.
         key: Box<Type>,
         /// The mapped type, as the `cxx::bridge` spells it.
         value: Box<Type>,
         /// The mapped type, where it is a class, which has to be generated
-        /// for `get` to name it.
+        /// for `get` and `iter` to name it.
         value_class: Option<QualifiedName>,
         /// Every name converting the key and the mapped type met.
         deps: HashSet<QualifiedName>,
+        /// Why `get` alone is withheld: the comparator. `iter` never compares
+        /// keys.
+        get_withheld: Option<MapLookupRefusal>,
     },
     Withheld(MapLookupRefusal),
+}
+
+/// One operation's (key, mapped) bridge types, or why it is withheld.
+pub(crate) type MapOperation<'a> = Result<(&'a Type, &'a Type), MapLookupRefusal>;
+
+impl MapLookup {
+    /// `get`'s and `iter`'s bridge types, or why each is withheld. Both code
+    /// generators decide by this alone.
+    pub(crate) fn operations(&self, policy: &UnsafePolicy) -> (MapOperation<'_>, MapOperation<'_>) {
+        match self {
+            Self::Withheld(refusal) => (Err(refusal.clone()), Err(refusal.clone())),
+            Self::Typed { .. }
+                if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) =>
+            {
+                (
+                    Err(MapLookupRefusal::WrappedReferences),
+                    Err(MapLookupRefusal::WrappedReferences),
+                )
+            }
+            Self::Typed {
+                key,
+                value,
+                get_withheld,
+                ..
+            } => {
+                let types = (key.as_ref(), value.as_ref());
+                (get_withheld.clone().map_or(Ok(types), Err), Ok(types))
+            }
+        }
+    }
 }
 
 /// Why a bound `std::map` has no `get`. Displayed as the reason on the stub
@@ -280,7 +314,7 @@ impl HolderSurface {
             | Self::CustomPtr { deps, .. }
             | Self::ConstRef { deps, .. }
             | Self::Map {
-                lookup: MapLookup::Get { deps, .. },
+                lookup: MapLookup::Typed { deps, .. },
             } => Some(deps),
             Self::Map {
                 lookup: MapLookup::Withheld(_),

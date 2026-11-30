@@ -41,8 +41,8 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        Api, ConstRefShim, CustomPtrShim, HolderSurface, MapLookup, MapShim, Provenance,
-        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        Api, ConstRefShim, CustomPtrShim, HolderSurface, MapShim, Provenance, SharedPtrShim,
+        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -332,10 +332,10 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::ConstRef { .. }) => {
                             self.generate_const_ref_shims(api.name())
                         }
-                        Some(HolderSurface::Map { lookup }) => self.generate_map_shims(
-                            api.name(),
-                            matches!(lookup, MapLookup::Get { .. }),
-                        ),
+                        Some(HolderSurface::Map { lookup }) => {
+                            let (get, _) = lookup.operations(&self.config.unsafe_policy);
+                            self.generate_map_shims(api.name(), get.is_ok())
+                        }
                         None => {}
                     }
                 }
