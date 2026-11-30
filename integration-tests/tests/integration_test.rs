@@ -3108,11 +3108,8 @@ fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_test
             "__bindgen_marker_Specialization".to_string(),
             "AutocxxConcrete_autocxx_alloc".to_string(),
             "AutocxxConcrete_autocxx_free".to_string(),
-            "MakeCppStorage for std_map".to_string(),
-            "for std_map".to_string(),
-            "for super :: std_map".to_string(),
-            "struct std_map_".to_string(),
         ]),
+        Box::new(NoMapStructOrTraitImpl),
         make_string_finder(vec!["type std_map_".to_string()]),
         Box::new(CppMatcher::new(
             &[],
@@ -3123,6 +3120,57 @@ fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_test
         checks.push(Box::new(CppLineCount(std::slice::from_ref(typedef), 1)));
     }
     checks
+}
+
+/// Wants no struct named, and no trait implemented for, a std::map in the
+/// generated Rust: a map is an opaque extern type only. A map's name ends in
+/// `AutocxxConcrete`, optionally numbered; what autocxx generates beside a
+/// map, and stubs for C++ items named after one, continue past it.
+struct NoMapStructOrTraitImpl;
+
+impl CodeCheckerFns for NoMapStructOrTraitImpl {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        for prefix in ["struct std_map_", "for std_map_", "for super :: std_map_"] {
+            for (i, _) in toks.match_indices(prefix) {
+                let start = i + prefix.len() - "std_map_".len();
+                let name: String = toks[start..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                if name
+                    .trim_end_matches(|c: char| c.is_ascii_digit())
+                    .ends_with("AutocxxConcrete")
+                {
+                    return Err(TestError::RsCodeExaminationFail(format!(
+                        "found {prefix:?} naming the map {name}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// [`NoMapStructOrTraitImpl`] refuses a struct named like a map and a trait
+/// implemented for one, directly or through `super`, and passes the
+/// iterator generated beside it.
+#[test]
+fn test_map_checks_refuse_a_struct_or_trait_impl_for_a_map() {
+    let check = |rs: TokenStream| NoMapStructOrTraitImpl.check_rust(syn::parse2(rs).unwrap());
+    assert!(check(quote! { pub struct std_map_int_int_AutocxxConcrete { a: i32 } }).is_err());
+    assert!(check(quote! { impl Clone for std_map_int_int_AutocxxConcrete {} }).is_err());
+    assert!(check(quote! { impl Clone for super::std_map_int_int_AutocxxConcrete {} }).is_err());
+    assert!(check(quote! {
+        unsafe impl MakeCppStorage for std_map_int_int_AutocxxConcrete {}
+    })
+    .is_err());
+    assert!(check(quote! {
+        pub struct std_map_int_int_AutocxxConcrete_autocxx_iterator<'a> { a: &'a i32 }
+        impl<'a> Iterator for std_map_int_int_AutocxxConcrete_autocxx_iterator<'a> {}
+    })
+    .is_ok());
+    assert!(check(quote! { impl Clone for std_map_int_int_AutocxxConcrete1 {} }).is_err());
 }
 
 /// Runs `rust` over `hdr` directly and through generated C++ wrappers, with
@@ -6485,7 +6533,7 @@ fn test_map_lookup_no_map_no_helpers() {
             make_string_absence_finder(vec![
                 "_autocxx_get_0x".to_string(),
                 "_autocxx_cursor_0x".to_string(),
-                "MapIter_".to_string(),
+                "_autocxx_iterator".to_string(),
             ]),
         ])),
         None,
@@ -6575,7 +6623,7 @@ fn test_map_iter_int_key_order_and_size() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn iter (& self) -> MapIter_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete < '_ >"
+                "pub fn iter (& self) -> std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator < '_ >"
                     .to_string(),
                 "type Item = (& 'a autocxx :: c_int , & 'a autocxx :: c_int) ;".to_string(),
             ])]
@@ -6777,8 +6825,8 @@ fn test_map_iter_comparators_get_withholds() {
 /// `iter` of the two maps in [`MAP_WITHHELD`] whose comparator alone
 /// withholds `get`.
 const MAP_ITER_OF_WITHHELD: &[&str] = &[
-    "pub fn iter (& self) -> MapIter_std_map_int_int_std_less_void_std_allocator_std_pair_const_int_int_AutocxxConcrete < '_ >",
-    "pub fn iter (& self) -> MapIter_std_map_int_int_wh_ByDesc_std_allocator_std_pair_const_int_int_AutocxxConcrete < '_ >",
+    "pub fn iter (& self) -> std_map_int_int_std_less_void_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator < '_ >",
+    "pub fn iter (& self) -> std_map_int_int_wh_ByDesc_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator < '_ >",
 ];
 
 /// Each map in [`MAP_WITHHELD`] which does not iterate has an `iter` stub
@@ -7055,7 +7103,7 @@ fn test_map_iter_helpers_only_read() {
             }
             checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_next_0x"], 1)));
             checks.push(make_string_finder(vec![format!(
-                "pub struct MapIter_{MAP_INT_INT} < 'a > {{ cursor : cxx :: UniquePtr < cxxbridge :: {MAP_INT_INT}_autocxx_cursor_0x"
+                "pub struct {MAP_INT_INT}_autocxx_iterator < 'a > {{ cursor : cxx :: UniquePtr < cxxbridge :: {MAP_INT_INT}_autocxx_cursor_0x"
             )]));
             checks
         },
@@ -7125,6 +7173,113 @@ fn test_map_iter_two_bridges_link() {
         ])),
     )
     .unwrap();
+}
+
+/// A header declaring a struct named exactly as the iterator type of the map
+/// beside it.
+const MAP_ITERATOR_NAME_TAKEN: &str = indoc! {"
+    #include <map>
+    #include <memory>
+    struct std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator {
+        int v;
+    };
+    inline std::unique_ptr<std::map<int, int>> make_ints() {
+        auto m = std::make_unique<std::map<int, int>>();
+        (*m)[1] = 2;
+        return m;
+    }
+"};
+
+/// A C++ struct named exactly as the iterator type of the map beside it is
+/// refused with the reason, rather than defined twice.
+#[test]
+fn test_map_iter_name_reserved_for_the_iterator_is_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        MAP_ITERATOR_NAME_TAKEN,
+        quote! {},
+        quote! {
+            generate!("make_ints")
+            generate_pod!("std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator")
+        },
+        None,
+        &["ReservedForGeneratedName"],
+    );
+}
+
+/// Wants `.0` distinct iterator types in the generated Rust.
+struct DistinctMapIterators(usize);
+
+impl CodeCheckerFns for DistinctMapIterators {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let names: std::collections::BTreeSet<&str> = toks
+            .match_indices("pub struct ")
+            .filter_map(|(i, prefix)| toks[i + prefix.len()..].split(' ').next())
+            .filter(|name| name.ends_with("_autocxx_iterator"))
+            .collect();
+        if names.len() == self.0 {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "wanted {} distinct iterator types, found {names:?}",
+                self.0
+            )))
+        }
+    }
+}
+
+/// Two specializations whose names flatten alike, the second holder taking
+/// a hashed name: their cursors and iterator types are distinct and both
+/// iterate.
+#[test]
+fn test_map_iter_holders_whose_names_flatten_alike() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        namespace A { struct B_C { int c; }; }
+        namespace A_B { struct C { int d; }; }
+        inline std::unique_ptr<std::map<int, A::B_C>> make_a() {
+            auto m = std::make_unique<std::map<int, A::B_C>>();
+            (*m)[1].c = 10;
+            return m;
+        }
+        inline std::unique_ptr<std::map<int, A_B::C>> make_ab() {
+            auto m = std::make_unique<std::map<int, A_B::C>>();
+            (*m)[2].d = 20;
+            return m;
+        }
+        inline int read_c(const A::B_C& v) { return v.c; }
+        inline int read_d(const A_B::C& v) { return v.d; }
+    "};
+    run_map_test(
+        hdr,
+        &["make_a", "make_ab", "read_c", "read_d"],
+        quote! {
+            let a = ffi::make_a();
+            let a: Vec<(i32, autocxx::c_int)> = a.iter().map(|(k, v)| (k.0, ffi::read_c(v))).collect();
+            assert_eq!(a, vec![(1, autocxx::c_int(10))]);
+            let ab = ffi::make_ab();
+            let ab: Vec<(i32, autocxx::c_int)> =
+                ab.iter().map(|(k, v)| (k.0, ffi::read_d(v))).collect();
+            assert_eq!(ab, vec![(2, autocxx::c_int(20))]);
+        },
+        &[
+            "typedef std::map<int, A::B_C,",
+            "typedef std::map<int, A_B::C,",
+        ],
+        || {
+            vec![
+                Box::new(DistinctMapIterators(2)),
+                Box::new(DistinctCppNames {
+                    prefix: "struct ",
+                    parts: &["_autocxx_cursor_0x"],
+                    count: 2,
+                }),
+                make_string_finder(vec!["pub struct AutocxxConcrete_".to_string()]),
+            ]
+        },
+    );
 }
 
 /// A member returning an instantiation of a *member* template of the same class
