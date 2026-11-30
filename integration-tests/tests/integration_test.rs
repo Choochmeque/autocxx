@@ -7909,6 +7909,42 @@ fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call_forced
     );
 }
 
+/// A Rust subclass's default implementation of a virtual method calls the
+/// superclass's own by name, with its parameters as lvalues; where a sibling
+/// overload ties for that call the directive is refused, rather than handing
+/// C++ a peer class it cannot compile.
+#[test]
+fn test_subclass_whose_superclass_virtual_overloads_tie_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            virtual ~Base() {}
+            virtual uint32_t f(uint32_t k) const { return k + 100; }
+            virtual uint32_t f(const uint32_t& k) const { return k + 1; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { subclass!("Base", MySub) },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Base_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Base_methods for MySub {}
+        }),
+        &[
+            "The 'subclass' directive for 'MySub' cannot be obeyed",
+            "declares the virtual method f",
+            &ambiguous_parameter("k"),
+        ],
+    );
+}
+
 #[test]
 fn test_ns_constructor() {
     let cxx = indoc! {"
