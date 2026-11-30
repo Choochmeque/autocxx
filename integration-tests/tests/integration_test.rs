@@ -48781,6 +48781,228 @@ fn test_explicit_object_member_is_refused() {
     );
 }
 
+const VOLATILE_MEMBER: &str =
+    "This member function is declared `volatile`, which autocxx does not bind";
+
+fn volatile_member_stub(name: &str) -> String {
+    format!("fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// Each way a test is run: calls made directly and through generated C++
+/// wrappers.
+fn direct_and_forced() -> [Option<BuilderModifier>; 2] {
+    [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ]
+}
+
+/// A `volatile` member function beside an unqualified overload of its name is
+/// refused, rather than bound to a call which reaches the unqualified one.
+#[test]
+fn test_volatile_member_function_beside_an_unqualified_overload_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class M {
+        public:
+            M() {}
+            uint32_t f(uint32_t) { return 1; }
+            uint32_t f(const uint32_t&) volatile { return 2; }
+            uint32_t other() const { return 5; }
+        };
+    "};
+    for builder_modifier in direct_and_forced() {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let mut m = ffi::M::new().within_unique_ptr();
+                assert_eq!(m.pin_mut().f(7), 1);
+                assert_eq!(m.other(), 5);
+            },
+            directives_from_lists(&["M"], &[], None),
+            builder_modifier,
+            Some(make_checks(vec![
+                make_string_finder(vec![
+                    volatile_member_stub("f1"),
+                    VOLATILE_MEMBER.to_string(),
+                ]),
+                Box::new(NoMethodNamed {
+                    ty: "M",
+                    method: "f1",
+                }),
+            ])),
+            None,
+        );
+    }
+}
+
+/// On its own a `volatile` member function is refused too, `const volatile`
+/// and one defined outside the class alike.
+#[test]
+fn test_lone_volatile_member_function_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class L {
+        public:
+            L() {}
+            uint32_t g() volatile { return 3; }
+            uint32_t cv() const volatile { return 4; }
+            uint32_t outside() volatile;
+            uint32_t other() const { return 5; }
+        };
+        inline uint32_t L::outside() volatile { return 6; }
+    "};
+    for builder_modifier in direct_and_forced() {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let l = ffi::L::new().within_unique_ptr();
+                assert_eq!(l.other(), 5);
+            },
+            directives_from_lists(&["L"], &[], None),
+            builder_modifier,
+            Some(make_checks(vec![
+                make_string_finder(vec![
+                    volatile_member_stub("g"),
+                    volatile_member_stub("cv"),
+                    volatile_member_stub("outside"),
+                    VOLATILE_MEMBER.to_string(),
+                ]),
+                Box::new(NoMethodNamed {
+                    ty: "L",
+                    method: "g",
+                }),
+                Box::new(NoMethodNamed {
+                    ty: "L",
+                    method: "cv",
+                }),
+                Box::new(NoMethodNamed {
+                    ty: "L",
+                    method: "outside",
+                }),
+            ])),
+            None,
+        );
+    }
+}
+
+/// A `volatile` member of a class template, which bindgen reports without
+/// generating it, is refused; its unqualified overload binds and runs.
+#[test]
+fn test_volatile_member_of_class_template_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T>
+        class TM {
+        public:
+            uint32_t f() volatile { return 1; }
+            uint32_t f(uint32_t) { return 2; }
+        private:
+            T t[2];
+        };
+        typedef TM<uint32_t> TMI;
+    "};
+    for builder_modifier in direct_and_forced() {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let mut a = ffi::TMI::new();
+                assert_eq!(a.pin_mut().f1(9), 2);
+            },
+            quote! {
+                generate!("TMI")
+                instantiable!("TMI")
+            },
+            builder_modifier,
+            Some(make_checks(vec![make_string_finder(vec![
+                volatile_member_stub("f"),
+                VOLATILE_MEMBER.to_string(),
+            ])])),
+            None,
+        );
+    }
+}
+
+/// A Rust subclass is offered no override of a `volatile` virtual, whose
+/// override C++ would not accept without the qualifier, and no `_super`
+/// helper for it; the other virtuals are overridable.
+#[test]
+fn test_subclass_beside_a_volatile_virtual_builds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class VB {
+        public:
+            VB() {}
+            virtual ~VB() {}
+            virtual uint32_t vol() volatile { return 1; }
+            virtual uint32_t plain() const { return 2; }
+            uint32_t call_plain() const { return plain(); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(o.borrow().as_ref().call_plain(), 20);
+        },
+        quote! { subclass!("VB", MySub) },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec!["plain_super".to_string()]),
+            make_string_absence_finder(vec!["vol_super".to_string(), "fn vol (&".to_string()]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::VB_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl VB_methods for MySub {
+                fn plain(&self) -> u32 {
+                    20
+                }
+            }
+        }),
+    );
+}
+
+/// A pure virtual `volatile` method cannot be overridden from Rust, so the
+/// `subclass!` directive is refused with the reason.
+#[test]
+fn test_subclass_of_a_pure_virtual_volatile_method_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class PB {
+        public:
+            PB() {}
+            virtual ~PB() {}
+            virtual uint32_t vol() volatile = 0;
+            virtual uint32_t plain() const { return 2; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { subclass!("PB", MySub) },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::PB_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl PB_methods for MySub {}
+        }),
+        &[
+            "The 'subclass' directive for 'MySub' cannot be obeyed",
+            "declares the pure virtual method vol",
+            VOLATILE_MEMBER,
+        ],
+    );
+}
+
 /// `this` spelled by a macro from outside the header, whose expansion
 /// libclang does not tokenize: read from the AST instead.
 #[test]
