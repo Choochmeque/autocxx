@@ -499,6 +499,8 @@ pub(crate) struct FnAnalyzer<'a> {
     /// By superclass, a virtual method whose `_super` helper C++ cannot
     /// resolve.
     ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
+    /// The virtual methods a `_super` helper is generated for.
+    super_helpers: HashSet<QualifiedName>,
     /// For each subclass, the overrides it was given of pure virtual methods.
     pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
@@ -627,6 +629,7 @@ impl<'a> FnAnalyzer<'a> {
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
             ambiguous_super_calls: HashMap::new(),
+            super_helpers: HashSet::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
@@ -1497,6 +1500,9 @@ impl<'a> FnAnalyzer<'a> {
                     .insert(name.get_final_item().to_string());
                 name
             });
+            if super_fn_cpp_name.is_some() && exception_specification.is_ok() {
+                self.super_helpers.insert(name.name.clone());
+            }
 
             for sub in self.subclasses_by_superclass(sup) {
                 let exception_specification = match &exception_specification {
@@ -4905,7 +4911,8 @@ impl<'a> FnAnalyzer<'a> {
     /// for further analysis phases.
     fn add_constructors_present(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase2> {
         let all_items_found = find_constructors_present(&apis, &self.instantiable_concrete_types);
-        let (apis, ambiguous_super_calls) = refuse_ambiguous_overloads(apis, &all_items_found);
+        let (apis, ambiguous_super_calls) =
+            refuse_ambiguous_overloads(apis, &all_items_found, &self.super_helpers);
         self.ambiguous_super_calls = ambiguous_super_calls;
         // The types Rust holds by value, and so the only ones for which an
         // `impl Drop` costs anything - see the destructor case below.

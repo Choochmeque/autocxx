@@ -13,11 +13,20 @@
 //! value instead of by reference, and both bind the argument passed, both bind
 //! it as an identity conversion and no tie-breaker applies ([over.ics.rank]),
 //! so the call is ambiguous. A private or deleted sibling counts: access and
-//! deletion are checked after resolution. So does a static sibling of an
-//! instance member and the reverse ([over.match.funcs], [over.call.func]).
+//! deletion are checked after resolution.
 //!
-//! Every decision needs facts about the C++ the call sees; where one is not
-//! known the overload is not refused.
+//! A refusal needs every fact below to be definite; any other input is
+//! unknown and refuses nothing.
+//!
+//! | Fact | Definite when |
+//! |---|---|
+//! | the call is emitted by name | the wrapper's body is a placement new or a call by name; a `_super` helper the analysis made |
+//! | same overload set | same namespace, owner and C++ name, or both constructors of one class; same declared arity |
+//! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified ([over.match.funcs], [over.call.func]); never two instance members, whose `volatile` is not reported |
+//! | parameter types are the same C++ type | equal converted spelling, with no `volatile` anywhere and any `std::array` marked |
+//! | value category of the argument passed | read from the conversion; `autocxx_move_or_copy` only where the class's move constructor is callable |
+//! | each side binds that argument | by value or `const&`: always; `&`, `&&`, `const&&`: only for a definite matching category |
+//! | no hidden candidate is better | every identical position is by value or a reference handed exactly its own category |
 
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -32,18 +41,18 @@ use crate::{
                     CppFunctionBody, PointerCppConversion, TypeConversionPolicy, WholeCppConversion,
                 },
                 implicit_constructors::ItemsFound,
-                ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1, MethodKind, ReceiverMutability,
+                ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1, MethodKind,
             },
             type_converter::{Annotated, TypeKind, UnwrittenVolatile},
         },
-        api::{Api, ApiName},
+        api::{Api, ApiName, FuncToConvert},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext},
+        parse::CppRefQualifier,
         type_helpers::{extract_pinned_mutable_reference_type, ptr_is_mut},
         ConvertErrorFromCpp,
     },
     types::{make_ident, Namespace, QualifiedName},
-    vendored_bindgen::callbacks::{Explicitness, SpecialMemberKind},
 };
 
 /// How C++ declared a parameter, as far as telling two overloads apart goes.
@@ -109,14 +118,33 @@ impl ParamPassing {
         )
     }
 
-    /// Whether a parameter declared like this binds `argument`. `None` is an
-    /// argument whose value category is not known.
-    fn binds(&self, argument: Option<Argument>) -> bool {
+    /// Whether a parameter declared like this binds `argument`, where that
+    /// is known.
+    fn binds(&self, argument: Option<Argument>) -> Option<bool> {
         match self {
-            Self::Value(_) | Self::Reference(_, ReferenceKind::Const) => true,
-            Self::Reference(_, ReferenceKind::Mutable) => argument == Some(Argument::LValue),
-            Self::Reference(_, ReferenceKind::RValue | ReferenceKind::ConstRValue) => {
-                argument == Some(Argument::Temporary)
+            Self::Value(_) | Self::Reference(_, ReferenceKind::Const) => Some(true),
+            Self::Reference(_, ReferenceKind::Mutable) => argument.map(|a| a == Argument::LValue),
+            Self::Reference(_, ReferenceKind::RValue) => argument.map(|a| a == Argument::Temporary),
+            Self::Reference(_, ReferenceKind::ConstRValue) => {
+                argument.map(|a| matches!(a, Argument::Temporary | Argument::ConstTemporary))
+            }
+            Self::Other(_) => None,
+        }
+    }
+
+    /// Whether no other declaration of this position could bind `argument`
+    /// better: a value, or a reference handed exactly its own category.
+    fn unbeatable(&self, argument: Option<Argument>) -> bool {
+        match self {
+            Self::Value(_) => true,
+            Self::Reference(_, kind) => {
+                argument
+                    == Some(match kind {
+                        ReferenceKind::Const => Argument::ConstLValue,
+                        ReferenceKind::Mutable => Argument::LValue,
+                        ReferenceKind::RValue => Argument::Temporary,
+                        ReferenceKind::ConstRValue => Argument::ConstTemporary,
+                    })
             }
             Self::Other(_) => false,
         }
@@ -133,10 +161,20 @@ impl ParamPassing {
 /// The value category, and constness, of an argument a generated call passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Argument {
-    /// An rvalue.
+    /// A non-`const` rvalue.
     Temporary,
+    ConstTemporary,
     ConstLValue,
     LValue,
+}
+
+/// What a member's implicit object takes part in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Receiver {
+    /// A free function, a constructor or a static member.
+    None,
+    /// An instance member, and whether it is `&&`-qualified.
+    Instance { rvalue_only: bool },
 }
 
 /// The overload set a function belongs to.
@@ -150,12 +188,15 @@ struct OverloadKey {
 
 struct Overload<'a> {
     key: OverloadKey,
-    /// `None` for a static member or a free function.
-    receiver: Option<ReceiverMutability>,
+    receiver: Receiver,
     params: Vec<&'a ArgumentAnalysis>,
 }
 
-fn overload<'a>(name: &ApiName, analysis: &'a FnAnalysis) -> Option<Overload<'a>> {
+fn overload<'a>(
+    name: &ApiName,
+    fun: &FuncToConvert,
+    analysis: &'a FnAnalysis,
+) -> Option<Overload<'a>> {
     let cpp_name = || Some(name.cpp_name().to_string_for_cpp_generation().to_string());
     let (owner, cpp_name) = match &analysis.kind {
         FnKind::Function => (None, cpp_name()),
@@ -166,16 +207,21 @@ fn overload<'a>(name: &ApiName, analysis: &'a FnAnalysis) -> Option<Overload<'a>
         FnKind::Method { impl_for, .. } => (Some(impl_for.clone()), cpp_name()),
         FnKind::TraitMethod { .. } => return None,
     };
+    let has_object = analysis.param_details.iter().any(|p| p.self_type.is_some());
+    let receiver = if cpp_name.is_some() && has_object {
+        Receiver::Instance {
+            rvalue_only: matches!(fun.ref_qualifier, CppRefQualifier::RValue),
+        }
+    } else {
+        Receiver::None
+    };
     Some(Overload {
         key: OverloadKey {
             namespace: name.name.get_namespace().clone(),
             owner,
             name: cpp_name,
         },
-        receiver: analysis
-            .param_details
-            .iter()
-            .find_map(|p| p.self_type.as_ref().map(|(_, m)| *m)),
+        receiver,
         params: analysis
             .param_details
             .iter()
@@ -198,36 +244,23 @@ fn calls_by_name(analysis: &FnAnalysis) -> bool {
     )
 }
 
-/// What `::autocxx_move_or_copy` hands over for a `T` stored by Rust: the
-/// first of `T&&`, `const T&` and `T&` that `T` can be constructed from.
+/// What `::autocxx_move_or_copy` hands over for a `T` stored by Rust, where
+/// that is known: `T&&` whenever `T` has a callable move constructor, which
+/// overload resolution prefers for a `T` rvalue over every other constructor.
+/// The fallbacks turn on constructors bindgen does not report, such as
+/// templates, so they are never predicted.
 fn move_or_copy_result(
     ty: &Type,
     items_found: &HashMap<QualifiedName, ItemsFound>,
-    deleted_moves: &HashSet<QualifiedName>,
 ) -> Option<Argument> {
     let Type::Path(path) = ty else {
         return None;
     };
-    let name = QualifiedName::from_type_path(path);
-    let found = items_found.get(&name)?;
-    let constructible_from_rvalue = if found.move_constructor.exists() {
-        found.move_constructor.callable_any()
-    } else if deleted_moves.contains(&name) {
-        false
-    } else if found.const_move_constructor.is_some() {
-        return None;
-    } else {
-        // An absent or defaulted-as-deleted move constructor leaves the copy
-        // constructor to take the rvalue.
-        found.const_copy_constructor.callable_any()
-    };
-    Some(if constructible_from_rvalue {
-        Argument::Temporary
-    } else if found.const_copy_constructor.callable_any() {
-        Argument::ConstLValue
-    } else {
-        Argument::LValue
-    })
+    items_found
+        .get(&QualifiedName::from_type_path(path))?
+        .move_constructor
+        .callable_any()
+        .then_some(Argument::Temporary)
 }
 
 /// What the wrapper of the function owning `param` passes for it.
@@ -278,17 +311,39 @@ fn wrapper_argument(
                     | WholeCppConversion::FromRustBytesToStringView {
                         by_reference: false,
                     }
-                    | WholeCppConversion::FromPtrToRValueReference { .. },
-                ..
-            }
-            | TypeConversionPolicy::Pointer {
-                cpp:
-                    PointerCppConversion::FromPtrToMove
-                    | PointerCppConversion::FromPointerToRValueReference,
+                    | WholeCppConversion::FromPtrToRValueReference { is_const: false },
                 ..
             },
             _,
         ) => Some(Argument::Temporary),
+        (
+            TypeConversionPolicy::Whole {
+                cpp: WholeCppConversion::FromPtrToRValueReference { is_const: true },
+                ..
+            },
+            _,
+        ) => Some(Argument::ConstTemporary),
+        (
+            TypeConversionPolicy::Whole {
+                cpp: WholeCppConversion::FromRustBytesToStringView { by_reference: true },
+                ..
+            },
+            _,
+        ) => Some(Argument::ConstLValue),
+        (
+            TypeConversionPolicy::Pointer {
+                cpp:
+                    PointerCppConversion::FromPtrToMove
+                    | PointerCppConversion::FromPointerToRValueReference,
+                pointer,
+                ..
+            },
+            _,
+        ) => Some(if pointer.is_mut() {
+            Argument::Temporary
+        } else {
+            Argument::ConstTemporary
+        }),
         (
             TypeConversionPolicy::Whole {
                 cpp:
@@ -316,9 +371,9 @@ fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
     }
 }
 
-/// The parameter of `this` at which `other` is as good a match for a call
-/// passing `argument` of each parameter, if every other parameter is
-/// identical. Both are of one overload set.
+/// The parameter of `this` at which `other` ties with it for a call passing
+/// `argument` of each parameter, where that is proven. Both are of one
+/// overload set.
 fn ambiguous_parameter(
     this: &Overload,
     other: &Overload,
@@ -327,30 +382,54 @@ fn ambiguous_parameter(
     if this.params.len() != other.params.len() {
         return None;
     }
-    // Two instance members differing in constness are ranked on the object.
-    if let (Some(a), Some(b)) = (this.receiver, other.receiver) {
-        if a != b {
-            return None;
-        }
+    let receivers_tie = match (this.receiver, other.receiver) {
+        (Receiver::None | Receiver::Instance { .. }, Receiver::None) => true,
+        (Receiver::None, Receiver::Instance { rvalue_only }) => !rvalue_only,
+        (Receiver::Instance { .. }, Receiver::Instance { .. }) => false,
+    };
+    if !receivers_tie {
+        return None;
     }
     let mut ambiguous_at = None;
     for (mine, theirs) in this.params.iter().zip(other.params.iter()) {
+        let passed = argument(mine);
         if mine.passing == theirs.passing {
+            if !mine.passing.unbeatable(passed) {
+                return None;
+            }
             continue;
         }
         let one_by_value = matches!(mine.passing, ParamPassing::Value(_))
             != matches!(theirs.passing, ParamPassing::Value(_));
-        let passed = argument(mine);
         if !(one_by_value
             && mine.passing.referent() == theirs.passing.referent()
-            && mine.passing.binds(passed)
-            && theirs.passing.binds(passed))
+            && mine.passing.binds(passed) == Some(true)
+            && theirs.passing.binds(passed) == Some(true))
         {
             return None;
         }
         ambiguous_at.get_or_insert_with(|| mine.name.to_token_stream().to_string());
     }
     ambiguous_at
+}
+
+/// Whether some position of the set is declared by value in one member and
+/// by reference to the same type in another, which every tie needs.
+fn may_tie(members: &[&Overload]) -> bool {
+    let mut seen: HashMap<(usize, &str), (bool, bool)> = HashMap::new();
+    for member in members {
+        for (index, param) in member.params.iter().enumerate() {
+            let Some(referent) = param.passing.referent() else {
+                continue;
+            };
+            let entry = seen.entry((index, referent)).or_default();
+            match param.passing {
+                ParamPassing::Value(_) => entry.0 = true,
+                _ => entry.1 = true,
+            }
+        }
+    }
+    seen.values().any(|(value, reference)| *value && *reference)
 }
 
 /// The refusal of `analysis`, which `ambiguous_parameter` cannot select.
@@ -392,9 +471,13 @@ pub(crate) struct AmbiguousSuperCall {
 /// Refuses each wrapper whose call by name C++ cannot resolve to the function
 /// it wraps, and reports by superclass each virtual method whose `_super`
 /// helper call is equally unresolvable.
+///
+/// Linear in the parameters of all the functions, plus the square of the size
+/// of each overload set which mixes a value and a reference at one position.
 pub(crate) fn refuse_ambiguous_overloads(
     apis: ApiVec<FnPrePhase1>,
     items_found: &HashMap<QualifiedName, ItemsFound>,
+    super_helpers: &HashSet<QualifiedName>,
 ) -> (
     ApiVec<FnPrePhase1>,
     HashMap<QualifiedName, AmbiguousSuperCall>,
@@ -408,29 +491,16 @@ pub(crate) fn refuse_ambiguous_overloads(
             _ => None,
         })
         .collect();
-    let deleted_moves: HashSet<QualifiedName> = apis
-        .iter()
-        .filter_map(|api| match api {
-            Api::Function { fun, analysis, .. }
-                if matches!(fun.special_member, Some(SpecialMemberKind::MoveConstructor))
-                    && matches!(fun.is_deleted, Some(Explicitness::Deleted)) =>
-            {
-                match &analysis.kind {
-                    FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
-                        Some(impl_for.clone())
-                    }
-                    FnKind::Function => None,
-                }
-            }
-            _ => None,
-        })
-        .collect();
-    let move_or_copy = |ty: &Type| move_or_copy_result(ty, items_found, &deleted_moves);
+    let move_or_copy = |ty: &Type| move_or_copy_result(ty, items_found);
     let wrapper = |p: &ArgumentAnalysis| wrapper_argument(p, &move_or_copy);
     let overloads: Vec<Option<Overload>> = apis
         .iter()
         .map(|api| match api {
-            Api::Function { name, analysis, .. } => overload(name, analysis),
+            Api::Function {
+                name,
+                fun,
+                analysis,
+            } => overload(name, fun, analysis),
             _ => None,
         })
         .collect();
@@ -440,9 +510,16 @@ pub(crate) fn refuse_ambiguous_overloads(
             sets.entry(&overload.key).or_default().push(index);
         }
     }
+    sets.retain(|_, members| {
+        let members: Vec<&Overload> = members
+            .iter()
+            .filter_map(|i| overloads[*i].as_ref())
+            .collect();
+        members.len() > 1 && may_tie(&members)
+    });
     let ambiguous = |index: usize, argument: &dyn Fn(&ArgumentAnalysis) -> Option<Argument>| {
         let this = overloads[index].as_ref()?;
-        sets[&this.key]
+        sets.get(&this.key)?
             .iter()
             .filter(|other| **other != index)
             .find_map(|other| ambiguous_parameter(this, overloads[*other].as_ref()?, argument))
@@ -458,12 +535,8 @@ pub(crate) fn refuse_ambiguous_overloads(
             if analysis.deps.iter().any(|dep| ignored_types.contains(dep)) {
                 return None;
             }
-            if let FnKind::Method {
-                impl_for,
-                method_kind: MethodKind::Virtual(_),
-            } = &analysis.kind
-            {
-                if !super_calls.contains_key(impl_for) {
+            if let FnKind::Method { impl_for, .. } = &analysis.kind {
+                if super_helpers.contains(&name.name) && !super_calls.contains_key(impl_for) {
                     if let Some(parameter) = ambiguous(index, &super_argument) {
                         super_calls.insert(
                             impl_for.clone(),
