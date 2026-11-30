@@ -244,6 +244,12 @@ pub(crate) enum WholeCppConversion {
     MoveOrCopy,
     FromUniquePtrToValue,
     FromPtrToValue,
+    /// `static_cast<T&&>(*p)`, or `const T&&` where `is_const`: an rvalue
+    /// reference parameter, handed exactly the type it declares so that a
+    /// sibling overload differing in constness is not chosen instead.
+    FromPtrToRValueReference {
+        is_const: bool,
+    },
     FromValueToUniquePtr,
     FromReturnValueToPlacementPtr,
     /// Build a `std::string_view` over bytes Rust lent for this call, which
@@ -278,7 +284,9 @@ impl WholeCppConversion {
             // would also rewrite the C++ generated for every override which
             // takes an ordinary copyable POD.
             Self::None | Self::MoveOrCopy => Self::None,
-            Self::FromUniquePtrToValue | Self::FromPtrToValue => Self::FromValueToUniquePtr,
+            Self::FromUniquePtrToValue
+            | Self::FromPtrToValue
+            | Self::FromPtrToRValueReference { .. } => Self::FromValueToUniquePtr,
             Self::FromValueToUniquePtr => Self::FromUniquePtrToValue,
             // `Move` changes no type either, but it is not the same as nothing:
             // it is what a by-value parameter of a type with no copy
@@ -542,7 +550,9 @@ impl TypeConversionPolicy {
             } => parse_quote! { &[u8] },
             Self::Whole {
                 ty,
-                cpp: WholeCppConversion::FromPtrToValue,
+                cpp:
+                    WholeCppConversion::FromPtrToValue
+                    | WholeCppConversion::FromPtrToRValueReference { .. },
                 ..
             } => parse_quote! { *mut #ty },
             _ => self.cxxbridge_type(),
@@ -972,7 +982,7 @@ mod tests {
             ),
             TypeConversionPolicy::whole(
                 ty("Bob"),
-                WholeCppConversion::FromPtrToValue,
+                WholeCppConversion::FromPtrToRValueReference { is_const: false },
                 WholeRustConversion::FromRValueParamToPtr,
             ),
             // A non-POD return, and the inverses of the two above.

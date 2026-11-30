@@ -4606,7 +4606,9 @@ impl<'a> FnAnalyzer<'a> {
                 } else if is_rvalue_ref {
                     TypeConversionPolicy::whole(
                         (*tp.elem).clone(),
-                        WholeCppConversion::FromPtrToValue,
+                        WholeCppConversion::FromPtrToRValueReference {
+                            is_const: !ptr_is_mut(&tp.mutability),
+                        },
                         WholeRustConversion::FromRValueParamToPtr,
                     )
                 } else if matches!(

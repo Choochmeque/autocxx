@@ -34,7 +34,9 @@ impl TypeConversionPolicy {
                 ..
             } => self.unique_ptr_wrapped_type(cpp_name_map),
             Self::Whole {
-                cpp: WholeCppConversion::FromPtrToValue,
+                cpp:
+                    WholeCppConversion::FromPtrToValue
+                    | WholeCppConversion::FromPtrToRValueReference { .. },
                 ..
             } => Ok(format!("{}*", self.unwrapped_type_as_string(cpp_name_map)?)),
             // What cxx hands the wrapper for the bridge's `&[u8]`. Spelt here
@@ -172,6 +174,14 @@ impl TypeConversionPolicy {
                 "std::make_unique<{}>({})",
                 self.unconverted_type(cpp_name_map)?,
                 var_name
+            )),
+            Self::Whole {
+                ty,
+                cpp: WholeCppConversion::FromPtrToRValueReference { is_const },
+                ..
+            } => Some(format!(
+                "static_cast<{}&&>(*{var_name})",
+                cpp_name_map.pointee_to_cpp(ty, !is_const)?
             )),
             Self::Whole {
                 cpp: WholeCppConversion::FromPtrToValue,
