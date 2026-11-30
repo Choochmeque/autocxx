@@ -8088,6 +8088,200 @@ fn test_by_value_overloads_of_classes_without_a_callable_move_constructor_bind()
     run_test("", hdr, rs, &["Picker", "V", "T"], &[]);
 }
 
+/// A `T(const T&&)` move constructor loses a `T` rvalue to a forwarding
+/// template, so what `autocxx_move_or_copy` hands over is not known and the
+/// by-value overload beside the private `X&&` one is not refused. The class
+/// does not build with autocxx at all - its vector support moves through the
+/// deleted template - so this checks the refusal without building.
+#[test]
+fn test_by_value_overload_of_a_class_moved_only_from_const_rvalues_is_not_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class X {
+        public:
+            X() {}
+            X(const X&) {}
+            X(const X&&) {}
+            template <typename U> X(U&&) = delete;
+        };
+        class Picker {
+        public:
+            static uint32_t pick(X) { return 1; }
+        private:
+            static uint32_t pick(X&&) { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Picker", "X"], &[], None),
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec!["pub fn pick".to_string()]),
+            make_string_absence_finder(vec![ambiguous_call_stub("pick")]),
+        ])),
+        None,
+    );
+}
+
+const FOO_AND_BAR: &str = indoc! {"
+    #include <cstdint>
+    class Foo {
+    public:
+        Foo() : n_(0) {}
+        Foo(uint32_t n) : n_(n) {}
+        Foo(const Foo& o) : n_(o.n_) {}
+        Foo(Foo&& o) : n_(o.n_) {}
+        ~Foo() {}
+        uint32_t n() const { return n_; }
+    private:
+        uint32_t n_;
+    };
+    struct Bar {
+        Bar() {}
+        ~Bar() {}
+    };
+"};
+
+/// A sibling whose `long double` parameter autocxx cannot convert is not a
+/// one-parameter overload: it binds no call `f(Foo)` makes, so `f(Foo)` binds
+/// and runs.
+#[test]
+fn test_overload_beside_a_sibling_with_an_unconvertible_parameter_binds() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            inline uint32_t f(Foo) { return 1; }
+            inline uint32_t f(const Foo&, long double) { return 2; }
+        "}
+    );
+    let rs = quote! {
+        assert_eq!(ffi::f(ffi::Foo::new().within_unique_ptr()), 1);
+    };
+    run_test("", &hdr, rs, &["f", "Foo"], &[]);
+}
+
+/// A by-value return is handed back through a parameter autocxx adds, which
+/// is no parameter of the C++ function: `g(const Bar&)` and `g(Bar, Foo*)`
+/// take different numbers of arguments, and both bind and run.
+#[test]
+fn test_overload_returning_by_value_beside_an_out_parameter_overload_binds() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            inline Foo g(const Bar&) { return Foo(1); }
+            inline uint32_t g(Bar, Foo* out) { return out == nullptr ? 2 : 3; }
+        "}
+    );
+    let rs = quote! {
+        let bar = ffi::Bar::new().within_unique_ptr();
+        assert_eq!(ffi::g(&bar).within_unique_ptr().n(), 1);
+        assert_eq!(
+            unsafe { ffi::g1(ffi::Bar::new().within_unique_ptr(), std::ptr::null_mut()) },
+            2
+        );
+    };
+    run_test("", &hdr, rs, &["g", "Foo", "Bar"], &[]);
+}
+
+/// Virtual methods with no `_super` helper - one refused for its `long double`
+/// return - and siblings which keep an unconvertible parameter do not stop a
+/// subclass for calls which would tie: the subclass builds and runs.
+#[test]
+fn test_subclass_beside_virtuals_without_super_helpers_builds() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            class Base {
+            public:
+                Base() {}
+                virtual ~Base() {}
+                virtual long double h(Foo) { return 1; }
+                static long double h(const Foo&) { return 2; }
+                virtual uint32_t f(Foo) { return 1; }
+                static uint32_t f(const Foo&, long double) { return 2; }
+                uint32_t other() const { return 5; }
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let o = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(o.borrow().as_ref().other(), 5);
+        },
+        quote! { subclass!("Base", MySub) generate!("Foo") },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Base_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Base_methods for MySub {}
+        }),
+    );
+}
+
+/// `std::nullptr_t` and `const void*` are both spelled with `c_void` in Rust,
+/// so a parameter of one beside a reference to the other is not taken for a
+/// tie, and with every call wrapped the `const&` overload binds and runs.
+#[test]
+fn test_overload_by_reference_beside_a_nullptr_overload_binds_forced() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t f(decltype(nullptr)) { return 1; }
+        inline uint32_t f(const void* const&) { return 2; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p: *const autocxx::c_void = std::ptr::null();
+            assert_eq!(unsafe { ffi::f1(&p) }, 2);
+        },
+        directives_from_lists(&["f"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        None,
+        None,
+    );
+}
+
+/// A protected member gets no wrapper, so overloads which would tie leave
+/// nothing behind, as before, rather than a stub.
+#[test]
+fn test_protected_overloads_which_would_tie_leave_no_stub() {
+    let hdr = format!(
+        "{FOO_AND_BAR}{}",
+        indoc! {"
+            class M {
+            public:
+                M() {}
+                uint32_t other() const { return 5; }
+            protected:
+                static uint32_t g(Foo) { return 1; }
+                static uint32_t g(const Foo&) { return 2; }
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+        },
+        directives_from_lists(&["M", "Foo"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            ambiguous_call_stub("g"),
+            ambiguous_call_stub("g1"),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_ns_constructor() {
     let cxx = indoc! {"
