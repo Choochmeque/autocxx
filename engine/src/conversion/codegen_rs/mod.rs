@@ -1878,6 +1878,31 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
+        let get_str: Option<ImplItem> = lookup.get_str(self.unsafe_policy).map(|value| {
+            let value: &Type = value;
+            let get_str_id = make_ident(MapShim::GetStr.cpp_name(name, self.config));
+            let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+            result.extern_c_mod_items.push(parse_quote! {
+                fn #get_str_id(self_: &#bridge_id, key: &str) -> *const #bridge_value;
+            });
+            let doc = map_get_str_doc();
+            // SAFETY: the shim answers null or the address of the mapped
+            // value in a node of the map `self` borrows - never anything
+            // derived from `key`, whose bytes C++ copied into a temporary
+            // std::string that is gone before the shim returns. A node and its
+            // value stay put until the map is mutated or destroyed; the result
+            // borrows `self` (not `key`), and Rust's only routes to either are
+            // `Pin<&mut Self>` or dropping the owner, both shut out while it
+            // lives. C++ doing either behind a live reference is the caller's
+            // to exclude under autocxx's references policy.
+            parse_quote! {
+                #[doc = #doc]
+                pub fn get_str(&self, key: &str) -> Option<&#value> {
+                    let found = cxxbridge::#get_str_id(self, key);
+                    unsafe { found.as_ref() }
+                }
+            }
+        });
         let iter: ImplItem = match iter {
             Ok((key, value)) => {
                 let (key, value): (&Type, &Type) = (key, value);
@@ -1987,6 +2012,8 @@ impl<'a> RsCodeGenerator<'a> {
                 }
 
                 #get
+
+                #get_str
 
                 #iter
             }
@@ -3169,6 +3196,17 @@ fn map_get_doc() -> String {
     "The value stored under `key`, found by one `std::map::find`, or `None`.\n\n\
      A reference into the map itself, not a copy: it lives as long as the \
      borrow of the map, during which C++ must not mutate or destroy the map."
+        .to_string()
+}
+
+fn map_get_str_doc() -> String {
+    "The value stored under the key whose bytes are `key`, or `None`.\n\n\
+     Builds one C++ `std::string` from `key` on every call, which allocates \
+     when `key` is longer than the small-string buffer (15 bytes on \
+     libstdc++, 22 on libc++); if that allocation fails the process aborts. \
+     In a loop, build the key once with `cxx::let_cxx_string!` and call \
+     `get`. `key` may contain NUL bytes; keys stored in C++ which are not \
+     UTF-8 are reachable only through `get`."
         .to_string()
 }
 

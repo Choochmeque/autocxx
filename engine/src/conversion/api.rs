@@ -148,6 +148,8 @@ pub(crate) enum MapLookup {
         /// Why `get` alone is withheld: the comparator. `iter` never compares
         /// keys.
         get_withheld: Option<MapLookupRefusal>,
+        /// Whether the key is `std::string`, so `get` has a `&str` sibling.
+        string_key: bool,
     },
     Withheld(MapLookupRefusal),
 }
@@ -178,6 +180,20 @@ impl MapLookup {
                 let types = (key.as_ref(), value.as_ref());
                 (get_withheld.clone().map_or(Ok(types), Err), Ok(types))
             }
+        }
+    }
+
+    /// `get_str`'s mapped bridge type: exactly where `get` is generated and
+    /// the key is `std::string`. Elsewhere there is no `get_str` at all.
+    pub(crate) fn get_str(&self, policy: &UnsafePolicy) -> Option<&Type> {
+        match (self.operations(policy).0, self) {
+            (
+                Ok((_, value)),
+                Self::Typed {
+                    string_key: true, ..
+                },
+            ) => Some(value),
+            _ => None,
         }
     }
 }
@@ -273,6 +289,8 @@ pub(crate) enum MapShim {
     /// One `std::map::find`, answering the address of the mapped value or
     /// null.
     Get,
+    /// [`MapShim::Get`] with the key made from a `&str`'s bytes.
+    GetStr,
     /// Makes the cursor `next` walks: the map's `begin` and `end`.
     Iter,
     /// Writes the addresses of the cursor's key and mapped value and
@@ -288,6 +306,7 @@ impl MapShim {
             Self::Len => "len",
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
+            Self::GetStr => "get_str",
             Self::Iter => "iter",
             Self::Next => "next",
         }

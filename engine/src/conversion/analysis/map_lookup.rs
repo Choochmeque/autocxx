@@ -104,6 +104,8 @@ pub(crate) struct MapArguments {
     pub(crate) value: LookupArgument,
     /// Whether the comparator is `std::less<Key>`, which only `get` needs.
     pub(crate) comparator: Result<(), MapLookupRefusal>,
+    /// Whether the key is `std::string`, which `get_str` needs.
+    pub(crate) string_key: bool,
 }
 
 /// The key and mapped type `get` and `iter` are generated over for the
@@ -123,6 +125,7 @@ pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefu
     let (value, value_cpp) = cpp_name_parts(value).ok_or_else(|| unspelled(value))?;
     let (comparator, comparator_cpp) =
         cpp_name_parts(comparator).ok_or_else(|| unspelled(comparator))?;
+    let string_key = matches!(kind(key, &key_cpp), Kind::String);
     let key = match kind(key, &key_cpp) {
         Kind::Integral => LookupArgument {
             ty: key.clone(),
@@ -159,6 +162,7 @@ pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefu
         key,
         value,
         comparator,
+        string_key,
     })
 }
 
@@ -404,6 +408,22 @@ mod tests {
         assert_eq!(key.ty, parse_quote! { bool });
         assert_eq!(value.ty, parse_quote! { f64 });
         assert!(lookup(int(), string()).is_ok());
+    }
+
+    /// `get_str` is for a `std::string` key alone.
+    #[test]
+    fn only_a_string_key_is_a_string_key() {
+        let string_key = |key: Type| {
+            let comparator = less(&key);
+            lookup_arguments(&map(&key, &int(), &comparator))
+                .unwrap()
+                .string_key
+        };
+        assert!(string_key(string()));
+        assert!(!string_key(int()));
+        assert!(!string_key(
+            parse_quote! { __bindgen_marker_CppName<bool, "bool"> }
+        ));
     }
 
     #[test]

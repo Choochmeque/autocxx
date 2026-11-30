@@ -334,8 +334,10 @@ impl<'a> CppCodeGenerator<'a> {
                             self.generate_const_ref_shims(api.name())
                         }
                         Some(HolderSurface::Map { lookup }) => {
-                            let (get, iter) = lookup.operations(&self.config.unsafe_policy);
-                            self.generate_map_shims(api.name(), get.is_ok(), iter.is_ok())
+                            let policy = &self.config.unsafe_policy;
+                            let (get, iter) = lookup.operations(policy);
+                            let get_str = lookup.get_str(policy).is_some();
+                            self.generate_map_shims(api.name(), get.is_ok(), get_str, iter.is_ok())
                         }
                         None => {}
                     }
@@ -1229,13 +1231,19 @@ impl<'a> CppCodeGenerator<'a> {
     /// throw. `iter` allocates the cursor, which holds two `const_iterator`s
     /// and is all that is allocated; `next` compares, dereferences and
     /// increments one, none of which calls the comparator or throws.
-    /// `addressof`, because a class may overload `operator&`.
-    fn generate_map_shims(&mut self, tn: &QualifiedName, get: bool, iter: bool) {
+    /// `addressof`, because a class may overload `operator&`. `get_str` is
+    /// `get` over a `std::string` made from the `&str`'s bytes: one
+    /// allocation beyond the small-string buffer, aborting if it fails, as
+    /// cxx's thunks are `noexcept`.
+    fn generate_map_shims(&mut self, tn: &QualifiedName, get: bool, get_str: bool, iter: bool) {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = vec![MapShim::Len, MapShim::IsEmpty];
         if get {
             shims.push(MapShim::Get);
+        }
+        if get_str {
+            shims.push(MapShim::GetStr);
         }
         let mut lines = Vec::new();
         if iter {
@@ -1256,6 +1264,9 @@ impl<'a> CppCodeGenerator<'a> {
                     MapShim::Get => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
+                    MapShim::GetStr => format!(
+                        "inline const {holder}::mapped_type* {name}(const {holder}& self, ::rust::Str key) {{ const auto found = self.find({holder}::key_type(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
+                    ),
                     MapShim::Iter => format!(
                         "inline ::std::unique_ptr<{cursor}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{self.begin(), self.end()}}); }}"
                     ),
@@ -1265,13 +1276,17 @@ impl<'a> CppCodeGenerator<'a> {
                 }
             });
         let declaration = lines.into_iter().chain(declaration).join("\n");
+        let mut headers = vec![
+            Header::System("map"),
+            Header::System("memory"),
+            Header::System("cstddef"),
+        ];
+        if get_str {
+            headers.extend([Header::System("string"), Header::CxxH]);
+        }
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),
-            headers: vec![
-                Header::System("map"),
-                Header::System("memory"),
-                Header::System("cstddef"),
-            ],
+            headers,
             ..Default::default()
         })
     }
