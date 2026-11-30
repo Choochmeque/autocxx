@@ -1,0 +1,459 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Whether a bound `std::map` gets `get`.
+//!
+//! Decided from the specialization's arguments when its concrete type is
+//! made ([`lookup_arguments`]), and settled against the mapped class once
+//! analysis is done ([`settle_map_lookups`], [`withhold_lookup_over_ignored`]).
+//! Either way only `get` is withheld: the map itself stays bound.
+
+use indexmap::map::IndexMap as HashMap;
+use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
+
+use crate::conversion::{
+    api::{Api, HolderSurface, MapLookup, MapLookupRefusal},
+    apivec::ApiVec,
+    parse::cpp_name_parts,
+    ConvertErrorFromCpp,
+};
+use crate::types::QualifiedName;
+
+use super::fun::FnPhase;
+
+/// `std::string` as a completed specialization's argument spells it.
+const STD_STRING: &str = "std::basic_string<char, std::char_traits<char>, std::allocator<char>>";
+
+/// The integer kinds bindgen renders under `std::os::raw`.
+const INTEGERS: &[&str] = &[
+    "c_schar",
+    "c_uchar",
+    "c_short",
+    "c_ushort",
+    "c_int",
+    "c_uint",
+    "c_long",
+    "c_ulong",
+    "c_longlong",
+    "c_ulonglong",
+];
+
+/// A key or mapped type `get` is generated over, before conversion.
+#[derive(Debug, PartialEq)]
+pub(crate) struct LookupArgument {
+    /// What to convert for the bridge.
+    pub(crate) ty: Type,
+    /// The class it names, if it is one.
+    pub(crate) class: Option<QualifiedName>,
+    /// Its C++ spelling, for messages.
+    pub(crate) cpp: String,
+}
+
+enum Kind {
+    /// `bool` or an integer.
+    Integral,
+    Float,
+    Character,
+    Pointer,
+    String,
+    Container,
+    Class(QualifiedName),
+    Other,
+}
+
+/// What the argument `ty`, the `T` of a `__bindgen_marker_CppName<T,
+/// "spelling">`, is.
+fn kind(ty: &Type, spelling: &str) -> Kind {
+    let typ = match ty {
+        Type::Ptr(_) => return Kind::Pointer,
+        Type::Path(typ) if typ.qself.is_none() => typ,
+        _ => return Kind::Other,
+    };
+    let idents: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    let idents: Vec<&str> = idents.iter().map(String::as_str).collect();
+    match idents.as_slice() {
+        ["bool"] => Kind::Integral,
+        ["f32"] | ["f64"] => Kind::Float,
+        ["std", "os", "raw", "c_char"] => Kind::Character,
+        ["std", "os", "raw", builtin] if INTEGERS.contains(builtin) => Kind::Integral,
+        ["root", "std", .., "basic_string"] if spelling == STD_STRING => Kind::String,
+        ["root", "std", .., "vector"] => Kind::Container,
+        ["root", "std", ..] => Kind::Other,
+        ["root", _, ..] if typ.path.segments.iter().all(|s| s.arguments.is_empty()) => {
+            Kind::Class(QualifiedName::from_type_path(typ))
+        }
+        _ => Kind::Other,
+    }
+}
+
+/// The key and mapped type `get` is generated over for the completed
+/// `std::map` specialization `map`, or why it is not generated.
+///
+/// Keys are those whose `std::less` is the built-in `<` or
+/// `std::string`'s `noexcept` comparison, so `find` cannot throw; and only
+/// under that comparator.
+pub(crate) fn lookup_arguments(
+    map: &Type,
+) -> Result<(LookupArgument, LookupArgument), MapLookupRefusal> {
+    let arguments = template_arguments(map);
+    let [key, value, comparator, _allocator] = arguments.as_slice() else {
+        return Err(MapLookupRefusal::OtherKey(
+            quote::ToTokens::to_token_stream(map).to_string(),
+        ));
+    };
+    let (key, key_cpp) = cpp_name_parts(key).ok_or_else(|| unspelled(key))?;
+    let (value, value_cpp) = cpp_name_parts(value).ok_or_else(|| unspelled(value))?;
+    let (comparator, comparator_cpp) =
+        cpp_name_parts(comparator).ok_or_else(|| unspelled(comparator))?;
+    let key = match kind(key, &key_cpp) {
+        Kind::Integral => LookupArgument {
+            ty: key.clone(),
+            class: None,
+            cpp: key_cpp,
+        },
+        Kind::String => string_argument(key_cpp),
+        Kind::Float => return Err(MapLookupRefusal::FloatKey(key_cpp)),
+        Kind::Character => return Err(MapLookupRefusal::CharacterKey(key_cpp)),
+        Kind::Pointer => return Err(MapLookupRefusal::PointerKey(key_cpp)),
+        Kind::Container => return Err(MapLookupRefusal::ContainerKey(key_cpp)),
+        Kind::Class(_) => return Err(MapLookupRefusal::ClassOrEnumKey(key_cpp)),
+        Kind::Other => return Err(MapLookupRefusal::OtherKey(key_cpp)),
+    };
+    check_comparator(comparator, comparator_cpp, &key.cpp)?;
+    let value = match kind(value, &value_cpp) {
+        Kind::Integral | Kind::Float => LookupArgument {
+            ty: value.clone(),
+            class: None,
+            cpp: value_cpp,
+        },
+        Kind::String => string_argument(value_cpp),
+        Kind::Class(qn) => LookupArgument {
+            ty: value.clone(),
+            class: Some(qn),
+            cpp: value_cpp,
+        },
+        Kind::Character => return Err(MapLookupRefusal::CharacterValue(value_cpp)),
+        Kind::Pointer => return Err(MapLookupRefusal::PointerValue(value_cpp)),
+        Kind::Container => return Err(MapLookupRefusal::ContainerValue(value_cpp)),
+        Kind::Other => return Err(MapLookupRefusal::OtherValue(value_cpp)),
+    };
+    Ok((key, value))
+}
+
+fn string_argument(cpp: String) -> LookupArgument {
+    LookupArgument {
+        ty: parse_quote! { root::std::string },
+        class: None,
+        cpp,
+    }
+}
+
+fn unspelled(argument: &Type) -> MapLookupRefusal {
+    MapLookupRefusal::OtherKey(quote::ToTokens::to_token_stream(argument).to_string())
+}
+
+/// Whether `comparator` is `std::less<Key>`. Its argument is compared by
+/// spelling, which the specialization's completion checked against the
+/// argument's type.
+fn check_comparator(
+    comparator: &Type,
+    comparator_cpp: String,
+    key_cpp: &str,
+) -> Result<(), MapLookupRefusal> {
+    let refused = || MapLookupRefusal::UserComparator(comparator_cpp.clone());
+    let Type::Path(typ) = comparator else {
+        return Err(refused());
+    };
+    let idents: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    if typ.qself.is_some() || idents != ["root", "std", "less"] {
+        return Err(refused());
+    }
+    let arguments = template_arguments(comparator);
+    let [argument] = arguments.as_slice() else {
+        return Err(refused());
+    };
+    let (argument, argument_cpp) = cpp_name_parts(argument).ok_or_else(refused)?;
+    if argument_cpp == key_cpp {
+        return Ok(());
+    }
+    match argument {
+        Type::Path(TypePath { path, .. })
+            if path.segments.last().is_some_and(|s| s.ident == "c_void") =>
+        {
+            Err(MapLookupRefusal::TransparentComparator)
+        }
+        _ => Err(refused()),
+    }
+}
+
+/// The type arguments of the last segment of `ty`.
+fn template_arguments(ty: &Type) -> Vec<&Type> {
+    let Type::Path(typ) = ty else {
+        return Vec::new();
+    };
+    match typ.path.segments.last().map(|s| &s.arguments) {
+        Some(PathArguments::AngleBracketed(args)) => args
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                GenericArgument::Type(ty) => Some(ty),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Withholds `get` from every map whose mapped class did not come through
+/// analysis as a class autocxx generates.
+///
+/// Run before ignored items' dependents are removed, so that a mapped class
+/// which cannot be bound costs the map its `get` and not the map itself.
+pub(crate) fn settle_map_lookups(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+    let not_generated: HashMap<QualifiedName, MapLookupRefusal> = apis
+        .iter()
+        .filter_map(|api| {
+            let value = api.name().to_cpp_name();
+            let refusal = match api {
+                Api::Struct { .. } => return None,
+                Api::Enum { .. } => MapLookupRefusal::EnumValue(value),
+                Api::IgnoredItem { err, .. } => MapLookupRefusal::ValueNotGenerated {
+                    value,
+                    why: err.to_string(),
+                },
+                _ => MapLookupRefusal::ValueNotGenerated {
+                    value,
+                    why: "it is not a class autocxx generates".to_string(),
+                },
+            };
+            Some((api.name().clone(), refusal))
+        })
+        .collect();
+    let generated: Vec<QualifiedName> = apis
+        .iter()
+        .filter(|api| matches!(api, Api::Struct { .. }))
+        .map(|api| api.name().clone())
+        .collect();
+    apis.into_iter()
+        .map(|mut api| {
+            if let Some(lookup) = map_lookup_mut(&mut api) {
+                if let MapLookup::Get {
+                    value_class: Some(class),
+                    ..
+                } = lookup
+                {
+                    if !generated.contains(class) {
+                        let refusal = not_generated.get(class).cloned().unwrap_or_else(|| {
+                            MapLookupRefusal::ValueNotGenerated {
+                                value: class.to_cpp_name(),
+                                why: "nothing declares it".to_string(),
+                            }
+                        });
+                        *lookup = MapLookup::Withheld(refusal);
+                    }
+                }
+            }
+            api
+        })
+        .collect()
+}
+
+/// Withholds `get` from a map which depends on an item `ignored` lists,
+/// which only its mapped class can be, rather than leave the map to be
+/// ignored with it.
+pub(crate) fn withhold_lookup_over_ignored(
+    mut api: Api<FnPhase>,
+    ignored: &HashMap<QualifiedName, ConvertErrorFromCpp>,
+) -> Api<FnPhase> {
+    if let Some(lookup) = map_lookup_mut(&mut api) {
+        if let MapLookup::Get {
+            deps, value_class, ..
+        } = lookup
+        {
+            if let Some((dep, err)) = deps
+                .iter()
+                .find_map(|dep| ignored.get(dep).map(|err| (dep, err)))
+            {
+                let value = value_class.as_ref().unwrap_or(dep).to_cpp_name();
+                *lookup = MapLookup::Withheld(MapLookupRefusal::ValueNotGenerated {
+                    value,
+                    why: err.to_string(),
+                });
+            }
+        }
+    }
+    api
+}
+
+fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
+    match api {
+        Api::ConcreteType {
+            holder_surface: Some(HolderSurface::Map { lookup }),
+            ..
+        } => Some(lookup),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{lookup_arguments, LookupArgument};
+    use crate::conversion::api::MapLookupRefusal;
+    use syn::{parse_quote, Type};
+
+    fn int() -> Type {
+        parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_int, "int"> }
+    }
+
+    fn string() -> Type {
+        parse_quote! {
+            __bindgen_marker_CppName<root::std::basic_string<
+                __bindgen_marker_CppName<::std::os::raw::c_char, "char">,
+                __bindgen_marker_CppName<root::std::char_traits<__bindgen_marker_CppName<::std::os::raw::c_char, "char">>, "std::char_traits<char>">,
+                __bindgen_marker_CppName<root::std::allocator<__bindgen_marker_CppName<::std::os::raw::c_char, "char">>, "std::allocator<char>">,
+            >, "std::basic_string<char, std::char_traits<char>, std::allocator<char>>">
+        }
+    }
+
+    fn less(of: &Type) -> Type {
+        let spelling = format!("std::less<{}>", spelling(of));
+        parse_quote! { __bindgen_marker_CppName<root::std::less<#of>, #spelling> }
+    }
+
+    fn spelling(ty: &Type) -> String {
+        super::cpp_name_parts(ty).unwrap().1
+    }
+
+    /// `std::map<K, V, C>`, with an allocator nothing reads.
+    fn map(key: &Type, value: &Type, comparator: &Type) -> Type {
+        parse_quote! {
+            root::std::map<#key, #value, #comparator,
+                __bindgen_marker_CppName<root::std::allocator<::std::os::raw::c_int>, "std::allocator<int>">>
+        }
+    }
+
+    fn lookup(
+        key: Type,
+        value: Type,
+    ) -> Result<(LookupArgument, LookupArgument), MapLookupRefusal> {
+        let comparator = less(&key);
+        lookup_arguments(&map(&key, &value, &comparator))
+    }
+
+    fn refusal(key: Type, value: Type) -> String {
+        lookup(key, value).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn integral_and_string_keys_with_scalar_string_and_class_values() {
+        let (key, value) = lookup(int(), int()).unwrap();
+        assert_eq!(key.ty, parse_quote! { ::std::os::raw::c_int });
+        assert_eq!(value.class, None);
+        let (key, value) = lookup(
+            string(),
+            parse_quote! { __bindgen_marker_CppName<root::ns::V, "ns::V"> },
+        )
+        .unwrap();
+        assert_eq!(key.ty, parse_quote! { root::std::string });
+        assert_eq!(value.class.unwrap().to_cpp_name(), "ns::V");
+        let (key, value) = lookup(
+            parse_quote! { __bindgen_marker_CppName<bool, "bool"> },
+            parse_quote! { __bindgen_marker_CppName<f64, "double"> },
+        )
+        .unwrap();
+        assert_eq!(key.ty, parse_quote! { bool });
+        assert_eq!(value.ty, parse_quote! { f64 });
+        assert!(lookup(int(), string()).is_ok());
+    }
+
+    #[test]
+    fn keys_outside_the_list_are_refused() {
+        for (key, why) in [
+            (
+                parse_quote! { __bindgen_marker_CppName<f32, "float"> },
+                "`float` is floating-point",
+            ),
+            (
+                parse_quote! { __bindgen_marker_CppName<*mut ::std::os::raw::c_int, "int*"> },
+                "`int*` is a pointer",
+            ),
+            (
+                parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_char, "char"> },
+                "`char` is a character type",
+            ),
+            (
+                parse_quote! { __bindgen_marker_CppName<root::Colour, "Colour"> },
+                "`Colour` is a class or enumeration",
+            ),
+            (
+                parse_quote! { __bindgen_marker_CppName<root::std::vector<::std::os::raw::c_int>, "std::vector<int>"> },
+                "`std::vector<int>` is a container",
+            ),
+        ] {
+            let text = refusal(key, int());
+            assert!(text.contains(why), "{text}");
+        }
+    }
+
+    #[test]
+    fn comparators_other_than_less_of_the_key_are_refused() {
+        let transparent: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::less<void>">
+        };
+        assert!(matches!(
+            lookup_arguments(&map(&int(), &int(), &transparent)),
+            Err(MapLookupRefusal::TransparentComparator)
+        ));
+        let user: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
+        assert!(matches!(
+            lookup_arguments(&map(&int(), &int(), &user)),
+            Err(MapLookupRefusal::UserComparator(c)) if c == "ByDesc"
+        ));
+        let other_less =
+            less(&parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_long, "long"> });
+        assert!(matches!(
+            lookup_arguments(&map(&int(), &int(), &other_less)),
+            Err(MapLookupRefusal::UserComparator(_))
+        ));
+    }
+
+    #[test]
+    fn values_outside_the_list_are_refused() {
+        for (value, why) in [
+            (
+                parse_quote! { __bindgen_marker_CppName<*const root::V, "const V*"> },
+                "`const V*` is a pointer",
+            ),
+            (
+                parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_char, "char"> },
+                "`char` is a character type",
+            ),
+            (
+                parse_quote! { __bindgen_marker_CppName<root::std::vector<::std::os::raw::c_int>, "std::vector<int>"> },
+                "`std::vector<int>` is a container",
+            ),
+            (
+                parse_quote! { __bindgen_marker_CppName<root::std::pair<::std::os::raw::c_int>, "std::pair<int, int>"> },
+                "`std::pair<int, int>` is not supported",
+            ),
+        ] {
+            let text = refusal(int(), value);
+            assert!(text.contains(why), "{text}");
+        }
+    }
+}

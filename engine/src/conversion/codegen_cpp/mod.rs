@@ -332,6 +332,7 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::ConstRef { .. }) => {
                             self.generate_const_ref_shims(api.name())
                         }
+                        Some(HolderSurface::Map { .. }) => {}
                         None => {}
                     }
                 }

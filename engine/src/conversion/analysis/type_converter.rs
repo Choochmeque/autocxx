@@ -8,9 +8,10 @@
 
 use crate::{
     conversion::{
+        analysis::map_lookup::{lookup_arguments, LookupArgument},
         api::{
-            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, NullPhase,
-            OpaqueTypedefReason, TypedefKind, UnanalyzedApi,
+            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapLookup,
+            MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
@@ -2522,11 +2523,17 @@ impl<'a> TypeConverter<'a> {
                 // later phase finds this instantiation by name in
                 // `concrete_templates` and never sees what it was built from.
                 let incomplete_argument = self.incomplete_argument_of(rs_definition);
+                let holder_surface = match provenance {
+                    ConcreteProvenance::Written => None,
+                    ConcreteProvenance::CanonicalSpecialization => Some(HolderSurface::Map {
+                        lookup: self.map_lookup(rs_definition),
+                    }),
+                };
                 let api = UnanalyzedApi::ConcreteType {
                     name: ApiName::new_in_root_namespace(make_ident(synthetic_ident)),
                     cpp_definition: cpp_definition.clone(),
                     rs_definition: Some(Box::new(rs_definition.clone().into())),
-                    holder_surface: None,
+                    holder_surface,
                     constructor_and_allocator_deps: Vec::new(),
                     incomplete_argument: incomplete_argument.clone(),
                     provenance,
@@ -2543,6 +2550,64 @@ impl<'a> TypeConverter<'a> {
                 Ok((api.name().clone(), Some(api)))
             }
         }
+    }
+
+    /// Whether the `std::map` specialization `map` gets `get`, and with
+    /// what bridge types. See `analysis::map_lookup`.
+    fn map_lookup(&mut self, map: &Type) -> MapLookup {
+        let (key, value) = match lookup_arguments(map) {
+            Ok(arguments) => arguments,
+            Err(refusal) => return MapLookup::Withheld(refusal),
+        };
+        let mut deps = HashSet::new();
+        let key_ty = match self.convert_lookup_argument(&key, &mut deps) {
+            Ok(ty) => ty,
+            Err(why) => {
+                return MapLookup::Withheld(MapLookupRefusal::OtherKey(format!(
+                    "{}: {why}",
+                    key.cpp
+                )))
+            }
+        };
+        let value_ty = match self.convert_lookup_argument(&value, &mut deps) {
+            Ok(ty) => ty,
+            Err(why) => {
+                return MapLookup::Withheld(MapLookupRefusal::ValueNotGenerated {
+                    value: value.cpp,
+                    why,
+                })
+            }
+        };
+        MapLookup::Get {
+            key: key_ty,
+            value: value_ty,
+            value_class: value.class,
+            deps,
+        }
+    }
+
+    /// `argument` as the bridge spells it behind a reference, adding what
+    /// its conversion met to `deps`.
+    fn convert_lookup_argument(
+        &mut self,
+        argument: &LookupArgument,
+        deps: &mut HashSet<QualifiedName>,
+    ) -> Result<Box<crate::minisyn::Type>, String> {
+        let converted = self
+            .convert_type(
+                argument.ty.clone(),
+                &Namespace::new(),
+                &TypeConversionContext::WithinReference {
+                    within_struct_field: false,
+                },
+            )
+            .map_err(|err| err.to_string())?;
+        // Nothing would declare what it needs.
+        if !converted.extra_apis.is_empty() {
+            return Err("it needs declarations get cannot add".to_string());
+        }
+        deps.extend(converted.types_encountered);
+        Ok(Box::new(converted.ty.into()))
     }
 
     /// The first template argument of `rs_definition` which names a type we

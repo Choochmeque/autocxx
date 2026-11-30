@@ -239,6 +239,9 @@ impl<'a> BridgeConverter<'a> {
                 // Remove any APIs whose names are not compatible with cxx, and
                 // settle on the name each type goes by within the bridge mod.
                 let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis);
+                // Before ignored items' dependents go, so that a mapped class
+                // which cannot be bound costs a std::map its `get` alone.
+                let analyzed_apis = analysis::map_lookup::settle_map_lookups(analyzed_apis);
                 // During parsing or subsequent processing we might have encountered
                 // items which we couldn't process due to as-yet-unsupported features.
                 // There might be other items depending on such things. Let's remove them

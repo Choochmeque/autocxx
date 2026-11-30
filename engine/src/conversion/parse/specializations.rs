@@ -378,6 +378,26 @@ fn expected_spelling(ty: &Type, within: Option<&str>) -> Option<String> {
     }
 }
 
+/// `T` and `spelling`, if `argument` is a completed specialization's
+/// argument `__bindgen_marker_CppName<T, "spelling">`.
+pub(crate) fn cpp_name_parts(argument: &Type) -> Option<(&Type, String)> {
+    let Type::Path(argument) = argument else {
+        return None;
+    };
+    let mut args = marker_arguments(argument, CPP_NAME)?.iter();
+    match (args.next(), args.next(), args.next()) {
+        (
+            Some(GenericArgument::Type(ty)),
+            Some(GenericArgument::Const(Expr::Lit(ExprLit {
+                lit: Lit::Str(spelling),
+                ..
+            }))),
+            None,
+        ) => Some((ty, spelling.value())),
+        _ => None,
+    }
+}
+
 fn builtin_spelling(rendered: &str) -> Option<String> {
     BUILTINS
         .iter()

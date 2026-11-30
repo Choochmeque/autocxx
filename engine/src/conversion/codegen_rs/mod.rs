@@ -894,6 +894,7 @@ impl<'a> RsCodeGenerator<'a> {
                     Some(HolderSurface::ConstRef { payload, .. }) => {
                         self.generate_const_ref_surface(&name, &bridge_id, &payload, &mut result)
                     }
+                    Some(HolderSurface::Map { .. }) => {}
                     None => {}
                 }
                 result
