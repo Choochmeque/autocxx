@@ -3389,6 +3389,716 @@ fn test_map_identity_default_and_transparent_pair_is_refused() {
     assert_map_refused(hdr, &["count_transparent"], "count_transparent");
 }
 
+// Overload shapes around a std::map parameter. Each pins which function a
+// wrong specialization would select.
+
+/// The generated stub `item` follows a std::map refusal.
+fn map_stub(item: &str) -> String {
+    format!("so it will not name one.\"] {item}")
+}
+
+/// The generated failure stub for method or constructor `name`.
+fn map_fn_stub(name: &str) -> String {
+    map_stub(&format!(
+        "fn {name} (_uhoh : autocxx :: BindingGenerationFailure)"
+    ))
+}
+
+/// The first item of `class`'s impl block is a std::map failure stub.
+fn map_stub_in(class: &str) -> String {
+    format!(
+        "impl {class} {{ # [doc = \" autocxx bindings couldn't be generated: This item depends on some other type(s) which autocxx could not generate, some of them are: std::map."
+    )
+}
+
+/// Finds `stub` exactly `count` times.
+struct StubCount(String, usize);
+
+impl CodeCheckerFns for StubCount {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let found = rs.to_token_stream().to_string().matches(&self.0).count();
+        if found == self.1 {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "found {found} of '{}', wanted {}",
+                self.0, self.1
+            )))
+        }
+    }
+}
+
+/// Finds each of `stubs`, and the std::map reason.
+fn map_stub_finder(stubs: &[String]) -> autocxx_integration_tests::CodeChecker {
+    let mut wanted = stubs.to_vec();
+    wanted.push(MAP_REFUSAL.to_string());
+    make_string_finder(wanted)
+}
+
+/// A std::map returned by value.
+#[test]
+fn test_map_identity_by_value_return_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string>
+        inline std::map<std::string, std::string> settings() {
+            return std::map<std::string, std::string>();
+        }
+    "};
+    assert_map_refused(hdr, &["settings"], "settings");
+}
+
+/// A string map ordered by a comparator of the header's own; taken for
+/// `std::map<std::string, std::string>` it would order entries backwards.
+#[test]
+fn test_map_identity_string_map_with_user_comparator_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string>
+        #include <cstdint>
+        struct Backwards {
+            bool operator()(const std::string& a, const std::string& b) const {
+                return b < a;
+            }
+        };
+        inline uint32_t take(const std::map<std::string, std::string, Backwards>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_refused(hdr, &["take", "Backwards"], "take");
+}
+
+/// Overloads on `std::map<int, int>` and `std::map<int, int, std::less<>>`;
+/// one generated type for both would send each call to the same overload.
+#[test]
+fn test_map_identity_overloads_differing_only_in_comparator_are_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        inline uint32_t which(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+        inline uint32_t which(const std::map<int, int, std::less<>>& m) {
+            return static_cast<uint32_t>(m.size()) + 100;
+        }
+    "};
+    assert_map_refused(hdr, &["which"], "which");
+}
+
+/// The same pair with different parameter names, which C++ does not overload
+/// on.
+#[test]
+fn test_map_identity_overloads_differing_in_comparator_and_parameter_name_are_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        inline uint32_t which(const std::map<int, int>& ordinary) {
+            return static_cast<uint32_t>(ordinary.size()) + 1;
+        }
+        inline uint32_t which(const std::map<int, int, std::less<>>& transparent) {
+            return static_cast<uint32_t>(transparent.size()) + 100;
+        }
+    "};
+    assert_map_refused(hdr, &["which"], "which");
+}
+
+/// A `std::less<>` overload beside a same-named function template; a pointer
+/// typed with the default comparator would resolve to the template (100).
+#[test]
+fn test_map_identity_transparent_overload_beside_function_template_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+        template <class T> uint32_t pick(const T&) { return 100; }
+    "};
+    assert_map_refused(hdr, &["pick"], "pick");
+}
+
+/// A default-comparator overload beside a same-named function template; any
+/// other emitted comparator would resolve to the template (100).
+#[test]
+fn test_map_identity_default_overload_beside_function_template_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        inline uint32_t pick(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+        template <class T> uint32_t pick(const T&) { return 100; }
+    "};
+    assert_map_refused(hdr, &["pick"], "pick");
+}
+
+/// The `std::less<>` overload and the template inside a named namespace.
+#[test]
+fn test_map_identity_transparent_overload_beside_function_template_in_namespace_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        namespace depot {
+            inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            template <class T> uint32_t pick(const T&) { return 100; }
+        }
+    "};
+    assert_map_refused(hdr, &["depot::pick"], "depot::pick");
+}
+
+/// The same with the template defined out of line at file scope; it still
+/// joins `depot::pick`'s overload set.
+#[test]
+fn test_map_identity_transparent_overload_beside_out_of_line_function_template_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        namespace depot {
+            template <class T> uint32_t pick(const T&);
+            inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        }
+        template <class T> uint32_t depot::pick(const T&) { return 100; }
+    "};
+    assert_map_refused(hdr, &["depot::pick"], "depot::pick");
+}
+
+/// A root `pick` beside `depot::pick`'s out-of-line template definition,
+/// which root lookup never sees.
+#[test]
+fn test_map_identity_overload_beside_out_of_line_template_of_another_namespace_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        namespace depot {
+            template <class T> uint32_t pick(const T&);
+        }
+        template <class T> uint32_t depot::pick(const T&) { return 100; }
+        inline uint32_t pick(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+    "};
+    assert_map_refused(hdr, &["pick"], "pick");
+}
+
+/// A free `pick` beside the out-of-line definition of a member template
+/// `Chooser::pick`, which free lookup never sees.
+#[test]
+fn test_map_identity_free_function_beside_out_of_line_member_template_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Chooser {
+            template <class T> uint32_t pick(const T&) const;
+        };
+        template <class T> uint32_t Chooser::pick(const T&) const { return 100; }
+        inline uint32_t pick(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+    "};
+    assert_map_refused(hdr, &["pick", "Chooser"], "pick");
+}
+
+/// The `std::less<>` overload and the template inside an inline namespace,
+/// both visible to root lookup.
+#[test]
+fn test_map_identity_transparent_overload_beside_function_template_in_inline_namespace_is_refused()
+{
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        inline namespace lib {
+            inline uint32_t pick(const std::map<int, int, std::less<>>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            template <class T> uint32_t pick(const T&) { return 100; }
+        }
+    "};
+    assert_map_refused(hdr, &["pick"], "pick");
+}
+
+/// A function template of another name, outside `take`'s overload set.
+#[test]
+fn test_map_identity_function_beside_differently_named_template_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        template <class T> uint32_t other(const T&) { return 100; }
+        inline uint32_t take(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+    "};
+    assert_map_refused(hdr, &["take"], "take");
+}
+
+/// A same-named function template in another namespace, outside root
+/// lookup.
+#[test]
+fn test_map_identity_function_beside_template_in_another_namespace_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        namespace elsewhere {
+            template <class T> uint32_t pick(const T&) { return 100; }
+        }
+        inline uint32_t pick(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+    "};
+    assert_map_refused(hdr, &["pick"], "pick");
+}
+
+/// A `std::less<>` method beside a same-named member template; a member
+/// pointer typed with the default comparator would resolve to the template.
+#[test]
+fn test_map_identity_transparent_method_beside_member_template_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Chooser {
+            uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            template <class T> uint32_t pick(const T&) const { return 100; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _chooser = ffi::Chooser::new().within_unique_ptr();
+        },
+        directives_from_lists(&["Chooser"], &[], None),
+        None,
+        Some(make_checks(vec![map_stub_finder(&[map_fn_stub("pick")])])),
+        None,
+    );
+}
+
+/// The member template imported from a base by `using Base::pick;`.
+#[test]
+fn test_map_identity_transparent_method_beside_imported_member_template_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Base {
+            template <class T> uint32_t pick(const T&) const { return 100; }
+        };
+        struct Derived : public Base {
+            using Base::pick;
+            uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _derived = ffi::Derived::new().within_unique_ptr();
+        },
+        directives_from_lists(&["Base", "Derived"], &[], None),
+        None,
+        Some(make_checks(vec![map_stub_finder(&[map_stub_in(
+            "Derived",
+        )])])),
+        None,
+    );
+}
+
+/// The `std::less<>` method and the member template both inherited from a
+/// base; a shim resolving `&Base::pick` sees both.
+#[test]
+fn test_map_identity_inherited_transparent_method_beside_member_template_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Base {
+            uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            template <class T> uint32_t pick(const T&) const { return 100; }
+        };
+        struct Derived : public Base {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _derived = ffi::Derived::new().within_unique_ptr();
+        },
+        directives_from_lists(&["Derived"], &[], None),
+        None,
+        Some(make_checks(vec![map_stub_finder(&[map_fn_stub("pick")])])),
+        None,
+    );
+}
+
+/// `using Mixin<int>::pick;` imports from a class template specialization
+/// whose members bindgen does not report.
+#[test]
+fn test_map_identity_transparent_method_beside_using_from_class_template_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        template <class T> struct Mixin {
+            uint32_t pick(const T&) const { return 100; }
+        };
+        struct Derived : public Mixin<int> {
+            using Mixin<int>::pick;
+            uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Derived"], &[], None),
+        None,
+        Some(make_checks(vec![map_stub_finder(&[map_fn_stub("pick")])])),
+        None,
+    );
+}
+
+/// A member template two using-declarations up the hierarchy, in `Sink`'s
+/// overload set all the same.
+#[test]
+fn test_map_identity_transparent_method_beside_template_through_using_chain_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Source {
+            template <class T> uint32_t pick(const T&) const { return 100; }
+        };
+        struct Relay : public Source {
+            using Source::pick;
+        };
+        struct Sink : public Relay {
+            using Relay::pick;
+            uint32_t pick(const std::map<int, int, std::less<>>& m) const {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _sink = ffi::Sink::new().within_unique_ptr();
+        },
+        directives_from_lists(&["Source", "Relay", "Sink"], &[], None),
+        None,
+        Some(make_checks(vec![map_stub_finder(&[map_stub_in("Sink")])])),
+        None,
+    );
+}
+
+/// The same chain with no template on it: the imported `pick(uint32_t)`
+/// binds and runs.
+#[test]
+fn test_map_identity_method_beside_template_free_using_chain_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Source {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct Relay : public Source {
+            using Source::pick;
+        };
+        struct Sink : public Relay {
+            using Relay::pick;
+            uint32_t pick(const std::map<int, int>& m) const {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let source = ffi::Source::new().within_unique_ptr();
+            assert_eq!(source.pick(5), 55);
+            let relay = ffi::Relay::new().within_unique_ptr();
+            assert_eq!(relay.pick(6), 56);
+            let _sink = ffi::Sink::new().within_unique_ptr();
+        },
+        directives_from_lists(&["Source", "Relay", "Sink"], &[], None),
+        None,
+        Some(make_checks(vec![map_stub_finder(&[map_stub_in("Sink")])])),
+        None,
+    );
+}
+
+/// A lone `std::less<>` parameter; emitted with the default comparator, the
+/// glue's typed pointer would not match it.
+#[test]
+fn test_map_identity_lone_transparent_parameter_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        inline uint32_t take(const std::map<int, int, std::less<>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_refused(hdr, &["take"], "take");
+}
+
+/// A `std::less<>` overload beside `lure(Bait)`, where `Bait` converts from a
+/// default map; a default map argument would reach `lure(Bait)` (100).
+#[test]
+fn test_map_identity_transparent_overload_beside_converting_overload_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Bait {
+            Bait(const std::map<int, int>&) {}
+        };
+        inline uint32_t lure(const std::map<int, int, std::less<>>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+        inline uint32_t lure(Bait) { return 100; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["lure", "Bait"], &[], None),
+        None,
+        Some(make_checks(vec![
+            map_stub_finder(&[map_stub("pub struct lure ;"), map_fn_stub("new")]),
+            make_string_finder(vec![
+                "pub fn lure1 (arg1 : impl autocxx :: ValueParam < output :: Bait >) -> u32"
+                    .to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// A `std::less<>` constructor beside `Holder(Bait)`; direct-initialization
+/// from a default map would reach `Holder(Bait)`.
+#[test]
+fn test_map_identity_transparent_constructor_beside_converting_constructor_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct Bait {
+            Bait(const std::map<int, int>&) {}
+        };
+        class Holder {
+        public:
+            Holder(const std::map<int, int, std::less<>>& m)
+                : which_(static_cast<uint32_t>(m.size()) + 1) {}
+            Holder(Bait) : which_(100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Holder", "Bait"], &[], None),
+        None,
+        Some(make_checks(vec![
+            map_stub_finder(&[map_stub_in("Bait")]),
+            Box::new(StubCount(map_fn_stub("new"), 2)),
+            make_string_finder(vec![
+                "pub fn new1 < 'a > (arg1 : impl autocxx :: ValueParam < output :: Bait > + 'a)"
+                    .to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// `Holder(const std::map&)` beside `Holder(std::map)`; a `const` map lvalue
+/// matches both exactly.
+#[test]
+fn test_map_identity_reference_constructor_beside_by_value_constructor_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        class Holder {
+        public:
+            Holder(const std::map<int, int>& m)
+                : which_(static_cast<uint32_t>(m.size()) + 1) {}
+            Holder(std::map<int, int> m)
+                : which_(static_cast<uint32_t>(m.size()) + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_checks(vec![map_stub_finder(&[
+            map_fn_stub("new"),
+            map_fn_stub("new1"),
+        ])])),
+        None,
+    );
+}
+
+/// Overloads taking `std::string_view` by value and by `const&` beside a
+/// map; a pointer typed with the wrong spelling selects the sibling.
+#[test]
+fn test_map_identity_overloads_differing_in_string_view_spelling_are_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string_view>
+        #include <cstdint>
+        inline uint32_t pick(const std::map<int, int>& m, std::string_view v) {
+            return static_cast<uint32_t>(m.size() + v.size()) + 1;
+        }
+        inline uint32_t pick(const std::map<int, int>& m, const std::string_view& v) {
+            return static_cast<uint32_t>(m.size() + v.size()) + 100;
+        }
+    "};
+    run_test_expect_fail_with_error_modified(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["pick"], &[], None),
+        make_cpp17_adder(),
+        MAP_REFUSAL,
+    );
+}
+
+/// Overloads taking `Freight&&` and `const Freight&&` beside a map; a pointer
+/// typed with the wrong constness selects the sibling.
+#[test]
+fn test_map_identity_overloads_differing_in_rvalue_constness_are_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <string>
+        #include <cstdint>
+        struct Freight {
+            std::string cargo;
+        };
+        inline uint32_t grade(const std::map<int, int>& m, Freight&& f) {
+            return static_cast<uint32_t>(m.size() + f.cargo.size()) + 1;
+        }
+        inline uint32_t grade(const std::map<int, int>& m, const Freight&& f) {
+            return static_cast<uint32_t>(m.size() + f.cargo.size()) + 100;
+        }
+    "};
+    assert_map_refused(hdr, &["grade", "Freight"], "grade");
+}
+
+/// `const` and `volatile` return types, part of the function type a typed
+/// pointer must repeat.
+#[test]
+fn test_map_identity_cv_qualified_returns_are_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        inline const uint32_t csized(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+        inline volatile uint32_t vsized(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_refused(hdr, &["csized", "vsized"], "csized");
+    assert_map_refused(hdr, &["vsized"], "vsized");
+}
+
+/// A `subclass!` of a class whose only constructor takes a map: the peer's
+/// forwarding constructor is stubbed like the base's.
+#[test]
+fn test_map_identity_subclass_constructor_is_stubbed() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        class Base {
+        public:
+            Base(const std::map<int, int>& m)
+                : total_(static_cast<uint32_t>(m.size())) {}
+            virtual uint32_t total() const { return total_; }
+            virtual ~Base() {}
+        private:
+            uint32_t total_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Base")
+            subclass!("Base", MySub)
+        },
+        None,
+        Some(make_checks_without_building(vec![map_stub_finder(&[
+            map_stub_in("MySubCpp"),
+            map_stub_in("Base"),
+        ])])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+        }),
+    );
+}
+
+/// A global `struct map` beside a std::map parameter: the refusal names
+/// `std::map`, never the header's own `map`.
+#[test]
+fn test_map_identity_beside_global_struct_named_map_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        struct map { uint32_t x; };
+        inline uint32_t use_map(const map& m) { return m.x; }
+        inline uint32_t real_map(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["use_map", "real_map"],
+        &["map"],
+        &[
+            "directive for 'real_map' did not result in any usable code",
+            MAP_REFUSAL,
+        ],
+    );
+}
+
+/// A global `template <typename T> struct map` beside a std::map parameter.
+#[test]
+fn test_map_identity_beside_global_template_named_map_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <cstdint>
+        template <typename T> struct map { T value; };
+        inline map<uint32_t> make_m() {
+            map<uint32_t> m;
+            m.value = 42;
+            return m;
+        }
+        inline uint32_t unwrap(const map<uint32_t>& m) { return m.value; }
+        inline uint32_t real_map(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_refused(hdr, &["make_m", "unwrap", "real_map"], "real_map");
+}
+
 // User templates, whose arguments bindgen keeps unless their own parameters
 // go unused.
 
