@@ -5964,10 +5964,10 @@ fn test_map_lookup_int_key_hit_and_miss() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : & autocxx :: c_int) -> Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : & autocxx :: c_int) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
-                "pub fn len (& self) -> usize".to_string(),
-                "pub fn is_empty (& self) -> bool".to_string(),
+                "pub fn len (& self) -> :: core :: primitive :: usize".to_string(),
+                "pub fn is_empty (& self) -> :: core :: primitive :: bool".to_string(),
             ])]
         },
     );
@@ -5998,7 +5998,7 @@ fn test_map_lookup_string_key_dropped_before_the_value_is_used() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : & cxx :: CxxString) -> Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -6080,7 +6080,8 @@ fn test_map_lookup_bool_key_double_value() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : & bool) -> Option < & f64 >".to_string(),
+                "pub fn get (& self , key : & bool) -> :: core :: option :: Option < & f64 >"
+                    .to_string(),
             ])]
         },
     );
@@ -6414,7 +6415,7 @@ fn test_map_lookup_withheld_under_wrapped_references() {
     checks.push(Box::new(CppLineCount(&["_autocxx_iter_0x"], 0)));
     checks.push(Box::new(CppLineCount(&["_autocxx_next_0x"], 0)));
     checks.push(make_string_finder(vec![
-        "pub fn len (& self) -> usize".to_string()
+        "pub fn len (& self) -> :: core :: primitive :: usize".to_string(),
     ]));
     run(quote! {}, Some(make_checks_without_building(checks))).unwrap();
     run(
@@ -7257,7 +7258,7 @@ fn test_map_iter_helpers_only_read() {
             }
             checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_next_0x"], 1)));
             checks.push(make_string_finder(vec![format!(
-                "pub struct {MAP_INT_INT}_autocxx_iterator < 'a > {{ cursor : cxx :: UniquePtr < cxxbridge :: {MAP_INT_INT}_autocxx_cursor_0x"
+                "pub struct {MAP_INT_INT}_autocxx_iterator < 'a > {{ cursor : :: cxx :: UniquePtr < cxxbridge :: {MAP_INT_INT}_autocxx_cursor_0x"
             )]));
             checks
         },
@@ -7495,9 +7496,9 @@ fn test_map_get_str_hit_and_miss() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get_str (& self , key : & str) -> Option < & autocxx :: c_int >"
+                "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
-                "pub fn get (& self , key : & cxx :: CxxString) -> Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -7580,7 +7581,7 @@ fn test_map_get_str_string_value() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get_str (& self , key : & str) -> Option < & cxx :: CxxString >"
+                "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & cxx :: CxxString >"
                     .to_string(),
             ])]
         },
@@ -7760,6 +7761,49 @@ fn test_map_get_str_two_bridges_link() {
         })])),
     )
     .unwrap();
+}
+
+/// Names at the root of the output module which are also Rust prelude
+/// names - a namespace `Option`, functions `Some` and `None` - leave the map
+/// methods beside them compiling and working.
+#[test]
+fn test_map_surface_beside_prelude_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        namespace Option { inline uint32_t ping() { return 1u; } }
+        inline uint32_t Some() { return 2u; }
+        inline uint32_t None() { return 3u; }
+        inline std::unique_ptr<std::map<std::string, int>> make_shadowed() {
+            auto m = std::make_unique<std::map<std::string, int>>();
+            (*m)[\"a\"] = 1;
+            return m;
+        }
+    "};
+    run_map_fixture_test(
+        hdr,
+        &["Option::ping", "Some", "None", "make_shadowed"],
+        &[],
+        quote! {
+            assert_eq!(ffi::Option::ping(), 1);
+            assert_eq!(ffi::Some(), 2);
+            assert_eq!(ffi::None(), 3);
+            let m = ffi::make_shadowed();
+            assert_eq!(m.len(), 1);
+            assert!(!m.is_empty());
+            assert_eq!(m.get_str("a"), Some(&autocxx::c_int(1)));
+            assert_eq!(m.get_str("b"), None);
+            cxx::let_cxx_string!(key = "a");
+            assert_eq!(m.get(&key), Some(&autocxx::c_int(1)));
+            let mut it = m.iter();
+            assert_eq!(it.size_hint(), (1, Some(1)));
+            assert_eq!(it.next().map(|(_, v)| v.0), Some(1));
+            assert!(it.next().is_none());
+        },
+        Vec::new,
+    );
 }
 
 /// A member returning an instantiation of a *member* template of the same class
