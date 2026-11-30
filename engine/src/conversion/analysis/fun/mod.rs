@@ -668,7 +668,6 @@ impl<'a> FnAnalyzer<'a> {
         // Last of the methods, so that every name the importer had before is
         // taken before these are numbered.
         let results = me.add_imports_beside_own_members(results, beside_own_members);
-        let results = refuse_ambiguous_overloads(results);
         let results = me.add_constructors_present(results);
         let mut results = me.add_subclass_constructors(results);
         results.extend(me.extra_apis.into_iter().map(add_analysis));
@@ -4235,7 +4234,7 @@ impl<'a> FnAnalyzer<'a> {
                     self_type.is_some(),
                     is_placement_return_destination,
                 )?;
-                let passing = ParamPassing::new(&annotated_type.kind, &annotated_type.ty);
+                let passing = ParamPassing::new(&annotated_type);
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
                 let has_buried_volatile =
                     annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
@@ -4892,6 +4891,7 @@ impl<'a> FnAnalyzer<'a> {
     /// for further analysis phases.
     fn add_constructors_present(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase2> {
         let all_items_found = find_constructors_present(&apis, &self.instantiable_concrete_types);
+        let apis = refuse_ambiguous_overloads(apis, &all_items_found);
         // The types Rust holds by value, and so the only ones for which an
         // `impl Drop` costs anything - see the destructor case below.
         let pod_types: HashSet<QualifiedName> = apis
