@@ -1,0 +1,219 @@
+Subject: Report member functions which are declared volatile
+
+bindgen builds the `this` argument of a method from
+`clang_CXXMethod_isConst` alone, as `const Class*` or `Class*`, and libclang
+has no query for `volatile`, so a `volatile` member function comes out
+exactly as an unqualified one would. A consumer which names the method back
+to C++, through a pointer to member or a call through a wrapper, then names
+a different member: beside an unqualified overload of the same name, the
+call made on a non-volatile object reaches that overload instead.
+
+The qualifier is read from the method's USR. Clang's USR generator writes a
+method's cv-qualifiers as one character, `'0' + qualifiers`, after the final
+`#`, preceded by `S` for a static member and followed by `&` or `&&` for a
+ref-qualifier. Unlike the mangled name, that suffix is the same for every
+target. The fact is reported through an additive
+`ParseCallbacks::denote_volatile_member`, and on
+`TemplateMemberFunctionInfo::is_volatile` for a member of a class template,
+which bindgen reports without generating it. The generated code is
+unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -569,6 +569,15 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// are called differently: `s.f(x)` passes `s` as the object parameter.
+     fn denote_explicit_object_member(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report that a C++ member function is declared `volatile`:
++    /// `int f() volatile`.
++    ///
++    /// bindgen generates the `this` argument of a method as `const Class*` or
++    /// `Class*`, so nothing in its output tells a `volatile` member apart
++    /// from an unqualified one. A consumer which names the member back to C++
++    /// would name, or call, a different one.
++    fn denote_volatile_member(&self, _id: DiscoveredItemId) {}
++
+     // TODO add callback for ResolvedTypeRef
+ }
+ 
+@@ -906,6 +915,11 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// arguments in the signature.
+     pub explicit_object: bool,
+ 
++    /// Whether the member is declared `volatile`, as
++    /// [`ParseCallbacks::denote_volatile_member`] reports for one bindgen did
++    /// generate.
++    pub is_volatile: bool,
++
+     /// The signature, where it can be written down outside the template;
+     /// `None` where it cannot. See [`TemplateMemberFunctionSignature`].
+     pub signature: Option<TemplateMemberFunctionSignature<'a>>,
+--- a/clang.rs
++++ b/clang.rs
+@@ -52,6 +52,67 @@ impl Attribute {
+     };
+ }
+ 
++/// The cv-qualifiers of a member function, as clang's USR generator writes
++/// them: `const` is 1, `restrict` 2 and `volatile` 4.
++///
++/// A method's USR ends with its parameters, then `#`, then `S` for a static
++/// member, one character `'0' + qualifiers` where there are any, and `&` or
++/// `&&` for a ref-qualifier. A parameter's encoding may hold a `#` of its own,
++/// but none follows the last one, so the text after it is only that suffix.
++/// It is the same for every target, unlike the mangled name.
++fn method_qualifiers_from_usr(usr: &str) -> u8 {
++    let Some((_, suffix)) = usr.rsplit_once('#') else {
++        return 0;
++    };
++    let suffix = suffix.strip_prefix('S').unwrap_or(suffix);
++    match suffix.bytes().next() {
++        Some(c @ b'1'..=b'?') => c - b'0',
++        _ => 0,
++    }
++}
++
++#[cfg(test)]
++mod method_qualifiers_from_usr_tests {
++    use super::method_qualifiers_from_usr;
++
++    /// As libclang 17 and 21 write them, for Darwin, Linux and MSVC targets.
++    #[test]
++    fn reads_the_suffix() {
++        for (usr, qualifiers) in [
++            ("c:@S@M@F@f#i#", 0),
++            ("c:@S@M@F@f#&1i#4", 4),
++            ("c:@S@M@F@c#1", 1),
++            ("c:@S@M@F@cv#5", 5),
++            ("c:@S@M@F@g#5&&", 5),
++            ("c:@S@M@F@lr#4&", 4),
++            ("c:@S@M@F@rr#&&", 0),
++            ("c:@S@M@F@h#*2I#", 0),
++            ("c:@S@M@F@hp#I#", 0),
++            ("c:@S@M@F@t#4", 4),
++            ("c:@S@M@F@s#I#S", 0),
++            ("c:@S@M@F@s2#S", 0),
++            ("c:@S@M@F@a#$@S@Foo2#4", 4),
++            ("c:@S@M@F@a2#$@S@Foo2#", 0),
++            ("c:@S@M@F@b#*FI(#I)#4", 4),
++            ("c:@S@M@F@b2#*FI(#I)#", 0),
++            ("c:@S@M@F@operator int#4", 4),
++            ("c:@S@M@F@operator=#&1$@S@M#4", 4),
++            ("c:@S@M@F@va#I.#4", 4),
++            ("c:@S@M@F@M#", 0),
++            ("c:@ST>1#T@TM@F@f#4", 4),
++            ("c:@ST>1#T@TM@F@f#t0.0#", 0),
++            ("c:@ST>1#T@TM@F@g#t0.0#1", 1),
++            ("c:@ST>1#T@TM@F@s#S", 0),
++            ("c:@S@Klass9@F@m#4", 4),
++            ("c:@N@ns@S@Q@F@m#$@S@Klass9#4", 4),
++            ("c:@F@free", 0),
++            ("", 0),
++        ] {
++            assert_eq!(method_qualifiers_from_usr(usr), qualifiers, "{usr}");
++        }
++    }
++}
++
+ /// A cursor into the Clang AST, pointing to an AST node.
+ ///
+ /// We call the AST node pointed to by the cursor the cursor's "referent".
+@@ -1117,6 +1178,16 @@ impl Cursor {
+         unsafe { clang_CXXMethod_isConst(self.x) != 0 }
+     }
+ 
++    /// Is this cursor's referent a member function that is declared
++    /// `volatile`?
++    ///
++    /// libclang has no query for it, so it is read from the USR: see
++    /// [`method_qualifiers_from_usr`].
++    pub(crate) fn method_is_volatile(&self) -> bool {
++        self.usr()
++            .is_some_and(|usr| method_qualifiers_from_usr(&usr) & 4 != 0)
++    }
++
+     /// Is this cursor's referent a member function that is virtual?
+     pub(crate) fn method_is_virtual(&self) -> bool {
+         unsafe { clang_CXXMethod_isVirtual(self.x) != 0 }
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6519,6 +6519,11 @@ impl CodeGenerator for Function {
+                 cb.denote_explicit_object_member(discovered_id);
+             });
+         }
++        if self.is_volatile() {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_volatile_member(discovered_id);
++            });
++        }
+         let exception_specifications = self.exception_specifications();
+         if exception_specifications.declared != ExceptionSpecification::None {
+             ctx.options().for_each_callback(|cb| {
+@@ -8120,6 +8125,7 @@ pub(crate) mod utils {
+                 deprecation: function.deprecation(),
+                 ref_qualifier: function.ref_qualifier(),
+                 explicit_object: function.explicit_object(),
++                is_volatile: function.is_volatile(),
+                 signature: writable.then_some(
+                     crate::callbacks::TemplateMemberFunctionSignature {
+                         arguments: &rendered_arguments,
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -448,6 +448,8 @@ pub(crate) struct AutocxxFuncInfo {
+     exception_specifications: ExceptionSpecifications,
+     /// Whether the first parameter is a C++23 explicit object parameter.
+     explicit_object: bool,
++    /// Whether the member function is declared `volatile`.
++    volatile: bool,
+ }
+ 
+ impl AutocxxFuncInfo {
+@@ -459,6 +461,7 @@ impl AutocxxFuncInfo {
+         ref_qualifier: RefQualifier,
+         exception_specifications: ExceptionSpecifications,
+         explicit_object: bool,
++        volatile: bool,
+     ) -> Self {
+         Self {
+             special_member,
+@@ -468,6 +471,7 @@ impl AutocxxFuncInfo {
+             ref_qualifier,
+             exception_specifications,
+             explicit_object,
++            volatile,
+         }
+     }
+ 
+@@ -505,6 +509,11 @@ impl AutocxxFuncInfo {
+     pub fn explicit_object(&self) -> bool {
+         self.explicit_object
+     }
++
++    /// Whether the member function is declared `volatile`.
++    pub fn is_volatile(&self) -> bool {
++        self.volatile
++    }
+ }
+ 
+ /// A deprecation marker on a C++ declaration, and what it was written with.
+@@ -678,6 +687,12 @@ impl Function {
+     pub fn explicit_object(&self) -> bool {
+         self.autocxx.explicit_object()
+     }
++
++    /// Whether this member function is declared `volatile`, which its `this`
++    /// argument does not say.
++    pub fn is_volatile(&self) -> bool {
++        self.autocxx.is_volatile()
++    }
+ }
+ 
+ impl DotAttributes for Function {
+@@ -1403,6 +1418,7 @@ impl ClangSubItemParser for Function {
+             },
+             cursor.kind() == CXCursor_CXXMethod &&
+                 has_explicit_object_parameter(&cursor),
++            cursor.kind() == CXCursor_CXXMethod && cursor.method_is_volatile(),
+         );
+ 
+         let function = Self::new(
