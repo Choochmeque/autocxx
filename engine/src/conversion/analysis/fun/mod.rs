@@ -1587,9 +1587,13 @@ impl<'a> FnAnalyzer<'a> {
     /// must also not be hidden: C++ hides it behind an own member with the
     /// same parameter-type-list, cv-qualifier and ref-qualifier. Only a
     /// differing parameter count, `...`, constness or pair of ref-qualifiers
-    /// proves that none is one. Anything short of that leaves a note. Both are
-    /// numbered after every other method of the importer, see
-    /// [`Self::add_imports_beside_own_members`].
+    /// proves that none is one; an own C++23 explicit object member function
+    /// proves nothing. Anything short of that leaves a note. Both are numbered
+    /// after every other method of the importer, see
+    /// [`Self::add_imports_beside_own_members`]. An own member function
+    /// template is none of these: it never corresponds to the base's
+    /// non-template member, so it hides nothing, and the shim passes the base
+    /// member's own parameter types, so the non-template wins any tie.
     ///
     /// Only member *functions* are imported. A using-declaration may also name
     /// a static member, whose call needs no receiver and so needs a shim of a
@@ -2083,7 +2087,7 @@ impl<'a> FnAnalyzer<'a> {
             // therefore read through the base rather than through the derived
             // class - the accessor exists on the base, and the upcast is how
             // to reach it.
-            if !matches!(fun.provenance, Provenance::Bindgen) {
+            if !matches!(fun.provenance, Provenance::Bindgen) || fun.explicit_object {
                 continue;
             }
             // The receiver the base declared the member with, which is the
@@ -3268,6 +3272,9 @@ impl<'a> FnAnalyzer<'a> {
                     set_ignore_reason(ConvertErrorFromCpp::MethodOfNonAllowlistedType);
                 }
                 FnKind::Method { ref impl_for, .. } | FnKind::TraitMethod { ref impl_for, .. } => {
+                    if fun.explicit_object {
+                        set_ignore_reason(ConvertErrorFromCpp::ExplicitObjectMemberFunction);
+                    }
                     if self.is_generic_type(impl_for) {
                         set_ignore_reason(ConvertErrorFromCpp::MethodOfGenericType);
                     }
@@ -5050,6 +5057,7 @@ impl<'a> FnAnalyzer<'a> {
                         variadic: false,
                         ref_qualifier: CppRefQualifier::None,
                         exception_specification: ExceptionSpecification::None,
+                        explicit_object: false,
                     }),
                 )
             })
@@ -5367,6 +5375,7 @@ fn template_member_function(
         // today: a member bound from that callback reaches `analyze_and_add`,
         // which generates no subclass override.
         exception_specification: ExceptionSpecification::None,
+        explicit_object: member.explicit_object,
         ref_qualifier: match member.ref_qualifier {
             RefQualifier::None => CppRefQualifier::None,
             RefQualifier::LValue => CppRefQualifier::LValue,
@@ -5418,6 +5427,9 @@ struct HidingKey {
     variadic: bool,
     receiver: HidingReceiver,
     ref_qualifier: CppRefQualifier,
+    /// A C++23 explicit object member function, whose object parameter bindgen
+    /// reports as an ordinary one: nothing above is known of it.
+    explicit_object: bool,
 }
 
 impl HidingKey {
@@ -5444,6 +5456,7 @@ impl HidingKey {
             variadic: fun.variadic,
             receiver,
             ref_qualifier: fun.ref_qualifier,
+            explicit_object: fun.explicit_object,
         }
     }
 
@@ -5451,16 +5464,17 @@ impl HidingKey {
     /// object parameter corresponds to any. A missing ref-qualifier may be one
     /// the mangled name did not reveal. Neither proves anything.
     fn cannot_hide(&self, other: &HidingKey) -> bool {
-        self.params != other.params
-            || self.variadic != other.variadic
-            || (!matches!(self.receiver, HidingReceiver::None)
-                && !matches!(other.receiver, HidingReceiver::None)
-                && self.receiver != other.receiver)
-            || matches!(
-                (self.ref_qualifier, other.ref_qualifier),
-                (CppRefQualifier::LValue, CppRefQualifier::RValue)
-                    | (CppRefQualifier::RValue, CppRefQualifier::LValue)
-            )
+        !self.explicit_object
+            && (self.params != other.params
+                || self.variadic != other.variadic
+                || (!matches!(self.receiver, HidingReceiver::None)
+                    && !matches!(other.receiver, HidingReceiver::None)
+                    && self.receiver != other.receiver)
+                || matches!(
+                    (self.ref_qualifier, other.ref_qualifier),
+                    (CppRefQualifier::LValue, CppRefQualifier::RValue)
+                        | (CppRefQualifier::RValue, CppRefQualifier::LValue)
+                ))
     }
 
     fn receiver_mutability(&self) -> Option<ReceiverMutability> {

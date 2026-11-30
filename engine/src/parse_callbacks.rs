@@ -274,6 +274,9 @@ pub(crate) struct TemplateMemberFunction {
     /// of the mangled name bindgen puts in a `#[link_name]`, and bindgen
     /// generates no function for a class template's member to carry one.
     pub(crate) ref_qualifier: RefQualifier,
+    /// Whether the member takes a C++23 explicit object parameter, which is
+    /// then the first of the signature's arguments.
+    pub(crate) explicit_object: bool,
     /// The signature, for a member whose signature names none of the
     /// template's parameters. `None` where it names one: there is then no Rust
     /// anyone outside the template can write for it, because the parameter has
@@ -436,6 +439,7 @@ pub(crate) struct UnindexedParseCallbackResults {
     data_members: HashMap<DiscoveredItemId, Vec<DataMember>>,
     deprecations: HashMap<DiscoveredItemId, Deprecation>,
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
+    explicit_object_members: HashSet<DiscoveredItemId>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
@@ -719,6 +723,13 @@ impl ParseCallbackResults {
     pub(crate) fn get_method_kind(&self, name: &QualifiedName) -> Option<MethodKind> {
         self.id_by_name(name)
             .and_then(|id| self.results.method_kinds.get(&id).cloned())
+    }
+
+    /// Whether C++ declared a member function with a C++23 explicit object
+    /// parameter.
+    pub(crate) fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
+        self.id_by_name(name)
+            .is_some_and(|id| self.results.explicit_object_members.contains(&id))
     }
 
     /// What a function says about the exceptions it allows. bindgen reports
@@ -1058,6 +1069,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .insert(id, specifications);
     }
 
+    fn denote_explicit_object_member(&self, id: DiscoveredItemId) {
+        self.results.borrow_mut().explicit_object_members.insert(id);
+    }
+
     fn denote_using_declaration(&self, parent: DiscoveredItemId, using: UsingDeclarationInfo<'_>) {
         self.results
             .borrow_mut()
@@ -1135,6 +1150,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 explicitness: member.explicitness,
                 deprecation: member.deprecation.cloned(),
                 ref_qualifier: member.ref_qualifier,
+                explicit_object: member.explicit_object,
                 signature: member.signature.map(|signature| TemplateMemberSignature {
                     arguments: signature.arguments.to_vec(),
                     return_type: signature.return_type.map(str::to_string),

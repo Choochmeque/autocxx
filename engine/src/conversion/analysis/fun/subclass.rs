@@ -138,6 +138,7 @@ pub(super) fn create_subclass_fn_wrapper(
         // it, so C++ puts no specification on it whatever the superclass
         // method promises.
         exception_specification: ExceptionSpecification::None,
+        explicit_object: false,
     })
 }
 
@@ -403,6 +404,7 @@ pub(super) fn create_subclass_constructor(
         variadic: fun.variadic,
         ref_qualifier: CppRefQualifier::None,
         exception_specification: ExceptionSpecification::None,
+        explicit_object: false,
     });
     let subclass_constructor_name = ApiName::new_with_cpp_name(
         &Namespace::new(),
