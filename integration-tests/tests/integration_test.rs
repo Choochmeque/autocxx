@@ -8282,6 +8282,103 @@ fn test_protected_overloads_which_would_tie_leave_no_stub() {
     );
 }
 
+const UA_X: &str = indoc! {"
+    #include <cstdint>
+    class ua_X {
+    public:
+        ua_X() {}
+        ua_X(const ua_X&) {}
+        ua_X(ua_X&&) {}
+        ~ua_X() {}
+    };
+"};
+
+/// A base's by-value/by-reference pair under `using ua_B::pick;` beside an own
+/// `pick`: the own member is resolved among the class's members and the base's
+/// pair among the base's, so the own member is not refused for the base's tie.
+/// The base's own pair stays as it was, two instance members never being
+/// refused.
+#[test]
+fn test_using_declared_pair_beside_an_own_member_leaves_the_own_member_bound() {
+    let hdr = format!(
+        "{UA_X}{}",
+        indoc! {"
+            class ua_B {
+            public:
+                uint32_t pick(ua_X) const { return 1; }
+                uint32_t pick(const ua_X&) const { return 2; }
+            };
+            class ua_D : public ua_B {
+            public:
+                using ua_B::pick;
+                uint32_t pick(uint32_t k, uint32_t j) const { return k + j; }
+            };
+        "}
+    );
+    let rs = quote! {
+        let d = ffi::ua_D::new().within_unique_ptr();
+        assert_eq!(d.pick(5, 6), 11);
+    };
+    run_test("", &hdr, rs, &["ua_D", "ua_X"], &[]);
+}
+
+/// An own by-value `pick` beside a by-reference one imported from the base:
+/// both stay bound, and each binding calls its own.
+#[test]
+fn test_own_by_value_overload_beside_an_imported_by_reference_one_binds() {
+    let hdr = format!(
+        "{UA_X}{}",
+        indoc! {"
+            class ua_B {
+            public:
+                uint32_t pick(const ua_X&, uint32_t) const { return 2; }
+            };
+            class ua_D : public ua_B {
+            public:
+                using ua_B::pick;
+                uint32_t pick(ua_X) const { return 1; }
+            };
+        "}
+    );
+    let rs = quote! {
+        let d = ffi::ua_D::new().within_unique_ptr();
+        assert_eq!(d.pick(ffi::ua_X::new().within_unique_ptr()), 1);
+        assert_eq!(d.pick1(&ffi::ua_X::new().within_unique_ptr(), 3), 2);
+    };
+    run_test("", &hdr, rs, &["ua_D", "ua_X"], &[]);
+}
+
+/// A C++23 explicit object member function reports its object as a
+/// parameter, so it is never taken for a sibling of the same shape: the
+/// static `pick` beside it is not refused.
+#[test]
+fn test_static_overload_beside_an_explicit_object_member_is_not_refused() {
+    let hdr = format!(
+        "{UA_X}{}",
+        indoc! {"
+            struct ua_M {
+                uint32_t pick(this const ua_M&, ua_X) { return 1; }
+                static uint32_t pick(const ua_M&, const ua_X&) { return 2; }
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {},
+        directives_from_lists(&["ua_M", "ua_X"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![UO_EXPLICIT_OBJECT.to_string()]),
+            make_string_absence_finder(vec![
+                ambiguous_call_stub("pick"),
+                ambiguous_call_stub("pick1"),
+            ]),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_ns_constructor() {
     let cxx = indoc! {"
