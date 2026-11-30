@@ -5933,40 +5933,60 @@ const MAP_WITHHELD_FIXTURES: &str = indoc! {"
 "};
 
 /// Every map in [`MAP_WITHHELD_FIXTURES`], with the start of the reason its
-/// `get` stub gives.
-const MAP_WITHHELD: &[(&str, &str)] = &[
-    ("float_key", "the key type `float` is floating-point"),
-    ("char_key", "the key type `char` is a character type"),
+/// `get` stub gives, and whether it iterates; where it does not, its `iter`
+/// stub gives the same reason.
+const MAP_WITHHELD: &[(&str, &str, bool)] = &[
+    ("float_key", "the key type `float` is floating-point", false),
+    ("char_key", "the key type `char` is a character type", false),
     (
         "vector_key",
         "the key type `std::vector<int, std::allocator<int>>` is a container",
+        false,
     ),
     (
         "class_key",
         "the key type `wh::Key` is a class or enumeration",
+        false,
     ),
     (
         "enum_key",
         "the key type `wh::Colour` is a class or enumeration",
+        false,
     ),
     (
         "transparent",
         "the comparator is the transparent std::less<void>",
+        true,
     ),
     (
         "user_comparator",
         "the comparator `wh::ByDesc` is not std::less<Key>",
+        true,
     ),
-    ("enum_value", "the mapped type `wh::Colour` is an enum"),
+    (
+        "enum_value",
+        "the mapped type `wh::Colour` is an enum",
+        false,
+    ),
     (
         "vector_value",
         "the mapped type `std::vector<int, std::allocator<int>>` is a container",
+        false,
     ),
-    ("pointer_value", "the mapped type `int*` is a pointer"),
-    ("char_value", "the mapped type `char` is a character type"),
+    (
+        "pointer_value",
+        "the mapped type `int*` is a pointer",
+        false,
+    ),
+    (
+        "char_value",
+        "the mapped type `char` is a character type",
+        false,
+    ),
     (
         "blocked_value",
         "the mapped type `wh::Blocked` has no autocxx binding",
+        false,
     ),
 ];
 
@@ -6004,7 +6024,7 @@ impl CodeCheckerFns for MapStubWithheld {
 fn test_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
     let mut generate: Vec<String> = Vec::new();
     let mut calls = Vec::new();
-    for (name, _) in MAP_WITHHELD {
+    for (name, _, _) in MAP_WITHHELD {
         generate.push(format!("make_{name}"));
         generate.push(format!("count_{name}"));
         let make = quote::format_ident!("make_{}", name);
@@ -6023,7 +6043,7 @@ fn test_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
     ] {
         let mut checks = map_checks(&[]);
-        for (_, reason) in MAP_WITHHELD {
+        for (_, reason, _) in MAP_WITHHELD {
             checks.push(Box::new(MapStubWithheld("get", reason)));
         }
         checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
@@ -6049,17 +6069,29 @@ fn withheld_extra_directives(name: &str) -> Option<TokenStream> {
 /// is an associated function. The key is of whatever type a lookup would
 /// take, so only the missing method can be what rustc refuses.
 fn assert_withheld_get_does_not_compile(name: &str) {
+    assert_withheld_method_does_not_compile(
+        name,
+        "get",
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let _ = m.get(key());
+        },
+    );
+}
+
+/// `call`, calling `method` on the map `m` which `make_<name>` makes, does
+/// not compile.
+fn assert_withheld_method_does_not_compile(name: &str, method: &str, call: TokenStream) {
     let make = quote::format_ident!("make_{}", name);
     let make_name = format!("make_{name}");
     let err = do_run_test(
         "",
         MAP_WITHHELD_FIXTURES,
         quote! {
-            fn key<K>() -> &'static K {
-                unimplemented!()
-            }
             let m = ffi::#make();
-            let _ = m.get(key());
+            #call
         },
         directives_from_lists(&[&make_name], &[], withheld_extra_directives(name)),
         None,
@@ -6068,11 +6100,11 @@ fn assert_withheld_get_does_not_compile(name: &str) {
         "unsafe_ffi",
         None,
     )
-    .expect_err("get was callable on a map it is withheld from");
+    .expect_err("a withheld method was callable");
     match err {
         TestError::RsBuild(diagnostics) => assert!(
             diagnostics.contains("E0599"),
-            "expected no method `get`, but rustc said:\n{diagnostics}"
+            "expected no method `{method}`, but rustc said:\n{diagnostics}"
         ),
         other => panic!("expected a generated-Rust build failure, got {other:?}"),
     }
@@ -6139,8 +6171,9 @@ fn test_map_lookup_withheld_blocked_value() {
 }
 
 /// Under `unsafe_references_wrapped` a C++ reference reaches Rust as a
-/// `CppRef`, so `get`, which would hand out a plain reference, is withheld
-/// and `len` stays. autocxx accepts the policy only on nightly Rust.
+/// `CppRef`, so `get` and `iter`, which would hand out plain references, are
+/// withheld with no C++ behind them, and `len` stays. autocxx accepts the
+/// policy only on nightly Rust.
 #[test]
 fn test_map_lookup_withheld_under_wrapped_references() {
     if !rustversion::cfg!(nightly) {
@@ -6178,6 +6211,14 @@ fn test_map_lookup_withheld_under_wrapped_references() {
         "get",
         "the unsafe_references_wrapped safety policy",
     )));
+    checks.push(Box::new(MapStubWithheld(
+        "iter",
+        "the unsafe_references_wrapped safety policy",
+    )));
+    checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["_autocxx_cursor_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["_autocxx_iter_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["_autocxx_next_0x"], 0)));
     checks.push(make_string_finder(vec![
         "pub fn len (& self) -> usize".to_string()
     ]));
@@ -6202,6 +6243,18 @@ fn test_map_lookup_withheld_under_wrapped_references() {
     assert!(
         matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
         "expected no method `get`, got {err:?}"
+    );
+    let err = run(
+        quote! {
+            let m = ffi::make();
+            let _ = m.iter();
+        },
+        None,
+    )
+    .expect_err("iter was callable under the wrapped-references policy");
+    assert!(
+        matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
+        "expected no method `iter`, got {err:?}"
     );
 }
 
@@ -6697,6 +6750,204 @@ fn test_map_iter_comparators_get_withholds() {
                 )),
             ]
         },
+    );
+}
+
+/// `iter` of the two maps in [`MAP_WITHHELD`] whose comparator alone
+/// withholds `get`.
+const MAP_ITER_OF_WITHHELD: &[&str] = &[
+    "pub fn iter (& self) -> MapIter_std_map_int_int_std_less_void_std_allocator_std_pair_const_int_int_AutocxxConcrete < '_ >",
+    "pub fn iter (& self) -> MapIter_std_map_int_int_wh_ByDesc_std_allocator_std_pair_const_int_int_AutocxxConcrete < '_ >",
+];
+
+/// Each map in [`MAP_WITHHELD`] which does not iterate has an `iter` stub
+/// giving `get`'s reason and still reaches the C++ function taking it; the
+/// two which iterate have `iter` and a cursor each.
+#[test]
+fn test_map_iter_withheld_is_a_stub() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _, iterates) in MAP_WITHHELD {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(ffi::#count(&m), 100);
+        });
+        if *iterates {
+            calls.push(quote! {
+                assert_eq!(ffi::#make().iter().count(), 0);
+            });
+        }
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let directives = directives_from_lists(&generate, &[], Some(quote! { block!("wh::Blocked") }));
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&[]);
+        for (_, reason, iterates) in MAP_WITHHELD {
+            if !iterates {
+                checks.push(Box::new(MapStubWithheld("iter", reason)));
+            }
+        }
+        checks.push(make_string_finder(
+            MAP_ITER_OF_WITHHELD.iter().map(|f| f.to_string()).collect(),
+        ));
+        checks.push(Box::new(CppLineCount(
+            &["struct ", "_autocxx_cursor_0x", "const_iterator current;"],
+            2,
+        )));
+        run_test_ex(
+            "",
+            MAP_WITHHELD_FIXTURES,
+            quote! { #(#calls)* },
+            directives.clone(),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+/// `iter` on the map `make_<name>` makes does not compile.
+fn assert_withheld_iter_does_not_compile(name: &str) {
+    assert_withheld_method_does_not_compile(name, "iter", quote! { let _ = m.iter(); });
+}
+
+#[test]
+fn test_map_iter_withheld_float_key() {
+    assert_withheld_iter_does_not_compile("float_key");
+}
+
+#[test]
+fn test_map_iter_withheld_char_key() {
+    assert_withheld_iter_does_not_compile("char_key");
+}
+
+#[test]
+fn test_map_iter_withheld_vector_key() {
+    assert_withheld_iter_does_not_compile("vector_key");
+}
+
+#[test]
+fn test_map_iter_withheld_class_key() {
+    assert_withheld_iter_does_not_compile("class_key");
+}
+
+#[test]
+fn test_map_iter_withheld_enum_key() {
+    assert_withheld_iter_does_not_compile("enum_key");
+}
+
+#[test]
+fn test_map_iter_withheld_enum_value() {
+    assert_withheld_iter_does_not_compile("enum_value");
+}
+
+#[test]
+fn test_map_iter_withheld_vector_value() {
+    assert_withheld_iter_does_not_compile("vector_value");
+}
+
+#[test]
+fn test_map_iter_withheld_pointer_value() {
+    assert_withheld_iter_does_not_compile("pointer_value");
+}
+
+#[test]
+fn test_map_iter_withheld_char_value() {
+    assert_withheld_iter_does_not_compile("char_value");
+}
+
+#[test]
+fn test_map_iter_withheld_blocked_value() {
+    assert_withheld_iter_does_not_compile("blocked_value");
+}
+
+/// What `iter` hands out is read-only.
+#[test]
+fn test_map_iter_item_is_read_only() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let (_, v) = m.iter().next().unwrap();
+            *v = autocxx::c_int(3);
+        },
+        "E0594",
+    );
+}
+
+/// What `iter` hands out does not outlive the `UniquePtr` owning the map.
+#[test]
+fn test_map_iter_item_does_not_outlive_the_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let (_, v) = m.iter().next().unwrap();
+            drop(m);
+            assert_eq!(v.0, 2);
+        },
+        "E0505",
+    );
+}
+
+/// Nor does the iterator.
+#[test]
+fn test_map_iter_iterator_does_not_outlive_the_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let mut it = m.iter();
+            drop(m);
+            let _ = it.next();
+        },
+        "E0505",
+    );
+}
+
+/// While an item is live, the map cannot be passed to C++ to be written
+/// through.
+#[test]
+fn test_map_iter_item_blocks_pin_mut() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let (_, v) = m.iter().next().unwrap();
+            ffi::fill(m.pin_mut());
+            assert_eq!(v.0, 2);
+        },
+        "E0502",
+    );
+}
+
+/// Nor while the iterator is.
+#[test]
+fn test_map_iter_iterator_blocks_pin_mut() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let mut it = m.iter();
+            ffi::fill(m.pin_mut());
+            let _ = it.next();
+        },
+        "E0502",
+    );
+}
+
+/// The iterator stays on the thread of the map it borrows.
+#[test]
+fn test_map_iter_is_not_send() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            fn send<T: Send>(_: T) {}
+            let m = ffi::make_ints();
+            send(m.iter());
+        },
+        "E0277",
     );
 }
 
