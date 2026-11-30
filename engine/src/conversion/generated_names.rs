@@ -22,6 +22,28 @@ pub(crate) fn companion(base: &str, role: &str) -> String {
     format!("{base}_autocxx_{role}")
 }
 
+/// `<holder>_autocxx_<role>`: every companion autocxx generates beside a
+/// holder (a concrete type it manufactures): the C++ shims and the names the
+/// bridge declares them by, a map's cursor, and Rust types such as a map's
+/// iterator. C++ symbols take [`per_bridge`] on top; Rust-only companions
+/// need none, as each bridge has its own module.
+///
+/// Cannot meet a name from C++, which [`is_reserved_for_holder_companions`]
+/// refuses, nor another holder's companion: no holder name ends in
+/// `_autocxx_<role>`, and no role contains `_autocxx_`.
+pub(crate) fn holder_companion(holder: &str, role: &str) -> String {
+    debug_assert!(!role.contains("_autocxx_"));
+    companion(holder, role)
+}
+
+/// Whether `name`, from C++, lies where [`holder_companion`] names things:
+/// `AutocxxConcrete`, which every holder's name contains, and after it
+/// `_autocxx_`.
+pub(crate) fn is_reserved_for_holder_companions(name: &str) -> bool {
+    name.find("AutocxxConcrete")
+        .is_some_and(|at| name[at..].contains("_autocxx_"))
+}
+
 /// `name` with this `include_cpp!`'s configuration hash appended,
 /// `<name>_0x<hash>`, for C++ symbols two bridges in one binary would
 /// otherwise share. Two bridges with an identical configuration still
@@ -130,4 +152,29 @@ pub(crate) fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, S
         format!("{peer}_As_{superclass}_UniquePtr"),
         format!("as_{superclass}_unique_ptr"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{concrete_type, holder_companion, is_reserved_for_holder_companions};
+
+    #[test]
+    fn holder_companions_are_reserved_and_distinct() {
+        let holder = concrete_type("std::map<int, int>");
+        let roles = [
+            "len", "is_empty", "get", "iter", "next", "cursor", "iterator",
+        ];
+        let names: std::collections::HashSet<String> = roles
+            .iter()
+            .map(|role| holder_companion(&holder, role))
+            .collect();
+        assert_eq!(names.len(), roles.len());
+        for name in &names {
+            assert!(is_reserved_for_holder_companions(name), "{name}");
+            assert_ne!(name, &holder);
+        }
+        assert!(!is_reserved_for_holder_companions(&holder));
+        assert!(!is_reserved_for_holder_companions("foo_autocxx_hidden"));
+        assert!(!is_reserved_for_holder_companions("AutocxxConcrete"));
+    }
 }

@@ -321,6 +321,8 @@ pub enum InvalidIdentError {
     BindgenTy,
     #[error("The item name '{0}' is a reserved word in Rust.")]
     ReservedName(String),
+    #[error("The name '{0}' is reserved: autocxx names what it generates beside a type it manufactures '<type>_autocxx_<role>', where '<type>' contains 'AutocxxConcrete'")]
+    ReservedForGeneratedName(String),
 }
 
 /// cxx doesn't allow identifiers containing __. These are OK elsewhere

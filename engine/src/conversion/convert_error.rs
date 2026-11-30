@@ -650,10 +650,13 @@ impl ErrorContext {
     }
 
     /// Because errors may be generated for invalid types or identifiers,
-    /// we may need to scrub the name
+    /// we may need to scrub the name: one clashing with a built-in type, or
+    /// one reserved for what autocxx generates, whose stub would meet it.
     fn sanitize_error_ident(id: &Ident) -> Option<Ident> {
         let qn = QualifiedName::new(&Namespace::new(), id.clone());
-        if known_types().conflicts_with_built_in_type(&qn) {
+        if known_types().conflicts_with_built_in_type(&qn)
+            || generated_names::is_reserved_for_holder_companions(qn.get_final_item())
+        {
             Some(make_ident(generated_names::companion(
                 qn.get_final_item(),
                 "error",
@@ -703,7 +706,24 @@ impl std::fmt::Display for ConvertErrorWithContext {
 
 #[cfg(test)]
 mod tests {
-    use super::ConvertErrorFromCpp;
+    use super::{ConvertErrorFromCpp, ErrorContext, ErrorContextType};
+    use crate::types::make_ident;
+
+    /// The stub for a C++ item named where autocxx names a holder's
+    /// companions goes under a name of its own, so it cannot meet the
+    /// companion either.
+    #[test]
+    fn a_reserved_items_stub_is_filed_aside() {
+        let reserved = "std_map_int_int_AutocxxConcrete_autocxx_iterator";
+        let ctx = ErrorContext::new_for_item(make_ident(reserved));
+        match ctx.get_type() {
+            ErrorContextType::SanitizedItem { display, lookup } => {
+                assert_eq!(display.to_string(), format!("{reserved}_autocxx_error"));
+                assert_eq!(lookup.to_string(), reserved);
+            }
+            other => panic!("not filed aside: {other:?}"),
+        }
+    }
     use crate::types::QualifiedName;
     use indexmap::set::IndexSet as HashSet;
 

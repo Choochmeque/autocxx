@@ -298,7 +298,7 @@ impl MapShim {
     /// function alone, and two bridges binding one specialization both
     /// declare it.
     pub(crate) fn cpp_name(self, holder: &QualifiedName, config: &IncludeCppConfig) -> String {
-        generated_names::per_bridge(config, &shim_cpp_name(holder, self.rust_name()))
+        generated_names::per_bridge(config, &holder_companion_name(holder, self.rust_name()))
     }
 }
 
@@ -333,25 +333,28 @@ impl HolderSurface {
     }
 }
 
-/// The C++ function's name for one of a holder's shims, and the name the
-/// `cxx::bridge` declares it by.
+/// The name of a companion of `holder`: one of its shims (and the name the
+/// `cxx::bridge` declares it by), a map's cursor, or a Rust type generated
+/// beside it. See [`generated_names::holder_companion`].
 ///
-/// Built rather than allocated, so unlike every other bridge name it is not
-/// reserved against the user's own: `BridgeNameTracker` and
-/// `fixed_bridge_names` run during analysis, and the holder these belong to is
-/// manufactured after that. A header declaring a function called
-/// `<holder>_autocxx_get` would collide, where `<holder>` is the mangled
-/// spelling of the instantiation - so the name to collide with is one nobody
-/// writes by accident, and a collision is a Rust compile error in generated
-/// code rather than anything silent.
-fn shim_cpp_name(holder: &QualifiedName, rust_name: &str) -> String {
-    generated_names::companion(holder.get_final_item(), rust_name)
+/// Built rather than allocated: `BridgeNameTracker` and `fixed_bridge_names`
+/// run during analysis, and the holder these belong to is manufactured after
+/// that. A C++ item named where these are named is refused instead, by
+/// `check_names`.
+fn holder_companion_name(holder: &QualifiedName, role: &str) -> String {
+    generated_names::holder_companion(holder.get_final_item(), role)
 }
 
 /// The C++ struct `iter` and `next` walk a bound `std::map` with, named as
 /// [`MapShim::cpp_name`] names the functions.
 pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
-    generated_names::per_bridge(config, &shim_cpp_name(holder, "cursor"))
+    generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
+}
+
+/// The Rust type a bound `std::map`'s `iter` returns, beside the map in the
+/// output mod.
+pub(crate) fn map_iterator_name(holder: &QualifiedName) -> String {
+    holder_companion_name(holder, "iterator")
 }
 
 /// One of the C++ helper functions autocxx generates beside the opaque holder
@@ -393,7 +396,7 @@ impl SharedPtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -439,7 +442,7 @@ impl UniquePtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -483,7 +486,7 @@ impl CustomPtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -517,7 +520,7 @@ impl ConstRefShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -554,7 +557,7 @@ impl WeakPtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -592,7 +595,7 @@ impl VectorShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 

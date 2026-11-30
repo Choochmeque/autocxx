@@ -56,9 +56,9 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        map_cursor_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim,
-        HolderSurface, MapLookup, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim,
+        map_cursor_name, map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
+        CustomPtrShim, HolderSurface, MapLookup, MapShim, SharedPtrShim, SubclassName, TypeKind,
+        UniquePtrShim, VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -1899,7 +1899,7 @@ impl<'a> RsCodeGenerator<'a> {
                         value: &mut *const #bridge_value,
                     ) -> bool;
                 });
-                let iter_type = make_ident(format!("MapIter_{holder}"));
+                let iter_type = make_ident(map_iterator_name(name));
                 let iter_type_doc = map_iter_type_doc();
                 // SAFETY: `next` answered true, so it wrote the addresses of
                 // the key and the mapped value in one node of the map this
