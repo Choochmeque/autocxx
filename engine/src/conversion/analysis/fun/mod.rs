@@ -546,6 +546,14 @@ enum Inheritance {
     Public,
 }
 
+/// What a using-declaration brings in beside a member function of the same
+/// name in the importer: an import, or a note where it cannot be bound.
+#[derive(Default)]
+struct BesideOwnMembers {
+    imports: Vec<(ApiName, Box<FuncToConvert>)>,
+    notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
+}
+
 /// One `using Base::foo;`: the class which wrote it and the name it imported.
 struct ImportedMember {
     importer: QualifiedName,
@@ -632,11 +640,14 @@ impl<'a> FnAnalyzer<'a> {
         // as well - two methods of one name, in generated Rust which does not
         // compile.
         let results = attach_deferred_holder_surfaces(&mut me.type_converter, results);
-        let results = me.add_using_declaration_imports(results);
+        let (results, beside_own_members) = me.add_using_declaration_imports(results);
         let results = me.add_inherited_member_imports(results);
         let results = me.add_template_instantiation_members(results);
         let results = me.add_member_function_template_notes(results);
         let results = me.add_operator_notes(results);
+        // Last of the methods, so that every name the importer had before is
+        // taken before these are numbered.
+        let results = me.add_imports_beside_own_members(results, beside_own_members);
         let results = me.add_constructors_present(results);
         let mut results = me.add_subclass_constructors(results);
         results.extend(me.extra_apis.into_iter().map(add_analysis));
@@ -1569,15 +1580,16 @@ impl<'a> FnAnalyzer<'a> {
     /// one shim which can be relied on is the one whose name resolves to a
     /// single member.
     ///
-    /// A class which declares a member function of the same name gets no
-    /// import at all. The declaration is then the C++ idiom for merging the
-    /// base's overloads into the importer's own set, and which of them is
-    /// still callable through the derived class - and which call the shim's
-    /// `d.foo(args)` would select - turns on hiding, on ref-qualifiers and on
-    /// default arguments, of which bindgen reports only the second. Answering
-    /// from the name and the parameter types alone got each of those wrong in
-    /// turn, and each produced C++ which did not compile rather than a binding
-    /// which was merely missing.
+    /// Beside a member function of the same name in the importer, `d.foo(args)`
+    /// would be overload resolution among the importer's members, so the
+    /// import calls the member on the receiver cast to the base instead. That
+    /// cast needs a public base reached once and a public member. The member
+    /// must also not be hidden: C++ hides it behind an own member with the
+    /// same parameter-type-list, cv-qualifier and ref-qualifier. Only a
+    /// differing parameter count, `...`, constness or pair of ref-qualifiers
+    /// proves that none is one. Anything short of that leaves a note. Both are
+    /// numbered after every other method of the importer, see
+    /// [`Self::add_imports_beside_own_members`].
     ///
     /// Only member *functions* are imported. A using-declaration may also name
     /// a static member, whose call needs no receiver and so needs a shim of a
@@ -1586,30 +1598,38 @@ impl<'a> FnAnalyzer<'a> {
     /// `B` imported from `A` is not imported onward by a `C` which writes
     /// `using B::foo;`, because the import is made from what bindgen reported
     /// and bindgen reports no member of `B` for it.
-    fn add_using_declaration_imports(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase1> {
+    fn add_using_declaration_imports(
+        &mut self,
+        apis: ApiVec<FnPrePhase1>,
+    ) -> (ApiVec<FnPrePhase1>, BesideOwnMembers) {
+        let mut beside_own_members = BesideOwnMembers::default();
         if self.using_declarations_by_base.is_empty() {
-            return apis;
+            return (apis, beside_own_members);
         }
 
-        // The member function names each class declares for itself.
-        let declared: HashSet<(QualifiedName, String)> = apis
-            .iter()
-            .filter_map(|api| match api {
-                Api::Function {
-                    name,
-                    analysis:
-                        FnAnalysis {
-                            kind: FnKind::Method { impl_for, .. },
-                            ..
-                        },
-                    ..
-                } => Some((
-                    impl_for.clone(),
-                    name.cpp_name().to_string_for_cpp_generation().to_string(),
-                )),
-                _ => None,
-            })
-            .collect();
+        // The member functions each class declares for itself, by name.
+        let mut declared: HashMap<(QualifiedName, String), Vec<HidingKey>> = HashMap::new();
+        for api in apis.iter() {
+            if let Api::Function {
+                name,
+                fun,
+                analysis:
+                    FnAnalysis {
+                        kind: FnKind::Method { impl_for, .. },
+                        ..
+                    },
+            } = api
+            {
+                declared
+                    .entry((
+                        impl_for.clone(),
+                        name.cpp_name().to_string_for_cpp_generation().to_string(),
+                    ))
+                    .or_default()
+                    .push(HidingKey::of(fun));
+            }
+        }
+        let cpp_spellings = cpp_spellings_of_classes(&apis);
 
         // How many members of each name a class declares. A name it overloads
         // is a name the shim cannot call: which member `d.foo(args)` selects
@@ -1688,18 +1708,60 @@ impl<'a> FnAnalyzer<'a> {
                 .flatten()
                 .filter(|imported| imported.name == cpp_name)
             {
-                if declared.contains(&(imported.importer.clone(), cpp_name.clone())) {
+                let importer = &imported.importer;
+                let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
+                    imports.push(import_member_into(
+                        importer,
+                        imported.visibility,
+                        name,
+                        fun,
+                        None,
+                    ));
                     continue;
+                };
+                // Beside an own member, only a call through the base is sure
+                // to reach this member.
+                let spelling = cpp_spellings.get(base).filter(|_| {
+                    matches!(fun.cpp_vis, CppVisibility::Public)
+                        && reached_exactly_once(&self.ancestry, importer, base, Inheritance::Public)
+                });
+                let imported_key = HidingKey::of(fun);
+                let declined = match (spelling, imported_key.receiver_mutability()) {
+                    (None, _) => ConvertErrorFromCpp::UsingDeclaredMemberUnreachable {
+                        base: cpp_spellings
+                            .get(base)
+                            .cloned()
+                            .unwrap_or_else(|| base.to_cpp_name()),
+                    },
+                    (Some(spelling), Some(receiver_mutability))
+                        if own.iter().all(|own| own.cannot_hide(&imported_key)) =>
+                    {
+                        beside_own_members.imports.push(import_member_into(
+                            importer,
+                            imported.visibility,
+                            name,
+                            fun,
+                            Some((base, spelling, &receiver_mutability)),
+                        ));
+                        continue;
+                    }
+                    (Some(spelling), _) => ConvertErrorFromCpp::UsingDeclaredMemberMayBeHidden {
+                        base: spelling.clone(),
+                    },
+                };
+                if let Some(cpp_name) = name.cpp_name_if_present() {
+                    beside_own_members.notes.push((
+                        importer.clone(),
+                        name.name.get_final_item().to_string(),
+                        cpp_name.clone(),
+                        declined,
+                    ));
                 }
-                imports.push((
-                    imported.importer.clone(),
-                    import_member_into(&imported.importer, imported.visibility, name, fun, None),
-                ));
             }
         }
 
         let mut results = apis;
-        for (_, (name, fun)) in imports {
+        for (name, fun) in imports {
             self.analyze_and_add(
                 name,
                 fun,
@@ -1708,6 +1770,28 @@ impl<'a> FnAnalyzer<'a> {
                 None,
             );
         }
+        (results, beside_own_members)
+    }
+
+    /// The imports and notes [`Self::add_using_declaration_imports`] left for
+    /// a class which declares the name itself. Their Rust names are new to
+    /// that class, so they are numbered after every name it already had.
+    fn add_imports_beside_own_members(
+        &mut self,
+        apis: ApiVec<FnPrePhase1>,
+        beside_own_members: BesideOwnMembers,
+    ) -> ApiVec<FnPrePhase1> {
+        let mut results = apis;
+        for (name, fun) in beside_own_members.imports {
+            self.analyze_and_add(
+                name,
+                fun,
+                &mut results,
+                TypeConversionSophistication::Regular,
+                None,
+            );
+        }
+        self.add_declined_notes(&mut results, beside_own_members.notes);
         results
     }
 
@@ -1956,30 +2040,7 @@ impl<'a> FnAnalyzer<'a> {
             .map(|api| api.name().to_string())
             .collect();
 
-        // Each class by the C++ spelling of its name, which is what the shim's
-        // cast has to write. Taken here rather than left to codegen because
-        // codegen's name map holds only the classes which survive garbage
-        // collection, and a base nobody asked for does not; its fallback is
-        // bindgen's flattened identifier, which names nothing in C++. A class
-        // bindgen reported no name for is absent altogether: it is one C++ hid
-        // - a private nested class, say - whose public members stay callable
-        // on a derived object that nothing outside may cast.
-        let nameable_classes: HashMap<&QualifiedName, String> = apis
-            .iter()
-            .filter_map(|api| match api {
-                Api::Struct { name, .. } => name.cpp_name_if_present().map(|cpp_name| {
-                    (
-                        &name.name,
-                        name.name
-                            .get_namespace()
-                            .iter()
-                            .chain(std::iter::once(cpp_name.for_original_name_map()))
-                            .join("::"),
-                    )
-                }),
-                _ => None,
-            })
-            .collect();
+        let nameable_classes = cpp_spellings_of_classes(&apis);
         let mut imports = Vec::new();
         // The deriving class, the base member's bindgen identifier, its C++
         // name and why the family was declined - one entry per family which
@@ -2130,8 +2191,19 @@ impl<'a> FnAnalyzer<'a> {
                 None,
             );
         }
-        // After the imports, so that a name the deriving class did take is
-        // numbered before a note asks the same overload tracker for one.
+        self.add_declined_notes(&mut results, declined_notes);
+        results
+    }
+
+    /// One note on each deriving class for each base member it was not given,
+    /// in place of the binding. Run after the imports, so that a name the
+    /// deriving class did take is numbered before a note asks the same
+    /// overload tracker for one.
+    fn add_declined_notes(
+        &mut self,
+        results: &mut ApiVec<FnPrePhase1>,
+        declined_notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
+    ) {
         let mut taken: HashSet<QualifiedName> = results
             .iter()
             .map(|api| api.name().clone())
@@ -2170,7 +2242,6 @@ impl<'a> FnAnalyzer<'a> {
                 ctx: Some(ctx),
             });
         }
-        results
     }
 
     /// Bind the member functions of each `instantiable!` concrete template
@@ -5304,6 +5375,103 @@ fn template_member_function(
     }))
 }
 
+/// Each class by the C++ spelling of its name, which is what a shim's cast to
+/// it has to write. Taken here rather than left to codegen because codegen's
+/// name map holds only the classes which survive garbage collection, and a
+/// base nobody asked for does not; its fallback is bindgen's flattened
+/// identifier, which names nothing in C++. A class bindgen reported no name for
+/// is absent altogether: it is one C++ hid - a private nested class, say -
+/// whose public members stay callable on a derived object that nothing outside
+/// may cast.
+fn cpp_spellings_of_classes<P: AnalysisPhase>(apis: &ApiVec<P>) -> HashMap<&QualifiedName, String> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Struct { name, .. } => name.cpp_name_if_present().map(|cpp_name| {
+                (
+                    &name.name,
+                    name.name
+                        .get_namespace()
+                        .iter()
+                        .chain(std::iter::once(cpp_name.for_original_name_map()))
+                        .join("::"),
+                )
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The receiver a member function takes, as far as hiding is concerned.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HidingReceiver {
+    /// A static member, or one whose `this` could not be read.
+    None,
+    Const,
+    Mutable,
+}
+
+/// What of a member function decides whether it hides another of its name:
+/// C++ hides a member a using-declaration brings in behind an own member with
+/// the same parameter-type-list, cv-qualifier and ref-qualifier.
+struct HidingKey {
+    params: usize,
+    variadic: bool,
+    receiver: HidingReceiver,
+    ref_qualifier: CppRefQualifier,
+}
+
+impl HidingKey {
+    fn of(fun: &FuncToConvert) -> Self {
+        let this = fun.inputs.first().and_then(|arg| match &arg.0 {
+            syn::FnArg::Typed(pt) => match (pt.pat.as_ref(), pt.ty.as_ref()) {
+                (syn::Pat::Ident(pp), Type::Ptr(ptr)) if pp.ident == "this" => {
+                    Some(if ptr_is_mut(&ptr.mutability) {
+                        HidingReceiver::Mutable
+                    } else {
+                        HidingReceiver::Const
+                    })
+                }
+                _ => None,
+            },
+            syn::FnArg::Receiver(_) => None,
+        });
+        let receiver = match fun.method_kind {
+            Some(CppMethodKind::Static) => HidingReceiver::None,
+            _ => this.unwrap_or(HidingReceiver::None),
+        };
+        HidingKey {
+            params: fun.inputs.len() - usize::from(this.is_some()),
+            variadic: fun.variadic,
+            receiver,
+            ref_qualifier: fun.ref_qualifier,
+        }
+    }
+
+    /// Whether this member provably cannot hide `other`. A static member's
+    /// object parameter corresponds to any. A missing ref-qualifier may be one
+    /// the mangled name did not reveal. Neither proves anything.
+    fn cannot_hide(&self, other: &HidingKey) -> bool {
+        self.params != other.params
+            || self.variadic != other.variadic
+            || (!matches!(self.receiver, HidingReceiver::None)
+                && !matches!(other.receiver, HidingReceiver::None)
+                && self.receiver != other.receiver)
+            || matches!(
+                (self.ref_qualifier, other.ref_qualifier),
+                (CppRefQualifier::LValue, CppRefQualifier::RValue)
+                    | (CppRefQualifier::RValue, CppRefQualifier::LValue)
+            )
+    }
+
+    fn receiver_mutability(&self) -> Option<ReceiverMutability> {
+        match self.receiver {
+            HidingReceiver::None => None,
+            HidingReceiver::Const => Some(ReceiverMutability::Const),
+            HidingReceiver::Mutable => Some(ReceiverMutability::Mutable),
+        }
+    }
+}
+
 /// The base class member `fun`, as a function reached through a derived class
 /// which inherits it, or which named it in a `using Base::foo;`.
 ///
@@ -5319,8 +5487,8 @@ fn template_member_function(
 /// spelling the cast writes and the receiver's constness - for a caller which
 /// wants the member settled rather than looked up on the receiver: see
 /// [`CppFunctionBody::BaseClassMethodCall`]. A `using Base::foo;` passes
-/// `None`, since the point of one may be a base, or a member, which the shim
-/// is not allowed to name.
+/// `None` unless the importer declares the name too, since the point of one
+/// may be a base, or a member, which the shim is not allowed to name.
 fn import_member_into(
     importer: &QualifiedName,
     visibility: CppVisibility,
@@ -5348,8 +5516,8 @@ fn import_member_into(
     fun.cpp_vis = visibility;
     fun.self_ty = Some(importer.clone());
     fun.synthesized_this_type = Some(importer.clone());
-    // The importer declares no method of its own, so this overrides nothing
-    // and is no special member of the importer either.
+    // A member of the base, so this overrides nothing and is no special
+    // member of the importer either.
     fun.virtualness = None;
     fun.special_member = None;
     fun.synthetic_cpp = Some((
