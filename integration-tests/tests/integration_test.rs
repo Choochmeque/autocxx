@@ -43008,6 +43008,444 @@ fn test_using_declaration_imports_beside_a_member_taking_the_class_first() {
     run_test("", hdr, rs, &["uo_D", "uo_A", "uo_V", "uo_E", "uo_U"], &[]);
 }
 
+/// A C++23 explicit object member function is refused, and beside a
+/// using-declaration it leaves the base's member unbound with a note: it may
+/// hide it. Generation
+/// only, here and below: not every C++ compiler the tests build with accepts
+/// one.
+fn uo_explicit_object_checks() -> Box<dyn CodeCheckerFns> {
+    make_checks_without_building(vec![
+        uo_declined_note(UO_MAY_BE_HIDDEN),
+        make_string_finder(vec![
+            "fn pick (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            UO_EXPLICIT_OBJECT.to_string(),
+        ]),
+    ])
+}
+
+const UO_EXPLICIT_OBJECT: &str = "takes a C++23 explicit object parameter";
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_by_const_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this const uo_D&, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_by_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this uo_D&, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_by_rvalue_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this uo_D&&, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_by_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this uo_D, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_through_an_alias() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_D;
+        using uo_Self = uo_D;
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this const uo_Self&, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_through_an_alias_of_a_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_D;
+        using uo_SelfRef = uo_D&;
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this uo_SelfRef, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_of_base_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this const uo_B&, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_in_a_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace uo_n {
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this const uo_n::uo_D&, uint32_t x) { return x + 1; }
+        };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_n::uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+/// On its own, an explicit object member function is refused rather than
+/// bound as a method taking the object twice, which did not compile.
+#[test]
+fn test_explicit_object_member_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_D {
+            uint32_t get(this const uo_D&, uint32_t x) { return x + 1; }
+            uint32_t plain(uint32_t x) const { return x + 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "fn get (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                UO_EXPLICIT_OBJECT.to_string(),
+                "pub fn plain".to_string(),
+            ]),
+            Box::new(NoMethodNamed {
+                ty: "uo_D",
+                method: "get",
+            }),
+        ])),
+        None,
+    );
+}
+
+/// `this` spelled by a macro from outside the header, whose expansion
+/// libclang does not tokenize: read from the AST instead.
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_spelled_by_a_command_line_macro() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(UO_THIS const uo_D&, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23", "-DUO_THIS=this"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+/// The whole object parameter spelled by a macro in the header.
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_spelled_by_a_macro_in_the_header() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_D;
+        #define UO_SELF this const uo_D&
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(UO_SELF, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+/// An attribute in front of the `this` keyword.
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_behind_an_attribute() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick([[maybe_unused]] this const uo_D& self, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(uo_explicit_object_checks()),
+        None,
+    );
+}
+
+/// A first parameter spelled by a macro, in the header or from outside it, is
+/// an ordinary one when it does not say `this`.
+#[test]
+fn test_using_declaration_imports_beside_a_member_whose_first_parameter_is_a_macro() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #define UO_INT_PARAM uint32_t a
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(UO_INT_PARAM, uint32_t x) const { return a + x; }
+        };
+        struct uo_E : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(UO_INT_T a, uint32_t x) const { return a * x; }
+        };
+    "};
+    let rs = quote! {
+        let d = ffi::uo_D::new().within_unique_ptr();
+        assert_eq!(d.pick(2, 3), 5);
+        assert_eq!(d.pick1(5), 55);
+        let e = ffi::uo_E::new().within_unique_ptr();
+        assert_eq!(e.pick(2, 3), 6);
+        assert_eq!(e.pick1(6), 56);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["uo_D", "uo_E"], &[], None),
+        make_clang_arg_adder(&["-DUO_INT_T=uint32_t"]),
+        None,
+        None,
+    );
+}
+
+/// An explicit object member function *template* is no member function of the
+/// class: it never corresponds to the base's non-template member, so it hides
+/// nothing, and the base's member is bound. The call is made with the base
+/// member's own parameter types, so the non-template wins any tie with the
+/// template; `uo_D2`'s template would be the better match for a call with an
+/// `int`, and the base's `uint64_t` member is still the one reached. Generation
+/// only, as above.
+#[test]
+fn test_using_declaration_beside_an_explicit_object_member_template_imports() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_B {
+            uint32_t pick(uint32_t x) const { return x + 50; }
+        };
+        struct uo_D : public uo_B {
+            using uo_B::pick;
+            uint32_t pick(this auto const&, uint32_t x) { return x + 1; }
+        };
+        struct uo_D1 : public uo_B {
+            using uo_B::pick;
+            template <class Self> uint32_t pick(this Self&&, uint32_t x) { return x + 1; }
+        };
+        struct uo_B2 {
+            uint32_t pick(uint64_t x) const { return static_cast<uint32_t>(x) + 50; }
+        };
+        struct uo_D2 : public uo_B2 {
+            using uo_B2::pick;
+            uint32_t pick(this auto&, uint32_t x) { return x + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["uo_D", "uo_D1", "uo_D2"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "pub fn pick (self : & output :: uo_D , x : u32) -> u32".to_string(),
+                "pub fn pick (self : & output :: uo_D1 , x : u32) -> u32".to_string(),
+                "pub fn pick (self : & output :: uo_D2 , x : u64) -> u32".to_string(),
+            ]),
+            make_string_absence_finder(vec![UO_MAY_BE_HIDDEN.to_string()]),
+        ])),
+        None,
+    );
+}
+
+/// The same for a member of a class template, which reaches autocxx through
+/// the instantiation it is bound on. The object parameter names no template
+/// parameter here, so the member's signature can be written down.
+#[test]
+fn test_explicit_object_member_of_a_class_template_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct uo_Base {
+            uint32_t f(uint32_t x) const { return x + 50; }
+        };
+        template <typename T> struct uo_Box : public uo_Base {
+            uint32_t get(this const uo_Base& self, uint32_t x) { return self.f(x) + 1; }
+            uint32_t plain(uint32_t x) const { return x + 2; }
+            T t;
+        };
+        typedef uo_Box<uint32_t> uo_BoxU;
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("uo_BoxU")
+            instantiable!("uo_BoxU")
+        },
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "fn get (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                UO_EXPLICIT_OBJECT.to_string(),
+                "pub fn plain".to_string(),
+            ]),
+            make_string_absence_finder(vec!["pub fn get".to_string()]),
+        ])),
+        None,
+    );
+}
+
 /// A using-declaration may name any base, not only a direct one, so the class
 /// it names is looked for through the whole ancestry. `fx_C` inherits `fx_A`
 /// through `fx_B`, which declares nothing of its own.
