@@ -7643,6 +7643,50 @@ fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call_for
     assert_ambiguous_function_refused(Some(Box::new(ForceWrapperGeneration)), "f");
 }
 
+/// `T&&` beside `const T&&`, for free functions, methods and constructors:
+/// each wrapper passes exactly the type its overload declares, so each
+/// binding calls its own overload rather than the better match for a
+/// non-const rvalue.
+#[test]
+fn test_overloads_by_rvalue_reference_and_const_rvalue_reference_call_their_own() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        struct Freight {
+            Freight() : n(3) {}
+            uint32_t n;
+            std::string cargo;
+        };
+        inline uint32_t grade(Freight&& f) { return f.n + 1; }
+        inline uint32_t grade(const Freight&& f) { return f.n + 100; }
+        class M {
+        public:
+            M() {}
+            uint32_t g(Freight&& f) const { return f.n + 1; }
+            uint32_t g(const Freight&& f) const { return f.n + 100; }
+        };
+        class Holder {
+        public:
+            Holder(Freight&& f) : which_(f.n + 1) {}
+            Holder(const Freight&& f) : which_(f.n + 100) {}
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+    "};
+    let rs = quote! {
+        let freight = || ffi::Freight::new().within_unique_ptr();
+        assert_eq!(ffi::grade(freight()), 4);
+        assert_eq!(ffi::grade1(freight()), 103);
+        let m = ffi::M::new().within_unique_ptr();
+        assert_eq!(m.g(freight()), 4);
+        assert_eq!(m.g1(freight()), 103);
+        assert_eq!(ffi::Holder::new(freight()).within_unique_ptr().which(), 4);
+        assert_eq!(ffi::Holder::new1(freight()).within_unique_ptr().which(), 103);
+    };
+    run_test("", hdr, rs, &["grade", "M", "Holder", "Freight"], &[]);
+}
+
 #[test]
 fn test_ns_constructor() {
     let cxx = indoc! {"
