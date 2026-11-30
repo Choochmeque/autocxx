@@ -6370,15 +6370,25 @@ fn test_map_lookup_two_bridges_link() {
         hdr,
         rs,
         None,
-        Some(make_checks(vec![Box::new(DistinctMapGetShims(2))])),
+        Some(make_checks(vec![Box::new(DistinctCppNames {
+            prefix: "inline ",
+            parts: &["_autocxx_get_0x"],
+            count: 2,
+        })])),
     )
     .unwrap();
 }
 
-/// Wants `.0` `get` helpers in the generated C++, each with a name of its own.
-struct DistinctMapGetShims(usize);
+/// Wants `count` distinct names in the generated C++ lines starting
+/// `prefix`, a name being the word up to any `(` which contains every one of
+/// `parts`.
+struct DistinctCppNames {
+    prefix: &'static str,
+    parts: &'static [&'static str],
+    count: usize,
+}
 
-impl CodeCheckerFns for DistinctMapGetShims {
+impl CodeCheckerFns for DistinctCppNames {
     fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
         let names: std::collections::BTreeSet<String> = cpp
             .iter()
@@ -6386,19 +6396,23 @@ impl CodeCheckerFns for DistinctMapGetShims {
                 std::fs::read_to_string(f)
                     .unwrap()
                     .lines()
-                    .filter(|l| l.starts_with("inline ") && l.contains("_autocxx_get_0x"))
+                    .filter(|l| l.starts_with(self.prefix))
                     .filter_map(|l| {
                         l.split_whitespace()
-                            .find(|word| word.contains("_autocxx_get_0x"))
-                            .map(|word| word.split('(').next().unwrap_or(word).to_string())
+                            .map(|word| word.split('(').next().unwrap_or(word))
+                            .find(|word| self.parts.iter().all(|part| word.contains(part)))
+                            .map(str::to_string)
                     })
                     .collect::<Vec<_>>()
             })
             .collect();
-        if names.len() == self.0 {
+        if names.len() == self.count {
             Ok(())
         } else {
-            eprintln!("wanted {} distinct get helpers, found {names:?}", self.0);
+            eprintln!(
+                "wanted {} distinct names starting {:?} containing {:?}, found {names:?}",
+                self.count, self.prefix, self.parts
+            );
             Err(TestError::CppCodeExaminationFail)
         }
     }
@@ -6465,7 +6479,14 @@ fn test_map_lookup_no_map_no_helpers() {
             Box::new(CppLineCount(&["_autocxx_len_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_is_empty_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_get_0x"], 0)),
-            make_string_absence_finder(vec!["_autocxx_get_0x".to_string()]),
+            Box::new(CppLineCount(&["_autocxx_cursor_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_iter_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_next_0x"], 0)),
+            make_string_absence_finder(vec![
+                "_autocxx_get_0x".to_string(),
+                "_autocxx_cursor_0x".to_string(),
+                "MapIter_".to_string(),
+            ]),
         ])),
         None,
     );
@@ -6973,6 +6994,137 @@ fn test_map_iter_checksum_matches_cpp() {
         },
         Vec::new,
     );
+}
+
+/// `std::map<int, int>` as the C++ helpers name it.
+const MAP_INT_INT: &str =
+    "std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete";
+
+/// The three C++ lines behind `iter` on [`MAP_INT_INT`], each cut where the
+/// per-bridge suffix of a name falls.
+const MAP_ITER_LINES: &[&[&str]] = &[
+    &[
+        "struct std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
+        " { std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::const_iterator current; std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::const_iterator end; };",
+    ],
+    &[
+        "inline ::std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
+        "> std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iter_0x",
+        "(const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self) { return ::std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_cursor_0x",
+        "{self.begin(), self.end()}); }",
+    ],
+    &[
+        "inline bool std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_next_0x",
+        "& cursor, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type*& key, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type*& value) { if (cursor.current == cursor.end) { return false; } key = ::std::addressof(cursor.current->first); value = ::std::addressof(cursor.current->second); ++cursor.current; return true; }",
+    ],
+];
+
+/// What the C++ behind `next` must not do: allocate, look up, insert, index,
+/// erase or copy a value out.
+const MAP_NEXT_FORBIDDEN: &[[&str; 2]] = &[
+    ["_autocxx_next_0x", "new "],
+    ["_autocxx_next_0x", "make_unique"],
+    ["_autocxx_next_0x", "find"],
+    ["_autocxx_next_0x", "insert"],
+    ["_autocxx_next_0x", "emplace"],
+    ["_autocxx_next_0x", "operator[]"],
+    ["_autocxx_next_0x", "erase"],
+    ["_autocxx_next_0x", "= *"],
+];
+
+/// The C++ behind `iter` is one cursor struct, a factory which is the only
+/// allocation, and a `next` which only compares, takes two addresses and
+/// increments.
+#[test]
+fn test_map_iter_helpers_only_read() {
+    run_map_lookup_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().iter().count(), 2);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![Box::new(
+                CppLineCount(&["inline ", "AutocxxConcrete_autocxx_", "new "], 1),
+            )];
+            for line in MAP_ITER_LINES {
+                checks.push(Box::new(CppLineCount(line, 1)));
+            }
+            for pair in MAP_NEXT_FORBIDDEN {
+                checks.push(Box::new(CppLineCount(pair, 0)));
+            }
+            checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_next_0x"], 1)));
+            checks.push(make_string_finder(vec![format!(
+                "pub struct MapIter_{MAP_INT_INT} < 'a > {{ cursor : cxx :: UniquePtr < cxxbridge :: {MAP_INT_INT}_autocxx_cursor_0x"
+            )]));
+            checks
+        },
+    );
+}
+
+/// One std::map specialization in two `include_cpp!` blocks: each block has
+/// a cursor type of its own, so neither the cursors nor their `UniquePtr`
+/// support collide, and each block iterates the map it is handed.
+#[test]
+fn test_map_iter_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <map>
+        inline const std::map<int, int>* the_map() {
+            static const std::map<int, int> m{{1, 2}, {3, 4}};
+            return &m;
+        }
+        inline const std::map<int, int>* the_map_one() { return the_map(); }
+        inline const std::map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one: &ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi::the_map_one() };
+            let two: &ffi2::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi2::the_map_two() };
+            let one: Vec<(i32, i32)> = one.iter().map(|(k, v)| (k.0, v.0)).collect();
+            let two: Vec<(i32, i32)> = two.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(one, vec![(1, 2), (3, 4)]);
+            assert_eq!(one, two);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "struct ",
+                parts: &["_autocxx_cursor_0x"],
+                count: 2,
+            }),
+            Box::new(DistinctCppNames {
+                prefix: "void cxxbridge1$unique_ptr$",
+                parts: &["_autocxx_cursor_0x", "$null"],
+                count: 2,
+            }),
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_next_0x"],
+                count: 2,
+            }),
+        ])),
+    )
+    .unwrap();
 }
 
 /// A member returning an instantiation of a *member* template of the same class
