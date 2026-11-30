@@ -1,0 +1,177 @@
+Subject: Mark an instantiation whose written arguments are not its specialization's
+
+Where an instantiation is written through an alias template which
+reorders, fixes or defaults the arguments of what it aliases, bindgen
+puts the alias's arguments in the aliased template's parameters:
+`Flip<X, Y>`, for `template <class A, class B> using Flip = E<B, A>`,
+comes out `E<X, Y>` and is `E<Y, X>`. `Fix<X>`, for `template <class T>
+using Fix = E<int, T>`, comes out `E<X, X>` and is `E<int, X>`. The layout
+is usually still right; a consumer which names the instantiation back to
+C++ names another specialization.
+
+With `--use-specialization-newtype-wrapper`, such an instantiation is
+wrapped as `__bindgen_marker_WrittenArgumentsDiffer<T>`, where `T` is what
+is emitted today: the specialization marker where its arguments can be
+encoded, the plain path where they cannot. The test follows what is
+written. An instantiation holds its own arguments, followed by the
+canonical type's for those it leaves to their defaults, with non-type
+ones dropped, and the `k`th of them is written for the definition's `k`th
+type parameter where the definition uses it. Each argument so written is
+compared with the specialization's type argument at the same position,
+by canonical type, so an argument spelled through a typedef is the same
+argument. An argument which is not written does not count:
+`Tagged<int, double>`, for `template <class T, class Tag> using Tagged =
+E<T>`, comes out `E<int>`, which it is, and is not wrapped, while
+`Second<X, Y>`, for `template <class A, class B> using Second = E<B>`,
+comes out `E<X>` and is wrapped. An alias template bindgen keeps as one is
+written with its own arguments and is not wrapped.
+
+Like the other markers it is a fake type for the caller to replace; off
+by default, so nothing changes unless asked.
+--- a/codegen/helpers.rs
++++ b/codegen/helpers.rs
+@@ -189,6 +189,12 @@ pub(crate) fn specialization_wrapper(
+     }
+ }
+ 
++/// `ty`, an instantiation whose written arguments are not its
++/// specialization's.
++pub(crate) fn written_arguments_differ_wrapper(ty: syn::Type) -> syn::Type {
++    syn::parse_quote! { __bindgen_marker_WrittenArgumentsDiffer < #ty > }
++}
++
+ /// The name of the marker newtype `const_wrapper` puts round a `const` type.
+ const CONST_MARKER: &str = "__bindgen_marker_Const";
+ 
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6157,7 +6157,24 @@ impl TryToRustTy for TemplateInstantiation {
+             .canonical_template_arguments()
+             .filter(|args| args.len() == def_params.len())
+             .and_then(|_| self.specialization_marker(ctx, written.clone()));
+-        Ok(marker.unwrap_or(written))
++        let out = marker.unwrap_or(written);
++        // An alias template bindgen kept is written with its own arguments.
++        let names_kept_alias = def.as_type().is_some_and(|ty| {
++            matches!(ty.kind(), TypeKind::TemplateAlias(..))
++        });
++        // The arguments written are those `template_args` keeps, above.
++        let written_arguments_differ = self
++            .template_arguments()
++            .iter()
++            .enumerate()
++            .zip(def_params.iter())
++            .filter(|&(_, param)| ctx.uses_template_parameter(def.id(), *param))
++            .any(|((index, _), _)| self.written_argument_differs(index));
++        Ok(if written_arguments_differ && !names_kept_alias {
++            helpers::written_arguments_differ_wrapper(out)
++        } else {
++            out
++        })
+     }
+ }
+ 
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -209,6 +209,9 @@ pub(crate) struct TemplateInstantiation {
+     canonical_args: Option<Vec<TypeId>>,
+     /// For each of `canonical_args`, its C++ spelling. See `cpp_spelling`.
+     cpp_spellings: Vec<String>,
++    /// For each of `args`, whether it is not the specialization's type
++    /// argument at its position. See `written_arguments_differing`.
++    written_differs: Vec<bool>,
+ }
+ 
+ impl TemplateInstantiation {
+@@ -222,6 +225,7 @@ impl TemplateInstantiation {
+             args: args.into_iter().collect(),
+             canonical_args: None,
+             cpp_spellings: Vec::new(),
++            written_differs: Vec::new(),
+         }
+     }
+ 
+@@ -241,6 +245,9 @@ impl TemplateInstantiation {
+         else {
+             return self;
+         };
++        // Judged whether or not the arguments can be encoded: a consumer has
++        // to know when not to trust the written form even without a tuple.
++        self.written_differs = written_arguments_differing(ty, &canonical);
+         if let Some(spellings) =
+             Self::canonical_spellings(ty, &canonical, ctx)
+         {
+@@ -304,6 +311,13 @@ impl TemplateInstantiation {
+         args.iter().map(cpp_spelling).collect()
+     }
+ 
++    /// Whether argument `index` of `template_arguments` is not the
++    /// specialization's type argument at that position. Only established
++    /// where the specialization marker was asked for.
++    pub(crate) fn written_argument_differs(&self, index: usize) -> bool {
++        self.written_differs.get(index).copied().unwrap_or(false)
++    }
++
+     /// Every argument of the specialization as clang's canonical type has it,
+     /// if that was asked for and established.
+     pub(crate) fn canonical_template_arguments(&self) -> Option<&[TypeId]> {
+@@ -458,6 +472,42 @@ impl Trace for TemplateInstantiation {
+     }
+ }
+ 
++/// For each of the arguments an instantiation from `ty` holds -
++/// [`TemplateInstantiation::template_arg_types`]: `ty`'s own, then the
++/// canonical type's for those it leaves to their defaults, non-type ones
++/// dropped - whether it differs from the type argument at the same position
++/// of `canonical`, the specialization's, its non-type ones dropped too.
++/// Position `k` of each is what fills the definition's `k`th type parameter.
++///
++/// One differs where `ty` is written through an alias template which
++/// reorders, fixes or defaults the arguments of what it aliases: `Flip<X,
++/// Y>`, for `template <class A, class B> using Flip = E<B, A>`, holds `X, Y`
++/// and is `E<Y, X>`. Types compare by their canonical type, so an argument
++/// spelled through a typedef is the same argument. An argument beyond the
++/// specialization's type arguments differs, and is never written for a
++/// parameter: `Tagged<int, double>`, for `template <class T, class Tag>
++/// using Tagged = E<T>`, holds `int, double` and writes `E<int>`.
++fn written_arguments_differing(
++    ty: &clang::Type,
++    canonical: &[clang::Type],
++) -> Vec<bool> {
++    use clang_sys::CXType_Invalid;
++
++    let canonical: Vec<_> = canonical
++        .iter()
++        .filter(|t| t.kind() != CXType_Invalid)
++        .collect();
++    TemplateInstantiation::template_arg_types(ty)
++        .iter()
++        .enumerate()
++        .map(|(index, written)| {
++            canonical
++                .get(index)
++                .is_none_or(|canonical| written.canonical_type() != **canonical)
++        })
++        .collect()
++}
++
+ /// The C++ spelling of the canonical type `ty`, built from what clang says
+ /// each class, enum and builtin in it is: a class or enum by its qualified
+ /// name, with the standard library's inline namespaces left out.
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -405,6 +405,14 @@ options! {
+     /// standard library's own inline namespaces excepted), not be hidden by
+     /// a function, variable or enumerator of the same name in its scope, and
+     /// be complete or able to be completed.
++    ///
++    /// Whether or not its arguments can be marked, an instantiation whose
++    /// written arguments are not its specialization's is wrapped as
++    /// `__bindgen_marker_WrittenArgumentsDiffer<T>`, `T` being what would
++    /// otherwise be emitted. That is one written through an alias template
++    /// which reorders, fixes or defaults the arguments of what it aliases:
++    /// `Flip<X, Y>`, for `template <class A, class B> using Flip = E<B, A>`,
++    /// is written `E<X, Y>` and is `E<Y, X>`.
+     use_specialization_newtype_wrapper: bool {
+         methods: {
+             /// If this is true, mark template instantiations with a fake
