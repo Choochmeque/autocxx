@@ -153,6 +153,13 @@ pub enum ConvertErrorFromCpp {
         method: String,
         err: Box<ConvertErrorFromCpp>,
     },
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the virtual method {method}, and the subclass's default implementation of it calls the superclass's own by name, which C++ cannot resolve: {err}", .superclass.to_cpp_name())]
+    SubclassSuperCallAmbiguous {
+        subclass: String,
+        superclass: QualifiedName,
+        method: String,
+        err: Box<ConvertErrorFromCpp>,
+    },
     #[error("The 'derive' directive for '{0}' matched nothing autocxx generated. Perhaps this was mis-spelled, or you didn't qualify the name with any namespaces, or there is no 'generate' directive for it?")]
     DeriveDirectiveMatchedNothing(String),
     #[error("The 'smart_pointer' directive for '{0}' matched no template instantiation. Name the class template - 'smart_pointer!(\"MyPtr\")', not 'MyPtr<Widget>' - and check that something autocxx generates uses an instantiation of it; a directive which matches nothing would leave you without the accessor you asked for.")]

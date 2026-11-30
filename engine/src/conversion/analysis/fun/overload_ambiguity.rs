@@ -302,6 +302,18 @@ fn wrapper_argument(
     }
 }
 
+/// What a subclass's `_super` helper passes for `param`: its own parameter,
+/// named, so an lvalue.
+fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
+    match &param.passing {
+        ParamPassing::Value(_) | ParamPassing::Reference(_, ReferenceKind::Mutable) => {
+            Some(Argument::LValue)
+        }
+        ParamPassing::Reference(_, ReferenceKind::Const) => Some(Argument::ConstLValue),
+        _ => None,
+    }
+}
+
 /// The parameter of `this` at which `other` is as good a match for a call
 /// passing `argument` of each parameter, if every other parameter is
 /// identical. Both are of one overload set.
@@ -367,12 +379,24 @@ fn refusal(analysis: &FnAnalysis, parameter: String) -> ConvertErrorWithContext 
     }
 }
 
+/// A virtual method whose `_super` helper, which a Rust subclass's default
+/// implementation calls, C++ cannot resolve.
+#[derive(Clone, Debug)]
+pub(crate) struct AmbiguousSuperCall {
+    pub(crate) method: String,
+    pub(crate) err: ConvertErrorFromCpp,
+}
+
 /// Refuses each wrapper whose call by name C++ cannot resolve to the function
-/// it wraps.
+/// it wraps, and reports by superclass each virtual method whose `_super`
+/// helper call is equally unresolvable.
 pub(crate) fn refuse_ambiguous_overloads(
     apis: ApiVec<FnPrePhase1>,
     items_found: &HashMap<QualifiedName, ItemsFound>,
-) -> ApiVec<FnPrePhase1> {
+) -> (
+    ApiVec<FnPrePhase1>,
+    HashMap<QualifiedName, AmbiguousSuperCall>,
+) {
     // A function needing a type autocxx already gave up on is refused for that
     // later, which is the more specific reason.
     let ignored_types: HashSet<&QualifiedName> = apis
@@ -421,15 +445,33 @@ pub(crate) fn refuse_ambiguous_overloads(
             .filter(|other| **other != index)
             .find_map(|other| ambiguous_parameter(this, overloads[*other].as_ref()?, argument))
     };
+    let mut super_calls = HashMap::new();
     let refusals: Vec<Option<ConvertErrorWithContext>> = apis
         .iter()
         .enumerate()
         .map(|(index, api)| {
-            let Api::Function { analysis, .. } = api else {
+            let Api::Function { name, analysis, .. } = api else {
                 return None;
             };
             if analysis.deps.iter().any(|dep| ignored_types.contains(dep)) {
                 return None;
+            }
+            if let FnKind::Method {
+                impl_for,
+                method_kind: MethodKind::Virtual(_),
+            } = &analysis.kind
+            {
+                if !super_calls.contains_key(impl_for) {
+                    if let Some(parameter) = ambiguous(index, &super_argument) {
+                        super_calls.insert(
+                            impl_for.clone(),
+                            AmbiguousSuperCall {
+                                method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                                err: ConvertErrorFromCpp::AmbiguousOverloadCall { parameter },
+                            },
+                        );
+                    }
+                }
             }
             if analysis.ignore_reason.is_err() || !calls_by_name(analysis) {
                 return None;
@@ -437,7 +479,8 @@ pub(crate) fn refuse_ambiguous_overloads(
             Some(refusal(analysis, ambiguous(index, &wrapper)?))
         })
         .collect();
-    apis.into_iter()
+    let apis = apis
+        .into_iter()
         .zip(refusals)
         .map(|(mut api, refusal)| {
             if let (Api::Function { analysis, .. }, Some(refusal)) = (&mut api, refusal) {
@@ -445,5 +488,6 @@ pub(crate) fn refuse_ambiguous_overloads(
             }
             api
         })
-        .collect()
+        .collect();
+    (apis, super_calls)
 }

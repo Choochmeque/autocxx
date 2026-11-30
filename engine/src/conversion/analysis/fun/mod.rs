@@ -10,6 +10,7 @@ mod bridge_name_tracker;
 pub(crate) mod function_wrapper;
 mod implicit_constructors;
 mod overload_ambiguity;
+pub(crate) use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod subclass;
 
@@ -313,6 +314,9 @@ pub(crate) struct SubclassAnalysis {
     /// this subclass was given. One discarded later, for depending on a type
     /// autocxx could not generate, leaves the subclass abstract just the same.
     pub(crate) pure_virtual_overrides: Vec<PureVirtualOverride>,
+    /// A virtual method of the superclass whose `_super` helper C++ cannot
+    /// resolve, if there is one; the directive is refused.
+    pub(crate) ambiguous_super_call: Option<AmbiguousSuperCall>,
 }
 
 /// A generated override of a pure virtual method.
@@ -492,6 +496,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// subclassed or not, and handed to each `subclass!` of one by
     /// [`Self::add_subclass_constructors`].
     unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
+    /// By superclass, a virtual method whose `_super` helper C++ cannot
+    /// resolve.
+    ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
     /// For each subclass, the overrides it was given of pure virtual methods.
     pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
@@ -619,6 +626,7 @@ impl<'a> FnAnalyzer<'a> {
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
+            ambiguous_super_calls: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
@@ -1335,6 +1343,7 @@ impl<'a> FnAnalyzer<'a> {
                             .unoverridable_pure_virtuals
                             .get(&superclass)
                             .cloned(),
+                        ambiguous_super_call: self.ambiguous_super_calls.get(&superclass).cloned(),
                         pure_virtual_overrides,
                     },
                     superclass,
@@ -4891,7 +4900,8 @@ impl<'a> FnAnalyzer<'a> {
     /// for further analysis phases.
     fn add_constructors_present(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase2> {
         let all_items_found = find_constructors_present(&apis, &self.instantiable_concrete_types);
-        let apis = refuse_ambiguous_overloads(apis, &all_items_found);
+        let (apis, ambiguous_super_calls) = refuse_ambiguous_overloads(apis, &all_items_found);
+        self.ambiguous_super_calls = ambiguous_super_calls;
         // The types Rust holds by value, and so the only ones for which an
         // `impl Drop` costs anything - see the destructor case below.
         let pod_types: HashSet<QualifiedName> = apis

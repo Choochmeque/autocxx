@@ -54,7 +54,8 @@ use self::{
         destructibility::remove_ownership_of_non_destructible_types,
         field_accessors::add_field_accessors,
         fun::{
-            instantiated_template, FnPhase, FnPrePhase3, SubclassAnalysis, UnoverridablePureVirtual,
+            instantiated_template, AmbiguousSuperCall, FnPhase, FnPrePhase3, SubclassAnalysis,
+            UnoverridablePureVirtual,
         },
         gc::filter_apis_by_following_edges_from_allowlist,
         pod::analyze_pod_apis,
@@ -573,6 +574,23 @@ fn confirm_subclass_directives_obeyed(apis: &ApiVec<FnPhase>) -> Result<(), Conv
         } = api
         {
             return Err(ConvertErrorFromCpp::SubclassCannotOverridePureVirtual {
+                subclass: name.0.name.get_final_item().to_string(),
+                superclass: superclass.clone(),
+                method: method.clone(),
+                err: Box::new(err.clone()),
+            });
+        }
+        if let Api::Subclass {
+            name,
+            superclass,
+            analysis:
+                SubclassAnalysis {
+                    ambiguous_super_call: Some(AmbiguousSuperCall { method, err }),
+                    ..
+                },
+        } = api
+        {
+            return Err(ConvertErrorFromCpp::SubclassSuperCallAmbiguous {
                 subclass: name.0.name.get_final_item().to_string(),
                 superclass: superclass.clone(),
                 method: method.clone(),
