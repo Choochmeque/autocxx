@@ -582,9 +582,9 @@ pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig)
     generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
 }
 
-/// The C++ typedef of a bound map with `new` which its `cxx::bridge` names
-/// it by: cxx names the `std::unique_ptr` support it defines for `new` after
-/// the C++ name, so each bridge needs one of its own.
+/// The C++ typedef of a bound map which its `cxx::bridge` names it by: cxx
+/// names the `std::unique_ptr` support it defines for the map after the C++
+/// name, so each bridge needs one of its own.
 pub(crate) fn map_bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "bridged"))
 }

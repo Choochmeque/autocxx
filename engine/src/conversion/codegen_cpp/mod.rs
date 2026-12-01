@@ -189,7 +189,6 @@ struct SubclassFunction<'a> {
 /// `is_empty`.
 struct MapShims {
     container: MapContainer,
-    /// `new`, and the typedef the bridge names the map by.
     new: bool,
     get: bool,
     get_str: bool,
@@ -1287,12 +1286,11 @@ impl<'a> CppCodeGenerator<'a> {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = Vec::new();
-        let mut lines = Vec::new();
+        let mut lines = vec![format!(
+            "typedef {holder} {};",
+            map_bridge_alias_name(tn, self.config)
+        )];
         if which.new {
-            lines.push(format!(
-                "typedef {holder} {};",
-                map_bridge_alias_name(tn, self.config)
-            ));
             shims.push(MapShim::New);
         }
         shims.extend([MapShim::Len, MapShim::IsEmpty]);

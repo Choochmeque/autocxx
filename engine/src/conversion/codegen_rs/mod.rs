@@ -871,17 +871,15 @@ impl<'a> RsCodeGenerator<'a> {
                     associated_methods,
                     0,
                 );
-                if let Some(HolderSurface::Map { construction, .. }) = &holder_surface {
-                    if construction.new_fn().is_ok() {
-                        // `new` hands out a `UniquePtr`, whose support cxx
-                        // defines in every bridge, named after the C++ name.
-                        result.extern_c_mod_items = vec![self.generate_cxxbridge_type_as(
-                            &name,
-                            false,
-                            doc_attrs,
-                            Some(map_bridge_alias_name(&name, self.config)),
-                        )];
-                    }
+                if let Some(HolderSurface::Map { .. }) = &holder_surface {
+                    // cxx defines `UniquePtr` support in every bridge that
+                    // holds the map in one, named after the C++ name.
+                    result.extern_c_mod_items = vec![self.generate_cxxbridge_type_as(
+                        &name,
+                        false,
+                        doc_attrs,
+                        Some(map_bridge_alias_name(&name, self.config)),
+                    )];
                 }
                 match holder_surface {
                     Some(HolderSurface::SharedPtr { payload, .. }) => {
