@@ -8828,6 +8828,125 @@ fn test_map_lookup_enum_key_with_less_specialization_is_withheld() {
     );
 }
 
+/// Enum keys with specializations of `std::less`, `std::hash` and
+/// `std::equal_to` the program declares for the cv-qualified enum only, none
+/// of them default-constructible, and a `std::map` whose comparator is the
+/// `std::less<const Key>` specialization.
+const MAP_ENUM_QUALIFIED_FUNCTOR_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    namespace cq {
+    enum class Plain { A, B };
+    }
+    namespace std {
+    template <> struct less<const cq::Plain> {
+        less() = delete;
+        explicit less(int seed) : s(seed) {}
+        bool operator()(cq::Plain l, cq::Plain r) const { return static_cast<int>(l) + s > static_cast<int>(r) + s; }
+        int s;
+    };
+    template <> struct less<volatile cq::Plain> {
+        less() = delete;
+        explicit less(int seed) : s(seed) {}
+        bool operator()(cq::Plain l, cq::Plain r) const { return static_cast<int>(l) + s > static_cast<int>(r) + s; }
+        int s;
+    };
+    template <> struct hash<const cq::Plain> {
+        hash() = delete;
+        explicit hash(int seed) : s(static_cast<std::size_t>(seed)) {}
+        std::size_t operator()(cq::Plain p) const { return static_cast<std::size_t>(p) + s; }
+        std::size_t s;
+    };
+    template <> struct equal_to<const cq::Plain> {
+        equal_to() = delete;
+        explicit equal_to(int seed) : s(seed) {}
+        bool operator()(cq::Plain l, cq::Plain r) const { return static_cast<int>(l) + s == static_cast<int>(r) + s; }
+        int s;
+    };
+    }
+    inline std::unique_ptr<std::map<cq::Plain, uint32_t>> make_ordered() {
+        std::unique_ptr<std::map<cq::Plain, uint32_t>> m(new std::map<cq::Plain, uint32_t>());
+        (*m)[cq::Plain::B] = 2;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<cq::Plain, uint32_t>> make_hashed() {
+        std::unique_ptr<std::unordered_map<cq::Plain, uint32_t>> m(new std::unordered_map<cq::Plain, uint32_t>());
+        (*m)[cq::Plain::B] = 2;
+        return m;
+    }
+    typedef std::map<cq::Plain, uint32_t, std::less<const cq::Plain>> ConstLess;
+    inline std::unique_ptr<ConstLess> make_const_less() {
+        std::unique_ptr<ConstLess> m(new ConstLess(std::less<const cq::Plain>(1)));
+        (*m)[cq::Plain::B] = 2;
+        return m;
+    }
+"};
+
+/// A specialization of a standard functor for `const E` or `volatile E` is
+/// not one for `E`: maps keyed by `E` keep their methods taking a key and
+/// `new`. A `std::map` ordered by `std::less<const E>` has a comparator other
+/// than `std::less<Key>`.
+#[test]
+fn test_map_lookup_enum_key_with_qualified_functor_specializations() {
+    run_map_fixture_test(
+        MAP_ENUM_QUALIFIED_FUNCTOR_FIXTURES,
+        &[
+            "make_ordered",
+            "make_hashed",
+            "make_const_less",
+            "cq::Plain",
+        ],
+        &[],
+        quote! {
+            let mut m = ffi::make_ordered();
+            assert_eq!(m.get(&ffi::cq::Plain::B), Some(&autocxx::c_uint(2)));
+            assert!(m.pin_mut().try_insert(&ffi::cq::Plain::A, autocxx::c_uint(1)));
+            assert!(m.pin_mut().erase(&ffi::cq::Plain::B));
+            assert_eq!(m.len(), 1);
+            let mut h = ffi::make_hashed();
+            assert_eq!(h.get(&ffi::cq::Plain::B), Some(&autocxx::c_uint(2)));
+            assert!(h.pin_mut().try_insert(&ffi::cq::Plain::A, autocxx::c_uint(1)));
+            assert!(h.pin_mut().erase(&ffi::cq::Plain::B));
+            assert_eq!(h.len(), 1);
+            let c = ffi::make_const_less();
+            let keys: Vec<ffi::cq::Plain> = c.iter().map(|(k, _)| k).collect();
+            assert!(keys == vec![ffi::cq::Plain::B]);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in [
+                "get",
+                "index_mut",
+                "try_insert",
+                "insert_or_assign",
+                "erase",
+            ] {
+                checks.push(Box::new(MapStubWithheld(
+                    method,
+                    "the comparator `std::less<const cq::Plain>` is not std::less<Key>",
+                )));
+            }
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the comparator `std::less<const cq::Plain>`",
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline ::std::unique_ptr<",
+                    "_autocxx_new_0x",
+                    "() { return ::std::unique_ptr<",
+                ],
+                2,
+            )));
+            checks
+        },
+    );
+}
+
 /// `std::unordered_map`s keyed by a scoped enum in a namespace, a global
 /// unscoped enum and a member enum mapped to an enum, and one `new` makes.
 /// Specializations of `std::hash` and `std::equal_to` for other types, and
