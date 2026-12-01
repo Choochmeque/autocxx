@@ -705,6 +705,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             key,
             value,
             value_class,
+            value_cpp,
             deps,
             get_withheld,
             string_key,
@@ -729,6 +730,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
                 key,
                 value,
                 value_class,
+                value_cpp,
                 deps,
                 get_withheld: get_withheld.or(ordering),
                 string_key,
@@ -741,7 +743,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
 }
 
 fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
-    let classes: HashMap<QualifiedName, Option<MapLookupRefusal>> = apis
+    let classes: HashMap<(QualifiedName, String), Option<MapLookupRefusal>> = apis
         .iter()
         .filter_map(|api| match api {
             Api::ConcreteType {
@@ -750,17 +752,18 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                         lookup:
                             MapLookup::Typed {
                                 value_class: Some(class),
+                                value_cpp,
                                 ..
                             },
                         ..
                     }),
                 ..
-            } => Some(class.clone()),
+            } => Some((class.clone(), value_cpp.clone())),
             _ => None,
         })
-        .map(|class| {
-            let refusal = refusal_for_class(&apis, &class);
-            (class, refusal)
+        .map(|(class, value_cpp)| {
+            let refusal = refusal_for_class(&apis, &class, &value_cpp);
+            ((class, value_cpp), refusal)
         })
         .collect();
     if classes.values().all(Option::is_none) {
@@ -772,10 +775,11 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             if let Some(lookup) = map_lookup_mut(&mut api) {
                 if let MapLookup::Typed {
                     value_class: Some(class),
+                    value_cpp,
                     ..
                 } = lookup
                 {
-                    if let Some(Some(refusal)) = classes.get(class) {
+                    if let Some(Some(refusal)) = classes.get(&(class.clone(), value_cpp.clone())) {
                         *lookup = MapLookup::Withheld(refusal.clone());
                     }
                 }
@@ -786,10 +790,14 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     apis
 }
 
-/// Why `class`, a mapped class, cannot be named by `get` and `iter`, if it
-/// cannot.
-fn refusal_for_class(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> Option<MapLookupRefusal> {
-    let value = class.to_cpp_name();
+/// Why `class`, a mapped class C++ spells `value`, cannot be named by `get`
+/// and `iter`, if it cannot.
+fn refusal_for_class(
+    apis: &ApiVec<FnPhase>,
+    class: &QualifiedName,
+    value: &str,
+) -> Option<MapLookupRefusal> {
+    let value = value.to_string();
     let why = match apis.iter().find(|api| api.name() == class) {
         Some(Api::Struct { .. }) => return None,
         Some(Api::Enum { .. }) => return Some(MapLookupRefusal::EnumValue(value)),
@@ -809,14 +817,20 @@ pub(crate) fn withhold_lookup_over_ignored(
 ) -> Api<FnPhase> {
     if let Some(lookup) = map_lookup_mut(&mut api) {
         if let MapLookup::Typed {
-            deps, value_class, ..
+            deps,
+            value_class,
+            value_cpp,
+            ..
         } = lookup
         {
             if let Some((dep, err)) = deps
                 .iter()
                 .find_map(|dep| ignored.get(dep).map(|err| (dep, err)))
             {
-                let value = value_class.as_ref().unwrap_or(dep).to_cpp_name();
+                let value = match value_class {
+                    Some(_) => value_cpp.clone(),
+                    None => dep.to_cpp_name(),
+                };
                 *lookup = MapLookup::Withheld(MapLookupRefusal::ValueNotGenerated {
                     value,
                     why: err.to_string(),
@@ -1076,6 +1090,7 @@ mod tests {
             key: Box::new(parse_quote! { ::std::os::raw::c_int }),
             value: Box::new(parse_quote! { root::std::string }),
             value_class: None,
+            value_cpp: String::new(),
             deps: Default::default(),
             get_withheld,
             string_key: false,
@@ -1109,6 +1124,7 @@ mod tests {
             key: Box::new(parse_quote! { root::std::string }),
             value: Box::new(parse_quote! { ::std::os::raw::c_int }),
             value_class: None,
+            value_cpp: String::new(),
             deps: Default::default(),
             get_withheld: Some(MapLookupRefusal::TransparentKeyEquality),
             string_key: true,
@@ -1137,6 +1153,7 @@ mod tests {
             key: Box::new(crate::minisyn::Type(arguments.key.ty)),
             value: Box::new(crate::minisyn::Type(arguments.value.ty)),
             value_class: value_class.map(QualifiedName::new_from_cpp_name),
+            value_cpp: arguments.value.cpp,
             deps: Default::default(),
             get_withheld: arguments.get_ok.err(),
             string_key: arguments.string_key,
@@ -1209,6 +1226,7 @@ mod tests {
             key: Box::new(crate::minisyn::Type(arguments.key.ty)),
             value: Box::new(crate::minisyn::Type(arguments.value.ty)),
             value_class: None,
+            value_cpp: String::new(),
             deps: Default::default(),
             get_withheld: arguments.get_ok.err(),
             string_key: false,
@@ -1723,6 +1741,7 @@ mod tests {
                 key: Box::new(crate::minisyn::Type(arguments.key.ty)),
                 value: Box::new(crate::minisyn::Type(arguments.value.ty)),
                 value_class: None,
+                value_cpp: arguments.value.cpp,
                 deps: Default::default(),
                 get_withheld: arguments.get_ok.err(),
                 string_key: arguments.string_key,

@@ -259,6 +259,8 @@ pub(crate) enum MapLookup {
         /// The mapped type, where it is a class, which has to be generated
         /// for `get` and `iter` to name it.
         value_class: Option<QualifiedName>,
+        /// The mapped type's C++ spelling, for messages.
+        value_cpp: String,
         /// Every name converting the key and the mapped type met.
         deps: HashSet<QualifiedName>,
         /// Why `get` alone is withheld: the comparator, or the hasher or key
@@ -397,11 +399,12 @@ impl MapLookup {
         match (self, form) {
             (
                 Self::Typed {
-                    value_class: Some(class),
+                    value_class: Some(_),
+                    value_cpp,
                     ..
                 },
                 _,
-            ) => Err(MapLookupRefusal::ClassValueInsertion(class.to_cpp_name())),
+            ) => Err(MapLookupRefusal::ClassValueInsertion(value_cpp.clone())),
             (_, MutableValue::Plain) => Ok((key, value, InsertedValue::ByValue)),
             (_, MutableValue::Pinned) => Ok((key, value, InsertedValue::ByReference)),
         }

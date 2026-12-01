@@ -145,7 +145,11 @@ impl<'a> BridgeConverter<'a> {
     ) -> Result<CodegenResults, ConvertError> {
         let analysis_items = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
-            Some((_, items)) => items_for_analysis(items),
+            Some((_, items)) => items_for_analysis(items, &|name| {
+                parse_callback_results
+                    .get_original_name(name)
+                    .map(|cpp| cpp.for_original_name_map().to_string())
+            }),
         };
         strip_specialization_markers(&mut bindgen_mod);
         match &bindgen_mod.content {

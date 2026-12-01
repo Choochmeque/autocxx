@@ -125,19 +125,24 @@ pub(crate) fn strip_specialization_markers(module: &mut ItemMod) {
     Strip { keep_differ: false }.visit_item_mod_mut(module);
 }
 
+/// The C++ name bindgen reported for the class or enum it calls by a
+/// [`QualifiedName`], qualified by its enclosing classes if it is a member
+/// of one: `Outer::Value` for bindgen's `Outer_Value`.
+pub(crate) type ReportedCppName<'a> = &'a dyn Fn(&QualifiedName) -> Option<String>;
+
 /// The items the analysis reads: every marker completed or written back.
-pub(crate) fn items_for_analysis(items: &[Item]) -> Vec<Item> {
+pub(crate) fn items_for_analysis(items: &[Item], names: ReportedCppName) -> Vec<Item> {
     let mut items = items.to_vec();
     for item in &mut items {
-        Resolve.visit_item_mut(item);
+        Resolve(names).visit_item_mut(item);
     }
     items
 }
 
 /// Applies [`resolve`] to every type outside a field or variable.
-struct Resolve;
+struct Resolve<'a>(ReportedCppName<'a>);
 
-impl VisitMut for Resolve {
+impl VisitMut for Resolve<'_> {
     fn visit_item_mut(&mut self, item: &mut Item) {
         match item {
             Item::Struct(s) => strip_fields(&mut s.fields),
@@ -158,7 +163,7 @@ impl VisitMut for Resolve {
     }
 
     fn visit_type_mut(&mut self, ty: &mut Type) {
-        resolve(ty);
+        resolve(ty, self.0);
     }
 }
 
@@ -170,7 +175,7 @@ fn strip_fields(fields: &mut Fields) {
 
 /// Completes an identity template's instantiation in `ty`, which is a use,
 /// and writes back every other marker.
-fn resolve(ty: &mut Type) {
+fn resolve(ty: &mut Type, names: ReportedCppName) {
     match ty {
         Type::Path(typ) => {
             if let Some(inner) = unwrap_written_arguments_differ(typ) {
@@ -178,7 +183,7 @@ fn resolve(ty: &mut Type) {
                 // written ones.
                 let completed = match inner {
                     Type::Path(inner) => marker_parts(inner)
-                        .filter(|(written, arguments)| completable(written, arguments)),
+                        .filter(|(written, arguments)| completable(written, arguments, names)),
                     _ => None,
                 };
                 match completed {
@@ -188,11 +193,11 @@ fn resolve(ty: &mut Type) {
                 return;
             }
             if let Some((written, arguments)) = marker_parts(typ) {
-                if completable(written, arguments) {
+                if completable(written, arguments, names) {
                     *ty = complete(written, arguments);
                 } else {
                     *ty = written.clone();
-                    resolve(ty);
+                    resolve(ty, names);
                 }
                 return;
             }
@@ -202,7 +207,7 @@ fn resolve(ty: &mut Type) {
                     for arg in args.args.iter_mut() {
                         if let GenericArgument::Type(arg) = arg {
                             if holds_a_use {
-                                resolve(arg);
+                                resolve(arg, names);
                             } else {
                                 strip_keeping_differ(arg);
                             }
@@ -211,16 +216,16 @@ fn resolve(ty: &mut Type) {
                 }
             }
         }
-        Type::Ptr(p) => resolve(&mut p.elem),
-        Type::Reference(r) => resolve(&mut r.elem),
-        Type::Paren(p) => resolve(&mut p.elem),
-        Type::Group(g) => resolve(&mut g.elem),
+        Type::Ptr(p) => resolve(&mut p.elem, names),
+        Type::Reference(r) => resolve(&mut r.elem, names),
+        Type::Paren(p) => resolve(&mut p.elem, names),
+        Type::Group(g) => resolve(&mut g.elem, names),
         Type::FnPtr(f) => {
             for input in f.inputs.iter_mut() {
-                resolve(&mut input.ty);
+                resolve(&mut input.ty, names);
             }
             if let syn::ReturnType::Type(_, ret) = &mut f.output {
-                resolve(ret);
+                resolve(ret, names);
             }
         }
         _ => strip_keeping_differ(ty),
@@ -247,7 +252,7 @@ fn holds_a_use(typ: &TypePath) -> bool {
 
 /// Whether the marker `written`, `arguments` instantiates a template
 /// autocxx names by all of its arguments, with every argument [`allowed`].
-fn completable(written: &Type, arguments: &Type) -> bool {
+fn completable(written: &Type, arguments: &Type, names: ReportedCppName) -> bool {
     let Type::Path(written) = written else {
         return false;
     };
@@ -265,6 +270,7 @@ fn completable(written: &Type, arguments: &Type) -> bool {
             arguments,
             None,
             MapContainer::of(&template) == Some(MapContainer::Unordered),
+            names,
         )
 }
 
@@ -320,7 +326,12 @@ const RESERVED_NAMES: &[&str] = &[
 /// Whether every element of the marker's tuple `arguments` is [`allowed`],
 /// as arguments of the standard library template `within`, if any, within
 /// a `std::unordered_map`'s arguments if `unordered`.
-fn allowed_arguments(arguments: &Type, within: Option<&str>, unordered: bool) -> bool {
+fn allowed_arguments(
+    arguments: &Type,
+    within: Option<&str>,
+    unordered: bool,
+    names: ReportedCppName,
+) -> bool {
     let Type::Tuple(arguments) = arguments else {
         return false;
     };
@@ -328,7 +339,7 @@ fn allowed_arguments(arguments: &Type, within: Option<&str>, unordered: bool) ->
         && arguments
             .elems
             .iter()
-            .all(|argument| allowed(argument, within, unordered))
+            .all(|argument| allowed(argument, within, unordered, names))
 }
 
 /// Whether the tuple element `argument`, `__bindgen_marker_CppName<T,
@@ -337,16 +348,18 @@ fn allowed_arguments(arguments: &Type, within: Option<&str>, unordered: bool) ->
 ///
 /// `T` is bindgen's flattened path, and the spelling built from clang's
 /// declarations. They have to agree: a builtin listed in [`BUILTINS`]; a
-/// class or enum whose path is its C++ name - so it is declared directly in
-/// a namespace, a nested `Outer::Inner` flattened to `Outer_Inner` failing
-/// to match - which is not a template's specialization and does not share a
+/// class or enum whose path is its C++ name, or for a member class the
+/// path's namespaces and the name bindgen reported for it - so `Outer_Inner`
+/// declared as such and `Outer::Inner` are each matched only by their own
+/// spelling - which is not a template's specialization and does not share a
 /// name in [`RESERVED_NAMES`] or with a type autocxx knows; one of
 /// [`STD_TEMPLATES`]' specializations with arguments allowed in turn, or of
 /// [`UNORDERED_STD_TEMPLATES`]' if `unordered`; `void`
 /// as `std::less`'s argument, or as `std::equal_to`'s if `unordered`; or a
 /// pointer to any but `void` and pointers, with `const` at either level. bindgen marks only classes and enums it
-/// found complete, declared in a named or global namespace and not hidden.
-fn allowed(argument: &Type, within: Option<&str>, unordered: bool) -> bool {
+/// found complete, declared in a named or global namespace, directly or as
+/// public members of classes which are not templates, and not hidden.
+fn allowed(argument: &Type, within: Option<&str>, unordered: bool, names: ReportedCppName) -> bool {
     let Type::Path(argument) = argument else {
         return false;
     };
@@ -366,19 +379,25 @@ fn allowed(argument: &Type, within: Option<&str>, unordered: bool) -> bool {
     else {
         return false;
     };
-    expected_spelling(ty, within, unordered).is_some_and(|expected| expected == spelling.value())
+    expected_spelling(ty, within, unordered, names)
+        .is_some_and(|expected| expected == spelling.value())
 }
 
 /// The C++ spelling of `ty`, a tuple element's type, if it is one
 /// [`allowed`] lets through.
-fn expected_spelling(ty: &Type, within: Option<&str>, unordered: bool) -> Option<String> {
+fn expected_spelling(
+    ty: &Type,
+    within: Option<&str>,
+    unordered: bool,
+    names: ReportedCppName,
+) -> Option<String> {
     match ty {
         Type::Ptr(TypePtr {
             mutability, elem, ..
         }) => {
             let pointee = match &**elem {
                 Type::Ptr(_) => return None,
-                pointee => expected_spelling(pointee, None, unordered)?,
+                pointee => expected_spelling(pointee, None, unordered, names)?,
             };
             if pointee == "void" {
                 return None;
@@ -394,14 +413,14 @@ fn expected_spelling(ty: &Type, within: Option<&str>, unordered: bool) -> Option
                 let (Some(GenericArgument::Type(inner)), None) = (args.next(), args.next()) else {
                     return None;
                 };
-                let inner_spelling = expected_spelling(inner, within, unordered)?;
+                let inner_spelling = expected_spelling(inner, within, unordered, names)?;
                 return Some(match inner {
                     Type::Ptr(_) => format!("{inner_spelling} const"),
                     _ => format!("const {inner_spelling}"),
                 });
             }
             if let Some((written, arguments)) = marker_parts(typ) {
-                return std_specialization_spelling(written, arguments, unordered);
+                return std_specialization_spelling(written, arguments, unordered, names);
             }
             if typ.qself.is_some() {
                 return None;
@@ -433,7 +452,17 @@ fn expected_spelling(ty: &Type, within: Option<&str>, unordered: bool) -> Option
                     {
                         return None;
                     }
-                    Some(path.join("::"))
+                    // A member class keeps its enclosing classes' names,
+                    // which bindgen's path runs together into one.
+                    Some(match names(&qn).filter(|cpp| cpp.contains("::")) {
+                        Some(member) => path[..path.len() - 1]
+                            .iter()
+                            .map(String::as_str)
+                            .chain(std::iter::once(member.as_str()))
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                        None => path.join("::"),
+                    })
                 }
                 _ => None,
             }
@@ -476,6 +505,7 @@ fn std_specialization_spelling(
     written: &Type,
     arguments: &Type,
     unordered: bool,
+    names: ReportedCppName,
 ) -> Option<String> {
     let Type::Path(written) = written else {
         return None;
@@ -511,7 +541,7 @@ fn std_specialization_spelling(
     let Type::Tuple(tuple) = arguments else {
         return None;
     };
-    if tuple.elems.len() != count || !allowed_arguments(arguments, Some(name), unordered) {
+    if tuple.elems.len() != count || !allowed_arguments(arguments, Some(name), unordered, names) {
         return None;
     }
     let spellings = tuple
@@ -583,11 +613,19 @@ impl VisitMut for CompleteAll {
 #[cfg(test)]
 mod tests {
     use super::{items_for_analysis, strip_specialization_markers};
+    use crate::types::QualifiedName;
     use quote::ToTokens;
     use syn::{parse_quote, Item, ItemMod};
 
     fn analysed(item: Item) -> String {
-        items_for_analysis(&[item])[0].to_token_stream().to_string()
+        analysed_with(item, &|_| None)
+    }
+
+    /// With `names` as what bindgen reported each class's C++ name to be.
+    fn analysed_with(item: Item, names: &dyn Fn(&QualifiedName) -> Option<String>) -> String {
+        items_for_analysis(&[item], names)[0]
+            .to_token_stream()
+            .to_string()
     }
 
     /// A `std::map<int, V>` with `value` as the tuple's second element.
@@ -673,7 +711,7 @@ mod tests {
 
     #[test]
     fn map_of_arguments_outside_the_list_is_written_back() {
-        // A nested class, which bindgen flattens to a name of its own.
+        // A nested class bindgen did not report as one.
         assert!(!completed(
             "__bindgen_marker_CppName<root::Outer_Inner, \"Outer::Inner\">"
         ));
@@ -695,6 +733,51 @@ mod tests {
         ));
         // A builtin which is not listed.
         assert!(!completed("__bindgen_marker_CppName<u128, \"__int128\">"));
+    }
+
+    /// bindgen's report of `Outer_Inner` and `ns::Outer_Inner_Deep`: member
+    /// classes `Outer::Inner` and `ns::Outer::Inner::Deep`.
+    fn member_names(name: &QualifiedName) -> Option<String> {
+        match name.to_cpp_name().as_str() {
+            "Outer_Inner" => Some("Outer::Inner".to_string()),
+            "ns::Outer_Inner_Deep" => Some("Outer::Inner::Deep".to_string()),
+            _ => None,
+        }
+    }
+
+    fn completed_with_member_names(value: &str) -> bool {
+        let text = analysed_with(map_taker(syn::parse_str(value).unwrap()), &member_names);
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        text.contains("root :: std :: map <")
+    }
+
+    #[test]
+    fn map_of_member_classes_is_completed_by_their_reported_names() {
+        assert!(completed_with_member_names(
+            "__bindgen_marker_CppName<root::Outer_Inner, \"Outer::Inner\">"
+        ));
+        assert!(completed_with_member_names(
+            "__bindgen_marker_CppName<root::ns::Outer_Inner_Deep, \"ns::Outer::Inner::Deep\">"
+        ));
+        assert!(completed_with_member_names(
+            "__bindgen_marker_CppName<*const root::Outer_Inner, \"const Outer::Inner*\">"
+        ));
+    }
+
+    /// A spelling which is not the reported name of the class at that path
+    /// names another class: one declared under the flattened name, or a
+    /// member of other enclosing classes.
+    #[test]
+    fn map_of_classes_spelled_otherwise_than_reported_is_written_back() {
+        for value in [
+            "__bindgen_marker_CppName<root::Outer_Inner, \"Outer_Inner\">",
+            "__bindgen_marker_CppName<root::ns::Outer_Inner_Deep, \"ns::Outer_Inner_Deep\">",
+            "__bindgen_marker_CppName<root::ns::Outer_Inner_Deep, \"ns::Outer_Inner::Deep\">",
+            "__bindgen_marker_CppName<root::ns::Outer_Inner_Deep, \"Outer::Inner::Deep\">",
+            "__bindgen_marker_CppName<root::Outer_Other, \"Outer::Other\">",
+        ] {
+            assert!(!completed_with_member_names(value), "{value}");
+        }
     }
 
     #[test]

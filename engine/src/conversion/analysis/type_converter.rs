@@ -2646,6 +2646,7 @@ impl<'a> TypeConverter<'a> {
             key: key_ty,
             value: value_ty,
             value_class: value.class,
+            value_cpp: value.cpp,
             deps,
             get_withheld: get_ok.err(),
             string_key,
