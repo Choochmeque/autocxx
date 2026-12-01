@@ -31,6 +31,12 @@ build, the bindgen patch series and the outdated-dependency report. One which
 changes only documentation runs rustfmt and rustdoc. One which changes the CI
 definition itself runs everything.
 
+In a stack of pull requests, each based on the branch of the one below it, the
+top one runs everything, since its branch holds the whole stack. That is the
+pull request based on a branch other than main which nothing is based on yet.
+The others run the default set. Labels work on any of them as usual;
+`ci:minimal` stops the top one running everything.
+
 Labels add to that:
 
 | Label | Adds |

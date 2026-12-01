@@ -74,6 +74,9 @@ jobs:
   plan:
     name: Plan
     runs-on: ubuntu-latest
+    # pull-requests: read lists the changed files and the pull requests based on
+    # this one. A pull request from a fork gets a read-only token, which is
+    # still enough for both.
     permissions:
       contents: read
       pull-requests: read

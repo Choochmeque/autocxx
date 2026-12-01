@@ -25,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 
 # One unit per job, or per leg of a matrix job. A leg's "matrix" is that leg's
 # entry in the job's `include`, unchanged; ci.yml's steps read these keys.
@@ -144,12 +145,21 @@ def is_docs_path(path):
 class Facts:
     """Everything the decision depends on. None means "could not be found out"."""
 
-    def __init__(self, event, changed_files=None, changed_files_error=None, labels=()):
+    def __init__(self, event, changed_files=None, changed_files_error=None, labels=(),
+                 base_ref="main", default_branch="main", same_repo=True,
+                 children=(), children_error=None):
         self.event = event
         self.changed_files = changed_files
         self.changed_files_error = changed_files_error
         # A pull request's labels, or the labels a manual run's inputs stand for.
         self.labels = list(labels)
+        self.base_ref = base_ref
+        self.default_branch = default_branch
+        # False when the head branch is in a fork.
+        self.same_repo = same_repo
+        # Open pull requests whose base is this one's head branch.
+        self.children = None if children is None else list(children)
+        self.children_error = children_error
 
 
 class Plan:
@@ -198,10 +208,33 @@ def decide(facts):
             plan.note("Code changed ({} of {} changed files, first `{}`).".format(
                 len(code), len(facts.changed_files), code[0]))
             base = CORE
-    return decide_labels(plan, facts.labels, "labels", base)
+    return decide_labels(plan, facts.labels, "labels", base, stack_top(plan, facts))
 
 
-def decide_labels(plan, labels, source, base):
+def stack_top(plan, facts):
+    """Whether this pull request tops a stack: based on another pull request's
+    branch, with none based on its own. Its head holds the whole stack, so
+    its run is the one that tests all of it."""
+    if not facts.same_repo:
+        plan.note("The head branch is in a fork, so this is not treated as part of a stack.")
+        return False
+    if facts.children is None:
+        plan.note("Could not list pull requests based on this one ({}), so this is not "
+                  "treated as the top of a stack.".format(facts.children_error or "no reason given"))
+        return False
+    children = ", ".join("#{}".format(n) for n in facts.children)
+    if facts.base_ref == facts.default_branch:
+        if children:
+            plan.note("Bottom of a stack: {} based on this one.".format(children))
+        return False
+    if children:
+        plan.note("Inside a stack: based on `{}`, with {} based on this one.".format(
+            facts.base_ref, children))
+        return False
+    return True
+
+
+def decide_labels(plan, labels, source, base, top_of_stack=False):
     """Applies ci: labels on top of `base`."""
     ci_labels = sorted(set(label for label in labels if label.startswith("ci:")))
     for label in ci_labels:
@@ -210,6 +243,10 @@ def decide_labels(plan, labels, source, base):
                 label, ", ".join("`{}`".format(name) for name in LABELS)))
     if "ci:full" in ci_labels:
         plan.select(ALL, "`ci:full` from {}: everything runs.".format(source))
+        return plan
+    if top_of_stack and "ci:minimal" not in ci_labels:
+        plan.select(ALL, "Top of a stack (based on another pull request's branch, with "
+                    "nothing based on this one), so everything runs.")
         return plan
     if "ci:minimal" in ci_labels and base == CORE:
         plan.select(MINIMAL | {"minimal-notice"},
@@ -286,13 +323,34 @@ def gather_facts(env):
                                     if value is True or value == "true"])
     if event != "pull_request":
         return Facts(event)
+    repo = env["GITHUB_REPOSITORY"]
     pr = payload["pull_request"]
-    labels = [label["name"] for label in pr.get("labels", [])]
+    head_repo = (pr["head"].get("repo") or {}).get("full_name")
+    facts = Facts(event,
+                  labels=[label["name"] for label in pr.get("labels", [])],
+                  base_ref=pr["base"]["ref"],
+                  default_branch=payload["repository"]["default_branch"],
+                  same_repo=head_repo == repo)
     try:
-        changed = pr_changed_files(env["GITHUB_REPOSITORY"], pr)
-        return Facts(event, changed_files=changed, labels=labels)
+        facts.changed_files = pr_changed_files(repo, pr)
     except RuntimeError as err:
-        return Facts(event, changed_files_error=str(err), labels=labels)
+        facts.changed_files_error = str(err)
+    if facts.same_repo:
+        try:
+            facts.children = pr_children(repo, pr["head"]["ref"])
+        except RuntimeError as err:
+            facts.children, facts.children_error = None, str(err)
+    return facts
+
+
+def pr_children(repo, head_ref):
+    """Open pull requests whose base is `head_ref`. Only meaningful for a head
+    in `repo` itself: a base is always a branch of the base repository."""
+    return [int(n) for n in gh_lines([
+        "api", "--paginate",
+        "repos/{}/pulls?state=open&per_page=100&base={}".format(
+            repo, urllib.parse.quote(head_ref, safe="")),
+        "--jq", ".[].number"])]
 
 
 def write_outputs(out, path):
@@ -323,11 +381,15 @@ def facts_from_args(args):
     changed = None if args.changed_unknown else list(args.changed)
     return Facts(args.event, changed_files=changed,
                  changed_files_error="--changed-unknown" if args.changed_unknown else None,
-                 labels=args.label)
+                 labels=args.label, base_ref=args.base, default_branch=args.default_branch,
+                 same_repo=not args.fork,
+                 children=None if args.children == "unknown" else
+                 [int(n) for n in args.children.split(",") if n],
+                 children_error="--children unknown" if args.children == "unknown" else None)
 
 
-def pr(files=("engine/src/lib.rs",), labels=()):
-    return Facts("pull_request", list(files), labels=labels)
+def pr(files=("engine/src/lib.rs",), labels=(), **stack):
+    return Facts("pull_request", list(files), labels=labels, **stack)
 
 
 DOCS_FILES = ["book/src/tutorial.md", "engine/README.md", "LICENSE-MIT"]
@@ -369,6 +431,19 @@ CASES = [
     ("labels CI ignores", pr(labels=["bug", "dependencies"]), CORE),
     ("every group", pr(labels=[name for name in LABELS if name not in ("ci:full", "ci:minimal")]),
      ALL),
+    ("ordinary pull request", pr(base_ref="main", children=[]), CORE),
+    ("bottom of a stack", pr(base_ref="main", children=[302]), CORE),
+    ("middle of a stack", pr(base_ref="map-a", children=[303]), CORE),
+    ("middle of a stack plus a group", pr(base_ref="map-a", children=[303], labels=["ci:macos"]),
+     CORE | LABELS["ci:macos"][2]),
+    ("top of a stack", pr(base_ref="map-b", children=[]), ALL),
+    ("top of a stack, docs only", pr(DOCS_FILES, base_ref="map-b", children=[]), ALL),
+    ("top of a stack with ci:minimal", pr(base_ref="map-b", children=[], labels=["ci:minimal"]),
+     MINIMAL | NOTICE),
+    ("stack lookup failed", pr(base_ref="map-b", children=None, children_error="HTTP 502"), CORE),
+    ("fork based on another branch", pr(base_ref="map-b", same_repo=False), CORE),
+    ("repository whose default branch is not main",
+     pr(base_ref="trunk", default_branch="trunk", children=[]), CORE),
 ]
 
 
@@ -478,6 +553,11 @@ def main():
     what_if.add_argument("--changed-unknown", action="store_true")
     what_if.add_argument("--label", action="append", default=[], metavar="NAME",
                          help="a pull request label, or for a manual run ci:<input>")
+    what_if.add_argument("--base", default="main", help="the pull request's base branch")
+    what_if.add_argument("--default-branch", default="main")
+    what_if.add_argument("--fork", action="store_true", help="the head branch is in a fork")
+    what_if.add_argument("--children", default="", metavar="N,N|unknown",
+                         help="open pull requests based on this one's head branch")
     args = parser.parse_args()
     if args.command == "self-test":
         return self_test()
