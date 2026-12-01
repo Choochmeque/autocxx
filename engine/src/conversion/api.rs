@@ -382,6 +382,7 @@ pub(crate) enum MapLookupRefusal {
     UserComparator(String),
     UserHasher(String),
     UserKeyEquality(String),
+    TransparentKeyEquality,
     EnumValue(String),
     ValueNotGenerated { value: String, why: String },
     PointerValue(String),
@@ -431,6 +432,10 @@ impl std::fmt::Display for MapLookupRefusal {
             Self::UserKeyEquality(e) => write!(
                 f,
                 "the key equality `{e}` is not std::equal_to<Key>; autocxx cannot establish that it does not throw, so get is generated only for the default key equality"
+            ),
+            Self::TransparentKeyEquality => write!(
+                f,
+                "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>"
             ),
             Self::EnumValue(v) => write!(
                 f,

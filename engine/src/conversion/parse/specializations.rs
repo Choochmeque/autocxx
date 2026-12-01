@@ -343,8 +343,8 @@ fn allowed_arguments(arguments: &Type, within: Option<&str>, unordered: bool) ->
 /// name in [`RESERVED_NAMES`] or with a type autocxx knows; one of
 /// [`STD_TEMPLATES`]' specializations with arguments allowed in turn, or of
 /// [`UNORDERED_STD_TEMPLATES`]' if `unordered`; `void`
-/// as `std::less`'s argument; or a pointer to any but `void` and pointers,
-/// with `const` at either level. bindgen marks only classes and enums it
+/// as `std::less`'s argument, or as `std::equal_to`'s if `unordered`; or a
+/// pointer to any but `void` and pointers, with `const` at either level. bindgen marks only classes and enums it
 /// found complete, declared in a named or global namespace and not hidden.
 fn allowed(argument: &Type, within: Option<&str>, unordered: bool) -> bool {
     let Type::Path(argument) = argument else {
@@ -414,7 +414,12 @@ fn expected_spelling(ty: &Type, within: Option<&str>, unordered: bool) -> Option
             match idents.as_slice() {
                 [std, os, raw, builtin] if std == "std" && os == "os" && raw == "raw" => {
                     if builtin == "c_void" {
-                        return (within == Some("less")).then(|| "void".to_string());
+                        let transparent = match within {
+                            Some("less") => true,
+                            Some("equal_to") => unordered,
+                            _ => false,
+                        };
+                        return transparent.then(|| "void".to_string());
                     }
                     builtin_spelling(builtin)
                 }
@@ -861,14 +866,37 @@ mod tests {
     }
 
     #[test]
-    fn transparent_equal_to_is_written_back() {
-        assert!(!completed_map(
+    fn transparent_equal_to_is_completed() {
+        assert!(completed_map(
             "unordered_map",
             &[
                 std_int_functor("hash", "int"),
                 std_int_functor("equal_to", "void")
             ]
         ));
+    }
+
+    /// `void` is allowed as `std::equal_to`'s argument in a
+    /// `std::unordered_map`'s arguments alone, and never as `std::hash`'s.
+    #[test]
+    fn transparent_hash_and_equal_to_elsewhere_are_written_back() {
+        for functors in [
+            [
+                std_int_functor("hash", "void"),
+                std_int_functor("equal_to", "int"),
+            ],
+            [
+                std_int_functor("hash", "void"),
+                std_int_functor("equal_to", "void"),
+            ],
+        ] {
+            assert!(!completed_map("unordered_map", &functors));
+        }
+        assert!(!completed_map(
+            "map",
+            &[std_int_functor("equal_to", "void")]
+        ));
+        assert!(completed_map("map", &[std_int_functor("less", "void")]));
     }
 
     /// `std::hash` and `std::equal_to` are allowed in a `std::unordered_map`'s

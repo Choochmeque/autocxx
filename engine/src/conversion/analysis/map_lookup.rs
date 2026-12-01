@@ -192,8 +192,15 @@ pub(crate) fn lookup_arguments(
             check_default_functor(hasher, hasher_cpp, "hash", &key.cpp)
                 .map_err(MapLookupRefusal::UserHasher)
                 .and_then(|()| {
-                    check_default_functor(equality, equality_cpp, "equal_to", &key.cpp)
-                        .map_err(MapLookupRefusal::UserKeyEquality)
+                    check_default_functor(equality, equality_cpp, "equal_to", &key.cpp).map_err(
+                        |spelling| {
+                            if is_transparent(equality, "equal_to") {
+                                MapLookupRefusal::TransparentKeyEquality
+                            } else {
+                                MapLookupRefusal::UserKeyEquality(spelling)
+                            }
+                        },
+                    )
                 })
         }
         _ => unreachable!("one functor per ordered map, two per unordered map"),
@@ -336,6 +343,21 @@ fn is_std_functor(functor: &Type, template: &str, key_cpp: &str) -> bool {
         },
         _ => false,
     }
+}
+
+/// Whether `functor` is the transparent `std::<template><void>`.
+fn is_transparent(functor: &Type, template: &str) -> bool {
+    is_std_template(functor, template)
+        && matches!(template_arguments(functor).as_slice(),
+            [argument] if cpp_name_parts(argument).is_some_and(|(argument, spelling)| is_void(argument, &spelling)))
+}
+
+/// Whether a completed argument `ty`, spelled `spelling`, is the builtin
+/// `void`, not a class named `c_void`.
+fn is_void(ty: &Type, spelling: &str) -> bool {
+    spelling == "void"
+        && matches!(ty, Type::Path(TypePath { qself: None, path, .. })
+            if path.segments.iter().map(|s| s.ident.to_string()).eq(["std", "os", "raw", "c_void"]))
 }
 
 /// What autocxx knows of a class a map's `new` waits on.
@@ -650,7 +672,10 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 
 #[cfg(test)]
 mod tests {
-    use super::{construction, lookup_arguments, settle_construction, ClassFacts, LookupArgument};
+    use super::{
+        construction, is_transparent, lookup_arguments, settle_construction, ClassFacts,
+        LookupArgument,
+    };
     use crate::conversion::api::{
         InsertedValue, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
         MapLookupRefusal, MapNewRefusal, MutableValue,
@@ -911,6 +936,31 @@ mod tests {
         ));
     }
 
+    /// A string-keyed map under the transparent key equality has no
+    /// `get_str`, and `index_mut` and insertion give `get`'s reason.
+    #[test]
+    fn transparent_key_equality_withholds_every_lookup() {
+        let lookup = MapLookup::Typed {
+            key: Box::new(parse_quote! { root::std::string }),
+            value: Box::new(parse_quote! { ::std::os::raw::c_int }),
+            value_class: None,
+            deps: Default::default(),
+            get_withheld: Some(MapLookupRefusal::TransparentKeyEquality),
+            string_key: true,
+            value_mut: MutableValue::Plain,
+        };
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        assert!(lookup.get_str(&safe).is_none());
+        assert!(matches!(
+            lookup.index_mut(&safe),
+            Err(MapLookupRefusal::TransparentKeyEquality)
+        ));
+        assert!(matches!(
+            lookup.insertion(&safe),
+            Err(MapLookupRefusal::TransparentKeyEquality)
+        ));
+    }
+
     /// The lookup `lookup_arguments` and type conversion make of `key` and
     /// `value`, with the mapped class `value_class`.
     fn typed(key: Type, value: Type, value_class: Option<&str>) -> MapLookup {
@@ -1103,6 +1153,73 @@ mod tests {
         assert!(matches!(both.get_ok, Err(MapLookupRefusal::UserHasher(_))));
     }
 
+    fn transparent_equality() -> Type {
+        parse_quote! {
+            __bindgen_marker_CppName<root::std::equal_to<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::equal_to<void>">
+        }
+    }
+
+    /// A class named `c_void` is no `void`: its `std::equal_to` is a user key
+    /// equality.
+    #[test]
+    fn a_class_named_c_void_is_not_transparent() {
+        for (path, cpp) in [
+            ("root::demo::c_void", "demo::c_void"),
+            ("root::c_void", "c_void"),
+        ] {
+            let path: syn::Path = syn::parse_str(path).unwrap();
+            let spelling = format!("std::equal_to<{cpp}>");
+            let functor: Type =
+                parse_quote! { root::std::equal_to<__bindgen_marker_CppName<#path, #cpp>> };
+            assert!(!is_transparent(&functor, "equal_to"));
+            let equality: Type = parse_quote! { __bindgen_marker_CppName<#functor, #spelling> };
+            let arguments =
+                unordered_arguments(&int(), &std_functor("hash", &int()), &equality).unwrap();
+            assert!(matches!(
+                arguments.get_ok,
+                Err(MapLookupRefusal::UserKeyEquality(e)) if e == spelling
+            ));
+        }
+        let void: Type = parse_quote! {
+            root::std::equal_to<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>
+        };
+        assert!(is_transparent(&void, "equal_to"));
+    }
+
+    /// `std::equal_to<void>` withholds `get` with a reason of its own, after
+    /// a hasher's; the key and mapped type are read as for any other map.
+    #[test]
+    fn unordered_map_with_transparent_equality_withholds_get() {
+        for key in [int(), string()] {
+            let arguments =
+                unordered_arguments(&key, &std_functor("hash", &key), &transparent_equality())
+                    .unwrap();
+            assert_eq!(arguments.string_key, key == string());
+            let refusal = arguments.get_ok.unwrap_err();
+            assert!(matches!(refusal, MapLookupRefusal::TransparentKeyEquality));
+            assert_eq!(
+                refusal.to_string(),
+                "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>"
+            );
+        }
+        let user: Type = parse_quote! { __bindgen_marker_CppName<root::H, "H"> };
+        let arguments = unordered_arguments(&int(), &user, &transparent_equality()).unwrap();
+        assert!(matches!(
+            arguments.get_ok,
+            Err(MapLookupRefusal::UserHasher(h)) if h == "H"
+        ));
+        let transparent_hash: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::hash<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::hash<void>">
+        };
+        let arguments =
+            unordered_arguments(&int(), &transparent_hash, &std_functor("equal_to", &int()))
+                .unwrap();
+        assert!(matches!(
+            arguments.get_ok,
+            Err(MapLookupRefusal::UserHasher(h)) if h == "std::hash<void>"
+        ));
+    }
+
     #[test]
     fn unordered_map_float_key_says_why_for_hashing() {
         let float: Type = parse_quote! { __bindgen_marker_CppName<f32, "float"> };
@@ -1205,18 +1322,25 @@ mod tests {
             ordered_new(&int(), &int(), &transparent_less, &allocator()),
             MapConstruction::Generated
         ));
-        let transparent_equality: Type = parse_quote! {
-            __bindgen_marker_CppName<root::std::equal_to<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::equal_to<void>">
-        };
-        assert!(matches!(
-            unordered_new(
-                &int(),
-                &int(),
-                &std_functor("hash", &int()),
-                &transparent_equality
-            ),
-            MapConstruction::Generated
-        ));
+        for (key, value) in [(int(), int()), (string(), string())] {
+            assert!(matches!(
+                unordered_new(
+                    &key,
+                    &value,
+                    &std_functor("hash", &key),
+                    &transparent_equality()
+                ),
+                MapConstruction::Generated
+            ));
+        }
+        let user = class("ByTens");
+        assert!(refusal_text(unordered_new(
+            &int(),
+            &int(),
+            &user,
+            &transparent_equality()
+        ))
+        .starts_with("the hasher `ByTens` is not"));
     }
 
     #[test]
