@@ -268,8 +268,19 @@ pub(crate) enum MapLookup {
         string_key: bool,
         /// How `index_mut` hands out the mapped value.
         value_mut: MutableValue,
+        /// The key's C++ spelling, where it is an enum: `iter` would hand out
+        /// a reference to one.
+        enum_key: Option<String>,
     },
     Withheld(MapLookupRefusal),
+    /// A `std::map` keyed by a class or enum, which `settle_map_lookups`
+    /// decides: `lookup` if `key` is an enum autocxx generates, otherwise
+    /// [`MapLookupRefusal::ClassOrEnumKey`].
+    KeyUnsettled {
+        key: QualifiedName,
+        key_cpp: String,
+        lookup: Box<MapLookup>,
+    },
 }
 
 /// How `index_mut` hands out a mapped value.
@@ -299,6 +310,7 @@ impl MapLookup {
     pub(crate) fn operations(&self, policy: &UnsafePolicy) -> (MapOperation<'_>, MapOperation<'_>) {
         match self {
             Self::Withheld(refusal) => (Err(refusal.clone()), Err(refusal.clone())),
+            Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
             Self::Typed { .. }
                 if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) =>
             {
@@ -311,12 +323,39 @@ impl MapLookup {
                 key,
                 value,
                 get_withheld,
+                enum_key,
                 ..
             } => {
                 let types = (key.as_ref(), value.as_ref());
-                (get_withheld.clone().map_or(Ok(types), Err), Ok(types))
+                let iter = match enum_key {
+                    Some(key) => Err(MapLookupRefusal::EnumKeyIteration(key.clone())),
+                    None => Ok(types),
+                };
+                (get_withheld.clone().map_or(Ok(types), Err), iter)
             }
         }
+    }
+
+    /// Every name converting the key and the mapped type met, where either
+    /// was converted.
+    fn deps(&self) -> Option<&HashSet<QualifiedName>> {
+        match self {
+            Self::Typed { deps, .. } => Some(deps),
+            Self::Withheld(_) => None,
+            Self::KeyUnsettled { lookup, .. } => lookup.deps(),
+        }
+    }
+
+    /// Whether the key is an enum, whose comparison the key-taking shims
+    /// assert is the built-in one.
+    pub(crate) fn enum_key(&self) -> bool {
+        matches!(
+            self,
+            Self::Typed {
+                enum_key: Some(_),
+                ..
+            }
+        )
     }
 
     /// `get_str`'s mapped bridge type: exactly where `get` is generated and
@@ -343,6 +382,7 @@ impl MapLookup {
         match self {
             Self::Typed { value_mut, .. } => Ok((key, value, *value_mut)),
             Self::Withheld(refusal) => Err(refusal.clone()),
+            Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
         }
     }
 
@@ -378,13 +418,23 @@ pub(crate) enum MapLookupRefusal {
     ContainerKey(String),
     ClassOrEnumKey(String),
     OtherKey(String),
+    /// A non-template comparison operator over the enum key replaces the
+    /// built-in `<`.
+    UserEnumOrdering(String),
+    /// Nothing reported whether the enum key has a comparison operator of its
+    /// own.
+    UnknownEnumOrdering(String),
+    EnumKeyIteration(String),
     TransparentComparator,
     UserComparator(String),
     UserHasher(String),
     UserKeyEquality(String),
     TransparentKeyEquality,
     EnumValue(String),
-    ValueNotGenerated { value: String, why: String },
+    ValueNotGenerated {
+        value: String,
+        why: String,
+    },
     PointerValue(String),
     CharacterValue(String),
     ContainerValue(String),
@@ -417,6 +467,18 @@ impl std::fmt::Display for MapLookupRefusal {
                 write!(f, "the key type `{k}` is a class or enumeration; {MAP_KEYS}")
             }
             Self::OtherKey(k) => write!(f, "the key type `{k}` is not supported; {MAP_KEYS}"),
+            Self::UserEnumOrdering(k) => write!(
+                f,
+                "the key type `{k}` has a user-declared comparison operator, which replaces the built-in operator< std::less<Key> would call; autocxx cannot establish that it does not throw or how it orders keys, so get is generated only where the built-in comparison is used"
+            ),
+            Self::UnknownEnumOrdering(k) => write!(
+                f,
+                "autocxx cannot establish whether the key type `{k}` has a user-declared comparison operator, so get is not generated"
+            ),
+            Self::EnumKeyIteration(k) => write!(
+                f,
+                "the key type `{k}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to a key is handed out"
+            ),
             Self::TransparentComparator => write!(
                 f,
                 "the comparator is the transparent std::less<void>; get is generated only for the default std::less<Key>"
@@ -550,15 +612,8 @@ impl HolderSurface {
             | Self::WeakPtr { deps, .. }
             | Self::VectorOfPointers { deps, .. }
             | Self::CustomPtr { deps, .. }
-            | Self::ConstRef { deps, .. }
-            | Self::Map {
-                lookup: MapLookup::Typed { deps, .. },
-                ..
-            } => Some(deps),
-            Self::Map {
-                lookup: MapLookup::Withheld(_),
-                ..
-            } => None,
+            | Self::ConstRef { deps, .. } => Some(deps),
+            Self::Map { lookup, .. } => lookup.deps(),
         };
         deps.into_iter().flatten()
     }

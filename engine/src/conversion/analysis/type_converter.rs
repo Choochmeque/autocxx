@@ -9,7 +9,9 @@
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
-        analysis::map_lookup::{construction, lookup_arguments, LookupArgument, MapArguments},
+        analysis::map_lookup::{
+            construction, key_class, lookup_arguments, LookupArgument, MapArguments,
+        },
         api::{
             AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapContainer,
             MapLookup, MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind,
@@ -2568,8 +2570,17 @@ impl<'a> TypeConverter<'a> {
                     ConcreteProvenance::Written => None,
                     ConcreteProvenance::CanonicalSpecialization => {
                         let container = map_container(rs_definition);
+                        let lookup = self.map_lookup(rs_definition, container);
+                        let lookup = match key_class(rs_definition, container) {
+                            Some((key, key_cpp)) => MapLookup::KeyUnsettled {
+                                key,
+                                key_cpp,
+                                lookup: Box::new(lookup),
+                            },
+                            None => lookup,
+                        };
                         Some(HolderSurface::Map {
-                            lookup: self.map_lookup(rs_definition, container),
+                            lookup,
                             container,
                             construction: construction(rs_definition, container),
                         })
@@ -2639,6 +2650,7 @@ impl<'a> TypeConverter<'a> {
             get_withheld: get_ok.err(),
             string_key,
             value_mut,
+            enum_key: None,
         }
     }
 

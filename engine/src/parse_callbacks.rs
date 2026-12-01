@@ -11,10 +11,11 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
-    BaseClassInfo, BaseKind, CallOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation,
-    DiscoveredItem, DiscoveredItemId, ExceptionSpecification, ExceptionSpecifications,
-    Explicitness, MemberFunctionTemplateInfo, MethodKind, RefQualifier, SpecialMemberKind,
-    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, Visibility,
+    BaseClassInfo, BaseKind, CallOperatorInfo, ComparisonOperator, ComparisonOperatorInfo,
+    ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem, DiscoveredItemId,
+    ExceptionSpecification, ExceptionSpecifications, Explicitness, MemberFunctionTemplateInfo,
+    MethodKind, RefQualifier, SpecialMemberKind, TemplateMemberFunctionInfo, TypeLayout,
+    UsingDeclarationInfo, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -435,6 +436,9 @@ pub(crate) struct UnindexedParseCallbackResults {
     explicitness: HashMap<DiscoveredItemId, Explicitness>,
     discards_template_param: HashSet<DiscoveredItemId>,
     scoped_enums: HashSet<DiscoveredItemId>,
+    /// For each enum, the comparison operators whose two parameters are both
+    /// it, as reported: one per declaration.
+    enum_comparison_operators: HashMap<DiscoveredItemId, Vec<ComparisonOperator>>,
     names: HashMap<DiscoveredItemId, String>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
     bases: HashMap<DiscoveredItemId, Vec<ReportedBase>>,
@@ -835,6 +839,22 @@ impl ParseCallbackResults {
             .unwrap_or_default()
     }
 
+    /// The non-template comparison operators declared over this enum alone,
+    /// which replace the built-in comparison of its values; `None` where
+    /// nothing reported the enum, so nothing says.
+    pub(crate) fn enum_comparison_operators(
+        &self,
+        name: &QualifiedName,
+    ) -> Option<&[ComparisonOperator]> {
+        let id = self.id_by_name(name)?;
+        Some(
+            self.results
+                .enum_comparison_operators
+                .get(&id)
+                .map_or(&[], Vec::as_slice),
+        )
+    }
+
     /// Every base class bindgen reported for a type, including the ones it
     /// generates no field for: a base it finds zero-sized, and a virtual
     /// base, which the object reaches indirectly.
@@ -1129,6 +1149,24 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().scoped_enums.insert(id);
     }
 
+    fn denote_comparison_operator(
+        &self,
+        enumeration: DiscoveredItemId,
+        operator: ComparisonOperatorInfo<'_>,
+    ) {
+        // `operator<(E, int)` loses to the built-in `operator<(E, E)`.
+        if let [Some(left), Some(right)] = operator.parameters {
+            if *left == enumeration && *right == enumeration {
+                self.results
+                    .borrow_mut()
+                    .enum_comparison_operators
+                    .entry(enumeration)
+                    .or_default()
+                    .push(operator.operator);
+            }
+        }
+    }
+
     fn denote_base_class(&self, derived: DiscoveredItemId, base: BaseClassInfo<'_>) {
         self.results
             .borrow_mut()
@@ -1251,9 +1289,68 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_exception_specification, DiscoveredItemId, ExceptionSpecification,
-        ExceptionSpecifications, UnindexedParseCallbackResults,
+        resolve_exception_specification, AutocxxParseCallbacks, ComparisonOperator,
+        ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
+        ExceptionSpecifications, ParseCallbacks, UnindexedParseCallbackResults,
     };
+    use crate::types::QualifiedName;
+    use std::{cell::RefCell, rc::Rc};
+
+    /// Only an operator whose two parameters are both the enum replaces its
+    /// built-in comparison; an enum reported with none has none.
+    #[test]
+    fn enum_comparison_operators_keep_those_over_the_enum_alone() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let (e, f) = (DiscoveredItemId::new(1), DiscoveredItemId::new(2));
+        for (id, name) in [(e, "E"), (f, "F")] {
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Enum {
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            callbacks.denote_cpp_name(id, Some(name), Some(root));
+        }
+        for (operator, parameters) in [
+            (ComparisonOperator::Less, [Some(e), Some(e)]),
+            (ComparisonOperator::Greater, [Some(e), None]),
+            (ComparisonOperator::ThreeWay, [Some(e), Some(f)]),
+            (ComparisonOperator::Equal, [Some(e), Some(e)]),
+        ] {
+            callbacks.denote_comparison_operator(
+                e,
+                ComparisonOperatorInfo {
+                    operator,
+                    parameters: &parameters,
+                },
+            );
+        }
+        drop(callbacks);
+        let results = Rc::try_unwrap(results).unwrap().into_inner().index(true);
+        assert_eq!(
+            results.enum_comparison_operators(&QualifiedName::new_from_cpp_name("E")),
+            Some(&[ComparisonOperator::Less, ComparisonOperator::Equal][..])
+        );
+        assert_eq!(
+            results.enum_comparison_operators(&QualifiedName::new_from_cpp_name("F")),
+            Some(&[][..])
+        );
+        assert_eq!(
+            results.enum_comparison_operators(&QualifiedName::new_from_cpp_name("G")),
+            None
+        );
+    }
 
     /// Callback results reporting one function with the given readings.
     fn results_reporting(specifications: ExceptionSpecifications) -> UnindexedParseCallbackResults {

@@ -197,6 +197,8 @@ struct MapShims {
     /// `try_insert`, `insert_or_assign` and `erase`, and how the first two
     /// take the value.
     insertion: Option<InsertedValue>,
+    /// Whether the key is an enum.
+    enum_key: bool,
 }
 
 impl<'a> CppCodeGenerator<'a> {
@@ -363,6 +365,7 @@ impl<'a> CppCodeGenerator<'a> {
                                 index_mut: lookup.index_mut(policy).is_ok(),
                                 iter: iter.is_ok(),
                                 insertion: lookup.insertion(policy).ok().map(|(_, _, form)| form),
+                                enum_key: lookup.enum_key(),
                             };
                             self.generate_map_shims(api.name(), &shims)
                         }
@@ -1257,7 +1260,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// mutates or copies: `get` is one `find`, answering
     /// the address of the mapped value in the map's own node, or null.
     /// `find` with `std::less` over the keys `get` is generated for cannot
-    /// throw, nor can it with `std::hash` and `std::equal_to` over them.
+    /// throw, nor can it with `std::hash` and `std::equal_to` over them. For an
+    /// enum key that rests on its `<` being the built-in one, which never
+    /// throws; a `static_assert` fails the build where it may.
     /// `iter` allocates the cursor, which holds two `const_iterator`s
     /// and is all that is allocated; `next` compares, dereferences and
     /// increments one, none of which calls the comparator, hasher or key
@@ -1296,6 +1301,13 @@ impl<'a> CppCodeGenerator<'a> {
         shims.extend([MapShim::Len, MapShim::IsEmpty]);
         if which.get {
             shims.push(MapShim::Get);
+        }
+        // Every key-taking shim comes with `get`.
+        let enum_key_shims = which.get && which.enum_key;
+        if enum_key_shims {
+            lines.push(format!(
+                "static_assert(noexcept(::std::declval<const {holder}::key_type&>() < ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator< which may throw, where autocxx found only the built-in one\");"
+            ));
         }
         if which.get_str {
             shims.push(MapShim::GetStr);
@@ -1375,6 +1387,8 @@ impl<'a> CppCodeGenerator<'a> {
         }
         if which.insertion.is_some() {
             headers.extend([Header::System("tuple"), Header::System("utility")]);
+        } else if enum_key_shims {
+            headers.push(Header::System("utility"));
         }
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),

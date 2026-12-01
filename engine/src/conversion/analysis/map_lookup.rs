@@ -9,8 +9,9 @@
 //! Whether a bound `std::map` or `std::unordered_map` gets `get` and `iter`.
 //!
 //! Decided from the specialization's arguments when its concrete type is
-//! made ([`lookup_arguments`]), and settled against the mapped class once
-//! analysis is done ([`settle_map_lookups`], [`withhold_lookup_over_ignored`]).
+//! made ([`lookup_arguments`]), and settled against the key's enum and the
+//! mapped class once analysis is done ([`settle_map_lookups`],
+//! [`withhold_lookup_over_ignored`]).
 //! Either way only `get` and `iter` are withheld: the map itself stays bound.
 //! `new` is decided apart from them ([`construction`]), and settled with them.
 
@@ -26,7 +27,9 @@ use crate::conversion::{
     parse::cpp_name_parts,
     ConvertErrorFromCpp,
 };
+use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::QualifiedName;
+use crate::vendored_bindgen::callbacks::ComparisonOperator;
 
 use super::fun::FnPhase;
 
@@ -127,26 +130,11 @@ pub(crate) fn lookup_arguments(
     map: &Type,
     container: MapContainer,
 ) -> Result<MapArguments, MapLookupRefusal> {
-    let arguments = template_arguments(map);
-    let (key, value, functors) = match (container, arguments.as_slice()) {
-        (MapContainer::Ordered, [key, value, comparator, _allocator]) => {
-            (key, value, vec![comparator])
-        }
-        (MapContainer::Unordered, [key, value, hasher, equality, _allocator]) => {
-            (key, value, vec![hasher, equality])
-        }
-        _ => {
-            return Err(MapLookupRefusal::OtherKey(
-                quote::ToTokens::to_token_stream(map).to_string(),
-            ))
-        }
-    };
-    let (key, key_cpp) = cpp_name_parts(key).ok_or_else(|| unspelled(key))?;
-    let (value, value_cpp) = cpp_name_parts(value).ok_or_else(|| unspelled(value))?;
-    let functors = functors
-        .into_iter()
-        .map(|functor| cpp_name_parts(functor).ok_or_else(|| unspelled(functor)))
-        .collect::<Result<Vec<_>, _>>()?;
+    let SpelledArguments {
+        key: (key, key_cpp),
+        value: (value, value_cpp),
+        functors,
+    } = spelled_arguments(map, container)?;
     let string_key = matches!(kind(key, &key_cpp), Kind::String);
     let key = match kind(key, &key_cpp) {
         Kind::Integral => LookupArgument {
@@ -159,6 +147,13 @@ pub(crate) fn lookup_arguments(
         Kind::Character => return Err(MapLookupRefusal::CharacterKey(key_cpp)),
         Kind::Pointer => return Err(MapLookupRefusal::PointerKey(key_cpp)),
         Kind::Container => return Err(MapLookupRefusal::ContainerKey(key_cpp)),
+        // Read as an enum: [`key_class`] has `settle_map_lookups` refuse any
+        // other class.
+        Kind::Class(qn) if container == MapContainer::Ordered => LookupArgument {
+            ty: key.clone(),
+            class: Some(qn),
+            cpp: key_cpp,
+        },
         Kind::Class(_) => return Err(MapLookupRefusal::ClassOrEnumKey(key_cpp)),
         Kind::Other => return Err(MapLookupRefusal::OtherKey(key_cpp)),
     };
@@ -212,6 +207,59 @@ pub(crate) fn lookup_arguments(
         string_key,
         value_mut,
     })
+}
+
+/// A map specialization's key, mapped type and functors, each with its C++
+/// spelling.
+struct SpelledArguments<'a> {
+    key: (&'a Type, String),
+    value: (&'a Type, String),
+    functors: Vec<(&'a Type, String)>,
+}
+
+fn spelled_arguments(
+    map: &Type,
+    container: MapContainer,
+) -> Result<SpelledArguments<'_>, MapLookupRefusal> {
+    let arguments = template_arguments(map);
+    let (key, value, functors) = match (container, arguments.as_slice()) {
+        (MapContainer::Ordered, [key, value, comparator, _allocator]) => {
+            (*key, *value, vec![*comparator])
+        }
+        (MapContainer::Unordered, [key, value, hasher, equality, _allocator]) => {
+            (*key, *value, vec![*hasher, *equality])
+        }
+        _ => {
+            return Err(MapLookupRefusal::OtherKey(
+                quote::ToTokens::to_token_stream(map).to_string(),
+            ))
+        }
+    };
+    let key = cpp_name_parts(key).ok_or_else(|| unspelled(key))?;
+    let value = cpp_name_parts(value).ok_or_else(|| unspelled(value))?;
+    let functors = functors
+        .into_iter()
+        .map(|functor| cpp_name_parts(functor).ok_or_else(|| unspelled(functor)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(SpelledArguments {
+        key,
+        value,
+        functors,
+    })
+}
+
+/// The class or enum keying the `std::map` specialization `map`, and its C++
+/// spelling, where [`lookup_arguments`] read it as an enum; whether it is one
+/// is left to `settle_map_lookups`.
+pub(crate) fn key_class(map: &Type, container: MapContainer) -> Option<(QualifiedName, String)> {
+    if container != MapContainer::Ordered {
+        return None;
+    }
+    let (key, key_cpp) = spelled_arguments(map, container).ok()?.key;
+    match kind(key, &key_cpp) {
+        Kind::Class(class) => Some((class, key_cpp)),
+        _ => None,
+    }
 }
 
 /// Whether the completed `container` specialization `map` gets `new`, as far
@@ -524,7 +572,11 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
 /// Run before ignored items' dependents are removed, so that a mapped class
 /// which cannot be bound costs the map its `get` and `iter` and not the map
 /// itself.
-pub(crate) fn settle_map_lookups(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+pub(crate) fn settle_map_lookups(
+    apis: ApiVec<FnPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> ApiVec<FnPhase> {
+    let apis = settle_keys(apis, parse_callback_results);
     let constructions: HashMap<QualifiedName, MapConstruction> = apis
         .iter()
         .filter_map(|api| match api {
@@ -571,6 +623,121 @@ pub(crate) fn settle_map_lookups(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             .collect();
     }
     apis
+}
+
+/// Settles every [`MapLookup::KeyUnsettled`] by what the key turned out to be.
+fn settle_keys(
+    apis: ApiVec<FnPhase>,
+    parse_callback_results: &ParseCallbackResults,
+) -> ApiVec<FnPhase> {
+    let keys: HashMap<QualifiedName, KeyFacts> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                holder_surface:
+                    Some(HolderSurface::Map {
+                        lookup: MapLookup::KeyUnsettled { key, .. },
+                        ..
+                    }),
+                ..
+            } => Some(key.clone()),
+            _ => None,
+        })
+        .map(|key| {
+            let facts = match apis.iter().find(|api| api.name() == &key) {
+                Some(Api::Enum { .. }) => KeyFacts::Enum(
+                    parse_callback_results
+                        .enum_comparison_operators(&key)
+                        .map(<[_]>::to_vec),
+                ),
+                _ => KeyFacts::Other,
+            };
+            (key, facts)
+        })
+        .collect();
+    if keys.is_empty() {
+        return apis;
+    }
+    apis.into_iter()
+        .map(|mut api| {
+            if let Some(lookup) = map_lookup_mut(&mut api) {
+                if let MapLookup::KeyUnsettled { key, .. } = lookup {
+                    let facts = &keys[&*key];
+                    let unsettled = std::mem::replace(
+                        lookup,
+                        MapLookup::Withheld(MapLookupRefusal::ClassOrEnumKey(String::new())),
+                    );
+                    *lookup = settle_key(unsettled, facts);
+                }
+            }
+            api
+        })
+        .collect()
+}
+
+/// What autocxx knows of the class or enum keying a `std::map`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyFacts {
+    /// An enum autocxx generates, with the comparison operators declared over
+    /// it alone, where anything reported them.
+    Enum(Option<Vec<ComparisonOperator>>),
+    Other,
+}
+
+/// `lookup`, a [`MapLookup::KeyUnsettled`], decided by `facts`.
+///
+/// `std::less<Key>` calls `operator<`, which for an enum is the built-in one,
+/// ordering as the underlying integers do and never throwing, unless a
+/// non-template `operator<` over the enum replaces it; from C++20 so does an
+/// `operator<=>`, which C++ rewrites `<` to.
+pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
+    let MapLookup::KeyUnsettled {
+        key_cpp, lookup, ..
+    } = lookup
+    else {
+        return lookup;
+    };
+    let KeyFacts::Enum(operators) = facts else {
+        return MapLookup::Withheld(MapLookupRefusal::ClassOrEnumKey(key_cpp));
+    };
+    match *lookup {
+        MapLookup::Typed {
+            key,
+            value,
+            value_class,
+            deps,
+            get_withheld,
+            string_key,
+            value_mut,
+            enum_key: _,
+        } => {
+            let ordering = match operators {
+                None => Some(MapLookupRefusal::UnknownEnumOrdering(key_cpp.clone())),
+                Some(operators)
+                    if operators.iter().any(|operator| {
+                        matches!(
+                            operator,
+                            ComparisonOperator::Less | ComparisonOperator::ThreeWay
+                        )
+                    }) =>
+                {
+                    Some(MapLookupRefusal::UserEnumOrdering(key_cpp.clone()))
+                }
+                Some(_) => None,
+            };
+            MapLookup::Typed {
+                key,
+                value,
+                value_class,
+                deps,
+                get_withheld: get_withheld.or(ordering),
+                string_key,
+                value_mut,
+                enum_key: Some(key_cpp),
+            }
+        }
+        lookup => lookup,
+    }
 }
 
 fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
@@ -673,14 +840,15 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{
-        construction, is_transparent, lookup_arguments, settle_construction, ClassFacts,
-        LookupArgument,
+        construction, is_transparent, key_class, lookup_arguments, settle_construction, settle_key,
+        ClassFacts, KeyFacts, LookupArgument,
     };
     use crate::conversion::api::{
         InsertedValue, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
         MapLookupRefusal, MapNewRefusal, MutableValue,
     };
     use crate::types::QualifiedName;
+    use crate::vendored_bindgen::callbacks::ComparisonOperator;
     use autocxx_parser::UnsafePolicy;
     use syn::{parse_quote, Type};
 
@@ -781,10 +949,6 @@ mod tests {
             (
                 parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_char, "char"> },
                 "`char` is a character type",
-            ),
-            (
-                parse_quote! { __bindgen_marker_CppName<root::Colour, "Colour"> },
-                "`Colour` is a class or enumeration",
             ),
             (
                 parse_quote! { __bindgen_marker_CppName<root::std::vector<::std::os::raw::c_int>, "std::vector<int>"> },
@@ -916,6 +1080,7 @@ mod tests {
             get_withheld,
             string_key: false,
             value_mut: MutableValue::Pinned,
+            enum_key: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -948,6 +1113,7 @@ mod tests {
             get_withheld: Some(MapLookupRefusal::TransparentKeyEquality),
             string_key: true,
             value_mut: MutableValue::Plain,
+            enum_key: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(lookup.get_str(&safe).is_none());
@@ -975,6 +1141,7 @@ mod tests {
             get_withheld: arguments.get_ok.err(),
             string_key: arguments.string_key,
             value_mut: arguments.value_mut,
+            enum_key: None,
         }
     }
 
@@ -1046,6 +1213,7 @@ mod tests {
             get_withheld: arguments.get_ok.err(),
             string_key: false,
             value_mut: arguments.value_mut,
+            enum_key: None,
         };
         assert!(matches!(
             insertion(&withheld),
@@ -1504,6 +1672,165 @@ mod tests {
         assert!(matches!(
             lookup_arguments(&five, MapContainer::Ordered),
             Err(MapLookupRefusal::OtherKey(_))
+        ));
+    }
+
+    fn colour() -> Type {
+        parse_quote! { __bindgen_marker_CppName<root::ns::Colour, "ns::Colour"> }
+    }
+
+    /// A class or enum keying a `std::map` is read as an enum and left for
+    /// analysis to decide; one keying a `std::unordered_map` is refused.
+    #[test]
+    fn a_class_key_waits_for_analysis_in_a_std_map_alone() {
+        let key = colour();
+        let ordered = map(&key, &int(), &less(&key));
+        let arguments = lookup_arguments(&ordered, MapContainer::Ordered).unwrap();
+        assert_eq!(arguments.key.class.unwrap().to_cpp_name(), "ns::Colour");
+        assert!(arguments.get_ok.is_ok());
+        let (class, cpp) = key_class(&ordered, MapContainer::Ordered).unwrap();
+        assert_eq!(class.to_cpp_name(), "ns::Colour");
+        assert_eq!(cpp, "ns::Colour");
+        assert_eq!(
+            key_class(&map(&int(), &int(), &less(&int())), MapContainer::Ordered),
+            None
+        );
+        let hashed = unordered(
+            &key,
+            &int(),
+            &std_functor("hash", &key),
+            &std_functor("equal_to", &key),
+        );
+        assert_eq!(key_class(&hashed, MapContainer::Unordered), None);
+        let text = lookup_arguments(&hashed, MapContainer::Unordered)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            text.starts_with("the key type `ns::Colour` is a class or enumeration"),
+            "{text}"
+        );
+    }
+
+    /// The lookup a `std::map` keyed by `ns::Colour` with `comparator` gets
+    /// before analysis.
+    fn colour_keyed(comparator: &Type) -> MapLookup {
+        let arguments =
+            lookup_arguments(&map(&colour(), &int(), comparator), MapContainer::Ordered).unwrap();
+        MapLookup::KeyUnsettled {
+            key: QualifiedName::new_from_cpp_name("ns::Colour"),
+            key_cpp: "ns::Colour".to_string(),
+            lookup: Box::new(MapLookup::Typed {
+                key: Box::new(crate::minisyn::Type(arguments.key.ty)),
+                value: Box::new(crate::minisyn::Type(arguments.value.ty)),
+                value_class: None,
+                deps: Default::default(),
+                get_withheld: arguments.get_ok.err(),
+                string_key: arguments.string_key,
+                value_mut: arguments.value_mut,
+                enum_key: None,
+            }),
+        }
+    }
+
+    fn enum_with(operators: &[ComparisonOperator]) -> KeyFacts {
+        KeyFacts::Enum(Some(operators.to_vec()))
+    }
+
+    #[test]
+    fn an_enum_key_gets_every_lookup_but_iter() {
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        for operators in [
+            &[][..],
+            &[ComparisonOperator::Equal, ComparisonOperator::Greater][..],
+        ] {
+            let settled = settle_key(colour_keyed(&less(&colour())), &enum_with(operators));
+            assert!(settled.enum_key());
+            let (get, iter) = settled.operations(&safe);
+            assert!(get.is_ok());
+            assert!(settled.index_mut(&safe).is_ok());
+            assert_eq!(insertion(&settled).unwrap(), InsertedValue::ByValue);
+            assert!(settled.get_str(&safe).is_none());
+            let refusal = iter.unwrap_err();
+            assert!(matches!(&refusal, MapLookupRefusal::EnumKeyIteration(k) if k == "ns::Colour"));
+            assert_eq!(
+                refusal.to_string(),
+                "the key type `ns::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to a key is handed out"
+            );
+        }
+    }
+
+    #[test]
+    fn a_user_ordering_of_an_enum_key_withholds_get() {
+        for operator in [ComparisonOperator::Less, ComparisonOperator::ThreeWay] {
+            let settled = settle_key(
+                colour_keyed(&less(&colour())),
+                &enum_with(&[ComparisonOperator::Equal, operator]),
+            );
+            let refusal = settled
+                .operations(&UnsafePolicy::AllFunctionsSafe)
+                .0
+                .unwrap_err();
+            assert!(matches!(&refusal, MapLookupRefusal::UserEnumOrdering(k) if k == "ns::Colour"));
+            assert!(refusal
+                .to_string()
+                .starts_with("the key type `ns::Colour` has a user-declared comparison operator"));
+            assert!(matches!(
+                insertion(&settled),
+                Err(MapLookupRefusal::UserEnumOrdering(_))
+            ));
+            assert!(matches!(
+                settled.operations(&UnsafePolicy::AllFunctionsSafe).1,
+                Err(MapLookupRefusal::EnumKeyIteration(_))
+            ));
+        }
+    }
+
+    /// Nothing reported the enum, so nothing says what compares it.
+    #[test]
+    fn an_unreported_enum_key_withholds_get() {
+        let settled = settle_key(colour_keyed(&less(&colour())), &KeyFacts::Enum(None));
+        assert!(matches!(
+            settled.operations(&UnsafePolicy::AllFunctionsSafe).0,
+            Err(MapLookupRefusal::UnknownEnumOrdering(k)) if k == "ns::Colour"
+        ));
+    }
+
+    /// The comparator's reason comes first.
+    #[test]
+    fn a_user_comparator_outranks_a_user_ordering() {
+        let user: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
+        let settled = settle_key(colour_keyed(&user), &enum_with(&[ComparisonOperator::Less]));
+        assert!(matches!(
+            settled.operations(&UnsafePolicy::AllFunctionsSafe).0,
+            Err(MapLookupRefusal::UserComparator(c)) if c == "ByDesc"
+        ));
+    }
+
+    #[test]
+    fn a_class_key_is_refused_by_analysis() {
+        let settled = settle_key(colour_keyed(&less(&colour())), &KeyFacts::Other);
+        assert!(!settled.enum_key());
+        let (get, iter) = settled.operations(&UnsafePolicy::AllFunctionsSafe);
+        for refusal in [get.unwrap_err(), iter.unwrap_err()] {
+            assert!(refusal
+                .to_string()
+                .starts_with("the key type `ns::Colour` is a class or enumeration"));
+        }
+    }
+
+    /// A refusal found before the key was settled stands for an enum key.
+    #[test]
+    fn a_withheld_lookup_over_an_enum_key_stays_withheld() {
+        let unsettled = MapLookup::KeyUnsettled {
+            key: QualifiedName::new_from_cpp_name("ns::Colour"),
+            key_cpp: "ns::Colour".to_string(),
+            lookup: Box::new(MapLookup::Withheld(MapLookupRefusal::CharacterValue(
+                "char".to_string(),
+            ))),
+        };
+        assert!(matches!(
+            settle_key(unsettled, &enum_with(&[])),
+            MapLookup::Withheld(MapLookupRefusal::CharacterValue(_))
         ));
     }
 }

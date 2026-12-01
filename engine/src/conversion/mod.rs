@@ -242,7 +242,10 @@ impl<'a> BridgeConverter<'a> {
                 let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis);
                 // Before ignored items' dependents go, so that a mapped class
                 // which cannot be bound costs a std::map its `get` alone.
-                let analyzed_apis = analysis::map_lookup::settle_map_lookups(analyzed_apis);
+                let analyzed_apis = analysis::map_lookup::settle_map_lookups(
+                    analyzed_apis,
+                    &parse_callback_results,
+                );
                 // During parsing or subsequent processing we might have encountered
                 // items which we couldn't process due to as-yet-unsupported features.
                 // There might be other items depending on such things. Let's remove them

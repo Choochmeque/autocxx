@@ -618,7 +618,11 @@ impl IncludeCppEngine {
             // what this buys is the note which says the member is there, in
             // place of a class which reads as having no such thing.
             .report_conversion_functions(true)
-            .report_call_operators(true);
+            .report_call_operators(true)
+            // A comparison operator declared over an enum replaces the
+            // built-in one std::less and std::equal_to would call, so a map
+            // keyed by that enum gets no get.
+            .report_comparison_operators(true);
 
         // 3. Passes allowlist and other options to the bindgen::Builder equivalent
         //    to --output-style=cxx --allowlist=<as passed in>
