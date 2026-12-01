@@ -1,0 +1,54 @@
+Subject: Report a specialization of a standard functor for a cv-qualified enumeration as its own
+
+`denote_standard_functor_specialization` reports the type a specialization of
+`std::hash`, `std::less` or `std::equal_to` is for, and reports an enumeration
+by the item bindgen parsed it as. It disregarded the enumeration's
+cv-qualifiers, so `template <> struct std::less<const E>` was reported as a
+specialization for `E`.
+
+The two are different specializations. `std::map<E, T>` orders its keys with
+`std::less<E>`, which a specialization for `const E` leaves as the standard
+library's; a consumer told that `E` has a specialization of its own would
+wrongly stop relying on the standard library's behaviour for it.
+
+A specialization for a `const` or `volatile` enumeration is now reported as
+`SpecializedArgument::QualifiedEnumeration`, with the same item, and
+`SpecializedArgument::Enumeration` is reported only for the enumeration with
+no qualifiers. A consumer which wants to know of specializations for the
+qualified type, for a map keyed by `const E` say, still can.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1172,9 +1172,12 @@
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ #[non_exhaustive]
+ pub enum SpecializedArgument {
+-    /// An enumeration, as the item bindgen parsed it as, whether or not
+-    /// codegen writes that item. Its cv-qualifiers are disregarded.
++    /// An enumeration with no cv-qualifiers, as the item bindgen parsed it
++    /// as, whether or not codegen writes that item.
+     Enumeration(DiscoveredItemId),
++    /// A `const` or `volatile` enumeration, as the item bindgen parsed the
++    /// enumeration as. A specialization for `const E` is not one for `E`.
++    QualifiedEnumeration(DiscoveredItemId),
+     /// A type which is no enumeration; for a partial specialization, a
+     /// pattern no enumeration matches: a pointer, reference, array or function
+     /// type, or a specialization of a class template.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -8253,9 +8253,12 @@
+                 .map(|ty| {
+                     let id =
+                         ty.into_resolver().through_type_refs().resolve(ctx).id();
+-                    SpecializedArgument::Enumeration(DiscoveredItemId::new(
+-                        id.as_usize(),
+-                    ))
++                    let id = DiscoveredItemId::new(id.as_usize());
++                    if argument.is_const() || argument.is_volatile() {
++                        SpecializedArgument::QualifiedEnumeration(id)
++                    } else {
++                        SpecializedArgument::Enumeration(id)
++                    }
+                 })
+                 .unwrap_or(SpecializedArgument::Unknown),
+             CXType_Invalid => SpecializedArgument::Unknown,
