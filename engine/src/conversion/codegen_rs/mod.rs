@@ -56,10 +56,10 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        map_cursor_name, map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CustomPtrShim, HolderSurface, InsertedValue, MapContainer, MapLookup, MapShim,
-        MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
-        WeakPtrShim,
+        map_bridge_alias_name, map_cursor_name, map_iterator_name, AnalysisPhase, Api,
+        ConcreteProvenance, ConstRefShim, CustomPtrShim, HolderSurface, InsertedValue,
+        MapConstruction, MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim,
+        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -867,10 +867,22 @@ impl<'a> RsCodeGenerator<'a> {
                     incomplete_argument.is_none()
                         && provenance != ConcreteProvenance::CanonicalSpecialization,
                     || None,
-                    doc_attrs,
+                    doc_attrs.clone(),
                     associated_methods,
                     0,
                 );
+                if let Some(HolderSurface::Map { construction, .. }) = &holder_surface {
+                    if construction.new_fn().is_ok() {
+                        // `new` hands out a `UniquePtr`, whose support cxx
+                        // defines in every bridge, named after the C++ name.
+                        result.extern_c_mod_items = vec![self.generate_cxxbridge_type_as(
+                            &name,
+                            false,
+                            doc_attrs,
+                            Some(map_bridge_alias_name(&name, self.config)),
+                        )];
+                    }
+                }
                 match holder_surface {
                     Some(HolderSurface::SharedPtr { payload, .. }) => {
                         self.generate_shared_ptr_surface(&name, &bridge_id, &payload, &mut result)
@@ -897,11 +909,16 @@ impl<'a> RsCodeGenerator<'a> {
                     Some(HolderSurface::ConstRef { payload, .. }) => {
                         self.generate_const_ref_surface(&name, &bridge_id, &payload, &mut result)
                     }
-                    Some(HolderSurface::Map { lookup, container }) => self.generate_map_surface(
+                    Some(HolderSurface::Map {
+                        lookup,
+                        container,
+                        construction,
+                    }) => self.generate_map_surface(
                         &name,
                         &bridge_id,
                         &lookup,
                         container,
+                        &construction,
                         &mut result,
                     ),
                     None => {}
@@ -1838,9 +1855,32 @@ impl<'a> RsCodeGenerator<'a> {
         bridge_id: &crate::minisyn::Ident,
         lookup: &MapLookup,
         container: MapContainer,
+        construction: &MapConstruction,
         result: &mut RsCodegenResult,
     ) {
         let holder = name.get_final_ident();
+        let new: ImplItem = match construction.new_fn() {
+            Ok(()) => {
+                let new_id = make_ident(MapShim::New.cpp_name(name, self.config));
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #new_id() -> UniquePtr<#bridge_id>;
+                });
+                let doc = map_new_doc(container);
+                parse_quote! {
+                    #[doc = #doc]
+                    pub fn new() -> ::cxx::UniquePtr<Self> {
+                        cxxbridge::#new_id()
+                    }
+                }
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                parse_quote! {
+                    #[doc = #doc]
+                    fn new(_uhoh: autocxx::BindingGenerationFailure) {}
+                }
+            }
+        };
         let len_id = make_ident(MapShim::Len.cpp_name(name, self.config));
         let is_empty_id = make_ident(MapShim::IsEmpty.cpp_name(name, self.config));
         result.extern_c_mod_items.push(parse_quote! {
@@ -2130,12 +2170,14 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
-        let holder_doc = map_holder_doc(container);
+        let holder_doc = map_holder_doc(container, construction.new_fn().is_ok());
         let len_doc = map_len_doc(container);
         let is_empty_doc = map_is_empty_doc(container);
         result.output_mod_items.push(parse_quote! {
             #[doc = #holder_doc]
             impl #holder {
+                #new
+
                 #[doc = #len_doc]
                 pub fn len(&self) -> ::core::primitive::usize {
                     cxxbridge::#len_id(self)
@@ -2703,6 +2745,18 @@ impl<'a> RsCodeGenerator<'a> {
         references_bindgen: bool,
         doc_attrs: Vec<Attribute>,
     ) -> ForeignItem {
+        self.generate_cxxbridge_type_as(name, references_bindgen, doc_attrs, None)
+    }
+
+    /// [`Self::generate_cxxbridge_type`], telling cxx the C++ name is
+    /// `cxx_name_override` where there is one.
+    fn generate_cxxbridge_type_as(
+        &self,
+        name: &QualifiedName,
+        references_bindgen: bool,
+        doc_attrs: Vec<Attribute>,
+        cxx_name_override: Option<String>,
+    ) -> ForeignItem {
         let ns = name.get_namespace();
         let rust_id = name.get_final_ident();
         let id = self.bridge_type_names.get(name);
@@ -2728,6 +2782,9 @@ impl<'a> RsCodeGenerator<'a> {
             // namespace unambiguous, so tell cxx what it's really called.
             cxx_name = Some(rust_id.to_string());
         };
+        if cxx_name_override.is_some() {
+            cxx_name = cxx_name_override;
+        }
 
         let mut for_extern_c_ts = if !ns_components.is_empty() {
             let ns_string = ns_components.join("::");
@@ -3316,11 +3373,24 @@ fn vector_holder_doc() -> String {
         .to_string()
 }
 
-fn map_holder_doc(container: MapContainer) -> String {
+fn map_holder_doc(container: MapContainer, new: bool) -> String {
+    let owned = if new {
+        "created empty with `new()` or owned through a smart pointer C++ hands over"
+    } else {
+        "owned only through a smart pointer C++ hands over"
+    };
     format!(
         "A C++ `{}`: its size, a lookup by key and iteration; values (not \
          keys) may be changed in place with `index_mut`. Neither Send nor Sync, \
-         and owned only through a smart pointer C++ hands over.",
+         and {owned}.",
+        container.cpp_name()
+    )
+}
+
+fn map_new_doc(container: MapContainer) -> String {
+    format!(
+        "An empty `{}`, made on the C++ heap; if that allocation fails the \
+         process aborts.",
         container.cpp_name()
     )
 }

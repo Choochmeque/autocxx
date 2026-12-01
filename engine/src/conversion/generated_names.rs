@@ -162,6 +162,8 @@ mod tests {
     fn holder_companions_are_reserved_and_distinct() {
         let holder = concrete_type("std::map<int, int>");
         let roles = [
+            "new",
+            "bridged",
             "len",
             "is_empty",
             "get",

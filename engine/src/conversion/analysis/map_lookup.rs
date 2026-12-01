@@ -12,12 +12,16 @@
 //! made ([`lookup_arguments`]), and settled against the mapped class once
 //! analysis is done ([`settle_map_lookups`], [`withhold_lookup_over_ignored`]).
 //! Either way only `get` and `iter` are withheld: the map itself stays bound.
+//! `new` is decided apart from them ([`construction`]), and settled with them.
 
 use indexmap::map::IndexMap as HashMap;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
-    api::{Api, HolderSurface, MapContainer, MapLookup, MapLookupRefusal, MutableValue},
+    api::{
+        Api, HolderSurface, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
+        MapLookupRefusal, MapNewRefusal, MutableValue, TypeKind,
+    },
     apivec::ApiVec,
     parse::cpp_name_parts,
     ConvertErrorFromCpp,
@@ -203,6 +207,195 @@ pub(crate) fn lookup_arguments(
     })
 }
 
+/// Whether the completed `container` specialization `map` gets `new`, as far
+/// as its arguments tell: every argument but the key and mapped type is the
+/// standard library's, so default construction allocates and runs no code of
+/// the header's, and C++ can destroy the key and mapped type, which dropping
+/// the map does. The classes among them are left to [`settle_construction`].
+pub(crate) fn construction(map: &Type, container: MapContainer) -> MapConstruction {
+    match construction_checks(map, container) {
+        Ok(checks) if checks == MapConstructionChecks::default() => MapConstruction::Generated,
+        Ok(checks) => MapConstruction::Unsettled(checks),
+        Err(refusal) => MapConstruction::Refused(refusal),
+    }
+}
+
+fn construction_checks(
+    map: &Type,
+    container: MapContainer,
+) -> Result<MapConstructionChecks, MapNewRefusal> {
+    let unreadable =
+        || MapNewRefusal::Unreadable(quote::ToTokens::to_token_stream(map).to_string());
+    let arguments = template_arguments(map)
+        .into_iter()
+        .map(|argument| cpp_name_parts(argument).ok_or_else(unreadable))
+        .collect::<Result<Vec<_>, _>>()?;
+    let functor = |role: &'static str, (_, spelling): &(&Type, String)| MapNewRefusal::Functor {
+        role,
+        spelling: spelling.clone(),
+    };
+    let (key, value, allocator) = match (container, arguments.as_slice()) {
+        (MapContainer::Ordered, [key, value, comparator, allocator]) => {
+            if !is_std_functor(comparator.0, "less", &key.1) {
+                return Err(functor("comparator", comparator));
+            }
+            (key, value, allocator)
+        }
+        (MapContainer::Unordered, [key, value, hasher, equality, allocator]) => {
+            if check_default_functor(hasher.0, &hasher.1, "hash", &key.1).is_err() {
+                return Err(functor("hasher", hasher));
+            }
+            if !is_std_functor(equality.0, "equal_to", &key.1) {
+                return Err(functor("key equality", equality));
+            }
+            (key, value, allocator)
+        }
+        _ => return Err(unreadable()),
+    };
+    if !is_std_template(allocator.0, "allocator") {
+        return Err(functor("allocator", allocator));
+    }
+    let mut checks = MapConstructionChecks::default();
+    if container == MapContainer::Unordered {
+        match kind(key.0, &key.1) {
+            Kind::Integral | Kind::Float | Kind::Character | Kind::Pointer | Kind::String => {}
+            Kind::Class(class) => checks.hashed = Some(class),
+            Kind::Container | Kind::Other => {
+                return Err(MapNewRefusal::KeyHash {
+                    hasher: hasher_spelling(&arguments),
+                    key: key.1.clone(),
+                })
+            }
+        }
+    }
+    for (ty, spelling) in [key, value] {
+        destroyed_classes(ty, spelling, &mut checks.destroyed)?;
+    }
+    Ok(checks)
+}
+
+fn hasher_spelling(arguments: &[(&Type, String)]) -> String {
+    arguments
+        .get(2)
+        .map(|(_, spelling)| spelling.clone())
+        .unwrap_or_default()
+}
+
+/// Adds to `classes` the classes C++ has to destroy to destroy a `ty`, or
+/// says why autocxx cannot tell whether it can.
+fn destroyed_classes(
+    ty: &Type,
+    spelling: &str,
+    classes: &mut Vec<QualifiedName>,
+) -> Result<(), MapNewRefusal> {
+    let undestroyable = |why: &str| MapNewRefusal::Undestroyable {
+        ty: spelling.to_string(),
+        why: why.to_string(),
+    };
+    match kind(ty, spelling) {
+        Kind::Integral | Kind::Float | Kind::Character | Kind::Pointer | Kind::String => Ok(()),
+        Kind::Class(class) => {
+            if !classes.contains(&class) {
+                classes.push(class);
+            }
+            Ok(())
+        }
+        Kind::Container => match template_arguments(ty).first() {
+            Some(element) => {
+                let (element, element_spelling) = cpp_name_parts(element)
+                    .ok_or_else(|| undestroyable("its element type cannot be read"))?;
+                destroyed_classes(element, &element_spelling, classes)
+            }
+            None => Err(undestroyable("its element type cannot be read")),
+        },
+        Kind::Other => Err(undestroyable(
+            "it is not a built-in type, std::string, std::vector or a class",
+        )),
+    }
+}
+
+/// Whether `ty` is `std::<template><…>`.
+fn is_std_template(ty: &Type, template: &str) -> bool {
+    matches!(ty, Type::Path(typ) if typ.qself.is_none()
+        && typ.path.segments.iter().map(|s| s.ident.to_string()).eq(["root", "std", template]))
+}
+
+/// Whether `functor` is `std::<template><Key>` or the transparent
+/// `std::<template><void>`.
+fn is_std_functor(functor: &Type, template: &str, key_cpp: &str) -> bool {
+    if !is_std_template(functor, template) {
+        return false;
+    }
+    match template_arguments(functor).as_slice() {
+        [argument] => match cpp_name_parts(argument) {
+            Some((_, argument_cpp)) if argument_cpp == key_cpp => true,
+            Some((Type::Path(TypePath { path, .. }), _)) => {
+                path.segments.last().is_some_and(|s| s.ident == "c_void")
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// What autocxx knows of a class a map's `new` waits on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClassFacts {
+    /// A class C++ lets anyone destroy.
+    Destructible,
+    Enum,
+    /// Anything else, and why C++ may not destroy it.
+    Other(String),
+}
+
+/// `checks` decided by `facts`, what is known of each class.
+pub(crate) fn settle_construction(
+    checks: &MapConstructionChecks,
+    facts: impl Fn(&QualifiedName) -> ClassFacts,
+) -> MapConstruction {
+    if let Some(key) = &checks.hashed {
+        if facts(key) != ClassFacts::Enum {
+            let key = key.to_cpp_name();
+            return MapConstruction::Refused(MapNewRefusal::KeyHash {
+                hasher: format!("std::hash<{key}>"),
+                key,
+            });
+        }
+    }
+    for class in &checks.destroyed {
+        if let ClassFacts::Other(why) = facts(class) {
+            return MapConstruction::Refused(MapNewRefusal::Undestroyable {
+                ty: class.to_cpp_name(),
+                why,
+            });
+        }
+    }
+    MapConstruction::Generated
+}
+
+/// What `apis` say of `class`, for [`settle_construction`].
+fn class_facts(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> ClassFacts {
+    match apis.iter().find(|api| api.name() == class) {
+        Some(Api::Struct { analysis, .. }) => {
+            let constructors = &analysis.constructors;
+            if analysis.pod.kind == TypeKind::Abstract {
+                ClassFacts::Other("it is abstract".to_string())
+            } else if !constructors.destructor || constructors.undestroyable_member.is_some() {
+                ClassFacts::Other("autocxx found no destructor it may call".to_string())
+            } else {
+                ClassFacts::Destructible
+            }
+        }
+        Some(Api::Enum { .. }) => ClassFacts::Enum,
+        Some(Api::IgnoredItem { err, .. }) => ClassFacts::Other(err.to_string()),
+        Some(Api::ForwardDeclaration { .. }) => {
+            ClassFacts::Other("this header only declares it".to_string())
+        }
+        Some(_) => ClassFacts::Other("it is not a class autocxx generates".to_string()),
+        None => ClassFacts::Other("nothing declares it".to_string()),
+    }
+}
+
 fn string_argument(cpp: String) -> LookupArgument {
     LookupArgument {
         ty: parse_quote! { root::std::string },
@@ -303,12 +496,62 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
 }
 
 /// Withholds `get` and `iter` from every map whose mapped class did not come
-/// through analysis as a class autocxx generates.
+/// through analysis as a class autocxx generates, and settles every map's
+/// `new`.
 ///
 /// Run before ignored items' dependents are removed, so that a mapped class
 /// which cannot be bound costs the map its `get` and `iter` and not the map
 /// itself.
-pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+pub(crate) fn settle_map_lookups(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+    let constructions: HashMap<QualifiedName, MapConstruction> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                name,
+                holder_surface: Some(HolderSurface::Map { construction, .. }),
+                incomplete_argument,
+                ..
+            } => {
+                let settled = match (construction, incomplete_argument) {
+                    (MapConstruction::Refused(_), _) | (MapConstruction::Generated, None) => {
+                        return None
+                    }
+                    (_, Some(argument)) => MapConstruction::Refused(MapNewRefusal::Undestroyable {
+                        ty: argument.to_cpp_name(),
+                        why: "this header only declares it".to_string(),
+                    }),
+                    (MapConstruction::Unsettled(checks), None) => {
+                        settle_construction(checks, |class| class_facts(&apis, class))
+                    }
+                };
+                Some((name.name.clone(), settled))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut apis = settle_lookups(apis);
+    if !constructions.is_empty() {
+        apis = apis
+            .into_iter()
+            .map(|mut api| {
+                if let Api::ConcreteType {
+                    name,
+                    holder_surface: Some(HolderSurface::Map { construction, .. }),
+                    ..
+                } = &mut api
+                {
+                    if let Some(settled) = constructions.get(&name.name) {
+                        *construction = settled.clone();
+                    }
+                }
+                api
+            })
+            .collect();
+    }
+    apis
+}
+
+fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     let classes: HashMap<QualifiedName, Option<MapLookupRefusal>> = apis
         .iter()
         .filter_map(|api| match api {
@@ -407,9 +650,10 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 
 #[cfg(test)]
 mod tests {
-    use super::{lookup_arguments, LookupArgument};
+    use super::{construction, lookup_arguments, settle_construction, ClassFacts, LookupArgument};
     use crate::conversion::api::{
-        InsertedValue, MapContainer, MapLookup, MapLookupRefusal, MutableValue,
+        InsertedValue, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
+        MapLookupRefusal, MapNewRefusal, MutableValue,
     };
     use crate::types::QualifiedName;
     use autocxx_parser::UnsafePolicy;
@@ -874,6 +1118,248 @@ mod tests {
         assert!(
             text.ends_with("(NaN does not order under std::less)"),
             "{text}"
+        );
+    }
+
+    fn class(cpp: &str) -> Type {
+        let path: syn::Path = syn::parse_str(&format!("root::{cpp}")).unwrap();
+        parse_quote! { __bindgen_marker_CppName<#path, #cpp> }
+    }
+
+    fn allocator() -> Type {
+        parse_quote! { __bindgen_marker_CppName<root::std::allocator<::std::os::raw::c_int>, "std::allocator<int>"> }
+    }
+
+    fn ordered_new(
+        key: &Type,
+        value: &Type,
+        comparator: &Type,
+        allocator: &Type,
+    ) -> MapConstruction {
+        construction(
+            &parse_quote! { root::std::map<#key, #value, #comparator, #allocator> },
+            MapContainer::Ordered,
+        )
+    }
+
+    fn unordered_new(key: &Type, value: &Type, hasher: &Type, equality: &Type) -> MapConstruction {
+        construction(
+            &unordered(key, value, hasher, equality),
+            MapContainer::Unordered,
+        )
+    }
+
+    fn default_unordered_new(key: &Type, value: &Type) -> MapConstruction {
+        unordered_new(
+            key,
+            value,
+            &std_functor("hash", key),
+            &std_functor("equal_to", key),
+        )
+    }
+
+    fn refusal_text(construction: MapConstruction) -> String {
+        match construction {
+            MapConstruction::Refused(refusal) => refusal.to_string(),
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn unsettled(construction: MapConstruction) -> MapConstructionChecks {
+        match construction {
+            MapConstruction::Unsettled(checks) => checks,
+            other => panic!("not unsettled: {other:?}"),
+        }
+    }
+
+    /// The key and mapped type need not be ones `get` is generated over.
+    #[test]
+    fn standard_arguments_get_new_whatever_the_key_and_value() {
+        let float: Type = parse_quote! { __bindgen_marker_CppName<f32, "float"> };
+        let char_value: Type =
+            parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_char, "char"> };
+        let pointer: Type =
+            parse_quote! { __bindgen_marker_CppName<*mut ::std::os::raw::c_int, "int*"> };
+        let vector_of_int: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::vector<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::vector<int>">
+        };
+        for (key, value) in [
+            (int(), int()),
+            (string(), string()),
+            (float.clone(), char_value.clone()),
+            (pointer.clone(), vector_of_int.clone()),
+        ] {
+            assert!(matches!(
+                ordered_new(&key, &value, &less(&key), &allocator()),
+                MapConstruction::Generated
+            ));
+            assert!(matches!(
+                default_unordered_new(&key, &value),
+                MapConstruction::Generated
+            ));
+        }
+        let transparent_less: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::less<void>">
+        };
+        assert!(matches!(
+            ordered_new(&int(), &int(), &transparent_less, &allocator()),
+            MapConstruction::Generated
+        ));
+        let transparent_equality: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::equal_to<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::equal_to<void>">
+        };
+        assert!(matches!(
+            unordered_new(
+                &int(),
+                &int(),
+                &std_functor("hash", &int()),
+                &transparent_equality
+            ),
+            MapConstruction::Generated
+        ));
+    }
+
+    #[test]
+    fn other_comparators_hashers_equalities_and_allocators_refuse_new() {
+        let user = class("ByDesc");
+        let long: Type = parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_long, "long"> };
+        let key = int();
+        for (construction, expected) in [
+            (
+                ordered_new(&key, &int(), &user, &allocator()),
+                "the comparator `ByDesc` is not the standard library's default; autocxx cannot establish that it is default-constructible",
+            ),
+            (
+                ordered_new(&key, &int(), &less(&long), &allocator()),
+                "the comparator `std::less<long>` is not",
+            ),
+            (
+                ordered_new(&key, &int(), &less(&key), &class("Pool")),
+                "the allocator `Pool` is not",
+            ),
+            (
+                unordered_new(&key, &int(), &user, &std_functor("equal_to", &key)),
+                "the hasher `ByDesc` is not",
+            ),
+            (
+                unordered_new(&key, &int(), &std_functor("hash", &long), &std_functor("equal_to", &key)),
+                "the hasher `std::hash<long>` is not",
+            ),
+            (
+                unordered_new(&key, &int(), &std_functor("hash", &key), &user),
+                "the key equality `ByDesc` is not",
+            ),
+        ] {
+            let text = refusal_text(construction);
+            assert!(text.starts_with(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn classes_in_the_key_and_value_wait_for_analysis() {
+        let k = class("ns::K");
+        let v = class("V");
+        let checks = unsettled(ordered_new(&k, &v, &less(&k), &allocator()));
+        assert_eq!(
+            checks.destroyed,
+            [
+                QualifiedName::new_from_cpp_name("ns::K"),
+                QualifiedName::new_from_cpp_name("V")
+            ]
+        );
+        assert_eq!(checks.hashed, None);
+        let vector_of_v: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::vector<__bindgen_marker_CppName<root::V, "V">>, "std::vector<V>">
+        };
+        let checks = unsettled(ordered_new(
+            &int(),
+            &vector_of_v,
+            &less(&int()),
+            &allocator(),
+        ));
+        assert_eq!(checks.destroyed, [QualifiedName::new_from_cpp_name("V")]);
+        let checks = unsettled(default_unordered_new(&k, &int()));
+        assert_eq!(
+            checks.hashed,
+            Some(QualifiedName::new_from_cpp_name("ns::K"))
+        );
+        assert_eq!(
+            checks.destroyed,
+            [QualifiedName::new_from_cpp_name("ns::K")]
+        );
+    }
+
+    #[test]
+    fn keys_and_values_of_unknown_destruction_refuse_new() {
+        let const_int: Type = parse_quote! {
+            __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">
+        };
+        let text = refusal_text(ordered_new(&int(), &const_int, &less(&int()), &allocator()));
+        assert!(
+            text.starts_with("dropping the map destroys its `const int` entries, and autocxx cannot establish that C++ can destroy one"),
+            "{text}"
+        );
+        let vector_of_int: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::vector<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::vector<int>">
+        };
+        let text = refusal_text(default_unordered_new(&vector_of_int, &int()));
+        assert!(
+            text.starts_with("the hasher `std::hash<std::vector<int>>` hashes `std::vector<int>`, which the standard library does not hash"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn analysis_settles_new() {
+        let k = QualifiedName::new_from_cpp_name("K");
+        let v = QualifiedName::new_from_cpp_name("V");
+        let destroyed = MapConstructionChecks {
+            destroyed: vec![k.clone(), v.clone()],
+            hashed: None,
+        };
+        assert!(matches!(
+            settle_construction(&destroyed, |_| ClassFacts::Destructible),
+            MapConstruction::Generated
+        ));
+        assert!(matches!(
+            settle_construction(&destroyed, |class| if class == &v {
+                ClassFacts::Enum
+            } else {
+                ClassFacts::Destructible
+            }),
+            MapConstruction::Generated
+        ));
+        let text = refusal_text(settle_construction(&destroyed, |class| {
+            if class == &v {
+                ClassFacts::Other("it is abstract".to_string())
+            } else {
+                ClassFacts::Destructible
+            }
+        }));
+        assert!(text.contains("destroys its `V` entries"), "{text}");
+        assert!(text.ends_with("it is abstract"), "{text}");
+        let hashed = MapConstructionChecks {
+            destroyed: vec![k.clone()],
+            hashed: Some(k.clone()),
+        };
+        assert!(matches!(
+            settle_construction(&hashed, |_| ClassFacts::Enum),
+            MapConstruction::Generated
+        ));
+        let text = refusal_text(settle_construction(&hashed, |_| ClassFacts::Destructible));
+        assert!(
+            text.starts_with("the hasher `std::hash<K>` hashes `K`, which the standard library does not hash; autocxx cannot establish that it is enabled and default-constructible"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn new_fn_reads_a_settled_construction() {
+        assert!(MapConstruction::Generated.new_fn().is_ok());
+        let refusal = MapNewRefusal::Unreadable("m".to_string());
+        assert_eq!(
+            MapConstruction::Refused(refusal.clone()).new_fn(),
+            Err(refusal)
         );
     }
 

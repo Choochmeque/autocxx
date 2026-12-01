@@ -9,7 +9,7 @@
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
-        analysis::map_lookup::{lookup_arguments, LookupArgument, MapArguments},
+        analysis::map_lookup::{construction, lookup_arguments, LookupArgument, MapArguments},
         api::{
             AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapContainer,
             MapLookup, MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind,
@@ -2571,6 +2571,7 @@ impl<'a> TypeConverter<'a> {
                         Some(HolderSurface::Map {
                             lookup: self.map_lookup(rs_definition, container),
                             container,
+                            construction: construction(rs_definition, container),
                         })
                     }
                 };

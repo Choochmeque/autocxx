@@ -409,7 +409,7 @@ pub enum ConvertErrorFromCpp {
     },
     /// A `concrete!` directive naming a specialization autocxx names by its
     /// arguments itself.
-    #[error("concrete!(\"{0}\") names a {1} specialization. autocxx names each {1} specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates.")]
+    #[error("concrete!(\"{0}\") names a {1} specialization. autocxx names each {1} specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates. Its `new()` makes an empty one where the comparator, hasher, key equality and allocator are the standard library's.")]
     ConcreteDirectiveForIdentityTemplate(String, String),
     /// An identity template's specialization passed by value, or taken or
     /// returned by value or by rvalue reference by an overridable method.

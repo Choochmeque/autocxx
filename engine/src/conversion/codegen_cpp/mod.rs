@@ -42,9 +42,9 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface, InsertedValue,
-        MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim,
+        map_bridge_alias_name, map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface,
+        InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind,
+        UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -189,6 +189,8 @@ struct SubclassFunction<'a> {
 /// `is_empty`.
 struct MapShims {
     container: MapContainer,
+    /// `new`, and the typedef the bridge names the map by.
+    new: bool,
     get: bool,
     get_str: bool,
     index_mut: bool,
@@ -347,11 +349,16 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::ConstRef { .. }) => {
                             self.generate_const_ref_shims(api.name())
                         }
-                        Some(HolderSurface::Map { lookup, container }) => {
+                        Some(HolderSurface::Map {
+                            lookup,
+                            container,
+                            construction,
+                        }) => {
                             let policy = &self.config.unsafe_policy;
                             let (get, iter) = lookup.operations(policy);
                             let shims = MapShims {
                                 container: *container,
+                                new: construction.new_fn().is_ok(),
                                 get: get.is_ok(),
                                 get_str: lookup.get_str(policy).is_some(),
                                 index_mut: lookup.index_mut(policy).is_ok(),
@@ -1272,10 +1279,23 @@ impl<'a> CppCodeGenerator<'a> {
     /// iterators, not references, and no Rust reference into the map is live
     /// across the call, which takes `Pin<&mut Self>`. A failed allocation
     /// aborts, as cxx's thunks are `noexcept`.
+    ///
+    /// `new` value-initializes a map on the heap: its comparator, hasher,
+    /// key equality and allocator are the standard library's, so that runs no
+    /// code of the header's, and the allocation failing aborts.
     fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
-        let mut shims = vec![MapShim::Len, MapShim::IsEmpty];
+        let mut shims = Vec::new();
+        let mut lines = Vec::new();
+        if which.new {
+            lines.push(format!(
+                "typedef {holder} {};",
+                map_bridge_alias_name(tn, self.config)
+            ));
+            shims.push(MapShim::New);
+        }
+        shims.extend([MapShim::Len, MapShim::IsEmpty]);
         if which.get {
             shims.push(MapShim::Get);
         }
@@ -1302,7 +1322,6 @@ impl<'a> CppCodeGenerator<'a> {
                 "self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true;",
             ),
         };
-        let mut lines = Vec::new();
         if which.iter {
             lines.push(format!(
                 "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
@@ -1312,6 +1331,9 @@ impl<'a> CppCodeGenerator<'a> {
         let declaration = shims.into_iter().map(|shim| {
                 let name = shim.cpp_name(tn, self.config);
                 match shim {
+                    MapShim::New => format!(
+                        "inline ::std::unique_ptr<{holder}> {name}() {{ return ::std::unique_ptr<{holder}>(new {holder}()); }}"
+                    ),
                     MapShim::Len => format!(
                         "inline ::std::size_t {name}(const {holder}& self) {{ return self.size(); }}"
                     ),

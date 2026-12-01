@@ -132,7 +132,83 @@ pub(crate) enum HolderSurface {
     Map {
         lookup: MapLookup,
         container: MapContainer,
+        /// Whether it gets `new`.
+        construction: MapConstruction,
     },
+}
+
+/// Whether a bound map gets `new`, which default-constructs one on the C++
+/// heap. Decided apart from [`MapLookup`]: an empty map holds no key or value.
+#[derive(Debug, Clone)]
+pub(crate) enum MapConstruction {
+    /// The comparator, hasher, key equality and allocator are the standard
+    /// library's; what is left needs the analysed classes, and
+    /// `settle_map_lookups` decides it.
+    Unsettled(MapConstructionChecks),
+    Generated,
+    Refused(MapNewRefusal),
+}
+
+/// The classes [`MapConstruction::Unsettled`] waits on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MapConstructionChecks {
+    /// Classes in the key or mapped type, which dropping the map destroys.
+    pub(crate) destroyed: Vec<QualifiedName>,
+    /// The key of a `std::unordered_map` hashed by `std::hash`, where it is a
+    /// class or enum: the standard library hashes only an enum.
+    pub(crate) hashed: Option<QualifiedName>,
+}
+
+impl MapConstruction {
+    /// Whether `new` is generated, or why not.
+    pub(crate) fn new_fn(&self) -> Result<(), MapNewRefusal> {
+        match self {
+            Self::Generated => Ok(()),
+            Self::Refused(refusal) => Err(refusal.clone()),
+            Self::Unsettled(_) => unreachable!("settle_map_lookups settles every map"),
+        }
+    }
+}
+
+/// Why a bound map has no `new`. Displayed as the reason on the stub
+/// generated in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MapNewRefusal {
+    /// A comparator, hasher, key equality or allocator other than the
+    /// standard library's: its `role` and C++ spelling.
+    Functor {
+        role: &'static str,
+        spelling: String,
+    },
+    /// `std::hash` of a key the standard library does not hash.
+    KeyHash { hasher: String, key: String },
+    /// A key or mapped type C++ may not be able to destroy.
+    Undestroyable { ty: String, why: String },
+    /// Template arguments autocxx cannot read.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for MapNewRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Functor { role, spelling } => write!(
+                f,
+                "the {role} `{spelling}` is not the standard library's default; autocxx cannot establish that it is default-constructible, so new is generated only for std::less, std::hash, std::equal_to and std::allocator"
+            ),
+            Self::KeyHash { hasher, key } => write!(
+                f,
+                "the hasher `{hasher}` hashes `{key}`, which the standard library does not hash; autocxx cannot establish that it is enabled and default-constructible"
+            ),
+            Self::Undestroyable { ty, why } => write!(
+                f,
+                "dropping the map destroys its `{ty}` entries, and autocxx cannot establish that C++ can destroy one: {why}"
+            ),
+            Self::Unreadable(map) => write!(
+                f,
+                "autocxx cannot read the template arguments of `{map}`"
+            ),
+        }
+    }
 }
 
 /// Which of the map templates a bound map specializes.
@@ -394,6 +470,8 @@ impl std::fmt::Display for MapLookupRefusal {
 /// One of the C++ helper functions autocxx generates beside a bound map.
 #[derive(Copy, Clone)]
 pub(crate) enum MapShim {
+    /// `new` of an empty map, answering a `std::unique_ptr`.
+    New,
     /// `size`.
     Len,
     /// `empty`.
@@ -425,6 +503,7 @@ impl MapShim {
     /// C++ function is called.
     pub(crate) fn rust_name(self) -> &'static str {
         match self {
+            Self::New => "new",
             Self::Len => "len",
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
@@ -496,6 +575,13 @@ fn holder_companion_name(holder: &QualifiedName, role: &str) -> String {
 /// [`MapShim::cpp_name`] names the functions.
 pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
+}
+
+/// The C++ typedef of a bound map with `new` which its `cxx::bridge` names
+/// it by: cxx names the `std::unique_ptr` support it defines for `new` after
+/// the C++ name, so each bridge needs one of its own.
+pub(crate) fn map_bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+    generated_names::per_bridge(config, &holder_companion_name(holder, "bridged"))
 }
 
 /// The Rust type a bound map's `iter` returns, beside the map in the
