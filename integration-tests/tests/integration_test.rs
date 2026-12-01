@@ -4062,31 +4062,6 @@ fn test_map_identity_user_templates_around_and_inside_a_map_are_refused() {
     assert_map_marker_declined(hdr, &["mapflip"], "mapflip");
 }
 
-/// Member classes - private or protected ones reached through a public alias,
-/// and a public one - are not declared directly in a namespace, so a map of
-/// any of them is refused.
-#[test]
-fn test_map_identity_member_class_argument_is_refused() {
-    let hdr = indoc! {"
-        #include <cstddef>
-        #include <cstdint>
-        #include <map>
-        class Outer {
-            struct Hidden { int x; };
-        protected:
-            struct Prot { int y; };
-        public:
-            using Value = Hidden;
-            using PValue = Prot;
-            struct Pub { int z; };
-        };
-        inline uint32_t inspect(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
-        inline uint32_t inspect(const std::map<int, Outer::PValue>& m) { return static_cast<uint32_t>(m.size() + 2); }
-        inline uint32_t inspect(const std::map<int, Outer::Pub>& m) { return static_cast<uint32_t>(m.size() + 3); }
-    "};
-    assert_map_marker_declined(hdr, &["inspect"], "inspect");
-}
-
 /// Two classes of one name in two inline namespaces: the path leaves the
 /// inline namespaces out, so a map of either is refused rather than both
 /// named `n::V`. A name in one of the standard library's own inline
@@ -4225,24 +4200,36 @@ fn test_map_identity_arguments_named_by_other_routes() {
 }
 
 /// `Outer::Inner` beside a global `Outer_Inner`, the name bindgen flattens
-/// the nested class to, as std::map values: the nested class is not declared
-/// directly in a namespace, so `nested` is refused; the global class binds,
-/// and `flat` reaches its own overload rather than the template beside it.
+/// the nested class to, as std::map values, each bound without the other:
+/// each map is spelled by its own class's name, and each function reaches
+/// its own overload rather than the template beside it.
 #[test]
-fn test_map_identity_nested_class_value_is_refused_beside_a_global_decoy() {
+fn test_map_identity_nested_class_value_and_global_decoy_each_bind() {
     let hdr = indoc! {"
         #include <map>
         #include <memory>
         struct Outer { struct Inner { int a; }; };
         struct Outer_Inner { int b; };
         inline int nested(const std::map<int, Outer::Inner>&) { return 1; }
+        template <class T> int nested(const T&) { return 4; }
         inline int flat(const std::map<int, Outer_Inner>&) { return 2; }
         template <class T> int flat(const T&) { return 3; }
+        inline std::unique_ptr<std::map<int, Outer::Inner>> make_nested() {
+            return std::make_unique<std::map<int, Outer::Inner>>();
+        }
         inline std::unique_ptr<std::map<int, Outer_Inner>> make_flat() {
             return std::make_unique<std::map<int, Outer_Inner>>();
         }
     "};
-    assert_map_marker_declined(hdr, &["nested"], "nested");
+    run_map_test(
+        hdr,
+        &["nested", "make_nested"],
+        quote! {
+            assert_eq!(ffi::nested(&ffi::make_nested()), autocxx::c_int(1));
+        },
+        &["typedef std::map<int, Outer::Inner, std::less<int>, std::allocator<std::pair<const int, Outer::Inner>>>"],
+        || vec![Box::new(CppMatcher::new(&[], &["std::map<int, Outer_Inner"]))],
+    );
     run_map_test(
         hdr,
         &["flat", "make_flat"],
@@ -4252,6 +4239,524 @@ fn test_map_identity_nested_class_value_is_refused_beside_a_global_decoy() {
         &["typedef std::map<int, Outer_Inner, std::less<int>, std::allocator<std::pair<const int, Outer_Inner>>>"],
         || vec![Box::new(CppMatcher::new(&[], &["Outer::Inner"]))],
     );
+}
+
+/// Member classes `Outer::Value` and `ns::Outer::Value` as std::map values,
+/// beside classes declared under the names bindgen flattens them to,
+/// `Outer_Value` and `ns::Outer_Value`. Each map is made by `new` under its
+/// alias, so its C++ type is the one the alias spells; a map of a decoy
+/// would reach the function template beside each function instead.
+#[test]
+fn test_map_identity_member_class_value_reaches_its_function_beside_flattened_decoys() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        struct Outer { struct Value { int a; }; };
+        struct Outer_Value { int b; };
+        namespace ns {
+        struct Outer { struct Value { int c; }; };
+        struct Outer_Value { int d; };
+        using Values = std::map<int, Outer::Value>;
+        }
+        using Values = std::map<int, Outer::Value>;
+        inline uint32_t pick(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        template <class T> uint32_t pick(const T&) { return 100; }
+        inline uint32_t pick_ns(const std::map<int, ns::Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 3); }
+        template <class T> uint32_t pick_ns(const T&) { return 300; }
+        inline void put(std::map<int, Outer::Value>& m, int k) { m[k].a = k; }
+        inline uint32_t flat(const std::map<int, Outer_Value>& m) { return static_cast<uint32_t>(m.size() + 5); }
+        inline uint32_t flat(const std::map<int, ns::Outer_Value>& m) { return static_cast<uint32_t>(m.size() + 6); }
+    "};
+    run_map_test(
+        hdr,
+        &["Values", "ns::Values", "pick", "pick_ns", "put"],
+        quote! {
+            let mut m = ffi::Values::new();
+            ffi::put(m.pin_mut(), autocxx::c_int(4));
+            assert_eq!(ffi::pick(&m), 2);
+            let n = ffi::ns::Values::new();
+            assert_eq!(ffi::pick_ns(&n), 3);
+        },
+        &[
+            "typedef std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
+            "typedef std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
+        ],
+        || {
+            vec![Box::new(CppMatcher::new(
+                &[],
+                &["std::map<int, Outer_Value", "std::map<int, ns::Outer_Value"],
+            ))]
+        },
+    );
+}
+
+/// A member class and the class declared under its flattened name, both
+/// generated: bindgen names both `Outer_Value`, so neither is bound, and
+/// neither is a map over the other.
+#[test]
+fn test_map_identity_member_class_value_beside_a_generated_flattened_decoy_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        struct Outer { struct Value { int a; }; };
+        struct Outer_Value { int b; };
+        inline uint32_t nested(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t flat(const std::map<int, Outer_Value>& m) { return static_cast<uint32_t>(m.size() + 2); }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["nested", "flat"],
+        &[],
+        &["directive for 'nested' did not result in any usable code"],
+    );
+}
+
+/// Member classes of two classes with one last name, `A::Value` and
+/// `B::Value`, are two maps; the same map spelled through an alias is one.
+#[test]
+fn test_map_identity_member_classes_of_one_name_stay_apart_and_alias_alike() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct A { struct Value { int a; }; };
+        struct B { struct Value { int b; }; };
+        using AValues = std::map<int, A::Value>;
+        inline std::unique_ptr<std::map<int, A::Value>> make_a() { return std::make_unique<std::map<int, A::Value>>(); }
+        inline std::unique_ptr<std::map<int, B::Value>> make_b() { return std::make_unique<std::map<int, B::Value>>(); }
+        inline uint32_t which(const std::map<int, A::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t which(const std::map<int, B::Value>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline uint32_t which_alias(const AValues& m) { return static_cast<uint32_t>(m.size() + 3); }
+    "};
+    run_map_test(
+        hdr,
+        &["make_a", "make_b", "which", "which_alias"],
+        quote! {
+            let a: cxx::UniquePtr<ffi::AValues> = ffi::make_a();
+            assert_eq!(ffi::which(&a), 1);
+            assert_eq!(ffi::which_alias(&a), 3);
+            assert_eq!(ffi::which1(&ffi::make_b()), 2);
+        },
+        &[
+            "typedef std::map<int, A::Value, std::less<int>, std::allocator<std::pair<const int, A::Value>>>",
+            "typedef std::map<int, B::Value, std::less<int>, std::allocator<std::pair<const int, B::Value>>>",
+        ],
+        Vec::new,
+    );
+}
+
+/// Maps over member classes and enums, for the lookup surface below.
+const MAP_MEMBER_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <vector>
+    namespace mb {
+    struct Outer {
+        struct Pt { int x; int y; };
+        enum class Kind { Small, Large };
+        struct Key {
+            int v;
+            bool operator<(const Key& other) const { return v < other.v; }
+        };
+    };
+    struct Ranked {
+        enum class Level { Low, High };
+        friend bool operator<(Level l, Level r) { return static_cast<int>(l) > static_cast<int>(r); }
+    };
+    struct Graded { enum class Grade { A, B }; };
+    inline bool operator<(Graded::Grade l, Graded::Grade r) { return static_cast<int>(l) > static_cast<int>(r); }
+    }
+    inline std::unique_ptr<std::map<int, mb::Outer::Pt>> make_points() {
+        auto m = std::make_unique<std::map<int, mb::Outer::Pt>>();
+        (*m)[7] = mb::Outer::Pt{1, 2};
+        return m;
+    }
+    inline int pt_sum(const std::map<int, mb::Outer::Pt>& m, int k) {
+        auto it = m.find(k);
+        return it == m.end() ? -1 : it->second.x + it->second.y;
+    }
+    inline std::unique_ptr<std::map<mb::Outer::Kind, uint32_t>> make_by_kind() {
+        auto m = std::make_unique<std::map<mb::Outer::Kind, uint32_t>>();
+        (*m)[mb::Outer::Kind::Large] = 4;
+        return m;
+    }
+    inline uint32_t kind_value(const std::map<mb::Outer::Kind, uint32_t>& m, mb::Outer::Kind k) {
+        const auto found = m.find(k);
+        return found == m.end() ? 0 : found->second;
+    }
+    inline std::unique_ptr<std::map<mb::Ranked::Level, uint32_t>> make_by_level() {
+        return std::make_unique<std::map<mb::Ranked::Level, uint32_t>>();
+    }
+    inline uint32_t count_by_level(const std::map<mb::Ranked::Level, uint32_t>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::map<mb::Graded::Grade, uint32_t>> make_by_grade() {
+        return std::make_unique<std::map<mb::Graded::Grade, uint32_t>>();
+    }
+    inline uint32_t count_by_grade(const std::map<mb::Graded::Grade, uint32_t>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::map<mb::Outer::Key, int>> make_by_key() {
+        return std::make_unique<std::map<mb::Outer::Key, int>>();
+    }
+    inline uint32_t count_by_key(const std::map<mb::Outer::Key, int>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    inline std::unique_ptr<std::map<int, mb::Outer::Kind>> make_kinds() {
+        return std::make_unique<std::map<int, mb::Outer::Kind>>();
+    }
+    inline uint32_t count_kinds(const std::map<int, mb::Outer::Kind>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    inline std::unique_ptr<std::map<std::string, std::vector<const mb::Outer::Pt*>>> make_lists() {
+        return std::make_unique<std::map<std::string, std::vector<const mb::Outer::Pt*>>>();
+    }
+    inline uint32_t count_lists(const std::map<std::string, std::vector<const mb::Outer::Pt*>>& m) {
+        return static_cast<uint32_t>(m.size() + 200);
+    }
+"};
+
+/// A member POD class value: `get`, `iter` and `index_mut` as for one
+/// declared in a namespace.
+#[test]
+fn test_map_lookup_member_class_value() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &["make_points", "pt_sum"],
+        &["mb::Outer_Pt"],
+        quote! {
+            let mut m = ffi::make_points();
+            let p: &ffi::mb::Outer_Pt = m.get(&autocxx::c_int(7)).unwrap();
+            assert_eq!((p.x, p.y), (1, 2));
+            assert!(m.get(&autocxx::c_int(8)).is_none());
+            let items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.x)).collect();
+            assert_eq!(items, vec![(7, 1)]);
+            m.pin_mut().index_mut(&autocxx::c_int(7)).unwrap().x = 10;
+            assert_eq!(ffi::pt_sum(&m, autocxx::c_int(7)), autocxx::c_int(12));
+        },
+        || {
+            vec![
+                Box::new(CppMatcher::new(
+                    &["typedef std::map<int, mb::Outer::Pt, std::less<int>, std::allocator<std::pair<const int, mb::Outer::Pt>>>"],
+                    &[],
+                )) as autocxx_integration_tests::CodeChecker,
+            ]
+        },
+    );
+}
+
+/// A member enum key whose `<` is the built-in one: every key-taking method,
+/// each shim asserting the key's `<` cannot throw, and `iter` a stub, as for
+/// an enum declared in a namespace.
+#[test]
+fn test_map_lookup_member_enum_key() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &["make_by_kind", "kind_value", "mb::Outer_Kind"],
+        &[],
+        quote! {
+            let mut m = ffi::make_by_kind();
+            assert_eq!(m.get(&ffi::mb::Outer_Kind::Large), Some(&autocxx::c_uint(4)));
+            assert_eq!(m.get(&ffi::mb::Outer_Kind::Small), None);
+            *m.pin_mut().index_mut(&ffi::mb::Outer_Kind::Large).unwrap() = autocxx::c_uint(10);
+            assert_eq!(ffi::kind_value(&m, ffi::mb::Outer_Kind::Large), 10);
+            assert!(m.pin_mut().try_insert(&ffi::mb::Outer_Kind::Small, autocxx::c_uint(5)));
+            assert!(!m.pin_mut().insert_or_assign(&ffi::mb::Outer_Kind::Small, autocxx::c_uint(6)));
+            assert_eq!(ffi::kind_value(&m, ffi::mb::Outer_Kind::Small), 6);
+            assert!(m.pin_mut().erase(&ffi::mb::Outer_Kind::Large));
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![
+                Box::new(MapStubWithheld(
+                    "iter",
+                    "the key type `mb::Outer::Kind` is an enum; its Rust binding is a Rust enum",
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::key_type&>() < ::std::declval<const ",
+                    ],
+                    1,
+                )),
+            ]
+        },
+    );
+}
+
+/// Member enum keys with an `operator<` of their own, as a hidden friend of
+/// the enclosing class, which argument-dependent lookup finds through it, and
+/// at namespace scope: the key-taking methods are withheld.
+#[test]
+fn test_map_lookup_member_enum_keys_with_user_ordering_are_withheld() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &[
+            "make_by_level",
+            "count_by_level",
+            "make_by_grade",
+            "count_by_grade",
+        ],
+        &[],
+        quote! {
+            assert_eq!(ffi::count_by_level(&ffi::make_by_level()), 100);
+            assert_eq!(ffi::count_by_grade(&ffi::make_by_grade()), 100);
+        },
+        || {
+            vec![
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the key type `mb::Ranked::Level` has a user-declared comparison operator",
+                )) as autocxx_integration_tests::CodeChecker,
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the key type `mb::Graded::Grade` has a user-declared comparison operator",
+                )),
+            ]
+        },
+    );
+}
+
+/// Member classes as keys, a member enum as the value, and a pointer to a
+/// member class inside a vector: the map binds, and `get` and `iter` are
+/// withheld for the reasons given for ones declared in a namespace.
+#[test]
+fn test_map_lookup_member_class_keys_and_enum_values_are_withheld() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &[
+            "make_by_key",
+            "count_by_key",
+            "make_kinds",
+            "count_kinds",
+            "make_lists",
+            "count_lists",
+        ],
+        &[],
+        quote! {
+            assert_eq!(ffi::count_by_key(&ffi::make_by_key()), 100);
+            assert_eq!(ffi::count_kinds(&ffi::make_kinds()), 100);
+            assert_eq!(ffi::count_lists(&ffi::make_lists()), 200);
+        },
+        || {
+            let mut checks =
+                get_and_iter_withheld("the key type `mb::Outer::Key` is a class or enumeration");
+            checks.extend(get_and_iter_withheld(
+                "the mapped type `mb::Outer::Kind` is an enum",
+            ));
+            checks.extend(get_and_iter_withheld(
+                "the mapped type `std::vector<const mb::Outer::Pt*, std::allocator<const mb::Outer::Pt*>>` is a container",
+            ));
+            checks
+        },
+    );
+}
+
+/// A std::unordered_map with a member enum key and one with a std::string
+/// key over a class two classes deep: both bind; the enum key withholds
+/// `get` as one declared in a namespace does, and the class value is found.
+#[test]
+fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <unordered_map>
+        namespace ns {
+        struct A { struct B { struct C { int v; }; enum class Kind { One, Two }; }; };
+        }
+        inline std::unique_ptr<std::unordered_map<std::string, ns::A::B::C>> make_named() {
+            auto m = std::make_unique<std::unordered_map<std::string, ns::A::B::C>>();
+            (*m)[\"k\"].v = 6;
+            return m;
+        }
+        inline int named(const std::unordered_map<std::string, ns::A::B::C>& m) { return m.at(\"k\").v; }
+        template <class T> int named(const T&) { return 100; }
+        inline std::unique_ptr<std::unordered_map<ns::A::B::Kind, int>> make_by_kind() {
+            auto m = std::make_unique<std::unordered_map<ns::A::B::Kind, int>>();
+            (*m)[ns::A::B::Kind::Two] = 2;
+            return m;
+        }
+        inline uint32_t count_by_kind(const std::unordered_map<ns::A::B::Kind, int>& m) {
+            return static_cast<uint32_t>(m.size() + 10);
+        }
+    "};
+    run_map_fixture_test_for(
+        UMAP,
+        hdr,
+        &["make_named", "named", "make_by_kind", "count_by_kind"],
+        &["ns::A_B_C"],
+        quote! {
+            let m = ffi::make_named();
+            assert_eq!(ffi::named(&m), autocxx::c_int(6));
+            cxx::let_cxx_string!(k = "k");
+            assert_eq!(m.get(&k).unwrap().v, 6);
+            assert_eq!(ffi::count_by_kind(&ffi::make_by_kind()), 11);
+        },
+        || {
+            let mut checks =
+                get_and_iter_withheld("the key type `ns::A::B::Kind` is a class or enumeration");
+            checks.push(Box::new(CppMatcher::new(
+                &[
+                    "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, ns::A::B::C,",
+                    "typedef std::unordered_map<ns::A::B::Kind, int, std::hash<ns::A::B::Kind>, std::equal_to<ns::A::B::Kind>,",
+                ],
+                &[],
+            )));
+            checks
+        },
+    );
+}
+
+/// A member class nobody can name from namespace scope, or whose plain name
+/// names something else, as a std::map value: a private or protected one
+/// reached through a public alias, a public one inside a private one, one in
+/// an explicit specialization of a class template, in a class in an unnamed
+/// namespace or in an unnamed class, and one a data member, member function
+/// or enumerator of an unnamed enum of the same name hides. Each map is
+/// refused.
+#[test]
+fn test_map_identity_unnameable_member_class_arguments_are_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        class Outer {
+            struct Hidden { int x; };
+            struct Private { struct Inner { int w; }; };
+        protected:
+            struct Prot { int y; };
+        public:
+            using Value = Hidden;
+            using PValue = Prot;
+            using IValue = Private::Inner;
+        };
+        template <class T> struct Tmpl { T t; };
+        template <> struct Tmpl<long> { struct Node { int n; }; };
+        namespace { struct Anon { struct Node { int a; }; }; }
+        struct ByField { struct Node { int f; }; int Node; };
+        struct ByMethod { struct Node { int m; }; void Node() {} };
+        struct Holder { struct { struct Node { int u; }; int x; } unnamed; };
+        struct ByEnum { enum { Node }; struct Node { int e; }; };
+        inline uint32_t hidden(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t prot(const std::map<int, Outer::PValue>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline uint32_t inner(const std::map<int, Outer::IValue>& m) { return static_cast<uint32_t>(m.size() + 3); }
+        inline uint32_t specialized(const std::map<int, Tmpl<long>::Node>& m) { return static_cast<uint32_t>(m.size() + 4); }
+        inline uint32_t anonymous(const std::map<int, Anon::Node>& m) { return static_cast<uint32_t>(m.size() + 5); }
+        inline uint32_t anonymous_empty() { return anonymous(std::map<int, Anon::Node>()); }
+        inline uint32_t by_field(const std::map<int, struct ByField::Node>& m) { return static_cast<uint32_t>(m.size() + 6); }
+        inline uint32_t by_method(const std::map<int, struct ByMethod::Node>& m) { return static_cast<uint32_t>(m.size() + 7); }
+        inline uint32_t in_unnamed(const std::map<int, decltype(Holder::unnamed)::Node>& m) { return static_cast<uint32_t>(m.size() + 8); }
+        inline uint32_t by_enumerator(const std::map<int, struct ByEnum::Node>& m) { return static_cast<uint32_t>(m.size() + 9); }
+    "};
+    for name in [
+        "hidden",
+        "prot",
+        "inner",
+        "specialized",
+        "anonymous",
+        "by_field",
+        "by_method",
+        "in_unnamed",
+        "by_enumerator",
+    ] {
+        assert_map_marker_declined(hdr, &[name], name);
+    }
+}
+
+/// Classes beside unnamed classes with a member of the same name, which
+/// hides nothing: the unnamed class has an object or a typedef name, so its
+/// members stay its own. At namespace scope and in a class, each map binds
+/// and reaches its own function rather than the template beside it.
+#[test]
+fn test_map_identity_class_value_beside_a_same_named_member_of_an_unnamed_class_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Value { int x; };
+        static struct { int Value; } unrelated{};
+        inline int read_unrelated() { return unrelated.Value; }
+        struct Plain { int p; };
+        typedef struct { int Plain; } Tagless;
+        struct Outer {
+            struct { int V; } obj;
+            struct V { int v; };
+        };
+        inline std::unique_ptr<std::map<int, Value>> make() { return std::make_unique<std::map<int, Value>>(); }
+        inline uint32_t count(const std::map<int, Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        template <class T> uint32_t count(const T&) { return 100; }
+        inline std::unique_ptr<std::map<int, Plain>> make_plain() { return std::make_unique<std::map<int, Plain>>(); }
+        inline uint32_t count_plain(const std::map<int, Plain>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        template <class T> uint32_t count_plain(const T&) { return 200; }
+        inline std::unique_ptr<std::map<int, Outer::V>> make_member() { return std::make_unique<std::map<int, Outer::V>>(); }
+        inline uint32_t count_member(const std::map<int, Outer::V>& m) { return static_cast<uint32_t>(m.size() + 3); }
+        template <class T> uint32_t count_member(const T&) { return 300; }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "count", "make_plain", "count_plain", "make_member", "count_member"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 1);
+            assert_eq!(ffi::count_plain(&ffi::make_plain()), 2);
+            assert_eq!(ffi::count_member(&ffi::make_member()), 3);
+        },
+        &[
+            "typedef std::map<int, Value, std::less<int>, std::allocator<std::pair<const int, Value>>>",
+            "typedef std::map<int, Plain, std::less<int>, std::allocator<std::pair<const int, Plain>>>",
+            "typedef std::map<int, Outer::V, std::less<int>, std::allocator<std::pair<const int, Outer::V>>>",
+        ],
+        Vec::new,
+    );
+}
+
+/// A blocked member class as the mapped type: the map binds, spelled by the
+/// class's own name, and `get` is withheld as for a blocked class declared in
+/// a namespace.
+#[test]
+fn test_map_lookup_blocked_member_class_value_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Outer { struct Blocked { int v; }; };
+        inline std::unique_ptr<std::map<int, Outer::Blocked>> make() { return std::make_unique<std::map<int, Outer::Blocked>>(); }
+        inline uint32_t count(const std::map<int, Outer::Blocked>& m) { return static_cast<uint32_t>(m.size() + 100); }
+        template <class T> uint32_t count(const T&) { return 1; }
+    "};
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&["typedef std::map<int, Outer::Blocked, std::less<int>, std::allocator<std::pair<const int, Outer::Blocked>>>"]);
+        checks.push(Box::new(MapStubWithheld(
+            "get",
+            "the mapped type `Outer::Blocked` has no autocxx binding",
+        )));
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let m = ffi::make();
+                assert_eq!(ffi::count(&m), 100);
+            },
+            directives_from_lists(
+                &["make", "count"],
+                &[],
+                Some(quote! { block!("Outer_Blocked") }),
+            ),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
 }
 
 /// An explicit specialization declared, never defined, in another header at
