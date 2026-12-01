@@ -270,9 +270,12 @@ pub(crate) enum MapLookup {
         string_key: bool,
         /// How `index_mut` hands out the mapped value.
         value_mut: MutableValue,
-        /// The key's C++ spelling, where it is an enum: `iter` would hand out
-        /// a reference to one.
-        enum_key: Option<String>,
+        /// Where the key is an enum: how `iter` copies it out, or why `iter`
+        /// is withheld.
+        enum_key: Option<Box<Result<CopiedEnum, MapLookupRefusal>>>,
+        /// Where the mapped type is an enum: how it is copied out, as no
+        /// reference to it is handed out.
+        value_enum: Option<Box<CopiedEnum>>,
     },
     Withheld(MapLookupRefusal),
     /// A `std::map` keyed by a class or enum, which `settle_map_lookups`
@@ -283,6 +286,78 @@ pub(crate) enum MapLookup {
         key_cpp: String,
         lookup: Box<MapLookup>,
     },
+}
+
+/// An enum generated as a Rust enum, which a bound map hands out by value:
+/// C++ answers the stored value as the integer `repr`, and Rust matches it
+/// against `variants`, panicking on any other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopiedEnum {
+    /// Its C++ spelling, for messages.
+    pub(crate) cpp: String,
+    pub(crate) repr: EnumRepr,
+    /// Every variant of the Rust enum: one per distinct enumerator value, as
+    /// bindgen makes an alias a constant.
+    pub(crate) variants: Vec<syn::Ident>,
+}
+
+/// The `repr` bindgen gives a Rust enum: the size and signedness of the C++
+/// enum's underlying type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnumRepr {
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+}
+
+impl EnumRepr {
+    /// The `repr` named `name`.
+    pub(crate) fn from_rust(name: &str) -> Option<Self> {
+        Some(match name {
+            "u8" => Self::U8,
+            "i8" => Self::I8,
+            "u16" => Self::U16,
+            "i16" => Self::I16,
+            "u32" => Self::U32,
+            "i32" => Self::I32,
+            "u64" => Self::U64,
+            "i64" => Self::I64,
+            _ => return None,
+        })
+    }
+
+    /// The Rust primitive.
+    pub(crate) fn rust_name(self) -> &'static str {
+        match self {
+            Self::U8 => "u8",
+            Self::I8 => "i8",
+            Self::U16 => "u16",
+            Self::I16 => "i16",
+            Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::U64 => "u64",
+            Self::I64 => "i64",
+        }
+    }
+
+    /// The C++ type cxx maps the Rust primitive to.
+    pub(crate) fn cpp_name(self) -> &'static str {
+        match self {
+            Self::U8 => "::std::uint8_t",
+            Self::I8 => "::std::int8_t",
+            Self::U16 => "::std::uint16_t",
+            Self::I16 => "::std::int16_t",
+            Self::U32 => "::std::uint32_t",
+            Self::I32 => "::std::int32_t",
+            Self::U64 => "::std::uint64_t",
+            Self::I64 => "::std::int64_t",
+        }
+    }
 }
 
 /// How `index_mut` hands out a mapped value.
@@ -297,7 +372,7 @@ pub(crate) enum MutableValue {
 /// How `try_insert` and `insert_or_assign` take the mapped value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InsertedValue {
-    /// By value: bool, a built-in integer, f32 or f64.
+    /// By value: bool, a built-in integer, f32, f64 or an enum.
     ByValue,
     /// By reference, copied by C++: std::string.
     ByReference,
@@ -307,34 +382,85 @@ pub(crate) enum InsertedValue {
 pub(crate) type MapOperation<'a> = Result<(&'a Type, &'a Type), MapLookupRefusal>;
 
 impl MapLookup {
-    /// `get`'s and `iter`'s bridge types, or why each is withheld. Both code
-    /// generators decide by this alone.
-    pub(crate) fn operations(&self, policy: &UnsafePolicy) -> (MapOperation<'_>, MapOperation<'_>) {
+    /// The bridge types of every method taking a key, or why they are
+    /// withheld: `get`'s, before what the mapped type asks of it.
+    fn keyed(&self, policy: &UnsafePolicy) -> MapOperation<'_> {
         match self {
-            Self::Withheld(refusal) => (Err(refusal.clone()), Err(refusal.clone())),
+            Self::Withheld(refusal) => Err(refusal.clone()),
             Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
             Self::Typed { .. }
                 if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) =>
             {
-                (
-                    Err(MapLookupRefusal::WrappedReferences),
-                    Err(MapLookupRefusal::WrappedReferences),
-                )
+                Err(MapLookupRefusal::WrappedReferences)
             }
             Self::Typed {
                 key,
                 value,
                 get_withheld,
-                enum_key,
                 ..
-            } => {
-                let types = (key.as_ref(), value.as_ref());
-                let iter = match enum_key {
-                    Some(key) => Err(MapLookupRefusal::EnumKeyIteration(key.clone())),
-                    None => Ok(types),
+            } => get_withheld
+                .clone()
+                .map_or(Ok((key.as_ref(), value.as_ref())), Err),
+        }
+    }
+
+    /// `get`'s and `iter`'s bridge types, or why each is withheld. Both code
+    /// generators decide by this alone; [`MapLookup::copied`] says what
+    /// `iter` copies.
+    pub(crate) fn operations(&self, policy: &UnsafePolicy) -> (MapOperation<'_>, MapOperation<'_>) {
+        let keyed = self.keyed(policy);
+        match self {
+            Self::Typed {
+                key,
+                value,
+                enum_key,
+                value_enum,
+                ..
+            } if !matches!(keyed, Err(MapLookupRefusal::WrappedReferences)) => {
+                let get = match value_enum {
+                    Some(copied) => keyed.and(Err(MapLookupRefusal::EnumValue(copied.cpp.clone()))),
+                    None => keyed,
                 };
-                (get_withheld.clone().map_or(Ok(types), Err), iter)
+                let iter = match enum_key.as_deref() {
+                    Some(Err(refusal)) => Err(refusal.clone()),
+                    _ => Ok((key.as_ref(), value.as_ref())),
+                };
+                (get, iter)
             }
+            _ => (keyed.clone(), keyed),
+        }
+    }
+
+    /// The key and the mapped type, where each is an enum `iter` copies out.
+    pub(crate) fn copied(&self) -> (Option<&CopiedEnum>, Option<&CopiedEnum>) {
+        match self {
+            Self::Typed {
+                enum_key,
+                value_enum,
+                ..
+            } => (
+                enum_key.as_deref().and_then(|key| key.as_ref().ok()),
+                value_enum.as_deref(),
+            ),
+            _ => (None, None),
+        }
+    }
+
+    /// `get_copied`'s bridge types and the enum it copies, or why it is
+    /// withheld: exactly where the mapped type is an enum.
+    pub(crate) fn get_copied(
+        &self,
+        policy: &UnsafePolicy,
+    ) -> Option<Result<(&Type, &Type, &CopiedEnum), MapLookupRefusal>> {
+        match self {
+            Self::Typed {
+                value_enum: Some(copied),
+                ..
+            } => Some(
+                self.keyed(policy)
+                    .map(|(key, value)| (key, value, copied.as_ref())),
+            ),
+            _ => None,
         }
     }
 
@@ -358,6 +484,12 @@ impl MapLookup {
                 ..
             }
         )
+    }
+
+    /// Whether the methods taking a key are generated: `get`, or for an enum
+    /// mapped type `get_copied`.
+    pub(crate) fn takes_keys(&self, policy: &UnsafePolicy) -> bool {
+        self.keyed(policy).is_ok()
     }
 
     /// `get_str`'s mapped bridge type: exactly where `get` is generated and
@@ -389,24 +521,34 @@ impl MapLookup {
     }
 
     /// The bridge types of `try_insert`, `insert_or_assign` and `erase`, and
-    /// how the first two take the value: where `get` is generated and the
-    /// mapped type is not a class, otherwise `get`'s refusal or the class's.
+    /// how the first two take the value: where the methods taking a key are
+    /// generated and the mapped type is not a class, otherwise their refusal
+    /// or the class's.
     pub(crate) fn insertion(
         &self,
         policy: &UnsafePolicy,
     ) -> Result<(&Type, &Type, InsertedValue), MapLookupRefusal> {
-        let (key, value, form) = self.index_mut(policy)?;
-        match (self, form) {
-            (
-                Self::Typed {
-                    value_class: Some(_),
-                    value_cpp,
-                    ..
-                },
-                _,
-            ) => Err(MapLookupRefusal::ClassValueInsertion(value_cpp.clone())),
-            (_, MutableValue::Plain) => Ok((key, value, InsertedValue::ByValue)),
-            (_, MutableValue::Pinned) => Ok((key, value, InsertedValue::ByReference)),
+        let (key, value) = self.keyed(policy)?;
+        match self {
+            Self::Typed {
+                value_class: Some(_),
+                value_cpp,
+                ..
+            } => Err(MapLookupRefusal::ClassValueInsertion(value_cpp.clone())),
+            Self::Typed {
+                value_enum: Some(_),
+                ..
+            }
+            | Self::Typed {
+                value_mut: MutableValue::Plain,
+                ..
+            } => Ok((key, value, InsertedValue::ByValue)),
+            Self::Typed {
+                value_mut: MutableValue::Pinned,
+                ..
+            } => Ok((key, value, InsertedValue::ByReference)),
+            Self::Withheld(refusal) => Err(refusal.clone()),
+            Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
         }
     }
 }
@@ -427,7 +569,12 @@ pub(crate) enum MapLookupRefusal {
     /// Nothing reported whether the enum key has a comparison operator of its
     /// own.
     UnknownEnumOrdering(String),
-    EnumKeyIteration(String),
+    /// An enum key or mapped type which cannot be copied out of the map.
+    UncopyableEnum {
+        role: &'static str,
+        ty: String,
+        why: &'static str,
+    },
     TransparentComparator,
     UserComparator(String),
     UserHasher(String),
@@ -478,9 +625,9 @@ impl std::fmt::Display for MapLookupRefusal {
                 f,
                 "autocxx cannot establish whether the key type `{k}` has a user-declared comparison operator, so get is not generated"
             ),
-            Self::EnumKeyIteration(k) => write!(
+            Self::UncopyableEnum { role, ty, why } => write!(
                 f,
-                "the key type `{k}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to a key is handed out"
+                "the {role} `{ty}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to one is handed out, and it cannot be copied out and checked either: {why}"
             ),
             Self::TransparentComparator => write!(
                 f,
@@ -504,7 +651,7 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::EnumValue(v) => write!(
                 f,
-                "the mapped type `{v}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out"
+                "the mapped type `{v}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it"
             ),
             Self::ValueNotGenerated { value, why } => {
                 write!(f, "the mapped type `{value}` has no autocxx binding: {why}")
@@ -549,6 +696,9 @@ pub(crate) enum MapShim {
     /// One `find`, answering the address of the mapped value or
     /// null.
     Get,
+    /// [`MapShim::Get`] over an enum mapped type, answering whether the key
+    /// is present and writing the value as its integer.
+    GetCopied,
     /// [`MapShim::Get`] with the key made from a `&str`'s bytes.
     GetStr,
     /// [`MapShim::Get`] on a mutable map, answering a mutable address.
@@ -563,8 +713,9 @@ pub(crate) enum MapShim {
     Erase,
     /// Makes the cursor `next` walks: the map's `begin` and `end`.
     Iter,
-    /// Writes the addresses of the cursor's key and mapped value and
-    /// advances, or answers false at the end without advancing.
+    /// Writes the addresses of the cursor's key and mapped value (or, for an
+    /// enum, its integer) and advances, or answers false at the end without
+    /// advancing.
     Next,
 }
 
@@ -577,6 +728,7 @@ impl MapShim {
             Self::Len => "len",
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
+            Self::GetCopied => "get_copied",
             Self::GetStr => "get_str",
             Self::IndexMut => "index_mut",
             Self::TryInsert => "try_insert",

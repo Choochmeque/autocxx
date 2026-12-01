@@ -57,7 +57,7 @@ use super::{
     },
     api::{
         map_bridge_alias_name, map_cursor_name, map_iterator_name, AnalysisPhase, Api,
-        ConcreteProvenance, ConstRefShim, CustomPtrShim, HolderSurface, InsertedValue,
+        ConcreteProvenance, ConstRefShim, CopiedEnum, CustomPtrShim, HolderSurface, InsertedValue,
         MapConstruction, MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim,
         SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
@@ -1844,7 +1844,8 @@ impl<'a> RsCodeGenerator<'a> {
 
     /// Declare a bound map's C++ helpers in the bridge, and put `len`,
     /// `is_empty`, `get`, `index_mut`, `try_insert`, `insert_or_assign`,
-    /// `erase` and `iter` on the map itself. Where any but the first two is
+    /// `erase` and `iter` on the map itself, and for an enum mapped type
+    /// `get_copied`. Where any but the first two is
     /// withheld, an associated function of that name carries the reason, so
     /// calling it as a method does not compile.
     fn generate_map_surface(
@@ -1923,6 +1924,41 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
+        let get_copied: Option<ImplItem> =
+            lookup
+                .get_copied(self.unsafe_policy)
+                .map(|get_copied| match get_copied {
+                    Ok((key, value, copied)) => {
+                        let (key, value): (&Type, &Type) = (key, value);
+                        let get_copied_id =
+                            make_ident(MapShim::GetCopied.cpp_name(name, self.config));
+                        let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                        let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+                        result.extern_c_mod_items.push(parse_quote! {
+                            fn #get_copied_id(self_: &#bridge_id, key: &#bridge_key, value: &mut #repr) -> bool;
+                        });
+                        let doc = map_get_copied_doc(container);
+                        let raw = Ident::new("value", Span::call_site());
+                        let checked = checked_enum(value, copied, &raw);
+                        parse_quote! {
+                            #[doc = #doc]
+                            pub fn get_copied(&self, key: &#key) -> ::core::option::Option<#value> {
+                                let mut #raw: ::core::primitive::#repr = 0;
+                                if !cxxbridge::#get_copied_id(self, key, &mut #raw) {
+                                    return ::core::option::Option::None;
+                                }
+                                ::core::option::Option::Some(#checked)
+                            }
+                        }
+                    }
+                    Err(refusal) => {
+                        let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                        parse_quote! {
+                            #[doc = #doc]
+                            fn get_copied(_uhoh: autocxx::BindingGenerationFailure) {}
+                        }
+                    }
+                });
         let get_str: Option<ImplItem> = lookup.get_str(self.unsafe_policy).map(|value| {
             let value: &Type = value;
             let get_str_id = make_ident(MapShim::GetStr.cpp_name(name, self.config));
@@ -2082,8 +2118,21 @@ impl<'a> RsCodeGenerator<'a> {
                 let cursor_id = make_ident(map_cursor_name(name, self.config));
                 let iter_id = make_ident(MapShim::Iter.cpp_name(name, self.config));
                 let next_id = make_ident(MapShim::Next.cpp_name(name, self.config));
-                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
-                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                let (copied_key, copied_value) = lookup.copied();
+                let bridge_out = |ty: &Type, copied: Option<&CopiedEnum>| -> Type {
+                    match copied {
+                        Some(copied) => {
+                            let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+                            parse_quote! { #repr }
+                        }
+                        None => {
+                            let ty = unqualify_type(ty.clone(), self.bridge_type_names);
+                            parse_quote! { *const #ty }
+                        }
+                    }
+                };
+                let bridge_key = bridge_out(key, copied_key);
+                let bridge_value = bridge_out(value, copied_value);
                 result.extern_c_mod_items.push(parse_quote! {
                     type #cursor_id;
                 });
@@ -2093,12 +2142,13 @@ impl<'a> RsCodeGenerator<'a> {
                 result.extern_c_mod_items.push(parse_quote! {
                     fn #next_id(
                         cursor: Pin<&mut #cursor_id>,
-                        key: &mut *const #bridge_key,
-                        value: &mut *const #bridge_value,
+                        key: &mut #bridge_key,
+                        value: &mut #bridge_value,
                     ) -> bool;
                 });
                 let iter_type = make_ident(map_iterator_name(name));
                 let iter_type_doc = map_iter_type_doc(container);
+                let mut item_type: Type = parse_quote! { (&'a #key, &'a #value) };
                 // SAFETY: `next` answered true, so it wrote the addresses of
                 // the key and the mapped value in one node of the map this
                 // iterator borrows for 'a: `std::addressof` of the node's
@@ -2114,7 +2164,8 @@ impl<'a> RsCodeGenerator<'a> {
                 // and the mapped type passed the checks `get`'s result passes.
                 // C++ mutating or destroying the map behind a live borrow is
                 // already the caller's to exclude under autocxx's references
-                // policy.
+                // policy. An enum key or mapped value is never referenced: `next`
+                // writes it as an integer, which `checked_enum` matches.
                 result.output_mod_items.push(parse_quote! {
                     #[doc = #iter_type_doc]
                     pub struct #iter_type<'a> {
@@ -2123,9 +2174,8 @@ impl<'a> RsCodeGenerator<'a> {
                         map: ::core::marker::PhantomData<&'a #holder>,
                     }
                 });
-                result.output_mod_items.push(parse_quote! {
-                    impl<'a> ::core::iter::Iterator for #iter_type<'a> {
-                        type Item = (&'a #key, &'a #value);
+                let next: ImplItem = if copied_key.is_none() && copied_value.is_none() {
+                    parse_quote! {
                         fn next(&mut self) -> ::core::option::Option<Self::Item> {
                             let mut key: *const #key = ::core::ptr::null();
                             let mut value: *const #value = ::core::ptr::null();
@@ -2135,6 +2185,49 @@ impl<'a> RsCodeGenerator<'a> {
                             self.remaining = self.remaining.saturating_sub(1);
                             unsafe { ::core::option::Option::Some((&*key, &*value)) }
                         }
+                    }
+                } else {
+                    // An enum is written as its integer, then matched against
+                    // the Rust enum's variants; any other side as for
+                    // `(&K, &V)` above.
+                    let side = |name: &str, ty: &Type, copied: Option<&CopiedEnum>| {
+                        let raw = Ident::new(name, Span::call_site());
+                        match copied {
+                            Some(copied) => {
+                                let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+                                let checked = checked_enum(ty, copied, &raw);
+                                (
+                                    quote! { let mut #raw: ::core::primitive::#repr = 0; },
+                                    quote! { #ty },
+                                    quote! { #checked },
+                                )
+                            }
+                            None => (
+                                quote! { let mut #raw: *const #ty = ::core::ptr::null(); },
+                                quote! { &'a #ty },
+                                quote! { unsafe { &*#raw } },
+                            ),
+                        }
+                    };
+                    let (key_decl, key_item, key_out) = side("key", key, copied_key);
+                    let (value_decl, value_item, value_out) = side("value", value, copied_value);
+                    item_type = parse_quote! { (#key_item, #value_item) };
+                    parse_quote! {
+                        fn next(&mut self) -> ::core::option::Option<Self::Item> {
+                            #key_decl
+                            #value_decl
+                            if !cxxbridge::#next_id(self.cursor.pin_mut(), &mut key, &mut value) {
+                                return ::core::option::Option::None;
+                            }
+                            self.remaining = self.remaining.saturating_sub(1);
+                            ::core::option::Option::Some((#key_out, #value_out))
+                        }
+                    }
+                };
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::Iterator for #iter_type<'a> {
+                        type Item = #item_type;
+                        #next
 
                         fn size_hint(&self) -> (::core::primitive::usize, ::core::option::Option<::core::primitive::usize>) {
                             (self.remaining, ::core::option::Option::Some(self.remaining))
@@ -2148,7 +2241,12 @@ impl<'a> RsCodeGenerator<'a> {
                 result.output_mod_items.push(parse_quote! {
                     impl<'a> ::core::iter::FusedIterator for #iter_type<'a> {}
                 });
-                let doc = map_iter_doc(container);
+                let doc = match (copied_key, copied_value) {
+                    (None, None) => map_iter_doc(container),
+                    (Some(_), None) => map_iter_copied_doc(container, "key"),
+                    (None, Some(_)) => map_iter_copied_doc(container, "mapped value"),
+                    (Some(_), Some(_)) => map_iter_copied_doc(container, "key and mapped value"),
+                };
                 parse_quote! {
                     #[doc = #doc]
                     pub fn iter(&self) -> #iter_type<'_> {
@@ -2187,6 +2285,8 @@ impl<'a> RsCodeGenerator<'a> {
                 }
 
                 #get
+
+                #get_copied
 
                 #get_str
 
@@ -3413,6 +3513,18 @@ fn map_get_doc(container: MapContainer) -> String {
     )
 }
 
+fn map_get_copied_doc(container: MapContainer) -> String {
+    format!(
+        "A copy of the enum value stored under `key`, found by one `{}::find`, \
+         or `None`.\n\n\
+         C++ hands over the stored value as its underlying integer, and Rust \
+         matches it against the enum's enumerators.\n\n\
+         # Panics\n\n\
+         If C++ stored a value which is not one of the enum's enumerators.",
+        container.cpp_name()
+    )
+}
+
 fn map_get_str_doc() -> String {
     "The value stored under the key whose bytes are `key`, or `None`.\n\n\
      Builds one C++ `std::string` from `key` on every call, which allocates \
@@ -3473,6 +3585,53 @@ fn map_iter_doc(container: MapContainer) -> String {
          C++ and copies nothing. Items borrow the map, not the iterator, so they \
          may outlive it; while any is live C++ must not mutate or destroy the map."
     )
+}
+
+fn map_iter_copied_doc(container: MapContainer, copied: &str) -> String {
+    let order = match container {
+        MapContainer::Ordered => "in the map's own order (its comparator's)",
+        MapContainer::Unordered => {
+            "in an unspecified order (the hash table's, which inserting may change)"
+        }
+    };
+    format!(
+        "Every entry, {order}, with the enum {copied} copied out of the map and \
+         checked, and anything else as a reference into the map itself.\n\n\
+         One C++ allocation per call, for the cursor; each item is one call into \
+         C++. Items borrow the map, not the iterator, so they may outlive it; \
+         while any reference is live C++ must not mutate or destroy the map.\n\n\
+         # Panics\n\n\
+         The iterator panics on reaching an entry where C++ stored a value which \
+         is not one of the enum's enumerators."
+    )
+}
+
+/// `raw`, an integer C++ wrote an enum `ty` as, as that Rust enum, or a panic
+/// naming the value. Matched against each variant cast back, so nothing
+/// reads the integer as the enum unchecked.
+fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
+    let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+    let arms = copied.variants.iter().map(|variant| {
+        let path: Expr = match ty {
+            Type::Path(typ) if typ.qself.is_none() => {
+                let mut path = typ.path.clone();
+                path.segments.push(variant.clone().into());
+                parse_quote! { #path }
+            }
+            _ => parse_quote! { <#ty>::#variant },
+        };
+        quote! { #raw if #raw == #path as ::core::primitive::#repr => #path, }
+    });
+    let message = format!(
+        "C++ stored {{}} in a `{}`, which is not one of its enumerators",
+        copied.cpp.replace('{', "{{").replace('}', "}}")
+    );
+    parse_quote! {
+        match #raw {
+            #(#arms)*
+            #raw => ::core::panic!(#message, #raw),
+        }
+    }
 }
 
 fn map_iter_type_doc(container: MapContainer) -> String {

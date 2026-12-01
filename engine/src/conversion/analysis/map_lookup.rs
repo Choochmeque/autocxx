@@ -20,8 +20,8 @@ use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
     api::{
-        Api, HolderSurface, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
-        MapLookupRefusal, MapNewRefusal, MutableValue, TypeKind,
+        Api, CopiedEnum, EnumRepr, HolderSurface, MapConstruction, MapConstructionChecks,
+        MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal, MutableValue, TypeKind,
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
@@ -645,11 +645,12 @@ fn settle_keys(
         })
         .map(|key| {
             let facts = match apis.iter().find(|api| api.name() == &key) {
-                Some(Api::Enum { .. }) => KeyFacts::Enum(
-                    parse_callback_results
+                Some(Api::Enum { item, .. }) => KeyFacts::Enum {
+                    operators: parse_callback_results
                         .enum_comparison_operators(&key)
                         .map(<[_]>::to_vec),
-                ),
+                    copied: copied_enum(item, key.to_cpp_name(), "key type"),
+                },
                 _ => KeyFacts::Other,
             };
             (key, facts)
@@ -676,12 +677,64 @@ fn settle_keys(
 }
 
 /// What autocxx knows of the class or enum keying a `std::map`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) enum KeyFacts {
     /// An enum autocxx generates, with the comparison operators declared over
-    /// it alone, where anything reported them.
-    Enum(Option<Vec<ComparisonOperator>>),
+    /// it alone, where anything reported them, and how `iter` copies it out.
+    Enum {
+        operators: Option<Vec<ComparisonOperator>>,
+        copied: Result<CopiedEnum, MapLookupRefusal>,
+    },
     Other,
+}
+
+/// How a map copies out the Rust enum `item`, spelled `cpp` in C++, standing
+/// as its `role`, or why it cannot.
+///
+/// bindgen gives a Rust enum the `repr` of the C++ enum's underlying type's
+/// size and signedness, and makes each enumerator whose value an earlier one
+/// has a constant rather than a variant. An enum without enumerators gets a
+/// placeholder variant, which no C++ value is meant to be.
+pub(crate) fn copied_enum(
+    item: &syn::ItemEnum,
+    cpp: String,
+    role: &'static str,
+) -> Result<CopiedEnum, MapLookupRefusal> {
+    let uncopyable = |why| MapLookupRefusal::UncopyableEnum {
+        role,
+        ty: cpp.clone(),
+        why,
+    };
+    let variants: Vec<syn::Ident> = item.variants.iter().map(|v| v.ident.clone()).collect();
+    if variants.is_empty()
+        || variants
+            .iter()
+            .any(|v| v == "__bindgen_cannot_repr_c_on_empty_enum")
+    {
+        return Err(uncopyable("it has no enumerators"));
+    }
+    if item
+        .variants
+        .iter()
+        .any(|v| !matches!(v.fields, syn::Fields::Unit))
+    {
+        return Err(uncopyable("its Rust binding has variants with fields"));
+    }
+    let repr = item
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("repr"))
+        .find_map(|attr| {
+            attr.parse_args::<syn::Ident>()
+                .ok()
+                .and_then(|repr| EnumRepr::from_rust(&repr.to_string()))
+        })
+        .ok_or_else(|| uncopyable("its Rust binding has no integer representation"))?;
+    Ok(CopiedEnum {
+        cpp,
+        repr,
+        variants,
+    })
 }
 
 /// `lookup`, a [`MapLookup::KeyUnsettled`], decided by `facts`.
@@ -697,7 +750,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
     else {
         return lookup;
     };
-    let KeyFacts::Enum(operators) = facts else {
+    let KeyFacts::Enum { operators, copied } = facts else {
         return MapLookup::Withheld(MapLookupRefusal::ClassOrEnumKey(key_cpp));
     };
     match *lookup {
@@ -711,6 +764,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             string_key,
             value_mut,
             enum_key: _,
+            value_enum,
         } => {
             let ordering = match operators {
                 None => Some(MapLookupRefusal::UnknownEnumOrdering(key_cpp.clone())),
@@ -735,15 +789,38 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
                 get_withheld: get_withheld.or(ordering),
                 string_key,
                 value_mut,
-                enum_key: Some(key_cpp),
+                enum_key: Some(Box::new(spelled_as(copied, &key_cpp))),
+                value_enum,
             }
         }
         lookup => lookup,
     }
 }
 
+/// `copied` with its messages naming the enum as the map spells it, which
+/// for a member enum is not the flattened name analysis knows it by.
+fn spelled_as(
+    copied: &Result<CopiedEnum, MapLookupRefusal>,
+    cpp: &str,
+) -> Result<CopiedEnum, MapLookupRefusal> {
+    match copied.clone() {
+        Ok(copied) => Ok(CopiedEnum {
+            cpp: cpp.to_string(),
+            ..copied
+        }),
+        Err(MapLookupRefusal::UncopyableEnum { role, why, .. }) => {
+            Err(MapLookupRefusal::UncopyableEnum {
+                role,
+                ty: cpp.to_string(),
+                why,
+            })
+        }
+        Err(refusal) => Err(refusal),
+    }
+}
+
 fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
-    let classes: HashMap<(QualifiedName, String), Option<MapLookupRefusal>> = apis
+    let classes: HashMap<(QualifiedName, String), Option<ValueSettlement>> = apis
         .iter()
         .filter_map(|api| match api {
             Api::ConcreteType {
@@ -762,8 +839,8 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             _ => None,
         })
         .map(|(class, value_cpp)| {
-            let refusal = refusal_for_class(&apis, &class, &value_cpp);
-            ((class, value_cpp), refusal)
+            let settlement = settle_value_class(&apis, &class, &value_cpp);
+            ((class, value_cpp), settlement)
         })
         .collect();
     if classes.values().all(Option::is_none) {
@@ -779,8 +856,22 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                     ..
                 } = lookup
                 {
-                    if let Some(Some(refusal)) = classes.get(&(class.clone(), value_cpp.clone())) {
-                        *lookup = MapLookup::Withheld(refusal.clone());
+                    match classes.get(&(class.clone(), value_cpp.clone())) {
+                        Some(Some(ValueSettlement::Refused(refusal))) => {
+                            *lookup = MapLookup::Withheld(refusal.clone());
+                        }
+                        Some(Some(ValueSettlement::Enum(copied))) => {
+                            if let MapLookup::Typed {
+                                value_class,
+                                value_enum,
+                                ..
+                            } = lookup
+                            {
+                                *value_class = None;
+                                *value_enum = Some(Box::new(copied.clone()));
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -790,22 +881,37 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     apis
 }
 
-/// Why `class`, a mapped class C++ spells `value`, cannot be named by `get`
-/// and `iter`, if it cannot.
-fn refusal_for_class(
+/// What a mapped class turned out to be, where not a class `get` and `iter`
+/// may name.
+enum ValueSettlement {
+    /// An enum, copied out rather than referenced.
+    Enum(CopiedEnum),
+    Refused(MapLookupRefusal),
+}
+
+/// What `class`, a mapped class C++ spells `value`, settles to, where it
+/// cannot be named by `get` and `iter` as a class.
+fn settle_value_class(
     apis: &ApiVec<FnPhase>,
     class: &QualifiedName,
     value: &str,
-) -> Option<MapLookupRefusal> {
+) -> Option<ValueSettlement> {
     let value = value.to_string();
     let why = match apis.iter().find(|api| api.name() == class) {
         Some(Api::Struct { .. }) => return None,
-        Some(Api::Enum { .. }) => return Some(MapLookupRefusal::EnumValue(value)),
+        Some(Api::Enum { item, .. }) => {
+            return Some(match copied_enum(item, value, "mapped type") {
+                Ok(copied) => ValueSettlement::Enum(copied),
+                Err(refusal) => ValueSettlement::Refused(refusal),
+            })
+        }
         Some(Api::IgnoredItem { err, .. }) => err.to_string(),
         Some(_) => "it is not a class autocxx generates".to_string(),
         None => "nothing declares it".to_string(),
     };
-    Some(MapLookupRefusal::ValueNotGenerated { value, why })
+    Some(ValueSettlement::Refused(
+        MapLookupRefusal::ValueNotGenerated { value, why },
+    ))
 }
 
 /// Withholds `get` and `iter` from a map which depends on an item `ignored`
@@ -854,12 +960,12 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{
-        construction, is_transparent, key_class, lookup_arguments, settle_construction, settle_key,
-        ClassFacts, KeyFacts, LookupArgument,
+        construction, copied_enum, is_transparent, key_class, lookup_arguments,
+        settle_construction, settle_key, ClassFacts, KeyFacts, LookupArgument,
     };
     use crate::conversion::api::{
-        InsertedValue, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
-        MapLookupRefusal, MapNewRefusal, MutableValue,
+        CopiedEnum, EnumRepr, InsertedValue, MapConstruction, MapConstructionChecks, MapContainer,
+        MapLookup, MapLookupRefusal, MapNewRefusal, MutableValue,
     };
     use crate::types::QualifiedName;
     use crate::vendored_bindgen::callbacks::ComparisonOperator;
@@ -1096,6 +1202,7 @@ mod tests {
             string_key: false,
             value_mut: MutableValue::Pinned,
             enum_key: None,
+            value_enum: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -1130,6 +1237,7 @@ mod tests {
             string_key: true,
             value_mut: MutableValue::Plain,
             enum_key: None,
+            value_enum: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(lookup.get_str(&safe).is_none());
@@ -1159,6 +1267,7 @@ mod tests {
             string_key: arguments.string_key,
             value_mut: arguments.value_mut,
             enum_key: None,
+            value_enum: None,
         }
     }
 
@@ -1232,6 +1341,7 @@ mod tests {
             string_key: false,
             value_mut: arguments.value_mut,
             enum_key: None,
+            value_enum: None,
         };
         assert!(matches!(
             insertion(&withheld),
@@ -1747,16 +1857,33 @@ mod tests {
                 string_key: arguments.string_key,
                 value_mut: arguments.value_mut,
                 enum_key: None,
+                value_enum: None,
             }),
         }
     }
 
+    fn colour_enum() -> CopiedEnum {
+        copied_enum(
+            &parse_quote! {
+                #[repr(i32)]
+                #[derive(Clone, Hash, PartialEq, Eq)]
+                pub enum Colour { Red = 0, Green = 1 }
+            },
+            "ns::Colour".to_string(),
+            "key type",
+        )
+        .unwrap()
+    }
+
     fn enum_with(operators: &[ComparisonOperator]) -> KeyFacts {
-        KeyFacts::Enum(Some(operators.to_vec()))
+        KeyFacts::Enum {
+            operators: Some(operators.to_vec()),
+            copied: Ok(colour_enum()),
+        }
     }
 
     #[test]
-    fn an_enum_key_gets_every_lookup_but_iter() {
+    fn an_enum_key_gets_every_lookup() {
         let safe = UnsafePolicy::AllFunctionsSafe;
         for operators in [
             &[][..],
@@ -1769,13 +1896,212 @@ mod tests {
             assert!(settled.index_mut(&safe).is_ok());
             assert_eq!(insertion(&settled).unwrap(), InsertedValue::ByValue);
             assert!(settled.get_str(&safe).is_none());
-            let refusal = iter.unwrap_err();
-            assert!(matches!(&refusal, MapLookupRefusal::EnumKeyIteration(k) if k == "ns::Colour"));
-            assert_eq!(
-                refusal.to_string(),
-                "the key type `ns::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to a key is handed out"
-            );
+            assert!(settled.get_copied(&safe).is_none());
+            assert!(iter.is_ok());
+            assert_eq!(settled.copied(), (Some(&colour_enum()), None));
         }
+    }
+
+    /// `iter` would have to hand out the key, and an enum without
+    /// enumerators cannot be copied out; every other method stands.
+    #[test]
+    fn an_uncopyable_enum_key_withholds_iter_alone() {
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        let refusal = MapLookupRefusal::UncopyableEnum {
+            role: "key type",
+            ty: "ns::Colour".to_string(),
+            why: "it has no enumerators",
+        };
+        let settled = settle_key(
+            colour_keyed(&less(&colour())),
+            &KeyFacts::Enum {
+                operators: Some(Vec::new()),
+                copied: Err(refusal),
+            },
+        );
+        assert!(settled.enum_key());
+        let (get, iter) = settled.operations(&safe);
+        assert!(get.is_ok());
+        assert!(settled.takes_keys(&safe));
+        assert_eq!(
+            iter.unwrap_err().to_string(),
+            "the key type `ns::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to one is handed out, and it cannot be copied out and checked either: it has no enumerators"
+        );
+        assert_eq!(settled.copied(), (None, None));
+    }
+
+    #[test]
+    fn copied_enums_take_bindgens_repr_and_variants() {
+        for (repr, expected) in [
+            (quote::quote! { u8 }, EnumRepr::U8),
+            (quote::quote! { i8 }, EnumRepr::I8),
+            (quote::quote! { u16 }, EnumRepr::U16),
+            (quote::quote! { i16 }, EnumRepr::I16),
+            (quote::quote! { u32 }, EnumRepr::U32),
+            (quote::quote! { i32 }, EnumRepr::I32),
+            (quote::quote! { u64 }, EnumRepr::U64),
+            (quote::quote! { i64 }, EnumRepr::I64),
+        ] {
+            let copied = copied_enum(
+                &parse_quote! {
+                    #[repr(#repr)]
+                    pub enum E { A = 0, B = 2 }
+                },
+                "E".to_string(),
+                "mapped type",
+            )
+            .unwrap();
+            assert_eq!(copied.repr, expected);
+            assert_eq!(copied.repr.rust_name(), repr.to_string());
+            assert_eq!(copied.variants, ["A", "B"]);
+        }
+        assert_eq!(EnumRepr::U8.cpp_name(), "::std::uint8_t");
+        assert_eq!(EnumRepr::I64.cpp_name(), "::std::int64_t");
+    }
+
+    #[test]
+    fn enums_which_cannot_be_copied_are_refused() {
+        for (item, why) in [
+            (
+                parse_quote! {
+                    #[repr(u32)]
+                    pub enum E { __bindgen_cannot_repr_c_on_empty_enum = 0, }
+                },
+                "it has no enumerators",
+            ),
+            (
+                parse_quote! { #[repr(u32)] pub enum E {} },
+                "it has no enumerators",
+            ),
+            (
+                parse_quote! { pub enum E { A = 0 } },
+                "its Rust binding has no integer representation",
+            ),
+            (
+                parse_quote! { #[repr(usize)] pub enum E { A = 0 } },
+                "its Rust binding has no integer representation",
+            ),
+            (
+                parse_quote! { #[repr(u8)] pub enum E { A(u8) } },
+                "its Rust binding has variants with fields",
+            ),
+        ] {
+            let item: syn::ItemEnum = item;
+            let refusal = copied_enum(&item, "E".to_string(), "mapped type").unwrap_err();
+            assert!(
+                refusal
+                    .to_string()
+                    .starts_with("the mapped type `E` is an enum;"),
+                "{refusal}"
+            );
+            assert!(refusal.to_string().ends_with(why), "{refusal}");
+        }
+    }
+
+    /// A map of `int` to the enum `ns::Colour`, as analysis settles it.
+    fn colour_valued() -> MapLookup {
+        let mut lookup = typed(int(), colour(), None);
+        if let MapLookup::Typed { value_enum, .. } = &mut lookup {
+            *value_enum = Some(Box::new(colour_enum()));
+        }
+        lookup
+    }
+
+    /// No reference to an enum value: `get` and `index_mut` are stubs,
+    /// `get_copied` and `iter` copy it out, and it is inserted by value.
+    #[test]
+    fn an_enum_value_is_copied_out() {
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        let lookup = colour_valued();
+        let (get, iter) = lookup.operations(&safe);
+        let refusal = get.unwrap_err();
+        assert!(matches!(&refusal, MapLookupRefusal::EnumValue(v) if v == "ns::Colour"));
+        assert_eq!(
+            refusal.to_string(),
+            "the mapped type `ns::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it"
+        );
+        assert!(matches!(
+            lookup.index_mut(&safe),
+            Err(MapLookupRefusal::EnumValue(_))
+        ));
+        assert!(iter.is_ok());
+        assert_eq!(lookup.copied(), (None, Some(&colour_enum())));
+        let (_, _, copied) = lookup.get_copied(&safe).unwrap().unwrap();
+        assert_eq!(copied, &colour_enum());
+        assert!(lookup.takes_keys(&safe));
+        assert_eq!(insertion(&lookup).unwrap(), InsertedValue::ByValue);
+        assert!(lookup.get_str(&safe).is_none());
+        assert!(matches!(
+            lookup.get_copied(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Some(Err(MapLookupRefusal::WrappedReferences))
+        ));
+        assert!(typed(int(), int(), None).get_copied(&safe).is_none());
+    }
+
+    /// `get_copied` gives the comparator's reason where `get` would.
+    #[test]
+    fn get_copied_follows_the_comparator() {
+        let user: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
+        let arguments =
+            lookup_arguments(&map(&int(), &colour(), &user), MapContainer::Ordered).unwrap();
+        let lookup = MapLookup::Typed {
+            key: Box::new(crate::minisyn::Type(arguments.key.ty)),
+            value: Box::new(crate::minisyn::Type(arguments.value.ty)),
+            value_class: None,
+            value_cpp: arguments.value.cpp,
+            deps: Default::default(),
+            get_withheld: arguments.get_ok.err(),
+            string_key: false,
+            value_mut: arguments.value_mut,
+            enum_key: None,
+            value_enum: Some(Box::new(colour_enum())),
+        };
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        assert!(matches!(
+            lookup.get_copied(&safe),
+            Some(Err(MapLookupRefusal::UserComparator(_)))
+        ));
+        assert!(matches!(
+            lookup.operations(&safe).0,
+            Err(MapLookupRefusal::UserComparator(_))
+        ));
+        assert!(lookup.operations(&safe).1.is_ok());
+        assert!(!lookup.takes_keys(&safe));
+    }
+
+    /// An enum key settled over an enum value copies both out of `iter`.
+    #[test]
+    fn an_enum_key_and_value_are_both_copied() {
+        let arguments = lookup_arguments(
+            &map(&colour(), &colour(), &less(&colour())),
+            MapContainer::Ordered,
+        )
+        .unwrap();
+        let unsettled = MapLookup::KeyUnsettled {
+            key: QualifiedName::new_from_cpp_name("ns::Colour"),
+            key_cpp: "ns::Colour".to_string(),
+            lookup: Box::new(MapLookup::Typed {
+                key: Box::new(crate::minisyn::Type(arguments.key.ty)),
+                value: Box::new(crate::minisyn::Type(arguments.value.ty)),
+                value_class: None,
+                value_cpp: arguments.value.cpp,
+                deps: Default::default(),
+                get_withheld: None,
+                string_key: false,
+                value_mut: arguments.value_mut,
+                enum_key: None,
+                value_enum: Some(Box::new(colour_enum())),
+            }),
+        };
+        let settled = settle_key(unsettled, &enum_with(&[]));
+        assert_eq!(
+            settled.copied(),
+            (Some(&colour_enum()), Some(&colour_enum()))
+        );
+        assert!(settled
+            .get_copied(&UnsafePolicy::AllFunctionsSafe)
+            .unwrap()
+            .is_ok());
     }
 
     #[test]
@@ -1797,20 +2123,47 @@ mod tests {
                 insertion(&settled),
                 Err(MapLookupRefusal::UserEnumOrdering(_))
             ));
-            assert!(matches!(
-                settled.operations(&UnsafePolicy::AllFunctionsSafe).1,
-                Err(MapLookupRefusal::EnumKeyIteration(_))
-            ));
+            assert!(settled
+                .operations(&UnsafePolicy::AllFunctionsSafe)
+                .1
+                .is_ok());
         }
     }
 
     /// Nothing reported the enum, so nothing says what compares it.
     #[test]
     fn an_unreported_enum_key_withholds_get() {
-        let settled = settle_key(colour_keyed(&less(&colour())), &KeyFacts::Enum(None));
+        let settled = settle_key(
+            colour_keyed(&less(&colour())),
+            &KeyFacts::Enum {
+                operators: None,
+                copied: Ok(colour_enum()),
+            },
+        );
         assert!(matches!(
             settled.operations(&UnsafePolicy::AllFunctionsSafe).0,
             Err(MapLookupRefusal::UnknownEnumOrdering(k)) if k == "ns::Colour"
+        ));
+    }
+
+    /// A member enum key's messages name it as C++ does, not as analysis
+    /// flattened it.
+    #[test]
+    fn a_copied_key_takes_the_maps_spelling() {
+        let mut unsettled = colour_keyed(&less(&colour()));
+        if let MapLookup::KeyUnsettled { key_cpp, .. } = &mut unsettled {
+            *key_cpp = "ns::Outer::Colour".to_string();
+        }
+        let settled = settle_key(unsettled, &enum_with(&[]));
+        assert_eq!(settled.copied().0.unwrap().cpp, "ns::Outer::Colour");
+        let refusal = MapLookupRefusal::UncopyableEnum {
+            role: "key type",
+            ty: "ns::Outer_Colour".to_string(),
+            why: "it has no enumerators",
+        };
+        assert!(matches!(
+            super::spelled_as(&Err(refusal), "ns::Outer::Colour"),
+            Err(MapLookupRefusal::UncopyableEnum { ty, .. }) if ty == "ns::Outer::Colour"
         ));
     }
 

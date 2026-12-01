@@ -42,9 +42,9 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        map_bridge_alias_name, map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface,
-        InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind,
-        UniquePtrShim, VectorShim, WeakPtrShim,
+        map_bridge_alias_name, map_cursor_name, Api, ConstRefShim, CustomPtrShim, EnumRepr,
+        HolderSurface, InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim,
+        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -199,6 +199,14 @@ struct MapShims {
     insertion: Option<InsertedValue>,
     /// Whether the key is an enum.
     enum_key: bool,
+    /// Whether the methods taking a key are generated.
+    keyed: bool,
+    /// `get_copied`, and the integer it writes the enum mapped value as.
+    get_copied: Option<EnumRepr>,
+    /// The integers `next` writes an enum key and an enum mapped value as,
+    /// rather than their addresses.
+    copied_key: Option<EnumRepr>,
+    copied_value: Option<EnumRepr>,
 }
 
 impl<'a> CppCodeGenerator<'a> {
@@ -357,6 +365,7 @@ impl<'a> CppCodeGenerator<'a> {
                         }) => {
                             let policy = &self.config.unsafe_policy;
                             let (get, iter) = lookup.operations(policy);
+                            let (copied_key, copied_value) = lookup.copied();
                             let shims = MapShims {
                                 container: *container,
                                 new: construction.new_fn().is_ok(),
@@ -366,6 +375,13 @@ impl<'a> CppCodeGenerator<'a> {
                                 iter: iter.is_ok(),
                                 insertion: lookup.insertion(policy).ok().map(|(_, _, form)| form),
                                 enum_key: lookup.enum_key(),
+                                keyed: lookup.takes_keys(policy),
+                                get_copied: lookup
+                                    .get_copied(policy)
+                                    .and_then(Result::ok)
+                                    .map(|(_, _, copied)| copied.repr),
+                                copied_key: copied_key.map(|copied| copied.repr),
+                                copied_value: copied_value.map(|copied| copied.repr),
                             };
                             self.generate_map_shims(api.name(), &shims)
                         }
@@ -1274,6 +1290,15 @@ impl<'a> CppCodeGenerator<'a> {
     /// answering a `mapped_type*`: for a const `mapped_type` that is a
     /// pointer to const, which cxx's typed function pointer refuses.
     ///
+    /// An enum mapped value, or an enum key `next` hands over, is written as
+    /// the integer of its Rust binding's `repr`, never by address; a
+    /// `static_assert` fails the build where the enum's underlying type is not
+    /// that integer's size. Signedness may differ (the compiler picks it for
+    /// an unscoped enum without a fixed type, and need not agree with the
+    /// parse): between equal sizes the conversion keeps the bits, and Rust
+    /// compares them with each variant converted to the same integer.
+    /// `get_copied` is `get` writing that integer.
+    ///
     /// `try_insert` and `insert_or_assign` find the place with `lower_bound`
     /// and insert with `emplace_hint` from copies of the arguments, so a
     /// present key consumes and allocates nothing on any standard library;
@@ -1302,8 +1327,10 @@ impl<'a> CppCodeGenerator<'a> {
         if which.get {
             shims.push(MapShim::Get);
         }
-        // Every key-taking shim comes with `get`.
-        let enum_key_shims = which.get && which.enum_key;
+        if which.get_copied.is_some() {
+            shims.push(MapShim::GetCopied);
+        }
+        let enum_key_shims = which.keyed && which.enum_key;
         if enum_key_shims {
             lines.push(format!(
                 "static_assert(noexcept(::std::declval<const {holder}::key_type&>() < ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator< which may throw, where autocxx found only the built-in one\");"
@@ -1332,12 +1359,46 @@ impl<'a> CppCodeGenerator<'a> {
                 "self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true;",
             ),
         };
+        let (copied_key, copied_value) = if which.iter {
+            (which.copied_key, which.copied_value)
+        } else {
+            (None, None)
+        };
+        let copied_value = copied_value.or(which.get_copied);
+        for (member, repr) in [("key_type", copied_key), ("mapped_type", copied_value)] {
+            if let Some(repr) = repr {
+                let integer = repr.cpp_name();
+                lines.push(format!(
+                    "static_assert(sizeof(::std::underlying_type<{holder}::{member}>::type) == sizeof({integer}), \"autocxx: the map's {member} has an underlying type of another size than its Rust binding's\");"
+                ));
+            }
+        }
         if which.iter {
             lines.push(format!(
                 "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
             ));
             shims.extend([MapShim::Iter, MapShim::Next]);
         }
+        let (key_out, key_write) = match copied_key {
+            Some(repr) => (
+                format!("{}& key", repr.cpp_name()),
+                format!("static_cast<{}>(cursor.current->first)", repr.cpp_name()),
+            ),
+            None => (
+                format!("const {holder}::key_type*& key"),
+                "::std::addressof(cursor.current->first)".to_string(),
+            ),
+        };
+        let (value_out, value_write) = match which.copied_value.filter(|_| which.iter) {
+            Some(repr) => (
+                format!("{}& value", repr.cpp_name()),
+                format!("static_cast<{}>(cursor.current->second)", repr.cpp_name()),
+            ),
+            None => (
+                format!("const {holder}::mapped_type*& value"),
+                "::std::addressof(cursor.current->second)".to_string(),
+            ),
+        };
         let declaration = shims.into_iter().map(|shim| {
                 let name = shim.cpp_name(tn, self.config);
                 match shim {
@@ -1353,6 +1414,12 @@ impl<'a> CppCodeGenerator<'a> {
                     MapShim::Get => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
+                    MapShim::GetCopied => {
+                        let integer = which.get_copied.map_or("", EnumRepr::cpp_name);
+                        format!(
+                            "inline bool {name}(const {holder}& self, const {holder}::key_type& key, {integer}& value) {{ const auto autocxx_found = self.find(key); if (autocxx_found == self.end()) {{ return false; }} value = static_cast<{integer}>(autocxx_found->second); return true; }}"
+                        )
+                    }
                     MapShim::GetStr => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, ::rust::Str key) {{ const auto found = self.find({holder}::key_type(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
@@ -1372,7 +1439,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline ::std::unique_ptr<{cursor}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{self.begin(), self.end()}}); }}"
                     ),
                     MapShim::Next => format!(
-                        "inline bool {name}({cursor}& cursor, const {holder}::key_type*& key, const {holder}::mapped_type*& value) {{ if (cursor.current == cursor.end) {{ return false; }} key = ::std::addressof(cursor.current->first); value = ::std::addressof(cursor.current->second); ++cursor.current; return true; }}"
+                        "inline bool {name}({cursor}& cursor, {key_out}, {value_out}) {{ if (cursor.current == cursor.end) {{ return false; }} key = {key_write}; value = {value_write}; ++cursor.current; return true; }}"
                     ),
                 }
             });
@@ -1389,6 +1456,9 @@ impl<'a> CppCodeGenerator<'a> {
             headers.extend([Header::System("tuple"), Header::System("utility")]);
         } else if enum_key_shims {
             headers.push(Header::System("utility"));
+        }
+        if copied_key.is_some() || copied_value.is_some() {
+            headers.extend([Header::System("cstdint"), Header::System("type_traits")]);
         }
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),

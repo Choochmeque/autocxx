@@ -2652,6 +2652,7 @@ impl<'a> TypeConverter<'a> {
             string_key,
             value_mut,
             enum_key: None,
+            value_enum: None,
         }
     }
 
