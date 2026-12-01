@@ -622,7 +622,11 @@ impl IncludeCppEngine {
             // A comparison operator declared over an enum replaces the
             // built-in one std::less and std::equal_to would call, so a map
             // keyed by that enum gets no get.
-            .report_comparison_operators(true);
+            .report_comparison_operators(true)
+            // Every namespace-scope function, function template and
+            // using-declaration, which is what says whether `&ns::f` names
+            // one function. See `analysis::fun::signature_check`.
+            .report_namespace_scope_overload_set_members(true);
 
         // 3. Passes allowlist and other options to the bindgen::Builder equivalent
         //    to --output-style=cxx --allowlist=<as passed in>

@@ -14,8 +14,8 @@ use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, CallOperatorInfo, ComparisonOperator, ComparisonOperatorInfo,
     ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem, DiscoveredItemId,
     ExceptionSpecification, ExceptionSpecifications, Explicitness, MemberFunctionTemplateInfo,
-    MethodKind, RefQualifier, SpecialMemberKind, TemplateMemberFunctionInfo, TypeLayout,
-    UsingDeclarationInfo, Visibility,
+    MethodKind, NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier,
+    SpecialMemberKind, TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -410,6 +410,23 @@ pub(crate) struct UsingDeclaration {
     pub(crate) visibility: Visibility,
 }
 
+/// What qualified lookup finds under one name in one namespace, as bindgen
+/// reported it: every function, function template and using-declaration
+/// declared there or in a namespace inline in it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct NamespaceScopeName {
+    /// How many declarations there are, a function declared more than once
+    /// counting once.
+    pub(crate) declarations: usize,
+    /// Whether any of them is a function template or a using-declaration.
+    pub(crate) has_other_than_functions: bool,
+    /// Whether any of them is in an unnamed namespace, whose members lookup
+    /// in the enclosing namespace finds only where it finds nothing else.
+    pub(crate) in_unnamed_namespace: bool,
+    /// The names of the attributes on the functions and their parameters.
+    pub(crate) attributes: Vec<String>,
+}
+
 /// A base class before its identifier has been turned back into a name.
 #[derive(Debug, Clone)]
 struct ReportedBase {
@@ -453,6 +470,9 @@ pub(crate) struct UnindexedParseCallbackResults {
     conversion_functions: HashMap<DiscoveredItemId, Vec<ConversionFunction>>,
     call_operators: HashMap<DiscoveredItemId, Vec<CallOperator>>,
     layouts: HashMap<DiscoveredItemId, TypeLayout>,
+    /// Keyed by the named, non-inline namespaces the declarations are in,
+    /// outermost first, and the name.
+    namespace_scope_names: HashMap<(Vec<String>, String), NamespaceScopeName>,
 }
 
 impl UnindexedParseCallbackResults {
@@ -930,6 +950,19 @@ impl ParseCallbackResults {
             .unwrap_or_default()
     }
 
+    /// What qualified lookup of `name` in `ns` finds. `ns` is a namespace
+    /// as autocxx names it, which has no segment for an inline namespace: a
+    /// declaration in one counts as a declaration in the namespace enclosing
+    /// it, which is where lookup finds it.
+    pub(crate) fn namespace_scope_name(&self, ns: &Namespace, name: &str) -> NamespaceScopeName {
+        let key = (ns.iter().map(str::to_string).collect(), name.to_string());
+        self.results
+            .namespace_scope_names
+            .get(&key)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The types bindgen reported any base class for at all.
     pub(crate) fn types_with_bases(&self) -> impl Iterator<Item = &QualifiedName> {
         self.bases
@@ -1104,6 +1137,27 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_namespace_scope_overload_set_member(
+        &self,
+        member: NamespaceScopeOverloadSetMemberInfo<'_>,
+    ) {
+        let namespaces = member
+            .namespaces
+            .iter()
+            .filter(|ns| !ns.is_inline)
+            .filter_map(|ns| ns.name.clone())
+            .collect();
+        let mut results = self.results.borrow_mut();
+        let facts = results
+            .namespace_scope_names
+            .entry((namespaces, member.name.to_string()))
+            .or_default();
+        facts.declarations += 1;
+        facts.has_other_than_functions |= member.kind != OverloadSetMemberKind::Function;
+        facts.in_unnamed_namespace |= member.namespaces.iter().any(|ns| ns.name.is_none());
+        facts.attributes.extend(member.attributes.iter().cloned());
     }
 
     fn denote_using_declaration(&self, parent: DiscoveredItemId, using: UsingDeclarationInfo<'_>) {

@@ -146,6 +146,12 @@ pub(crate) struct Annotated<T> {
 }
 
 impl<T> Annotated<T> {
+    /// A type converted to `ty`, of `kind`, with nothing else to say about it.
+    #[cfg(test)]
+    pub(crate) fn for_test(ty: T, kind: TypeKind) -> Self {
+        Self::new(ty, HashSet::new(), ApiVec::new(), kind)
+    }
+
     fn new(
         ty: T,
         types_encountered: HashSet<QualifiedName>,
@@ -1464,6 +1470,12 @@ impl<'a> TypeConverter<'a> {
             }
             _ => None,
         }
+    }
+
+    /// Whether `name` is a concrete type made for an identity template's
+    /// instantiation.
+    pub(crate) fn is_canonical_specialization(&self, name: &QualifiedName) -> bool {
+        self.canonical_specializations.contains_key(name)
     }
 
     fn specialization(&self, ty: &Type) -> Option<MapContainer> {

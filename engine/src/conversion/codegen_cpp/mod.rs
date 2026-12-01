@@ -29,6 +29,7 @@ use type_to_cpp::CppNameMap;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
+use crate::conversion::type_helpers::ptr_is_mut;
 use crate::minisyn::Ident;
 
 use super::{
@@ -37,7 +38,8 @@ use super::{
             function_wrapper::{
                 CppExceptionSpecification, CppFunction, CppFunctionBody, RECEIVER_ARG_NAME,
             },
-            FnPhase, PodAndDepAnalysis, SubclassAnalysis,
+            CheckedPosition, DeclaredType, FnPhase, PodAndDepAnalysis, Position, SignatureCheck,
+            SignatureCheckTarget, SubclassAnalysis,
         },
         pod::PodAnalysis,
     },
@@ -60,11 +62,12 @@ static GENERATED_FILE_HEADER: &str =
 /// [`CppCodeGenerator::assert_wchar_t_width`].
 static WCHAR_T: &str = "wchar_t";
 
-/// What the C++ half of a layout assertion tells whoever it fails for to do.
+/// What the C++ half of a layout assertion, or a signature check, tells
+/// whoever it fails for to do.
 ///
 /// The compiler and clang read the same declarations, so where they lay a
-/// class out differently it is over something one of them was told and the
-/// other was not.
+/// class out or type a function differently it is over something one of them
+/// was told and the other was not.
 static LAYOUT_REMEDY: &str = "Both read the same declarations, so they were told \
     different things about them: check that the C++ standard, the defines, the \
     target and the standard library autocxx was given for clang are the ones \
@@ -101,6 +104,73 @@ fn silence_deprecation(code: String) -> String {
             #elif defined(__GNUC__)
             #pragma GCC diagnostic pop
             #endif"},
+    )
+}
+
+/// The class `name` whose static member functions a signature check reads a
+/// function's types with: `name::param_is<N, T>(p)` and
+/// `name::return_is<T>(p)` say whether parameter `N`, or the return type, of
+/// the function `p` points to is `T`.
+///
+/// The function's type reaches them by deduction from a null pointer of that
+/// type, never as a template argument: GCC attaches attributes such as
+/// `warn_unused_result` or `nonnull` to a function's type and warns, under
+/// `-Wall`, that it ignores them on a template argument.
+///
+/// A function type matching none of the overloads answers `true`: one
+/// declared with an explicit calling convention, say, which on 32-bit Windows
+/// makes a pointer to it a type these do not spell. What cannot be read is not
+/// asserted about.
+fn signature_traits_definition(name: &str) -> String {
+    let member_qualifiers = [
+        "",
+        " const",
+        " volatile",
+        " const volatile",
+        " &",
+        " const &",
+        " volatile &",
+        " const volatile &",
+        " &&",
+        " const &&",
+        " volatile &&",
+        " const volatile &&",
+    ];
+    let members = |noexcept: &str| {
+        member_qualifiers
+            .iter()
+            .map(|qualifiers| {
+                format!(
+                    "template <std::size_t N, class T, class R, class C, class... A> \
+                     static constexpr bool param_is(R (C::*)(A...){qualifiers}{noexcept}) {{ \
+                     return std::is_same<typename nth<N, A...>::type, T>::value; }}\n\
+                     template <class T, class R, class C, class... A> \
+                     static constexpr bool return_is(R (C::*)(A...){qualifiers}{noexcept}) {{ \
+                     return std::is_same<R, T>::value; }}"
+                )
+            })
+            .join("\n")
+    };
+    format!(
+        indoc! {"
+            struct {name} {{
+            template <std::size_t N, class... P> struct nth;
+            template <class P0, class... P> struct nth<0, P0, P...> {{ typedef P0 type; }};
+            template <std::size_t N, class P0, class... P> struct nth<N, P0, P...> : nth<N - 1, P...> {{}};
+            template <std::size_t N, class T, class F> static constexpr bool param_is(F) {{ return true; }}
+            template <class T, class F> static constexpr bool return_is(F) {{ return true; }}
+            template <std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...)) {{ return std::is_same<typename nth<N, A...>::type, T>::value; }}
+            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...)) {{ return std::is_same<R, T>::value; }}
+            {members}
+            #if defined(__cpp_noexcept_function_type)
+            template <std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...) noexcept) {{ return std::is_same<typename nth<N, A...>::type, T>::value; }}
+            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...) noexcept) {{ return std::is_same<R, T>::value; }}
+            {noexcept_members}
+            #endif
+            }};"},
+        name = name,
+        members = members(""),
+        noexcept_members = members(" noexcept"),
     )
 }
 
@@ -236,6 +306,7 @@ impl<'a> CppCodeGenerator<'a> {
         gen.add_needs(apis.iter().filter(|api| api.needs_cpp_codegen()))?;
         gen.generate_array_element_witnesses(apis);
         gen.generate_layout_assertions(apis);
+        gen.generate_signature_checks(apis);
         Ok(gen.generate())
     }
 
@@ -574,6 +645,131 @@ impl<'a> CppCodeGenerator<'a> {
                 ..Default::default()
             })
         }
+    }
+
+    /// Hold each function which takes or returns a map specialization to the
+    /// declaration it binds: see [`SignatureCheck`].
+    ///
+    /// A check whose types cannot be spelled is left out rather than failing
+    /// the bindings, as is the whole lot where no function has one, so a
+    /// bridge binding no map gets nothing here.
+    fn generate_signature_checks(&mut self, apis: &ApiVec<FnPhase>) {
+        let traits = generated_names::signature_traits(self.config);
+        let mut member_checks = 0;
+        let mut checks = Vec::new();
+        for api in apis.iter() {
+            let Api::Function {
+                analysis:
+                    FnAnalysis {
+                        signature_check: Some(check),
+                        ignore_reason: Ok(_),
+                        externally_callable: true,
+                        ..
+                    },
+                ..
+            } = api
+            else {
+                continue;
+            };
+            for position in &check.positions {
+                if let Some(text) =
+                    self.signature_check(&traits, check, position, &mut member_checks)
+                {
+                    checks.push(text);
+                }
+            }
+        }
+        if checks.is_empty() {
+            return;
+        }
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(format!(
+                "{}\n{}",
+                signature_traits_definition(&traits),
+                checks.join("\n")
+            )),
+            headers: vec![Header::System("cstddef"), Header::System("type_traits")],
+            ..Default::default()
+        });
+    }
+
+    /// The C++ asserting one position of `check`.
+    ///
+    /// For a member function the assertion is the value of a class template
+    /// whose partial specialization applies only where `&Class::name` is
+    /// valid. A member bindgen did not parse can still make the name an
+    /// overload set, and taking the address of one outside a template is an
+    /// error rather than something to assert about.
+    fn signature_check(
+        &self,
+        traits: &str,
+        check: &SignatureCheck,
+        position: &CheckedPosition,
+        member_checks: &mut usize,
+    ) -> Option<String> {
+        let expected = self.declared_type_to_cpp(&position.declared)?;
+        let (function, address) = match &check.target {
+            SignatureCheckTarget::Function { ns, name } => {
+                let function = ns
+                    .iter()
+                    .chain(std::iter::once(name.as_str()))
+                    .map(|segment| format!("::{segment}"))
+                    .join("");
+                let address = format!("&{function}");
+                (function, address)
+            }
+            SignatureCheckTarget::Method { class, name } => (
+                format!("::{}::{name}", self.original_name_map.map(class)),
+                format!("&C::{name}"),
+            ),
+        };
+        let (subject, query) = match position.position {
+            Position::Param(index) => (
+                format!("parameter {index} of {function}"),
+                format!("param_is<{index}, {expected}>"),
+            ),
+            Position::Return => (
+                format!("the return type of {function}"),
+                format!("return_is<{expected}>"),
+            ),
+        };
+        let message = format!(
+            "autocxx bound {subject} as {expected}, which is what clang said it was \
+             when it read this header. This compiler gives {function} something else \
+             there. {LAYOUT_REMEDY}"
+        );
+        Some(match &check.target {
+            SignatureCheckTarget::Function { .. } => format!(
+                "static_assert({traits}::{query}(static_cast<decltype({address})>(nullptr)), \"{message}\");"
+            ),
+            SignatureCheckTarget::Method { class, .. } => {
+                let name = generated_names::member_signature_check(self.config, *member_checks);
+                *member_checks += 1;
+                let class = self.original_name_map.map(class);
+                format!(
+                    "template <class C, class = void> struct {name} : std::true_type {{}};\n\
+                     template <class C> struct {name}<C, decltype(void({address}))> \
+                     : std::integral_constant<bool, {traits}::{query}(static_cast<decltype({address})>(nullptr))> {{}};\n\
+                     static_assert({name}<::{class}>::value, \"{message}\");"
+                )
+            }
+        })
+    }
+
+    /// How C++ spells a position's declared type. `None` where it cannot.
+    fn declared_type_to_cpp(&self, declared: &DeclaredType) -> Option<String> {
+        if !declared.rvalue_reference {
+            return self.original_name_map.type_to_cpp(&declared.ty).ok();
+        }
+        let (pointee, is_mut) = match &declared.ty {
+            syn::Type::Ptr(ptr) => (&ptr.elem, ptr_is_mut(&ptr.mutability)),
+            syn::Type::Reference(reference) => (&reference.elem, reference.mutability.is_some()),
+            _ => return None,
+        };
+        self.original_name_map
+            .pointee_to_cpp(pointee, is_mut)
+            .ok()
+            .map(|pointee| format!("{pointee}&&"))
     }
 
     fn generate_pod_assertion(&mut self, name: String) {

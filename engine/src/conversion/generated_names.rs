@@ -58,6 +58,18 @@ pub(crate) fn make_string_function(config: &IncludeCppConfig) -> String {
     config.get_makestring_name()
 }
 
+/// The C++ class template which reads a function's parameter and return types
+/// off its type, `autocxx_signature_0x<hash>`.
+pub(crate) fn signature_traits(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_signature")
+}
+
+/// The `n`th C++ check of a member function's signature,
+/// `autocxx_signature_check<n>_0x<hash>`.
+pub(crate) fn member_signature_check(config: &IncludeCppConfig, n: usize) -> String {
+    per_bridge(config, &format!("autocxx_signature_check{n}"))
+}
+
 /// A concrete type manufactured for `cpp_definition`, a C++ type cxx cannot
 /// spell: the definition flattened to one underscore between words, then
 /// `_AutocxxConcrete`. Two definitions may flatten alike; the caller falls
