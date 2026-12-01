@@ -10145,8 +10145,8 @@ fn test_map_insert_class_value_is_a_stub() {
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
             for method in ["try_insert", "insert_or_assign", "erase"] {
                 for reason in [
-                    "the mapped type `lk::Token` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types",
-                    "the mapped type `lk::Pt` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types",
+                    "the mapped type `lk::Token` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Token\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
+                    "the mapped type `lk::Pt` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Pt\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
                 ] {
                     checks.push(Box::new(MapStubWithheld(method, reason)));
                 }
@@ -10412,6 +10412,541 @@ fn test_map_insert_two_bridges_link() {
         ])),
     )
     .unwrap();
+}
+
+// `try_insert` and `insert_or_assign` moving in a class `movable!` names.
+
+/// Classes `movable!` names, with maps of them in `CONTAINER` and readers:
+/// one holding a `std::string` with the moves C++ declares, one move-only
+/// whose destructor records what it held, a POD and a member class.
+const MAP_MOVABLE_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <tuple>
+    #include <unordered_map>
+    #include <utility>
+    namespace mv {
+    inline std::string& dropped() {
+        static std::string text;
+        return text;
+    }
+    struct Label {
+        std::string text;
+    };
+    class Witness {
+    public:
+        explicit Witness(const std::string& t) : text(t) {}
+        Witness(Witness&& other) noexcept : text(std::move(other.text)) { other.text.clear(); }
+        Witness& operator=(Witness&& other) noexcept {
+            text = std::move(other.text);
+            other.text.clear();
+            return *this;
+        }
+        Witness(const Witness&) = delete;
+        Witness& operator=(const Witness&) = delete;
+        ~Witness() { dropped() = text; }
+        std::string text;
+    };
+    struct Pt {
+        uint32_t x;
+        uint32_t y;
+    };
+    struct Outer {
+        struct Value {
+            uint32_t v;
+        };
+    };
+    inline std::string last_dropped() { return dropped(); }
+    inline std::unique_ptr<Label> make_label(const std::string& text) {
+        return std::unique_ptr<Label>(new Label{text});
+    }
+    inline std::unique_ptr<Witness> make_witness(const std::string& text) {
+        return std::unique_ptr<Witness>(new Witness(text));
+    }
+    inline std::unique_ptr<Outer::Value> make_value(uint32_t v) {
+        return std::unique_ptr<Outer::Value>(new Outer::Value{v});
+    }
+    inline std::unique_ptr<CONTAINER<uint32_t, Label>> make_labels() {
+        std::unique_ptr<CONTAINER<uint32_t, Label>> m(new CONTAINER<uint32_t, Label>());
+        (*m)[1].text = \"one\";
+        return m;
+    }
+    inline std::string label_at(const CONTAINER<uint32_t, Label>& m, uint32_t key) {
+        const auto found = m.find(key);
+        return found == m.end() ? std::string() : found->second.text;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, Witness>> make_witnesses() {
+        std::unique_ptr<CONTAINER<std::string, Witness>> m(new CONTAINER<std::string, Witness>());
+        m->emplace(std::piecewise_construct, std::forward_as_tuple(\"k\"), std::forward_as_tuple(\"kept\"));
+        return m;
+    }
+    inline std::string witness_at(const CONTAINER<std::string, Witness>& m, const std::string& key) {
+        const auto found = m.find(key);
+        return found == m.end() ? std::string() : found->second.text;
+    }
+    inline std::unique_ptr<CONTAINER<uint32_t, Pt>> make_pts() {
+        return std::unique_ptr<CONTAINER<uint32_t, Pt>>(new CONTAINER<uint32_t, Pt>());
+    }
+    inline uint32_t pt_sum(const CONTAINER<uint32_t, Pt>& m, uint32_t key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0 : static_cast<uint32_t>(found->second.x + found->second.y);
+    }
+    inline std::unique_ptr<CONTAINER<uint32_t, Outer::Value>> make_values() {
+        return std::unique_ptr<CONTAINER<uint32_t, Outer::Value>>(new CONTAINER<uint32_t, Outer::Value>());
+    }
+    inline uint32_t value_at(const CONTAINER<uint32_t, Outer::Value>& m, uint32_t key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0 : found->second.v;
+    }
+    }
+"};
+
+/// [`MAP_MOVABLE_FIXTURES`] over `container`.
+fn map_movable_fixtures(container: &str) -> String {
+    MAP_MOVABLE_FIXTURES.replace("CONTAINER", container)
+}
+
+/// Every function in [`MAP_MOVABLE_FIXTURES`].
+const MAP_MOVABLE_GENERATE: &[&str] = &[
+    "mv::last_dropped",
+    "mv::make_label",
+    "mv::make_witness",
+    "mv::make_value",
+    "mv::make_labels",
+    "mv::label_at",
+    "mv::make_witnesses",
+    "mv::witness_at",
+    "mv::make_pts",
+    "mv::pt_sum",
+    "mv::make_values",
+    "mv::value_at",
+];
+
+/// `movable!` for every class in [`MAP_MOVABLE_FIXTURES`].
+fn map_movable_directives() -> TokenStream {
+    directives_from_lists(
+        MAP_MOVABLE_GENERATE,
+        &["mv::Pt"],
+        Some(quote! {
+            movable!("mv::Label")
+            movable!("mv::Witness")
+            movable!("mv::Pt")
+            movable!("mv::Outer::Value")
+        }),
+    )
+}
+
+/// What every container's movable classes go through: a present key leaves
+/// both the entry and the value handed in untouched, the value destroyed
+/// unmoved; an absent key gets the value moved in, the moved-from object
+/// destroyed; `insert_or_assign` replaces; `erase` removes; C++ reads each
+/// result.
+fn map_movable_rust() -> TokenStream {
+    quote! {
+        cxx::let_cxx_string!(one = "one");
+        cxx::let_cxx_string!(two = "two");
+        cxx::let_cxx_string!(long = "a label much longer than any small-string buffer holds");
+        let mut labels = ffi::mv::make_labels();
+        assert!(labels.pin_mut().try_insert(&autocxx::c_uint(2), ffi::mv::make_label(&two)));
+        assert_eq!(ffi::mv::label_at(&labels, 2).to_str(), Ok("two"));
+        assert!(!labels.pin_mut().try_insert(&autocxx::c_uint(1), ffi::mv::make_label(&two)));
+        assert_eq!(ffi::mv::label_at(&labels, 1).to_str(), Ok("one"));
+        assert!(!labels.pin_mut().insert_or_assign(&autocxx::c_uint(1), ffi::mv::make_label(&long)));
+        assert_eq!(
+            ffi::mv::label_at(&labels, 1).to_str(),
+            Ok("a label much longer than any small-string buffer holds")
+        );
+        assert!(labels.pin_mut().insert_or_assign(&autocxx::c_uint(3), ffi::mv::make_label(&one)));
+        assert_eq!(ffi::mv::label_at(&labels, 3).to_str(), Ok("one"));
+        assert!(labels.get(&autocxx::c_uint(3)).is_some());
+        assert_eq!(labels.len(), 3);
+        assert!(labels.pin_mut().erase(&autocxx::c_uint(2)));
+        assert!(!labels.pin_mut().erase(&autocxx::c_uint(2)));
+        assert_eq!(ffi::mv::label_at(&labels, 2).to_str(), Ok(""));
+        assert_eq!(labels.len(), 2);
+
+        cxx::let_cxx_string!(k = "k");
+        cxx::let_cxx_string!(j = "j");
+        cxx::let_cxx_string!(fresh = "fresh");
+        cxx::let_cxx_string!(newer = "newer");
+        let mut witnesses = ffi::mv::make_witnesses();
+        assert!(!witnesses.pin_mut().try_insert(&k, ffi::mv::make_witness(&fresh)));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+        assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("kept"));
+        assert!(witnesses.pin_mut().try_insert(&j, ffi::mv::make_witness(&fresh)));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+        assert_eq!(ffi::mv::witness_at(&witnesses, &j).to_str(), Ok("fresh"));
+        assert!(!witnesses.pin_mut().insert_or_assign(&k, ffi::mv::make_witness(&newer)));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+        assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("newer"));
+        assert!(witnesses.pin_mut().erase(&j));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+        assert_eq!(witnesses.len(), 1);
+
+        let mut pts = ffi::mv::make_pts();
+        assert!(pts.pin_mut().try_insert(&autocxx::c_uint(5), cxx::UniquePtr::new(ffi::mv::Pt { x: 1, y: 2 })));
+        assert_eq!(ffi::mv::pt_sum(&pts, 5), 3);
+        assert!(!pts.pin_mut().try_insert(&autocxx::c_uint(5), cxx::UniquePtr::new(ffi::mv::Pt { x: 7, y: 7 })));
+        assert_eq!(ffi::mv::pt_sum(&pts, 5), 3);
+        assert!(!pts.pin_mut().insert_or_assign(&autocxx::c_uint(5), cxx::UniquePtr::new(ffi::mv::Pt { x: 7, y: 7 })));
+        assert_eq!(ffi::mv::pt_sum(&pts, 5), 14);
+        assert_eq!(pts.get(&autocxx::c_uint(5)).map(|p| p.x), Some(7));
+
+        let mut values = ffi::mv::make_values();
+        assert!(values.pin_mut().try_insert(&autocxx::c_uint(1), ffi::mv::make_value(4)));
+        assert!(values.pin_mut().insert_or_assign(&autocxx::c_uint(2), ffi::mv::make_value(6)));
+        assert!(!values.pin_mut().insert_or_assign(&autocxx::c_uint(1), ffi::mv::make_value(8)));
+        assert_eq!(ffi::mv::value_at(&values, 1), 8);
+        assert_eq!(ffi::mv::value_at(&values, 2), 6);
+        assert_eq!(values.len(), 2);
+    }
+}
+
+/// The Rust signatures of the two moving methods for each map.
+fn map_movable_signature_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
+    let mut signatures = Vec::new();
+    for (key, value) in [
+        ("autocxx :: c_uint", "output :: mv :: Label"),
+        ("cxx :: CxxString", "output :: mv :: Witness"),
+        ("autocxx :: c_uint", "output :: mv :: Pt"),
+        ("autocxx :: c_uint", "output :: mv :: Outer_Value"),
+    ] {
+        for method in ["try_insert", "insert_or_assign"] {
+            signatures.push(format!(
+                "pub fn {method} (self : :: core :: pin :: Pin < & mut Self > , key : & {key} , value : :: cxx :: UniquePtr < {value} >) -> :: core :: primitive :: bool"
+            ));
+        }
+    }
+    vec![
+        make_string_finder(signatures),
+        Box::new(CppLineCount(
+            &[
+                "static_assert(::std::is_nothrow_move_constructible<",
+                "autocxx: movable! names ",
+            ],
+            4,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "static_assert(::std::is_nothrow_move_assignable<",
+                "autocxx: movable! names ",
+            ],
+            4,
+        )),
+        Box::new(CppLineCount(
+            &["autocxx: movable! names mv::Outer::Value, "],
+            2,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_0x",
+                "::std::move(*value)",
+            ],
+            4,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_insert_or_assign_0x",
+                "autocxx_hint->second = ::std::move(*value);",
+            ],
+            4,
+        )),
+        // A present key returns before anything is moved.
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_0x",
+                "if (autocxx_present) { return false; }",
+            ],
+            4,
+        )),
+    ]
+}
+
+/// `std::map` of each movable class, through the moving methods.
+#[test]
+fn test_map_insert_movable_classes() {
+    run_test_ex(
+        "",
+        &map_movable_fixtures("std::map"),
+        map_movable_rust(),
+        map_movable_directives(),
+        None,
+        Some(make_checks({
+            let mut checks = map_checks(&[]);
+            checks.extend(map_movable_signature_checks());
+            // The functions taking or returning a map keep their signature
+            // checks; the helpers autocxx writes have none.
+            checks.push(Box::new(CppLineCount(
+                &["static_assert(autocxx_signature_0x"],
+                8,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "static_assert(autocxx_signature_0x",
+                    "::param_is<0, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete&>(static_cast<decltype(&::mv::label_at)>(nullptr))",
+                ],
+                1,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &["autocxx_signature", "_autocxx_try_insert_0x"],
+                0,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &["autocxx_signature", "_autocxx_insert_or_assign_0x"],
+                0,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete_autocxx_try_insert_0x",
+                    "(std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete& self, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::key_type& key, ::std::unique_ptr<std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type> value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                ],
+                1,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete_autocxx_insert_or_assign_0x",
+                    "::mapped_type> value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { autocxx_hint->second = ::std::move(*value); return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                ],
+                1,
+            )));
+            checks
+        })),
+        None,
+    );
+}
+
+/// `std::unordered_map` of each movable class, through the moving methods:
+/// `find`, then `emplace` only for an absent key.
+#[test]
+fn test_unordered_map_insert_movable_classes() {
+    run_test_ex(
+        "",
+        &map_movable_fixtures("std::unordered_map"),
+        map_movable_rust(),
+        map_movable_directives(),
+        None,
+        Some(make_checks({
+            let mut checks = map_checks_for(UMAP, &[]);
+            checks.extend(map_movable_signature_checks());
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool std_unordered_map_unsigned_int_mv_Label_",
+                    "_autocxx_try_insert_0x",
+                    "::mapped_type> value) { const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                ],
+                1,
+            )));
+            checks
+        })),
+        None,
+    );
+}
+
+/// A null `UniquePtr` panics in Rust, naming the method and the class, and
+/// leaves the map as it was.
+#[test]
+fn test_map_insert_movable_null_panics() {
+    for container in ["std::map", "std::unordered_map"] {
+        run_test_ex(
+            "",
+            &map_movable_fixtures(container),
+            quote! {
+                let mut labels = ffi::mv::make_labels();
+                let message = |payload: Box<dyn ::core::any::Any + Send>| {
+                    payload.downcast_ref::<String>().cloned()
+                };
+                let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    labels.pin_mut().try_insert(&autocxx::c_uint(2), cxx::UniquePtr::null());
+                }))
+                .expect_err("no panic");
+                assert_eq!(
+                    message(payload).as_deref(),
+                    Some("try_insert was handed a null UniquePtr<mv::Label>, so there is no value to move into the map")
+                );
+                let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    labels.pin_mut().insert_or_assign(&autocxx::c_uint(1), cxx::UniquePtr::null());
+                }))
+                .expect_err("no panic");
+                assert_eq!(
+                    message(payload).as_deref(),
+                    Some("insert_or_assign was handed a null UniquePtr<mv::Label>, so there is no value to move into the map")
+                );
+                assert_eq!(labels.len(), 1);
+                assert_eq!(ffi::mv::label_at(&labels, 1).to_str(), Ok("one"));
+            },
+            map_movable_directives(),
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// A class `movable!` names whose move constructor, or move assignment, is
+/// not `noexcept` fails the C++ build at the assertion naming it.
+#[test]
+fn test_map_insert_movable_class_with_throwing_moves_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <unordered_map>
+        namespace mv {
+        class ThrowingMove {
+        public:
+            ThrowingMove() : v(0) {}
+            ThrowingMove(ThrowingMove&& other) : v(other.v) {}
+            ThrowingMove& operator=(ThrowingMove&& other) noexcept {
+                v = other.v;
+                return *this;
+            }
+            uint32_t v;
+        };
+        class ThrowingAssign {
+        public:
+            ThrowingAssign() : v(0) {}
+            ThrowingAssign(ThrowingAssign&& other) noexcept : v(other.v) {}
+            ThrowingAssign& operator=(ThrowingAssign&& other) {
+                v = other.v;
+                return *this;
+            }
+            uint32_t v;
+        };
+        inline std::unique_ptr<std::map<uint32_t, ThrowingMove>> make_moves() {
+            return std::unique_ptr<std::map<uint32_t, ThrowingMove>>(new std::map<uint32_t, ThrowingMove>());
+        }
+        inline std::unique_ptr<std::unordered_map<uint32_t, ThrowingAssign>> make_assigns() {
+            return std::unique_ptr<std::unordered_map<uint32_t, ThrowingAssign>>(new std::unordered_map<uint32_t, ThrowingAssign>());
+        }
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["mv::make_moves", "mv::make_assigns"],
+            &[],
+            Some(quote! {
+                movable!("mv::ThrowingMove")
+                movable!("mv::ThrowingAssign")
+            }),
+        ),
+        None,
+        &[
+            "autocxx: movable! names mv::ThrowingMove, which try_insert and insert_or_assign move into the map, but its move constructor may throw or cannot be called",
+            "autocxx: movable! names mv::ThrowingAssign, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called",
+        ],
+    );
+}
+
+/// A class `movable!` names which autocxx knows C++ may not destroy keeps
+/// the stubs, saying why, with no C++ behind them; one it does not name keeps
+/// the stubs naming the directive.
+///
+/// The destructor is private only where autocxx reads the header: a map over
+/// a class C++ really may not destroy instantiates `std::pair`, whose
+/// implicitly deleted destructor MSVC's /W4 reports as C4624, and this test
+/// is about what autocxx makes of the fact, on every compiler.
+#[test]
+fn test_map_insert_movable_class_without_a_destructor_is_a_stub() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        namespace mv {
+        class Private {
+        #ifdef BINDGEN
+            ~Private() = default;
+        #endif
+        public:
+            uint32_t x;
+        };
+        struct Plain {
+            uint32_t x;
+        };
+        inline uint32_t privates(const std::map<uint32_t, Private>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        inline uint32_t plains(const std::map<uint32_t, Plain>& m) { return static_cast<uint32_t>(m.size()) + 2; }
+        }
+    "};
+    let mut checks = map_checks(&[]);
+    for method in ["try_insert", "insert_or_assign", "erase"] {
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the mapped type `mv::Private` is named by movable!, but autocxx cannot move it into the map, so try_insert, insert_or_assign and erase are not generated: autocxx found no destructor it may call",
+        )));
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the mapped type `mv::Plain` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"mv::Plain\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
+        )));
+    }
+    checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["is_nothrow_move"], 0)));
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["mv::privates", "mv::plains"],
+            &[],
+            Some(quote! { movable!("mv::Private") }),
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+/// A `movable!` naming no class mapped by a bound map is refused: a
+/// misspelling, the flattened name of a member class, a class no map maps,
+/// and an enum mapped type.
+#[test]
+fn test_map_insert_unmatched_movable_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        namespace mv {
+        struct Outer {
+            struct Value {
+                uint32_t v;
+            };
+        };
+        struct Unmapped {
+            uint32_t v;
+        };
+        enum class Colour { Red, Green };
+        inline std::unique_ptr<std::map<uint32_t, Outer::Value>> make_values() {
+            return std::unique_ptr<std::map<uint32_t, Outer::Value>>(new std::map<uint32_t, Outer::Value>());
+        }
+        inline std::unique_ptr<std::map<uint32_t, Colour>> make_colours() {
+            return std::unique_ptr<std::map<uint32_t, Colour>>(new std::map<uint32_t, Colour>());
+        }
+        inline uint32_t unmapped(const Unmapped& u) { return u.v; }
+        }
+    "};
+    for request in [
+        "mv::Mispelt",
+        "mv::Outer_Value",
+        "mv::Unmapped",
+        "mv::Colour",
+    ] {
+        run_test_expect_fail_with_error_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(
+                &["mv::make_values", "mv::make_colours", "mv::unmapped"],
+                &[],
+                Some(quote! { movable!(#request) }),
+            ),
+            &format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map"),
+        );
+    }
 }
 
 // std::unordered_map specializations, bound as std::map's are: by every
