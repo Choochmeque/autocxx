@@ -1,0 +1,386 @@
+Subject: Report specializations of `std::hash`, `std::less` and `std::equal_to` through `ParseCallbacks`
+
+`std::map` orders its keys with `std::less<Key>` and `std::unordered_map`
+hashes and compares them with `std::hash<Key>` and `std::equal_to<Key>`. Over
+an enumeration the standard library's own functors hash the underlying
+integer and call the built-in `<` and `==`, and none of them throws. A program
+may specialize any of the three for a type it defines, and a specialization
+replaces all of that: it may order, hash or compare however it likes, throw,
+or lack a default constructor.
+
+bindgen says nothing about any of this. An explicit specialization of a class
+template is parsed, if at all, as the instantiation it declares, and nothing in
+the output tells a specialization written by the program from the standard
+library's primary template. A consumer which emits C++ of its own over a map
+keyed by an enumeration, and relies on the standard functors behaving as the
+standard library's do - that they do not throw, that they can be
+default-constructed - has no way to know when a program has replaced one.
+
+`--report-standard-functor-specializations` walks the translation unit after
+parsing and reports, through `denote_standard_functor_specialization`, every
+explicit and partial specialization of a class template `hash`, `less` or
+`equal_to` declared in `std` or in one of its inline namespaces, which is
+where libc++ and libstdc++ declare them: which functor, whether the
+specialization is partial, and the type it is for. The walk enters namespaces
+and linkage specifications, where a class template is specialized, whether
+written in a `namespace std {}` block or as `template <> struct std::hash<E>`
+at file scope. A member function of such a class defined out of line at
+namespace scope is reported as its class, so that an explicit specialization
+of a member of `std::less<T>` is seen as well.
+
+The type is reported as an enumeration, by the item bindgen parsed it as, as
+`denote_comparison_operator` reports one, or as no enumeration, or as unknown.
+A partial specialization's pattern is no enumeration only where no enumeration
+can match it: a pointer, reference, array or function type, or a specialization
+of a class template. Every partial specialization libc++ and libstdc++ declare
+is one of those. Anything else - a C++20 constrained `hash<T>`, an argument
+libclang does not report - is unknown, so that a consumer can refuse whatever
+it cannot rule out.
+
+Every declaration is reported, the standard library's own included, rather
+than only those outside system headers: which headers are system headers
+depends on how a project passes its include paths, and a library's own
+specializations never name an enumeration a program defines. A consumer which
+wants only the program's can tell them apart by the type. An explicit
+instantiation is reported as a specialization too, as libclang does not tell
+the two apart.
+
+Opt-in, because a report made unconditionally would be a new one for every
+consumer which already implements `ParseCallbacks`. With the option off nothing
+changes at all, and with it on nothing generated changes either.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -633,6 +633,31 @@
+     ) {
+     }
+ 
++    /// Report one explicit or partial specialization of `std::hash`,
++    /// `std::less` or `std::equal_to`.
++    ///
++    /// The standard associative containers default to these functors. Over an
++    /// enumeration the standard library's own hash the underlying integer and
++    /// call the built-in `<` and `==`, none of which throws; a program may
++    /// specialize any of them for a type it defines, and the specialization
++    /// replaces all of that. bindgen generates nothing for one and says
++    /// nothing about it, so a consumer cannot tell which it has.
++    ///
++    /// Called after parsing, once for every declaration of every such
++    /// specialization in the translation unit, wherever it is written: the
++    /// standard library's own are reported as well, so that what is reported
++    /// does not rest on telling a library's headers from a program's. An
++    /// explicit instantiation, which libclang does not tell apart from an
++    /// explicit specialization, is reported as one, and so is a member
++    /// function of a specialization defined out of line: an explicit
++    /// specialization of a member function of `std::less<T>` is reported as a
++    /// specialization of `std::less<T>`.
++    fn denote_standard_functor_specialization(
++        &self,
++        _specialization: StandardFunctorSpecializationInfo,
++    ) {
++    }
++
+     // TODO add callback for ResolvedTypeRef
+ }
+ 
+@@ -1129,6 +1154,53 @@
+     pub parameters: &'a [Option<DiscoveredItemId>],
+ }
+ 
++/// Which standard functor a
++/// [`ParseCallbacks::denote_standard_functor_specialization`] report is of.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++#[non_exhaustive]
++pub enum StandardFunctor {
++    /// `std::hash`.
++    Hash,
++    /// `std::less`.
++    Less,
++    /// `std::equal_to`.
++    EqualTo,
++}
++
++/// The type a specialization reported by
++/// [`ParseCallbacks::denote_standard_functor_specialization`] is for.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum SpecializedArgument {
++    /// An enumeration, as the item bindgen parsed it as, whether or not
++    /// codegen writes that item. Its cv-qualifiers are disregarded.
++    Enumeration(DiscoveredItemId),
++    /// A type which is no enumeration; for a partial specialization, a
++    /// pattern no enumeration matches: a pointer, reference, array or function
++    /// type, or a specialization of a class template.
++    NotAnEnumeration,
++    /// Anything else: a partial specialization whose pattern an enumeration
++    /// may match, such as `template <class T> requires std::is_enum_v<T>
++    /// struct hash<T>`, an enumeration bindgen parsed no item for, or an
++    /// argument libclang does not report.
++    Unknown,
++}
++
++/// What [`ParseCallbacks::denote_standard_functor_specialization`] reports
++/// about one specialization.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct StandardFunctorSpecializationInfo {
++    /// Which functor it specializes.
++    pub functor: StandardFunctor,
++
++    /// The type it is for.
++    pub argument: SpecializedArgument,
++
++    /// Whether it is a partial specialization.
++    pub is_partial: bool,
++}
++
+ /// What [`ParseCallbacks::denote_namespace_scope_overload_set_member`]
+ /// reports about one declaration.
+ #[derive(Debug, Clone, Copy)]
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -7074,6 +7074,10 @@
+             utils::report_namespace_scope_overload_set_members(context);
+         }
+ 
++        if context.options().report_standard_functor_specializations {
++            utils::report_standard_functor_specializations(context);
++        }
++
+         context.resolve_item(context.root_module()).codegen(
+             context,
+             &mut result,
+@@ -7104,9 +7108,10 @@
+         CallOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
+         DiscoveredItemId, EnclosingNamespace, Explicitness,
+         MemberFunctionTemplateInfo, NamespaceScopeOverloadSetMemberInfo,
+-        OverloadSetMemberKind, UsingDeclarationInfo, Visibility,
++        OverloadSetMemberKind, SpecializedArgument, StandardFunctor,
++        StandardFunctorSpecializationInfo, UsingDeclarationInfo, Visibility,
+     };
+-    use crate::clang::Cursor;
++    use crate::clang::{Cursor, TemplateArgument};
+     use crate::ir::comp::{CompInfo, Field, FieldMethods, Method, MethodKind};
+     use crate::ir::context::BindgenContext;
+     use crate::ir::context::{ItemId, TypeId};
+@@ -8123,6 +8128,159 @@
+         Some(namespaces)
+     }
+ 
++    /// Report every explicit and partial specialization of `std::hash`,
++    /// `std::less` and `std::equal_to` in the translation unit through
++    /// [`crate::callbacks::ParseCallbacks::denote_standard_functor_specialization`].
++    ///
++    /// Read off the translation unit rather than the IR, which keeps nothing
++    /// of a specialization of a template bindgen generates nothing for. A
++    /// class template is specialized at namespace scope, so the walk enters
++    /// namespaces and linkage specifications only; a member of a class
++    /// written there, out of line, stands for its class.
++    pub(super) fn report_standard_functor_specializations(
++        ctx: &BindgenContext,
++    ) {
++        use clang_sys::*;
++
++        let tu = ctx.translation_unit().cursor();
++        let mut specializations = Vec::new();
++        tu.visit(|cursor| {
++            let class = match cursor.kind() {
++                // libclang older than 18 reports `extern "C"` as an
++                // unexposed declaration.
++                CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_UnexposedDecl => return CXChildVisit_Recurse,
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_ClassTemplatePartialSpecialization => cursor,
++                _ => match cursor.fallible_semantic_parent() {
++                    Some(parent)
++                        if matches!(
++                            parent.kind(),
++                            CXCursor_StructDecl |
++                                CXCursor_ClassDecl |
++                                CXCursor_ClassTemplatePartialSpecialization
++                        ) =>
++                    {
++                        parent
++                    }
++                    _ => return CXChildVisit_Continue,
++                },
++            };
++            if let Some(functor) = standard_functor(&class, tu) {
++                specializations.push((functor, class));
++            }
++            CXChildVisit_Continue
++        });
++        for (functor, class) in specializations {
++            let is_partial =
++                class.kind() == CXCursor_ClassTemplatePartialSpecialization;
++            let argument = specialized_argument(ctx, &class, is_partial);
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_standard_functor_specialization(
++                    StandardFunctorSpecializationInfo {
++                        functor,
++                        argument,
++                        is_partial,
++                    },
++                );
++            });
++        }
++    }
++
++    /// The functor `class` specializes, where it is a specialization of
++    /// `std::hash`, `std::less` or `std::equal_to`: of a class template of
++    /// that name in `std`, or in an inline namespace of `std`, as a standard
++    /// library may declare them.
++    fn standard_functor(class: &Cursor, tu: Cursor) -> Option<StandardFunctor> {
++        let template = class.specialized()?;
++        if template.kind() != clang_sys::CXCursor_ClassTemplate {
++            return None;
++        }
++        let functor = match template.spelling().as_str() {
++            "hash" => StandardFunctor::Hash,
++            "less" => StandardFunctor::Less,
++            "equal_to" => StandardFunctor::EqualTo,
++            _ => return None,
++        };
++        let namespaces =
++            enclosing_namespaces(template.fallible_semantic_parent()?, tu)?;
++        let mut named = namespaces.iter().filter(|namespace| !namespace.is_inline);
++        match (named.next(), named.next()) {
++            (Some(EnclosingNamespace { name: Some(name), .. }), None)
++                if name == "std" =>
++            {
++                Some(functor)
++            }
++            _ => None,
++        }
++    }
++
++    /// What the one argument of `class`, a specialization of a standard
++    /// functor, is.
++    fn specialized_argument(
++        ctx: &BindgenContext,
++        class: &Cursor,
++        is_partial: bool,
++    ) -> SpecializedArgument {
++        use clang_sys::*;
++
++        // The cursor's arguments first; the type's where an older libclang
++        // reports none on the cursor.
++        let argument = match class.template_arguments().as_deref() {
++            Some([TemplateArgument::Type(argument)]) => Some(*argument),
++            Some(_) => None,
++            None => class
++                .cur_type()
++                .template_args()
++                .and_then(|mut arguments| {
++                    let argument = arguments.next();
++                    match arguments.next() {
++                        None => argument,
++                        Some(_) => None,
++                    }
++                }),
++        };
++        let Some(argument) = argument else {
++            return SpecializedArgument::Unknown;
++        };
++        let argument = argument.canonical_type();
++        match argument.kind() {
++            CXType_Enum => argument
++                .canonical_declaration(None)
++                .and_then(|declaration| ctx.get_resolved_type(&declaration))
++                .map(|ty| {
++                    let id =
++                        ty.into_resolver().through_type_refs().resolve(ctx).id();
++                    SpecializedArgument::Enumeration(DiscoveredItemId::new(
++                        id.as_usize(),
++                    ))
++                })
++                .unwrap_or(SpecializedArgument::Unknown),
++            CXType_Invalid => SpecializedArgument::Unknown,
++            _ if !is_partial => SpecializedArgument::NotAnEnumeration,
++            CXType_Pointer |
++            CXType_BlockPointer |
++            CXType_LValueReference |
++            CXType_RValueReference |
++            CXType_MemberPointer |
++            CXType_ConstantArray |
++            CXType_IncompleteArray |
++            CXType_VariableArray |
++            CXType_DependentSizedArray |
++            CXType_FunctionProto |
++            CXType_FunctionNoProto => SpecializedArgument::NotAnEnumeration,
++            // A specialization of a class template, whose arguments a
++            // partial specialization leaves dependent. An alias template
++            // naming its parameter is gone from the canonical type.
++            _ if argument.num_template_args().is_some() => {
++                SpecializedArgument::NotAnEnumeration
++            }
++            _ => SpecializedArgument::Unknown,
++        }
++    }
++
+     /// Report the conversion functions of a struct or class through
+     /// [`crate::callbacks::ParseCallbacks::denote_conversion_function`].
+     ///
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -495,6 +495,10 @@
+     /// using-declaration through `ParseCallbacks`.
+     #[arg(long)]
+     report_namespace_scope_overload_set_members: bool,
++    /// Report every explicit and partial specialization of `std::hash`,
++    /// `std::less` and `std::equal_to` through `ParseCallbacks`.
++    #[arg(long)]
++    report_standard_functor_specializations: bool,
+     /// Always be specific about the 'receiver' of a virtual function.
+     #[arg(long)]
+     use_specific_virtual_function_receiver: bool,
+@@ -752,6 +756,7 @@
+         report_call_operators,
+         report_comparison_operators,
+         report_namespace_scope_overload_set_members,
++        report_standard_functor_specializations,
+         use_specific_virtual_function_receiver,
+         use_distinct_char16_t,
+         use_distinct_wchar_t,
+@@ -1077,6 +1082,7 @@
+             report_call_operators,
+             report_comparison_operators,
+             report_namespace_scope_overload_set_members,
++            report_standard_functor_specializations,
+             use_specific_virtual_function_receiver,
+             use_distinct_char16_t,
+             use_distinct_wchar_t,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -351,6 +351,29 @@
+         as_args: "--report-namespace-scope-overload-set-members",
+     },
+ 
++    /// Report every explicit and partial specialization of `std::hash`,
++    /// `std::less` and `std::equal_to` through
++    /// [`ParseCallbacks::denote_standard_functor_specialization`]. A program's
++    /// specialization replaces what the standard library's functor does, and
++    /// bindgen otherwise generates nothing for it and says nothing about it.
++    ///
++    /// Nothing generated changes with the option on.
++    ///
++    /// [`ParseCallbacks::denote_standard_functor_specialization`]:
++    ///     callbacks::ParseCallbacks::denote_standard_functor_specialization
++    report_standard_functor_specializations: bool {
++        methods: {
++            /// If this is true, report every explicit and partial
++            /// specialization of `std::hash`, `std::less` and `std::equal_to`
++            /// through `ParseCallbacks`.
++            pub fn report_standard_functor_specializations(mut self, doit: bool) -> Builder {
++                self.options.report_standard_functor_specializations = doit;
++                self
++            }
++        },
++        as_args: "--report-standard-functor-specializations",
++    },
++
+     /// Use a newtype wrapper to denote types which are `const` in their own
+     /// right, as opposed to pointing at something `const`. Rust has no
+     /// spelling for that - `const int` and `int` are both `c_int`, and
