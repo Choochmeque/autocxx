@@ -109,6 +109,10 @@ pub enum ConvertErrorFromCpp {
     VolatileTemplateArgument,
     #[error("This names a specialization through an alias template which reorders, fixes or defaults the arguments of the template it aliases (for example `template <class A, class B> using Flip = E<B, A>`). bindgen writes such a use with the alias's own arguments in the aliased template's parameters, so `Flip<X, Y>` would be named back to C++ as `E<X, Y>`, which is a different specialization from the `E<Y, X>` it is. autocxx will not name it. Spell the specialization the alias stands for in the signature.")]
     WrittenArgumentsDiffer,
+    /// A map's specialization in another map's arguments, which C++ names by
+    /// the spelling bindgen gave it there, spelled otherwise from its own.
+    #[error("A map's specialization in another map's arguments is spelled `{marker}` there and `{own}` from its own arguments, and autocxx names it by both. It will not name it while the two differ.")]
+    NestedSpecializationSpelling { marker: String, own: String },
     #[error("This signature has an rvalue reference to something `volatile` - a `volatile T&&`. autocxx hands a `volatile` pointee over as an `autocxx::VolatilePtr<T>`, which is an address and says nothing about rvalue-ness, and there is nothing useful it could say: an rvalue reference exists to be moved out of, and moving out of `volatile` storage is not a thing C++ offers - it would be a read, which is what an ordinary `volatile T&` already expresses. Binding it previously dropped the qualifier silently. Declare the parameter `volatile T&` or `volatile T*` instead.")]
     VolatileRValueReference,
     #[error("Encountered static data whose type autocxx can't represent - only variables of POD type, or of a type which bindgen expresses directly in Rust, are supported")]

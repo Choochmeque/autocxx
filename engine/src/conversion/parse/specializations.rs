@@ -29,6 +29,14 @@
 //! arguments, which are as bindgen wrote them; and any other instantiation
 //! keeps the identity it always had.
 //!
+//! A map's specialization may itself be an argument of another map, in the
+//! mapped type and the allocator, and of a `std::pair` or `std::vector`
+//! there: never in a key, comparator, hasher or key equality. It is allowed
+//! where its spelling is the one its own arguments, allowed in turn, give it;
+//! it is completed with the map holding it, and C++ names it by that spelling.
+//! A map holding one which is not allowed is written back, as any other map
+//! over an argument outside the list is.
+//!
 //! bindgen also marks an instantiation written through an alias template
 //! which reorders, fixes or defaults the arguments of what it aliases, as
 //! `__bindgen_marker_WrittenArgumentsDiffer<T>`: its `Written` names another
@@ -264,14 +272,65 @@ fn completable(written: &Type, arguments: &Type, names: ReportedCppName) -> bool
     {
         return false;
     }
+    let Some(container) = map_container(written) else {
+        return false;
+    };
+    allowed_map_arguments(arguments, container, Maps::Completed, names)
+}
+
+/// The map template `written` names, if it is one, with no arguments.
+fn map_container(written: &TypePath) -> Option<MapContainer> {
     let template = QualifiedName::from_type_path(written);
-    known_types().is_identity_template(&template)
-        && allowed_arguments(
-            arguments,
-            None,
-            MapContainer::of(&template) == Some(MapContainer::Unordered),
-            names,
-        )
+    if written.qself.is_some()
+        || written
+            .path
+            .segments
+            .iter()
+            .any(|s| !s.arguments.is_empty())
+        || !known_types().is_identity_template(&template)
+    {
+        return None;
+    }
+    MapContainer::of(&template)
+}
+
+/// Which maps' specializations an argument may be.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Maps {
+    /// None: a key, a comparator, hasher or key equality, or outside a
+    /// map's mapped type and allocator.
+    None,
+    /// One whose arguments are allowed in turn.
+    Completed,
+}
+
+/// Whether every element of a `container` specialization's tuple
+/// `arguments` is [`allowed`], a map's specialization `maps` allows only in
+/// the mapped type and the allocator.
+fn allowed_map_arguments(
+    arguments: &Type,
+    container: MapContainer,
+    maps: Maps,
+    names: ReportedCppName,
+) -> bool {
+    let Type::Tuple(tuple) = arguments else {
+        return false;
+    };
+    let count = tuple.elems.len();
+    let expected = match container {
+        MapContainer::Ordered => 4,
+        MapContainer::Unordered => 5,
+    };
+    let unordered = container == MapContainer::Unordered;
+    count == expected
+        && tuple.elems.iter().enumerate().all(|(index, argument)| {
+            let maps = if index == 1 || index == count - 1 {
+                maps
+            } else {
+                Maps::None
+            };
+            allowed(argument, None, unordered, maps, names)
+        })
 }
 
 /// The standard library class templates an argument may instantiate, each
@@ -330,6 +389,7 @@ fn allowed_arguments(
     arguments: &Type,
     within: Option<&str>,
     unordered: bool,
+    maps: Maps,
     names: ReportedCppName,
 ) -> bool {
     let Type::Tuple(arguments) = arguments else {
@@ -339,7 +399,7 @@ fn allowed_arguments(
         && arguments
             .elems
             .iter()
-            .all(|argument| allowed(argument, within, unordered, names))
+            .all(|argument| allowed(argument, within, unordered, maps, names))
 }
 
 /// Whether the tuple element `argument`, `__bindgen_marker_CppName<T,
@@ -356,10 +416,17 @@ fn allowed_arguments(
 /// [`STD_TEMPLATES`]' specializations with arguments allowed in turn, or of
 /// [`UNORDERED_STD_TEMPLATES`]' if `unordered`; `void`
 /// as `std::less`'s argument, or as `std::equal_to`'s if `unordered`; or a
-/// pointer to any but `void` and pointers, with `const` at either level. bindgen marks only classes and enums it
+/// pointer to any but `void` and pointers, with `const` at either level; a
+/// map's specialization where `maps` allows one. bindgen marks only classes and enums it
 /// found complete, declared in a named or global namespace, directly or as
 /// public members of classes which are not templates, and not hidden.
-fn allowed(argument: &Type, within: Option<&str>, unordered: bool, names: ReportedCppName) -> bool {
+fn allowed(
+    argument: &Type,
+    within: Option<&str>,
+    unordered: bool,
+    maps: Maps,
+    names: ReportedCppName,
+) -> bool {
     let Type::Path(argument) = argument else {
         return false;
     };
@@ -379,8 +446,19 @@ fn allowed(argument: &Type, within: Option<&str>, unordered: bool, names: Report
     else {
         return false;
     };
-    expected_spelling(ty, within, unordered, names)
+    expected_spelling(ty, within, unordered, maps, names)
         .is_some_and(|expected| expected == spelling.value())
+}
+
+/// The container and arguments, if `ty` is a map's specialization marker.
+fn nested_map(ty: &Type) -> Option<(MapContainer, &Type)> {
+    let Type::Path(typ) = ty else {
+        return None;
+    };
+    let (Type::Path(written), arguments) = marker_parts(typ)? else {
+        return None;
+    };
+    Some((map_container(written)?, arguments))
 }
 
 /// The C++ spelling of `ty`, a tuple element's type, if it is one
@@ -389,6 +467,7 @@ fn expected_spelling(
     ty: &Type,
     within: Option<&str>,
     unordered: bool,
+    maps: Maps,
     names: ReportedCppName,
 ) -> Option<String> {
     match ty {
@@ -397,7 +476,7 @@ fn expected_spelling(
         }) => {
             let pointee = match &**elem {
                 Type::Ptr(_) => return None,
-                pointee => expected_spelling(pointee, None, unordered, names)?,
+                pointee => expected_spelling(pointee, None, unordered, Maps::None, names)?,
             };
             if pointee == "void" {
                 return None;
@@ -413,14 +492,27 @@ fn expected_spelling(
                 let (Some(GenericArgument::Type(inner)), None) = (args.next(), args.next()) else {
                     return None;
                 };
-                let inner_spelling = expected_spelling(inner, within, unordered, names)?;
+                let inner_spelling =
+                    expected_spelling(inner, within, unordered, Maps::None, names)?;
                 return Some(match inner {
                     Type::Ptr(_) => format!("{inner_spelling} const"),
                     _ => format!("const {inner_spelling}"),
                 });
             }
+            if let Some((container, arguments)) = nested_map(ty) {
+                if maps == Maps::None
+                    || !allowed_map_arguments(arguments, container, Maps::Completed, names)
+                {
+                    return None;
+                }
+                return Some(format!(
+                    "{}<{}>",
+                    container.cpp_name(),
+                    argument_spellings(arguments)?.join(", ")
+                ));
+            }
             if let Some((written, arguments)) = marker_parts(typ) {
-                return std_specialization_spelling(written, arguments, unordered, names);
+                return std_specialization_spelling(written, arguments, unordered, maps, names);
             }
             if typ.qself.is_some() {
                 return None;
@@ -500,11 +592,13 @@ fn builtin_spelling(rendered: &str) -> Option<String> {
 
 /// The spelling of the nested marker `written`, `arguments`, if it is one of
 /// [`STD_TEMPLATES`]' specializations with allowed arguments, or of
-/// [`UNORDERED_STD_TEMPLATES`]' if `unordered`.
+/// [`UNORDERED_STD_TEMPLATES`]' if `unordered`. A map's specialization is
+/// allowed as `maps` says in a `std::pair`, `std::vector` or `std::allocator`.
 fn std_specialization_spelling(
     written: &Type,
     arguments: &Type,
     unordered: bool,
+    maps: Maps,
     names: ReportedCppName,
 ) -> Option<String> {
     let Type::Path(written) = written else {
@@ -541,30 +635,31 @@ fn std_specialization_spelling(
     let Type::Tuple(tuple) = arguments else {
         return None;
     };
-    if tuple.elems.len() != count || !allowed_arguments(arguments, Some(name), unordered, names) {
+    let maps = match name.as_str() {
+        "pair" | "vector" | "allocator" => maps,
+        _ => Maps::None,
+    };
+    if tuple.elems.len() != count
+        || !allowed_arguments(arguments, Some(name), unordered, maps, names)
+    {
         return None;
     }
-    let spellings = tuple
+    Some(format!(
+        "std::{name}<{}>",
+        argument_spellings(arguments)?.join(", ")
+    ))
+}
+
+/// The spelling of each element of the marker's tuple `arguments`.
+fn argument_spellings(arguments: &Type) -> Option<Vec<String>> {
+    let Type::Tuple(tuple) = arguments else {
+        return None;
+    };
+    tuple
         .elems
         .iter()
-        .map(|element| match element {
-            Type::Path(element) => {
-                let mut args = marker_arguments(element, CPP_NAME)?.iter();
-                match (args.next(), args.next()) {
-                    (
-                        _,
-                        Some(GenericArgument::Const(Expr::Lit(ExprLit {
-                            lit: Lit::Str(spelling),
-                            ..
-                        }))),
-                    ) => Some(spelling.value()),
-                    _ => None,
-                }
-            }
-            _ => None,
-        })
-        .collect::<Option<Vec<_>>>()?;
-    Some(format!("std::{name}<{}>", spellings.join(", ")))
+        .map(|element| cpp_name_parts(element).map(|(_, spelling)| spelling))
+        .collect()
 }
 
 /// `written`'s template applied to every one of `arguments`, each a
@@ -791,6 +886,108 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+    }
+
+    /// `map(value)` as a tuple element, spelled as its arguments are, or as
+    /// `spelling` says.
+    fn map_element(value: &syn::Type, spelling: Option<&str>) -> syn::Type {
+        let value_spelling = spelling_of(value);
+        let own = format!(
+            "std::map<int, {value_spelling}, std::less<int>, std::allocator<std::pair<const int, {value_spelling}>>>"
+        );
+        let spelling = spelling.map_or(own, str::to_string);
+        let map = map(value);
+        parse_quote! { __bindgen_marker_CppName<#map, #spelling> }
+    }
+
+    /// `f` taking a `std::map<int, value>`, as analysed.
+    fn map_of(value: &syn::Type) -> String {
+        let text = analysed(map_taker(value.clone()));
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        text
+    }
+
+    const COMPLETED_INNER: &str =
+        "__bindgen_marker_CppName < root :: std :: map < __bindgen_marker_CppName < :: std :: os :: raw :: c_int , \"int\" >";
+
+    #[test]
+    fn map_of_maps_is_completed_at_any_depth() {
+        let int: syn::Type = syn::parse_str(INT).unwrap();
+        let inner = map_element(&int, None);
+        let text = map_of(&inner);
+        assert!(text.contains("m : * const root :: std :: map < "), "{text}");
+        assert!(text.contains(COMPLETED_INNER), "{text}");
+        let deep = map_element(&inner, None);
+        let text = map_of(&deep);
+        assert!(!text.contains("root :: std :: map ,"), "{text}");
+    }
+
+    /// An inner map spelled otherwise than its arguments, or over an argument
+    /// outside the list, leaves the map holding it written back, as does one
+    /// holding such a map in turn.
+    #[test]
+    fn map_over_a_refused_inner_map_is_written_back() {
+        let int: syn::Type = syn::parse_str(INT).unwrap();
+        let misspelled = map_element(&int, Some("std::map<int, int>"));
+        let off_list = map_element(
+            &syn::parse_str("__bindgen_marker_CppName<root::Pin, \"Pin\">").unwrap(),
+            None,
+        );
+        for inner in [&misspelled, &off_list, &map_element(&off_list, None)] {
+            let text = analysed(map_taker(inner.clone()));
+            assert!(text.contains("m : * const root :: std :: map)"), "{text}");
+            assert!(!text.contains("__bindgen_marker"), "{text}");
+        }
+    }
+
+    /// A map as a key, or a comparator's argument, leaves the map holding it
+    /// written back.
+    #[test]
+    fn map_as_a_key_or_comparator_argument_is_written_back() {
+        let int: syn::Type = syn::parse_str(INT).unwrap();
+        let inner = map_element(&int, None);
+        let keyed: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::std::map, (
+                #inner,
+                __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::less, (#inner,)>, "std::less<int>">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                    (__bindgen_marker_CppName<::std::os::raw::c_int, "int">,)>, "std::allocator<int>">,
+            )>
+        };
+        let compared: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::std::map, (
+                __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::less, (#inner,)>, "std::less<int>">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                    (__bindgen_marker_CppName<::std::os::raw::c_int, "int">,)>, "std::allocator<int>">,
+            )>
+        };
+        for map in [keyed, compared] {
+            let text = analysed(taker(parse_quote! { *const #map }));
+            assert!(text.contains("m : * const root :: std :: map)"), "{text}");
+        }
+    }
+
+    /// A `std::vector` of maps as the mapped type is completed with the maps
+    /// it holds.
+    #[test]
+    fn vector_of_maps_value_is_completed() {
+        let int: syn::Type = syn::parse_str(INT).unwrap();
+        let inner = map_element(&int, None);
+        let inner_spelling = spelling_of(&inner);
+        let vector = format!("std::vector<{inner_spelling}, std::allocator<{inner_spelling}>>");
+        let allocator = format!("std::allocator<{inner_spelling}>");
+        let value: syn::Type = parse_quote! {
+            __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::vector, (
+                #inner,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator, (#inner,)>, #allocator>,
+            )>, #vector>
+        };
+        let text = map_of(&value);
+        assert!(text.contains("root :: std :: vector < "), "{text}");
+        assert!(text.contains(COMPLETED_INNER), "{text}");
     }
 
     #[test]

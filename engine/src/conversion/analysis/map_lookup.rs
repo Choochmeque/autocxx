@@ -73,6 +73,8 @@ enum Kind {
     Pointer,
     String,
     Container,
+    /// A completed map specialization.
+    Map(MapContainer),
     Class(QualifiedName),
     Other,
 }
@@ -99,6 +101,12 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
         ["std", "os", "raw", builtin] if INTEGERS.contains(builtin) => Kind::Integral,
         ["root", "std", .., "basic_string"] if spelling == STD_STRING => Kind::String,
         ["root", "std", .., "vector"] => Kind::Container,
+        ["root", "std", ..] if !template_arguments(ty).is_empty() => {
+            match MapContainer::of(&QualifiedName::from_type_path(typ)) {
+                Some(container) => Kind::Map(container),
+                None => Kind::Other,
+            }
+        }
         ["root", "std", ..] => Kind::Other,
         ["root", _, ..] if typ.path.segments.iter().all(|s| s.arguments.is_empty()) => {
             Kind::Class(QualifiedName::from_type_path(typ))
@@ -120,6 +128,8 @@ pub(crate) struct MapArguments {
     pub(crate) string_key: bool,
     /// How `index_mut` hands out the mapped value.
     pub(crate) value_mut: MutableValue,
+    /// Whether the mapped type is a map's specialization.
+    pub(crate) value_is_map: bool,
 }
 
 /// The key and mapped type `get` and `iter` are generated over for the
@@ -149,7 +159,9 @@ pub(crate) fn lookup_arguments(
         Kind::Float => return Err(MapLookupRefusal::FloatKey(key_cpp, container)),
         Kind::Character => return Err(MapLookupRefusal::CharacterKey(key_cpp, container)),
         Kind::Pointer => return Err(MapLookupRefusal::PointerKey(key_cpp)),
-        Kind::Container => return Err(MapLookupRefusal::ContainerKey(key_cpp, container)),
+        Kind::Container | Kind::Map(_) => {
+            return Err(MapLookupRefusal::ContainerKey(key_cpp, container))
+        }
         // Read as an enum: [`key_class`] has `settle_map_lookups` refuse any
         // other class.
         Kind::Class(qn) if container == MapContainer::Ordered => LookupArgument {
@@ -167,6 +179,7 @@ pub(crate) fn lookup_arguments(
         Kind::Integral | Kind::Float => MutableValue::Plain,
         _ => MutableValue::Pinned,
     };
+    let value_is_map = matches!(kind(value, &value_cpp), Kind::Map(_));
     let value = match kind(value, &value_cpp) {
         Kind::Integral | Kind::Float => LookupArgument {
             ty: value.clone(),
@@ -174,6 +187,11 @@ pub(crate) fn lookup_arguments(
             cpp: value_cpp,
         },
         Kind::String => string_argument(value_cpp),
+        Kind::Map(_) => LookupArgument {
+            ty: value.clone(),
+            class: None,
+            cpp: value_cpp,
+        },
         Kind::Class(qn) => LookupArgument {
             ty: value.clone(),
             class: Some(qn),
@@ -209,6 +227,7 @@ pub(crate) fn lookup_arguments(
         get_ok,
         string_key,
         value_mut,
+        value_is_map,
     })
 }
 
@@ -318,8 +337,8 @@ fn construction_checks(
     if container == MapContainer::Unordered {
         match kind(key.0, &key.1) {
             Kind::Integral | Kind::Float | Kind::Character | Kind::Pointer | Kind::String => {}
-            Kind::Class(class) => checks.hashed = Some(class),
-            Kind::Container | Kind::Other => {
+            Kind::Class(class) => checks.hashed.push(class),
+            Kind::Container | Kind::Map(_) | Kind::Other => {
                 return Err(MapNewRefusal::KeyHash {
                     hasher: hasher_spelling(&arguments),
                     key: key.1.clone(),
@@ -328,7 +347,7 @@ fn construction_checks(
         }
     }
     for (ty, spelling) in [key, value] {
-        destroyed_classes(ty, spelling, &mut checks.destroyed)?;
+        destroyed_classes(ty, spelling, &mut checks)?;
     }
     Ok(checks)
 }
@@ -340,13 +359,15 @@ fn hasher_spelling(arguments: &[(&Type, String)]) -> String {
         .unwrap_or_default()
 }
 
-/// Adds to `classes` the classes C++ has to destroy to destroy a `ty`, or
-/// says why autocxx cannot tell whether it can.
+/// Adds to `checks` the classes C++ has to destroy to destroy a `ty`, and
+/// for a map those [`construction_checks`] asks of it, or says why autocxx
+/// cannot tell whether it can.
 fn destroyed_classes(
     ty: &Type,
     spelling: &str,
-    classes: &mut Vec<QualifiedName>,
+    checks: &mut MapConstructionChecks,
 ) -> Result<(), MapNewRefusal> {
+    let classes = &mut checks.destroyed;
     let undestroyable = |why: &str| MapNewRefusal::Undestroyable {
         ty: spelling.to_string(),
         why: why.to_string(),
@@ -363,10 +384,25 @@ fn destroyed_classes(
             Some(element) => {
                 let (element, element_spelling) = cpp_name_parts(element)
                     .ok_or_else(|| undestroyable("its element type cannot be read"))?;
-                destroyed_classes(element, &element_spelling, classes)
+                destroyed_classes(element, &element_spelling, checks)
             }
             None => Err(undestroyable("its element type cannot be read")),
         },
+        Kind::Map(container) => {
+            let inner = construction_checks(ty, container)
+                .map_err(|refusal| undestroyable(&refusal.to_string()))?;
+            for class in inner.destroyed {
+                if !checks.destroyed.contains(&class) {
+                    checks.destroyed.push(class);
+                }
+            }
+            for class in inner.hashed {
+                if !checks.hashed.contains(&class) {
+                    checks.hashed.push(class);
+                }
+            }
+            Ok(())
+        }
         Kind::Other => Err(undestroyable(
             "it is not a built-in type, std::string, std::vector or a class",
         )),
@@ -427,7 +463,7 @@ pub(crate) fn settle_construction(
     checks: &MapConstructionChecks,
     facts: impl Fn(&QualifiedName) -> ClassFacts,
 ) -> MapConstruction {
-    if let Some(key) = &checks.hashed {
+    for key in &checks.hashed {
         if facts(key) != ClassFacts::Enum {
             let key = key.to_cpp_name();
             return MapConstruction::Refused(MapNewRefusal::KeyHash {
@@ -628,7 +664,7 @@ pub(crate) fn settle_map_lookups(
             _ => None,
         })
         .collect();
-    let mut apis = settle_lookups(apis, config);
+    let mut apis = settle_map_values(settle_lookups(apis, config));
     if !constructions.is_empty() {
         apis = apis
             .into_iter()
@@ -648,6 +684,89 @@ pub(crate) fn settle_map_lookups(
             .collect();
     }
     apis
+}
+
+/// Settles, for every map whose mapped type is a map, whether C++ may
+/// destroy one, which `erase` does.
+fn settle_map_values(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+    let settled: HashMap<QualifiedName, MappedClass> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                name,
+                rs_definition: Some(rs_definition),
+                holder_surface:
+                    Some(HolderSurface::Map {
+                        lookup:
+                            MapLookup::Typed {
+                                value_is_map: true, ..
+                            },
+                        container,
+                        ..
+                    }),
+                ..
+            } => Some((
+                name.name.clone(),
+                map_value_destruction(&apis, &rs_definition.0, *container),
+            )),
+            _ => None,
+        })
+        .collect();
+    if settled.is_empty() {
+        return apis;
+    }
+    apis.into_iter()
+        .map(|mut api| {
+            let mapped = settled.get(api.name()).cloned();
+            if let (Some(mapped), Some(MapLookup::Typed { mapped_class, .. })) =
+                (mapped, map_lookup_mut(&mut api))
+            {
+                **mapped_class = mapped;
+            }
+            api
+        })
+        .collect()
+}
+
+/// Whether C++ may destroy the mapped map of the `container` specialization
+/// `map`: every class destroying one destroys, as [`construction_checks`]
+/// finds them for the mapped map's own `new`.
+fn map_value_destruction(
+    apis: &ApiVec<FnPhase>,
+    map: &Type,
+    container: MapContainer,
+) -> MappedClass {
+    let why = match spelled_arguments(map, container) {
+        Err(refusal) => Some(refusal.to_string()),
+        Ok(SpelledArguments {
+            value: (value, spelling),
+            ..
+        }) => {
+            let mut checks = MapConstructionChecks::default();
+            match destroyed_classes(value, &spelling, &mut checks) {
+                Err(refusal) => Some(refusal.to_string()),
+                Ok(()) => {
+                    checks
+                        .destroyed
+                        .iter()
+                        .find_map(|class| match class_facts(apis, class) {
+                            ClassFacts::Other(why) => Some(format!(
+                                "destroying one destroys its `{}` entries: {why}",
+                                class.to_cpp_name()
+                            )),
+                            ClassFacts::Destructible | ClassFacts::Enum => None,
+                        })
+                }
+            }
+        }
+    };
+    match why {
+        None => MappedClass::Unstated,
+        Some(why) => MappedClass::Undestroyable {
+            movable: false,
+            why,
+        },
+    }
 }
 
 /// Settles every [`MapLookup::KeyUnsettled`] by what the key turned out to be.
@@ -789,6 +908,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             key,
             value,
             value_class,
+            value_is_map,
             value_cpp,
             deps,
             get_withheld,
@@ -816,6 +936,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
                 key,
                 value,
                 value_class,
+                value_is_map,
                 value_cpp,
                 deps,
                 get_withheld: get_withheld.or(ordering),
@@ -1242,6 +1363,7 @@ mod tests {
             key: Box::new(parse_quote! { ::std::os::raw::c_int }),
             value: Box::new(parse_quote! { root::std::string }),
             value_class: None,
+            value_is_map: false,
             value_cpp: String::new(),
             deps: Default::default(),
             get_withheld,
@@ -1280,6 +1402,7 @@ mod tests {
             key: Box::new(parse_quote! { root::std::string }),
             value: Box::new(parse_quote! { ::std::os::raw::c_int }),
             value_class: None,
+            value_is_map: false,
             value_cpp: String::new(),
             deps: Default::default(),
             get_withheld: Some(MapLookupRefusal::TransparentKeyEquality),
@@ -1311,6 +1434,7 @@ mod tests {
             key: Box::new(crate::minisyn::Type(arguments.key.ty)),
             value: Box::new(crate::minisyn::Type(arguments.value.ty)),
             value_class: value_class.map(QualifiedName::new_from_cpp_name),
+            value_is_map: false,
             value_cpp: arguments.value.cpp,
             deps: Default::default(),
             get_withheld: arguments.get_ok.err(),
@@ -1554,6 +1678,7 @@ mod tests {
             key: Box::new(crate::minisyn::Type(arguments.key.ty)),
             value: Box::new(crate::minisyn::Type(arguments.value.ty)),
             value_class: None,
+            value_is_map: false,
             value_cpp: String::new(),
             deps: Default::default(),
             get_withheld: arguments.get_ok.err(),
@@ -1909,7 +2034,7 @@ mod tests {
                 QualifiedName::new_from_cpp_name("V")
             ]
         );
-        assert_eq!(checks.hashed, None);
+        assert!(checks.hashed.is_empty());
         let vector_of_v: Type = parse_quote! {
             __bindgen_marker_CppName<root::std::vector<__bindgen_marker_CppName<root::V, "V">>, "std::vector<V>">
         };
@@ -1923,7 +2048,7 @@ mod tests {
         let checks = unsettled(default_unordered_new(&k, &int()));
         assert_eq!(
             checks.hashed,
-            Some(QualifiedName::new_from_cpp_name("ns::K"))
+            vec![QualifiedName::new_from_cpp_name("ns::K")]
         );
         assert_eq!(
             checks.destroyed,
@@ -1951,13 +2076,109 @@ mod tests {
         );
     }
 
+    /// `std::map<K, V, std::less<K>, std::allocator<int>>` as a tuple element.
+    fn map_element(key: &Type, value: &Type) -> Type {
+        let spelling = format!("std::map<{}, {}>", spelling(key), spelling(value));
+        let map = map(key, value, &less(key));
+        parse_quote! { __bindgen_marker_CppName<#map, #spelling> }
+    }
+
+    /// A map as the mapped type is handed out pinned, never inserted, and
+    /// erased where C++ may destroy one.
+    #[test]
+    fn a_map_value_is_looked_up_erased_and_not_inserted() {
+        let inner = map_element(&string(), &int());
+        let comparator = less(&int());
+        let arguments =
+            lookup_arguments(&map(&int(), &inner, &comparator), MapContainer::Ordered).unwrap();
+        assert!(arguments.value_is_map);
+        assert_eq!(arguments.value_mut, MutableValue::Pinned);
+        assert_eq!(arguments.value.class, None);
+        assert_eq!(
+            &arguments.value.ty,
+            super::cpp_name_parts(&inner).unwrap().0
+        );
+        let lookup = |mapped_class| MapLookup::Typed {
+            key: Box::new(crate::minisyn::Type(arguments.key.ty.clone())),
+            value: Box::new(crate::minisyn::Type(arguments.value.ty.clone())),
+            value_class: None,
+            value_is_map: true,
+            value_cpp: arguments.value.cpp.clone(),
+            deps: Default::default(),
+            get_withheld: None,
+            string_key: false,
+            value_mut: arguments.value_mut,
+            enum_key: None,
+            value_enum: None,
+            mapped_class: Box::new(mapped_class),
+        };
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        let destructible = lookup(MappedClass::Unstated);
+        assert!(destructible.index_mut(&safe).is_ok());
+        assert!(destructible.erase(&safe).is_ok());
+        let text = insertion(&destructible).unwrap_err().to_string();
+        assert_eq!(
+            text,
+            "the mapped type `std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>` is a map; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a map can be moved into the map"
+        );
+        let undestroyable = lookup(MappedClass::Undestroyable {
+            movable: false,
+            why: "it is abstract".to_string(),
+        });
+        let text = undestroyable.erase(&safe).unwrap_err().to_string();
+        assert!(
+            text.starts_with("erase destroys the mapped value"),
+            "{text}"
+        );
+        assert!(text.ends_with("it is abstract"), "{text}");
+    }
+
+    /// A map as the key is a container, and `get` is not generated over it.
+    #[test]
+    fn a_map_key_is_a_container() {
+        let inner = map_element(&int(), &int());
+        assert!(
+            refusal(inner, int()).starts_with("the key type `std::map<int, int>` is a container")
+        );
+    }
+
+    /// A mapped map's `new` asks what the mapped map's own would: the classes
+    /// it destroys, the keys it hashes, and standard functors.
+    #[test]
+    fn a_map_value_passes_on_what_its_new_waits_for() {
+        let v = class("V");
+        let k = class("K");
+        let inner = map_element(&int(), &v);
+        let checks = unsettled(ordered_new(&int(), &inner, &less(&int()), &allocator()));
+        assert_eq!(checks.destroyed, [QualifiedName::new_from_cpp_name("V")]);
+        let hashed = unordered(
+            &k,
+            &int(),
+            &std_functor("hash", &k),
+            &std_functor("equal_to", &k),
+        );
+        let hashed: Type =
+            parse_quote! { __bindgen_marker_CppName<#hashed, "std::unordered_map<K, int>"> };
+        let checks = unsettled(ordered_new(&int(), &hashed, &less(&int()), &allocator()));
+        assert_eq!(checks.hashed, vec![QualifiedName::new_from_cpp_name("K")]);
+        let by_desc = class("ByDesc");
+        let custom = map(&int(), &int(), &by_desc);
+        let custom: Type =
+            parse_quote! { __bindgen_marker_CppName<#custom, "std::map<int, int, ByDesc>"> };
+        let text = refusal_text(ordered_new(&int(), &custom, &less(&int()), &allocator()));
+        assert!(
+            text.starts_with("dropping the map destroys its `std::map<int, int, ByDesc>` entries, and autocxx cannot establish that C++ can destroy one: the comparator `ByDesc` is not the standard library's default"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn analysis_settles_new() {
         let k = QualifiedName::new_from_cpp_name("K");
         let v = QualifiedName::new_from_cpp_name("V");
         let destroyed = MapConstructionChecks {
             destroyed: vec![k.clone(), v.clone()],
-            hashed: None,
+            hashed: Vec::new(),
         };
         assert!(matches!(
             settle_construction(&destroyed, |_| ClassFacts::Destructible),
@@ -1982,7 +2203,7 @@ mod tests {
         assert!(text.ends_with("it is abstract"), "{text}");
         let hashed = MapConstructionChecks {
             destroyed: vec![k.clone()],
-            hashed: Some(k.clone()),
+            hashed: vec![k.clone()],
         };
         assert!(matches!(
             settle_construction(&hashed, |_| ClassFacts::Enum),
@@ -2073,6 +2294,7 @@ mod tests {
                 key: Box::new(crate::minisyn::Type(arguments.key.ty)),
                 value: Box::new(crate::minisyn::Type(arguments.value.ty)),
                 value_class: None,
+                value_is_map: false,
                 value_cpp: arguments.value.cpp,
                 deps: Default::default(),
                 get_withheld: arguments.get_ok.err(),
@@ -2331,6 +2553,7 @@ mod tests {
             key: Box::new(crate::minisyn::Type(arguments.key.ty)),
             value: Box::new(crate::minisyn::Type(arguments.value.ty)),
             value_class: None,
+            value_is_map: false,
             value_cpp: arguments.value.cpp,
             deps: Default::default(),
             get_withheld: arguments.get_ok.err(),
@@ -2368,6 +2591,7 @@ mod tests {
                 key: Box::new(crate::minisyn::Type(arguments.key.ty)),
                 value: Box::new(crate::minisyn::Type(arguments.value.ty)),
                 value_class: None,
+                value_is_map: false,
                 value_cpp: arguments.value.cpp,
                 deps: Default::default(),
                 get_withheld: None,

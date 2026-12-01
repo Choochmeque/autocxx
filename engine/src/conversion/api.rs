@@ -154,9 +154,10 @@ pub(crate) enum MapConstruction {
 pub(crate) struct MapConstructionChecks {
     /// Classes in the key or mapped type, which dropping the map destroys.
     pub(crate) destroyed: Vec<QualifiedName>,
-    /// The key of a `std::unordered_map` hashed by `std::hash`, where it is a
-    /// class or enum: the standard library hashes only an enum.
-    pub(crate) hashed: Option<QualifiedName>,
+    /// The keys of `std::unordered_map`s hashed by `std::hash`, the map's
+    /// own and its mapped maps', where each is a class or enum: the standard
+    /// library hashes only an enum.
+    pub(crate) hashed: Vec<QualifiedName>,
 }
 
 impl MapConstruction {
@@ -259,6 +260,8 @@ pub(crate) enum MapLookup {
         /// The mapped type, where it is a class, which has to be generated
         /// for `get` and `iter` to name it.
         value_class: Option<QualifiedName>,
+        /// Whether the mapped type is a map's specialization.
+        value_is_map: bool,
         /// The mapped type's C++ spelling, for messages.
         value_cpp: String,
         /// Every name converting the key and the mapped type met.
@@ -598,6 +601,11 @@ impl MapLookup {
                 }
             },
             Self::Typed {
+                value_is_map: true,
+                value_cpp,
+                ..
+            } => Err(MapLookupRefusal::MapValueInsertion(value_cpp.clone())),
+            Self::Typed {
                 value_enum: Some(_),
                 ..
             }
@@ -626,6 +634,12 @@ impl MapLookup {
                 value_cpp,
                 mapped_class,
                 ..
+            }
+            | Self::Typed {
+                value_is_map: true,
+                value_cpp,
+                mapped_class,
+                ..
             } => match mapped_class.as_ref() {
                 MappedClass::Unstated | MappedClass::Moved => Ok(key),
                 MappedClass::Undestroyable { why, .. } => {
@@ -635,7 +649,7 @@ impl MapLookup {
                     })
                 }
                 MappedClass::Unsettled => {
-                    unreachable!("settle_map_lookups settles every class mapped type")
+                    unreachable!("settle_map_lookups settles every class and map mapped type")
                 }
             },
             _ => Ok(key),
@@ -697,6 +711,7 @@ pub(crate) enum MapLookupRefusal {
         value: String,
         why: String,
     },
+    MapValueInsertion(String),
 }
 
 /// The methods `unsafe_references_wrapped` withholds from a bound map, by
@@ -847,6 +862,10 @@ impl std::fmt::Display for MapLookupRefusal {
             Self::UndestroyableValue { value, why } => write!(
                 f,
                 "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `{value}`, so erase is not generated: {why}"
+            ),
+            Self::MapValueInsertion(v) => write!(
+                f,
+                "the mapped type `{v}` is a map; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a map can be moved into the map"
             ),
         }
     }

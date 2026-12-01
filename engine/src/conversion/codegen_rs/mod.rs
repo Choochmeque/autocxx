@@ -829,6 +829,7 @@ impl<'a> RsCodeGenerator<'a> {
                 holder_surface,
                 incomplete_argument,
                 provenance,
+                cpp_definition,
                 ..
             } => {
                 // A template instantiation built on a type this header only
@@ -841,6 +842,13 @@ impl<'a> RsCodeGenerator<'a> {
                 // refused during analysis. See
                 // `ConvertErrorFromCpp::InstantiationOnIncompleteType`.
                 let mut doc_attrs = Vec::new();
+                if generated_names::concrete_type_is_hashed_for_length(&cpp_definition) {
+                    doc_attrs.extend(make_doc_attrs(format!(
+                        "The C++ type `{cpp_definition}`, named by a hash of that spelling \
+                         because a name spelling it out would be too long for some C++ \
+                         compilers."
+                    )));
+                }
                 if let Some(argument) = &incomplete_argument {
                     doc_attrs.extend(make_doc_attrs(format!(
                         "autocxx has not added its usual `UniquePtr`, `SharedPtr` and `WeakPtr` \
