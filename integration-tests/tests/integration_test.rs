@@ -7646,8 +7646,8 @@ const MAP_NEXT_FORBIDDEN: &[[&str; 2]] = &[
 ];
 
 /// The C++ behind `iter` is one cursor struct, a factory which is the only
-/// allocation, and a `next` which only compares, takes two addresses and
-/// increments.
+/// allocation beside `new`'s, and a `next` which only compares, takes two
+/// addresses and increments.
 #[test]
 fn test_map_iter_helpers_only_read() {
     run_map_lookup_test(
@@ -7657,9 +7657,14 @@ fn test_map_iter_helpers_only_read() {
             assert_eq!(ffi::make_ints().iter().count(), 2);
         },
         || {
-            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![Box::new(
-                CppLineCount(&["inline ", "AutocxxConcrete_autocxx_", "new "], 1),
-            )];
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &["inline ", "AutocxxConcrete_autocxx_", "new "],
+                    2,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x", "new "], 1)),
+                Box::new(CppLineCount(&["inline ", "_autocxx_new_0x", "new "], 1)),
+            ];
             for line in MAP_ITER_LINES {
                 checks.push(Box::new(CppLineCount(line, 1)));
             }
@@ -11106,6 +11111,734 @@ fn test_unordered_map_insert_two_bridges_link() {
         })])),
     )
     .unwrap();
+}
+
+// `new` on bound std::map and std::unordered_map types.
+
+/// One container's names for the `new` tests below.
+struct MapNewCase {
+    container: &'static str,
+    header: &'static str,
+    prefix: &'static str,
+    /// The template arguments of the map with a user comparator or hasher.
+    user_arguments: &'static str,
+    /// The start of the reason that map's `new` stub gives.
+    user_reason: &'static str,
+    int_int: &'static str,
+    string_string: &'static str,
+    counted: &'static str,
+    colour: &'static str,
+    user: &'static str,
+}
+
+const MAP_NEW: MapNewCase = MapNewCase {
+    container: "std::map",
+    header: "map",
+    prefix: "std_map_",
+    user_arguments: "int, int, ByDesc",
+    user_reason: "the comparator `nw::ByDesc` is not the standard library's default; autocxx cannot establish that it is default-constructible",
+    int_int: "std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+    string_string: "std_map_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_std_less_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_AutocxxConcrete",
+    counted: "std_map_int_nw_Counted_std_less_int_std_allocator_std_pair_const_int_nw_Counted_AutocxxConcrete",
+    colour: "std_map_int_nw_Colour_std_less_int_std_allocator_std_pair_const_int_nw_Colour_AutocxxConcrete",
+    user: "std_map_int_int_nw_ByDesc_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+};
+
+const UMAP_NEW: MapNewCase = MapNewCase {
+    container: "std::unordered_map",
+    header: "unordered_map",
+    prefix: UMAP,
+    user_arguments: "int, int, Hasher",
+    user_reason: "the hasher `nw::Hasher` is not the standard library's default; autocxx cannot establish that it is default-constructible",
+    int_int: "std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+    string_string: "std_unordered_map_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_std_hash_std_basic_string_char_std_char_traits_char_std_allocator_char_std_equal_to_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_AutocxxConcrete",
+    counted: "std_unordered_map_int_nw_Counted_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_nw_Counted_AutocxxConcrete",
+    colour: "std_unordered_map_int_nw_Colour_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_nw_Colour_AutocxxConcrete",
+    user: "std_unordered_map_int_int_nw_Hasher_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+};
+
+/// Readers C++ answers through for maps of `case`'s container, a class with
+/// no default constructor counting its live instances, and the maps with a
+/// user comparator or hasher and with an enum value.
+fn map_new_fixtures(case: &MapNewCase) -> String {
+    let container = case.container;
+    let header = case.header;
+    let user = case.user_arguments;
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <functional>
+            #include <{header}>
+            #include <string>
+            namespace nw {{
+            inline int& live() {{ static int n = 0; return n; }}
+            struct Counted {{
+                explicit Counted(int value) : v(value) {{ ++live(); }}
+                Counted(const Counted& other) : v(other.v) {{ ++live(); }}
+                Counted& operator=(const Counted& other) {{ v = other.v; return *this; }}
+                ~Counted() {{ --live(); }}
+                int v;
+            }};
+            enum class Colour {{ Red, Green }};
+            struct ByDesc {{
+                bool operator()(int a, int b) const {{ return a > b; }}
+            }};
+            struct Hasher {{
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            inline uint32_t live_counted() {{ return static_cast<uint32_t>(live()); }}
+            inline void add_counted({container}<int, Counted>& m, int key, int value) {{ m.emplace(key, Counted(value)); }}
+            inline uint32_t counted_at(const {container}<int, Counted>& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second.v);
+            }}
+            inline uint32_t int_at(const {container}<int, int>& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+            }}
+            inline uint32_t tag_length(const {container}<std::string, std::string>& m, const std::string& key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second.size());
+            }}
+            inline uint32_t colour_count(const {container}<int, Colour>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t user_count(const {container}<{user}>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        header = header,
+        container = container,
+        user = user
+    )
+}
+
+/// Counts the generated C++ lines containing every one of `.0`, and wants
+/// exactly `.1`: [`CppLineCount`] for parts built at run time.
+struct CppLineCountOf(Vec<String>, usize);
+
+impl CodeCheckerFns for CppLineCountOf {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let found: usize = cpp
+            .iter()
+            .map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| self.0.iter().all(|part| l.contains(part.as_str())))
+                    .count()
+            })
+            .sum();
+        if found == self.1 {
+            Ok(())
+        } else {
+            eprintln!(
+                "found {found} C++ lines containing {:?}, wanted {}",
+                self.0, self.1
+            );
+            Err(TestError::CppCodeExaminationFail)
+        }
+    }
+}
+
+/// What `new` on `holder`, a map of `case`'s container, is generated as: the
+/// associated function, the bridge naming the map by its own typedef, the
+/// typedef and the one C++ line making the map.
+fn map_new_checks(case: &MapNewCase, holder: &str) -> Vec<autocxx_integration_tests::CodeChecker> {
+    let container = case.container;
+    vec![
+        make_string_finder(vec![
+            format!(
+                "impl {holder} {{ # [doc = \"An empty `{container}`, made on the C++ heap; if that allocation fails the process aborts.\"] pub fn new () -> :: cxx :: UniquePtr < Self > {{ cxxbridge :: {holder}_autocxx_new_0x"
+            ),
+            format!("# [cxx_name = \"{holder}_autocxx_bridged_0x"),
+        ]),
+        Box::new(CppLineCountOf(
+            vec![
+                format!("inline ::std::unique_ptr<{holder}> {holder}_autocxx_new_0x"),
+                format!("() {{ return ::std::unique_ptr<{holder}>(new {holder}()); }}"),
+            ],
+            1,
+        )),
+        Box::new(CppLineCountOf(
+            vec![format!("typedef {holder} {holder}_autocxx_bridged_0x")],
+            1,
+        )),
+    ]
+}
+
+/// [`run_map_fixture_test_for`] over [`map_new_fixtures`], every name in
+/// `generate` in namespace `nw`.
+fn run_map_new_test(
+    case: &MapNewCase,
+    generate: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    let generate: Vec<String> = generate.iter().map(|name| format!("nw::{name}")).collect();
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    run_map_fixture_test_for(
+        case.prefix,
+        &map_new_fixtures(case),
+        &generate,
+        &[],
+        rust,
+        extra,
+    )
+}
+
+/// `new` makes an empty map, distinct each call, which Rust fills and reads
+/// and C++ reads through a `const&`.
+fn check_map_new_int_int(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.int_int);
+    run_map_new_test(
+        case,
+        &["int_at"],
+        quote! {
+            let mut m = ffi::#holder::new();
+            assert!(!m.is_null());
+            assert!(m.is_empty());
+            assert_eq!(m.len(), 0);
+            assert_eq!(m.iter().count(), 0);
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(5)), 0);
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6)));
+            assert!(!m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(7)));
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_int(-1), autocxx::c_int(2)));
+            assert_eq!(m.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            assert_eq!(m.len(), 2);
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(5)), 6);
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(-1)), 2);
+            let mut entries: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            entries.sort();
+            assert_eq!(entries, [(-1, 2), (5, 6)]);
+            assert!(m.pin_mut().erase(&autocxx::c_int(5)));
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(5)), 0);
+            let other = ffi::#holder::new();
+            assert!(other.is_empty());
+            assert_eq!(m.len(), 1);
+        },
+        || map_new_checks(case, case.int_int),
+    );
+}
+
+#[test]
+fn test_map_new_int_int() {
+    check_map_new_int_int(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_int_int() {
+    check_map_new_int_int(&UMAP_NEW);
+}
+
+/// std::string keys and values in a map `new` made.
+fn check_map_new_string_string(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.string_string);
+    run_map_new_test(
+        case,
+        &["tag_length"],
+        quote! {
+            let mut m = ffi::#holder::new();
+            assert!(m.is_empty());
+            cxx::let_cxx_string!(k = "k");
+            cxx::let_cxx_string!(long = "a value much longer than any small-string buffer holds");
+            assert_eq!(ffi::nw::tag_length(&m, &k), 0);
+            assert!(m.pin_mut().try_insert(&k, &long));
+            assert_eq!(ffi::nw::tag_length(&m, &k), 54);
+            assert_eq!(m.get_str("k").unwrap().to_str(), Ok("a value much longer than any small-string buffer holds"));
+            assert_eq!(m.len(), 1);
+        },
+        || map_new_checks(case, case.string_string),
+    );
+}
+
+#[test]
+fn test_map_new_string_string() {
+    check_map_new_string_string(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_string_string() {
+    check_map_new_string_string(&UMAP_NEW);
+}
+
+/// A mapped class with no default constructor: an empty map needs none.
+/// C++ fills the map; dropping the `UniquePtr` destroys every entry.
+fn check_map_new_class_value(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.counted);
+    run_map_new_test(
+        case,
+        &["Counted", "live_counted", "add_counted", "counted_at"],
+        quote! {
+            assert_eq!(ffi::nw::live_counted(), 0);
+            {
+                let mut m = ffi::#holder::new();
+                assert!(m.is_empty());
+                ffi::nw::add_counted(m.pin_mut(), autocxx::c_int(1), autocxx::c_int(5));
+                ffi::nw::add_counted(m.pin_mut(), autocxx::c_int(2), autocxx::c_int(6));
+                assert_eq!(m.len(), 2);
+                assert_eq!(ffi::nw::live_counted(), 2);
+                assert_eq!(ffi::nw::counted_at(&m, autocxx::c_int(2)), 6);
+                assert!(m.get(&autocxx::c_int(1)).is_some());
+            }
+            assert_eq!(ffi::nw::live_counted(), 0);
+        },
+        || map_new_checks(case, case.counted),
+    );
+}
+
+#[test]
+fn test_map_new_class_value_without_default_constructor() {
+    check_map_new_class_value(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_class_value_without_default_constructor() {
+    check_map_new_class_value(&UMAP_NEW);
+}
+
+/// `get` is withheld from an enum value; `new` is not.
+fn check_map_new_withheld_get(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.colour);
+    run_map_new_test(
+        case,
+        &["colour_count"],
+        quote! {
+            let m = ffi::#holder::new();
+            assert!(m.is_empty());
+            assert_eq!(ffi::nw::colour_count(&m), 0);
+        },
+        || {
+            let mut checks = map_new_checks(case, case.colour);
+            checks.push(Box::new(MapStubWithheld(
+                "get",
+                "the mapped type `nw::Colour` is an enum",
+            )));
+            checks
+        },
+    );
+}
+
+#[test]
+fn test_map_new_withheld_get() {
+    check_map_new_withheld_get(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_withheld_get() {
+    check_map_new_withheld_get(&UMAP_NEW);
+}
+
+/// A user comparator or hasher gets a stub with the reason, no C++ behind
+/// it and no typedef for the bridge; calling it does not compile.
+fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
+    let user = case.user;
+    run_map_new_test(case, &["user_count"], quote! {}, || {
+        vec![
+            Box::new(MapStubWithheld("new", case.user_reason)),
+            Box::new(CppLineCountOf(vec![format!("{user}_autocxx_new_0x")], 0)),
+            Box::new(CppLineCountOf(
+                vec![format!("{user}_autocxx_bridged_0x")],
+                0,
+            )),
+            make_string_absence_finder(vec![format!("{user}_autocxx_bridged_0x")]),
+        ]
+    });
+    let holder = quote::format_ident!("{}", user);
+    let err = do_run_test(
+        "",
+        &map_new_fixtures(case),
+        quote! {
+            let _ = ffi::#holder::new();
+        },
+        directives_from_lists(&["nw::user_count"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a withheld new was callable");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0061"),
+            "expected the stub's argument count refused, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_map_new_user_comparator_is_a_stub() {
+    check_map_new_user_functor_is_a_stub(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_user_hasher_is_a_stub() {
+    check_map_new_user_functor_is_a_stub(&UMAP_NEW);
+}
+
+/// Every map `get` is withheld from has `new` but those named here, whose
+/// stubs give the reason starting as given.
+fn check_map_new_beside_withheld_get(
+    prefix: &str,
+    fixtures: &str,
+    withheld: &[(&str, &str, bool)],
+    blocked: TokenStream,
+    stubs: &'static [&'static str],
+) {
+    let mut generate: Vec<String> = Vec::new();
+    for (name, _, _) in withheld {
+        generate.push(format!("make_{name}"));
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let mut checks = map_checks_for(prefix, &[]);
+    for reason in stubs {
+        checks.push(Box::new(MapStubWithheld("new", reason)));
+    }
+    checks.push(Box::new(CppLineCount(
+        &[
+            "inline ::std::unique_ptr<",
+            "_autocxx_new_0x",
+            "() { return ::std::unique_ptr<",
+        ],
+        withheld.len() - stubs.len(),
+    )));
+    run_test_ex(
+        "",
+        fixtures,
+        quote! {},
+        directives_from_lists(&generate, &[], Some(blocked)),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_new_beside_withheld_get() {
+    check_map_new_beside_withheld_get(
+        "std_map_",
+        MAP_WITHHELD_FIXTURES,
+        MAP_WITHHELD,
+        quote! { block!("wh::Blocked") },
+        &[
+            "the comparator `wh::ByDesc` is not the standard library's default",
+            "dropping the map destroys its `wh::Blocked` entries, and autocxx cannot establish that C++ can destroy one",
+        ],
+    );
+}
+
+#[test]
+fn test_unordered_map_new_beside_withheld_get() {
+    check_map_new_beside_withheld_get(
+        UMAP,
+        UMAP_WITHHELD_FIXTURES,
+        UMAP_WITHHELD,
+        quote! { block!("uw::Blocked") },
+        &[
+            "the hasher `uw::ByTens` is not the standard library's default",
+            "the key equality `uw::SameTens` is not the standard library's default",
+            "the hasher `std::hash<long>` is not the standard library's default",
+            "the hasher `uw::KeyHash` is not the standard library's default",
+            "the hasher `uw::ColourHash` is not the standard library's default",
+            "dropping the map destroys its `uw::Blocked` entries, and autocxx cannot establish that C++ can destroy one",
+        ],
+    );
+}
+
+/// A header with no map gets no `new` helper and no bridge typedef.
+#[test]
+fn test_map_new_nothing_without_a_map() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <vector>
+        class Widget {
+        public:
+            Widget() : n(1) {}
+            uint32_t get() const { return n; }
+        private:
+            uint32_t n;
+        };
+        inline uint32_t vector_count(const std::vector<int>& v) { return static_cast<uint32_t>(v.size()); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let w = ffi::Widget::new().within_unique_ptr();
+            assert_eq!(w.get(), 1);
+        },
+        directives_from_lists(&["Widget", "vector_count"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_absence_finder(vec![
+                "_autocxx_new_0x".to_string(),
+                "_autocxx_bridged_0x".to_string(),
+            ]),
+            Box::new(CppLineCount(&["_autocxx_new_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_bridged_0x"], 0)),
+        ])),
+        None,
+    );
+}
+
+/// A class's own `new`, a method and a free function named after `new`
+/// beside a map's `new`: each is what it was, and the map's is its own.
+fn check_map_new_beside_new_named_items(case: &'static MapNewCase) {
+    let container = case.container;
+    let header = case.header;
+    let hdr = format!(
+        indoc! {"
+            #include <cstdint>
+            #include <{header}>
+            namespace nw {{
+            class Factory {{
+            public:
+                Factory() : made(0) {{}}
+                uint32_t make_new() {{ return ++made; }}
+            private:
+                uint32_t made;
+            }};
+            inline uint32_t new_count(const {container}<int, int>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        header = header,
+        container = container
+    );
+    let holder = quote::format_ident!("{}", case.int_int);
+    run_map_fixture_test_for(
+        case.prefix,
+        &hdr,
+        &["nw::Factory", "nw::new_count"],
+        &[],
+        quote! {
+            let mut f = ffi::nw::Factory::new().within_unique_ptr();
+            assert_eq!(f.pin_mut().make_new(), 1);
+            assert_eq!(f.pin_mut().make_new(), 2);
+            let mut m = ffi::#holder::new();
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(1), autocxx::c_int(2)));
+            assert_eq!(ffi::nw::new_count(&m), 1);
+        },
+        || map_new_checks(case, case.int_int),
+    );
+}
+
+#[test]
+fn test_map_new_beside_new_named_items() {
+    check_map_new_beside_new_named_items(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_beside_new_named_items() {
+    check_map_new_beside_new_named_items(&UMAP_NEW);
+}
+
+/// One map specialization in two `include_cpp!` blocks, each making maps
+/// with `new`: each block names the map by its own typedef, so the
+/// `UniquePtr` support cxx defines for it, named after that typedef, is
+/// distinct, and both link. Each block binds a function of its own.
+fn check_map_new_two_bridges_link(case: &'static MapNewCase) {
+    let container = case.container;
+    let header = case.header;
+    let hdr = format!(
+        indoc! {"
+            #include <cstdint>
+            #include <{header}>
+            inline uint32_t count_one(const {container}<int, int>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t count_two(const {container}<int, int>& m) {{ return static_cast<uint32_t>(m.size() + 10); }}
+        "},
+        header = header,
+        container = container
+    );
+    let holder = quote::format_ident!("{}", case.int_int);
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("count_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("count_two")
+        }
+        fn main() {
+            let mut one = ffi::#holder::new();
+            assert!(one.pin_mut().try_insert(&autocxx::c_int(1), autocxx::c_int(2)));
+            assert_eq!(ffi::count_one(&one), 1);
+            let mut two = ffi2::#holder::new();
+            assert!(two.pin_mut().try_insert(&autocxx::c_int(3), autocxx::c_int(4)));
+            assert!(two.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6)));
+            assert_eq!(ffi2::count_two(&two), 12);
+            assert_eq!(one.len(), 1);
+        }
+    };
+    do_run_test_manual(
+        "",
+        &hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_new_0x"],
+                count: 2,
+            }),
+            Box::new(DistinctCppNames {
+                prefix: "typedef ",
+                parts: &["_autocxx_bridged_0x"],
+                count: 2,
+            }),
+        ])),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_map_new_two_bridges_link() {
+    check_map_new_two_bridges_link(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_two_bridges_link() {
+    check_map_new_two_bridges_link(&UMAP_NEW);
+}
+
+/// Under `unsafe_references_wrapped`, which withholds `get`, `new` is
+/// generated: it hands out an owner, not a reference. autocxx accepts the
+/// policy only on nightly Rust.
+fn check_map_new_under_wrapped_references(case: &'static MapNewCase) {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let mut checks = map_checks_for(case.prefix, &[]);
+    checks.extend(map_new_checks(case, case.int_int));
+    checks.push(Box::new(MapStubWithheld(
+        "get",
+        "the unsafe_references_wrapped safety policy",
+    )));
+    do_run_test(
+        "",
+        &map_new_fixtures(case),
+        quote! {},
+        directives_from_lists(&["nw::int_at"], &[], None),
+        None,
+        Some(make_checks_without_building(checks)),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_map_new_under_wrapped_references() {
+    check_map_new_under_wrapped_references(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_under_wrapped_references() {
+    check_map_new_under_wrapped_references(&UMAP_NEW);
+}
+
+/// The holder doc says a map with `new` is created with it, and keeps its
+/// old wording where `new` is a stub.
+fn check_map_new_holder_doc(case: &'static MapNewCase) {
+    let container = case.container;
+    let doc = |owned: &str| {
+        format!(
+            "A C++ `{container}`: its size, a lookup by key and iteration; values (not keys) may be changed in place with `index_mut`. Neither Send nor Sync, and {owned}."
+        )
+    };
+    let with_new = format!(
+        "# [doc = \"{}\"] impl {} {{",
+        doc("created empty with `new()` or owned through a smart pointer C++ hands over"),
+        case.int_int
+    );
+    let with_stub = format!(
+        "# [doc = \"{}\"] impl {} {{",
+        doc("owned only through a smart pointer C++ hands over"),
+        case.user
+    );
+    run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
+        vec![make_string_finder(vec![
+            with_new.clone(),
+            with_stub.clone(),
+        ])]
+    });
+}
+
+#[test]
+fn test_map_new_holder_doc() {
+    check_map_new_holder_doc(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_holder_doc() {
+    check_map_new_holder_doc(&UMAP_NEW);
+}
+
+/// Wants the bridge's declaration of the map `.0` to carry a `cxx_name` of
+/// `<.0>_autocxx_bridged_0x<hash>` if `.1`, and no `cxx_name` otherwise.
+struct BridgeTypeCxxName(&'static str, bool);
+
+impl CodeCheckerFns for BridgeTypeCxxName {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let declaration = format!("type {} ;", self.0);
+        let Some(at) = toks.find(&declaration) else {
+            return Err(TestError::RsCodeExaminationFail(format!(
+                "no bridge declaration {declaration:?}"
+            )));
+        };
+        let before = &toks[..at];
+        let named = before
+            .rfind("# [cxx_name = \"")
+            .filter(|attribute| before[*attribute..].ends_with("\"] "))
+            .map(|attribute| &before[attribute + "# [cxx_name = \"".len()..at - "\"] ".len()]);
+        let wanted = format!("{}_autocxx_bridged_0x", self.0);
+        let ok = match named {
+            Some(name) => {
+                self.1
+                    && name.starts_with(&wanted)
+                    && name[wanted.len()..].chars().all(|c| c.is_ascii_hexdigit())
+            }
+            None => !self.1,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "{declaration:?} is named {named:?} in the bridge"
+            )))
+        }
+    }
+}
+
+/// A map with `new` is named in its bridge by its per-bridge typedef; a map
+/// whose `new` is a stub keeps its own name.
+fn check_map_new_bridge_name(case: &'static MapNewCase) {
+    run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
+        vec![
+            Box::new(BridgeTypeCxxName(case.int_int, true)),
+            Box::new(BridgeTypeCxxName(case.user, false)),
+        ]
+    });
+}
+
+#[test]
+fn test_map_new_bridge_name() {
+    check_map_new_bridge_name(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_bridge_name() {
+    check_map_new_bridge_name(&UMAP_NEW);
 }
 
 /// A member returning an instantiation of a *member* template of the same class
