@@ -13703,14 +13703,14 @@ fn test_map_insert_movable_classes() {
             checks.push(Box::new(CppLineCount(
                 &[
                     "inline bool std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete_autocxx_try_insert_0x",
-                    "(std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete& self, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::key_type& key, ::std::unique_ptr<std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type> value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                    "(std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete& self, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::key_type& key, std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type* autocxx_value) { ::std::unique_ptr<std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type> value(autocxx_value); const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
                 ],
                 1,
             )));
             checks.push(Box::new(CppLineCount(
                 &[
                     "inline bool std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete_autocxx_insert_or_assign_0x",
-                    "::mapped_type> value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { autocxx_hint->second = ::std::move(*value); return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                    "::mapped_type> value(autocxx_value); const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { autocxx_hint->second = ::std::move(*value); return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
                 ],
                 1,
             )));
@@ -13737,7 +13737,7 @@ fn test_unordered_map_insert_movable_classes() {
                 &[
                     "inline bool std_unordered_map_unsigned_int_mv_Label_",
                     "_autocxx_try_insert_0x",
-                    "::mapped_type> value) { const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                    "::mapped_type> value(autocxx_value); const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
                 ],
                 1,
             )));
@@ -14042,6 +14042,178 @@ fn test_map_insert_movable_class_of_a_map_withholding_its_keys() {
 #[test]
 fn test_unordered_map_insert_movable_class_of_a_map_withholding_its_keys() {
     check_movable_class_of_a_map_withholding_its_keys("std::unordered_map", "unordered_map");
+}
+
+/// Maps of one class in two `include_cpp!` blocks, each naming it
+/// `movable!`, the second with `exclude_impls!`: the moving methods need no
+/// `unique_ptr` support of the class from either bridge, so the class's
+/// support is defined once, by the first, and both link. The first block
+/// moves values into its map.
+fn check_movable_class_in_two_bridges(container: &str) {
+    let hdr = format!(
+        indoc! {"
+            #include <map>
+            #include <memory>
+            #include <unordered_map>
+            struct V {{ int n; }};
+            inline std::unique_ptr<{c}<int, V>> one() {{ return std::unique_ptr<{c}<int, V>>(new {c}<int, V>()); }}
+            inline std::unique_ptr<{c}<int, V>> two() {{ return std::unique_ptr<{c}<int, V>>(new {c}<int, V>()); }}
+            inline std::unique_ptr<V> make_v(int n) {{ return std::unique_ptr<V>(new V{{n}}); }}
+            inline int value_at(const {c}<int, V>& m, int key) {{ return m.at(key).n; }}
+        "},
+        c = container
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("one")
+            generate!("make_v")
+            generate!("value_at")
+            movable!("V")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            exclude_impls!()
+            generate!("two")
+            movable!("V")
+        }
+        fn main() {
+            let mut one = ffi::one();
+            assert!(one.pin_mut().try_insert(&autocxx::c_int(1), ffi::make_v(autocxx::c_int(10))));
+            assert!(!one.pin_mut().try_insert(&autocxx::c_int(1), ffi::make_v(autocxx::c_int(11))));
+            assert_eq!(ffi::value_at(&one, autocxx::c_int(1)), autocxx::c_int(10));
+            assert!(!one.pin_mut().insert_or_assign(&autocxx::c_int(1), ffi::make_v(autocxx::c_int(12))));
+            assert!(one.pin_mut().insert_or_assign(&autocxx::c_int(2), ffi::make_v(autocxx::c_int(20))));
+            assert_eq!(ffi::value_at(&one, autocxx::c_int(1)), autocxx::c_int(12));
+            assert_eq!(ffi::value_at(&one, autocxx::c_int(2)), autocxx::c_int(20));
+            assert_eq!(one.len(), 2);
+            assert_eq!(ffi2::two().len(), 0);
+        }
+    };
+    do_run_test_manual(
+        "",
+        &hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(CppLineCount(
+            &["cxxbridge1$unique_ptr$V$null("],
+            1,
+        ))])),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_map_insert_movable_class_in_two_bridges_links() {
+    check_movable_class_in_two_bridges("std::map");
+}
+
+#[test]
+fn test_unordered_map_insert_movable_class_in_two_bridges_links() {
+    check_movable_class_in_two_bridges("std::unordered_map");
+}
+
+/// Maps of one class in two `include_cpp!` blocks, each naming it
+/// `movable!` and both with `exclude_impls!`: neither bridge defines
+/// `unique_ptr` support for the class, and both build.
+#[test]
+fn test_map_insert_movable_class_in_two_bridges_excluding_impls_builds() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        struct V { int n; };
+        inline std::unique_ptr<std::map<int, V>> one() { return std::unique_ptr<std::map<int, V>>(new std::map<int, V>()); }
+        inline std::unique_ptr<std::map<int, V>> two() { return std::unique_ptr<std::map<int, V>>(new std::map<int, V>()); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            exclude_impls!()
+            generate!("one")
+            movable!("V")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            exclude_impls!()
+            generate!("two")
+            movable!("V")
+        }
+        fn main() {
+            assert_eq!(ffi::one().len(), 0);
+            assert_eq!(ffi2::two().len(), 0);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(CppLineCount(
+            &["cxxbridge1$unique_ptr$V$"],
+            0,
+        ))])),
+    )
+    .unwrap();
+}
+
+/// A null string key panics before the moved value is released, so the value
+/// is destroyed on unwind.
+#[test]
+fn test_map_insert_movable_class_under_a_null_string_key_destroys_the_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        inline uint32_t& destroyed_count() { static uint32_t count = 0; return count; }
+        struct V {
+            V() = default;
+            V(V&&) noexcept = default;
+            V& operator=(V&&) noexcept = default;
+            ~V() { ++destroyed_count(); }
+        };
+        inline std::unique_ptr<V> make_v() { return std::unique_ptr<V>(new V()); }
+        inline std::unique_ptr<std::map<std::string, V>> make_map() { return std::unique_ptr<std::map<std::string, V>>(new std::map<std::string, V>()); }
+        inline uint32_t destroyed() { return destroyed_count(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("make_v")
+            generate!("make_map")
+            generate!("destroyed")
+            movable!("V")
+        }
+        fn main() {
+            let mut map = ffi::make_map();
+            let key = cxx::UniquePtr::<cxx::CxxString>::null();
+            let try_insert = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                map.pin_mut().try_insert(&key, ffi::make_v());
+            }));
+            assert!(try_insert.is_err());
+            assert_eq!(ffi::destroyed(), 1);
+            let insert_or_assign = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                map.pin_mut().insert_or_assign(&key, ffi::make_v());
+            }));
+            assert!(insert_or_assign.is_err());
+            assert_eq!(ffi::destroyed(), 2);
+            assert!(map.is_empty());
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
 // std::unordered_map specializations, bound as std::map's are: by every
