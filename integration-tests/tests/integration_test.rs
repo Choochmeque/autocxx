@@ -8023,7 +8023,7 @@ fn test_map_lookup_string_key_dropped_before_the_value_is_used() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -10404,7 +10404,7 @@ fn run_map_get_str_test(
 }
 
 /// A key found and missed by `&str`, one key longer than any small-string
-/// buffer and the empty one among them; `get` keeps its signature.
+/// buffer and the empty one among them; `get` takes a `StringKeyParam`.
 #[test]
 fn test_map_get_str_hit_and_miss() {
     run_map_get_str_test(
@@ -10426,7 +10426,7 @@ fn test_map_get_str_hit_and_miss() {
             vec![make_string_finder(vec![
                 "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
-                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -10732,6 +10732,369 @@ fn test_map_surface_beside_prelude_names() {
         },
         Vec::new,
     );
+}
+
+// String keys given as C++ or Rust strings, on both containers.
+
+/// String-keyed maps of `CONTAINER`, which each test below replaces.
+const MAP_STRING_KEY_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    enum class Colour : uint32_t { Red = 1, Green = 2 };
+    inline std::unique_ptr<CONTAINER<std::string, int>> make_counts() {
+        std::unique_ptr<CONTAINER<std::string, int>> autocxx_m(new CONTAINER<std::string, int>());
+        (*autocxx_m)[\"apples\"] = 1;
+        (*autocxx_m)[\"a key much longer than any small-string buffer holds\"] = 2;
+        (*autocxx_m)[std::string(\"x\\0y\", 3)] = 3;
+        return autocxx_m;
+    }
+    inline uint32_t count_at(const CONTAINER<std::string, int>& counts, const std::string& key) {
+        const auto autocxx_found = counts.find(key);
+        return autocxx_found == counts.end() ? 0u : static_cast<uint32_t>(autocxx_found->second);
+    }
+    inline std::unique_ptr<std::string> make_key(const std::string& text) {
+        return std::unique_ptr<std::string>(new std::string(text));
+    }
+    inline std::shared_ptr<std::string> make_shared_key(const std::string& text) {
+        return std::make_shared<std::string>(text);
+    }
+    inline std::unique_ptr<CONTAINER<std::string, Colour>> make_colours() {
+        std::unique_ptr<CONTAINER<std::string, Colour>> autocxx_m(new CONTAINER<std::string, Colour>());
+        (*autocxx_m)[\"k\"] = Colour::Green;
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, std::map<std::string, int>>> make_nested() {
+        std::unique_ptr<CONTAINER<std::string, std::map<std::string, int>>> autocxx_m(
+            new CONTAINER<std::string, std::map<std::string, int>>());
+        (*autocxx_m)[\"outer\"][\"inner\"] = 7;
+        (*autocxx_m)[\"a second outer key much longer than any small-string buffer\"][\"x\"] = 8;
+        return autocxx_m;
+    }
+"};
+
+/// Every function in [`MAP_STRING_KEY_FIXTURES`], and its enum.
+const MAP_STRING_KEY_GENERATE: &[&str] = &[
+    "make_counts",
+    "count_at",
+    "make_key",
+    "make_shared_key",
+    "make_colours",
+    "make_nested",
+    "Colour",
+];
+
+/// Runs `rust` over [`MAP_STRING_KEY_FIXTURES`] in `container`, with
+/// [`map_checks_for`] `prefix` and `extra`.
+fn run_map_string_key_test(
+    container: &str,
+    prefix: &str,
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test_for(
+        prefix,
+        &MAP_STRING_KEY_FIXTURES.replace("CONTAINER", container),
+        MAP_STRING_KEY_GENERATE,
+        &[],
+        rust,
+        extra,
+    )
+}
+
+/// Every key form on every method taking a key: `&str`, `&String`,
+/// `&CxxString`, `&` what `let_cxx_string!` makes, `&UniquePtr<CxxString>`,
+/// `&SharedPtr<CxxString>` and keys from iteration; NUL bytes and a key
+/// beyond the small-string buffer through `&str`; C++ reads what Rust
+/// inserted.
+fn map_string_key_rust() -> TokenStream {
+    quote! {
+        use autocxx::c_int;
+        let mut m = ffi::make_counts();
+        cxx::let_cxx_string!(apples = "apples");
+        let owned = String::from("apples");
+        let ptr = ffi::make_key(&apples);
+        let shared = ffi::make_shared_key(&apples);
+        let long = "a key much longer than any small-string buffer holds";
+
+        let found = m.get(&apples).unwrap();
+        assert_eq!(*found, c_int(1));
+        assert!(std::ptr::eq(m.get("apples").unwrap(), found));
+        assert!(std::ptr::eq(m.get(&owned).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&*apples).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&ptr).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&*ptr).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&shared).unwrap(), found));
+        assert!(std::ptr::eq(m.get_str("apples").unwrap(), found));
+        assert_eq!(m.get(long), Some(&c_int(2)));
+        assert_eq!(m.get("x\0y"), Some(&c_int(3)));
+        assert_eq!(m.get("x"), None);
+        assert_eq!(m.get("pears"), None);
+        assert_eq!(m.get(""), None);
+        for (k, v) in &*m {
+            assert!(std::ptr::eq(m.get(k).unwrap(), v));
+            assert!(std::ptr::eq(m.get(&k).unwrap(), v));
+        }
+
+        *m.pin_mut().index_mut("apples").unwrap() = c_int(10);
+        assert_eq!(ffi::count_at(&m, &apples), 10);
+        *m.pin_mut().index_mut(&apples).unwrap() = c_int(11);
+        *m.pin_mut().index_mut(&ptr).unwrap() = c_int(12);
+        *m.pin_mut().index_mut(&owned).unwrap() = c_int(13);
+        assert_eq!(ffi::count_at(&m, &apples), 13);
+        *m.pin_mut().index_mut(long).unwrap() = c_int(20);
+        assert_eq!(m.get(long), Some(&c_int(20)));
+        assert!(m.pin_mut().index_mut("pears").is_none());
+
+        assert!(m.pin_mut().try_insert("plums", c_int(2)));
+        cxx::let_cxx_string!(plums = "plums");
+        assert_eq!(ffi::count_at(&m, &plums), 2);
+        assert!(!m.pin_mut().try_insert(&plums, c_int(9)));
+        assert!(!m.pin_mut().try_insert(&String::from("plums"), c_int(9)));
+        assert!(!m.pin_mut().try_insert(&shared, c_int(9)));
+        assert_eq!(ffi::count_at(&m, &plums), 2);
+        let long_new = "another key much longer than any small-string buffer holds";
+        assert!(m.pin_mut().try_insert(long_new, c_int(4)));
+        cxx::let_cxx_string!(long_new_cxx = long_new);
+        assert_eq!(ffi::count_at(&m, &long_new_cxx), 4);
+        assert!(m.pin_mut().try_insert("n\0ul", c_int(5)));
+        cxx::let_cxx_string!(nul = "n\0ul");
+        assert_eq!(ffi::count_at(&m, &nul), 5);
+        cxx::let_cxx_string!(n = "n");
+        assert_eq!(ffi::count_at(&m, &n), 0);
+
+        assert!(!m.pin_mut().insert_or_assign("plums", c_int(3)));
+        assert_eq!(ffi::count_at(&m, &plums), 3);
+        assert!(!m.pin_mut().insert_or_assign(&plums, c_int(4)));
+        assert!(!m.pin_mut().insert_or_assign(&*ptr, c_int(14)));
+        assert_eq!(ffi::count_at(&m, &plums), 4);
+        assert_eq!(ffi::count_at(&m, &apples), 14);
+        assert!(m.pin_mut().insert_or_assign(&String::from("cherries"), c_int(6)));
+        assert_eq!(m.get("cherries"), Some(&c_int(6)));
+        let long_third = "a third key much longer than any small-string buffer holds";
+        assert!(m.pin_mut().insert_or_assign(long_third, c_int(7)));
+        assert_eq!(m.get(long_third), Some(&c_int(7)));
+
+        assert!(m.pin_mut().erase("plums"));
+        assert!(!m.pin_mut().erase(&plums));
+        assert!(m.pin_mut().erase(&String::from("cherries")));
+        assert!(m.pin_mut().erase(&nul));
+        assert!(m.pin_mut().erase(long_new));
+        assert!(m.pin_mut().erase(&ptr));
+        assert!(!m.pin_mut().erase(&shared));
+        assert_eq!(m.len(), 3);
+
+        let colours = ffi::make_colours();
+        assert!(colours.get_copied("k") == Some(ffi::Colour::Green));
+        cxx::let_cxx_string!(k = "k");
+        assert!(colours.get_copied(&k) == Some(ffi::Colour::Green));
+        assert!(colours.get_copied(&String::from("k")) == Some(ffi::Colour::Green));
+        assert!(colours.get_copied("j").is_none());
+
+        let mut nested = ffi::make_nested();
+        let inner = nested.get("outer").unwrap();
+        assert_eq!(inner.get("inner"), Some(&c_int(7)));
+        cxx::let_cxx_string!(inner_key = "inner");
+        assert_eq!(inner.get(&inner_key), Some(&c_int(7)));
+        let long_outer = "a second outer key much longer than any small-string buffer";
+        assert_eq!(nested.get(long_outer).and_then(|inner| inner.get("x")), Some(&c_int(8)));
+        let mut inner = nested.pin_mut().index_mut("outer").unwrap();
+        assert!(inner.as_mut().try_insert("added", c_int(9)));
+        assert!(inner.as_mut().erase(&inner_key));
+        assert_eq!(nested.get_str("outer").map(|inner| inner.len()), Some(1));
+        assert_eq!(nested.get("outer").and_then(|inner| inner.get("added")), Some(&c_int(9)));
+        assert!(nested.pin_mut().erase(long_outer));
+        assert!(!nested.pin_mut().erase("outer-not"));
+        assert_eq!(nested.len(), 1);
+    }
+}
+
+/// Wants every method taking a key to hand a C++ string to the shim taking
+/// `key_type`, the one the method called before it took Rust strings, and a
+/// Rust string to the `_str` shim beside it.
+struct StringKeyDispatch(&'static [&'static str]);
+
+impl CodeCheckerFns for StringKeyDispatch {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let ident_after = |at: usize| -> String {
+            toks[at..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect()
+        };
+        let cxx_arm = "autocxx :: StringKey :: Cxx (key) => cxxbridge :: ";
+        let str_arm = "autocxx :: StringKey :: Str (key) => cxxbridge :: ";
+        let cxx_targets: Vec<String> = toks
+            .match_indices(cxx_arm)
+            .map(|(i, _)| ident_after(i + cxx_arm.len()))
+            .collect();
+        let str_targets: Vec<String> = toks
+            .match_indices(str_arm)
+            .map(|(i, _)| ident_after(i + str_arm.len()))
+            .collect();
+        let fail = |what: String| Err(TestError::RsCodeExaminationFail(what));
+        if cxx_targets.len() != str_targets.len() {
+            return fail(format!(
+                "unpaired dispatch: {cxx_targets:?} {str_targets:?}"
+            ));
+        }
+        for role in self.0 {
+            let base = format!("_autocxx_{role}_0x");
+            let twin = if *role == "get" {
+                "_autocxx_get_str_0x".to_string()
+            } else {
+                format!("_autocxx_{role}_str_0x")
+            };
+            let paired = cxx_targets.iter().zip(&str_targets).any(|(cxx, rust)| {
+                cxx.contains(&base) && rust.contains(&twin) && cxx.replace(&base, &twin) == *rust
+            });
+            if !paired {
+                return fail(format!(
+                    "no {role} dispatch to *{base}* and *{twin}*: {cxx_targets:?} {str_targets:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// [`StringKeyDispatch`] for the methods of [`MAP_STRING_KEY_FIXTURES`]'s
+/// maps, and each C++ string shim written once per map that has the method:
+/// `counts` has all of them, `nested` no insertion, `colours` only
+/// `get_copied`, insertion and `erase`, and `inner` extra maps alike
+/// `counts` (the inner `std::map` of a `std::unordered_map`).
+fn map_string_key_checks(inner: usize) -> Vec<autocxx_integration_tests::CodeChecker> {
+    vec![
+        Box::new(StringKeyDispatch(&[
+            "get",
+            "get_copied",
+            "index_mut",
+            "try_insert",
+            "insert_or_assign",
+            "erase",
+        ])),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_0x", "::key_type& key)"], 2 + inner)),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_str_0x", "::rust::Str key)"], 2 + inner)),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_copied_str_0x", "::rust::Str key"], 1)),
+        Box::new(CppLineCount(
+            &["inline ", "_autocxx_index_mut_str_0x", "::rust::Str key)"],
+            2 + inner,
+        )),
+        Box::new(CppLineCount(
+            &["inline ", "_autocxx_try_insert_str_0x", "::rust::Str key"],
+            2 + inner,
+        )),
+        Box::new(CppLineCount(
+            &["inline ", "_autocxx_insert_or_assign_str_0x", "::rust::Str key"],
+            2 + inner,
+        )),
+        Box::new(CppLineCount(&["inline ", "_autocxx_erase_str_0x", "::rust::Str key)"], 3 + inner)),
+        make_string_finder(vec![
+            "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
+                .to_string(),
+            "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int > { self . get (key) }"
+                .to_string(),
+            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                .to_string(),
+        ]),
+    ]
+}
+
+/// [`map_string_key_rust`] over `std::map`.
+#[test]
+fn test_map_string_key_every_form() {
+    run_map_string_key_test("std::map", "std_map_", map_string_key_rust(), || {
+        map_string_key_checks(0)
+    });
+}
+
+/// [`map_string_key_rust`] over `std::unordered_map`.
+#[test]
+fn test_unordered_map_string_key_every_form() {
+    run_map_string_key_test("std::unordered_map", UMAP, map_string_key_rust(), || {
+        map_string_key_checks(1)
+    });
+}
+
+/// A key of another type does not compile, and rustc names the trait.
+#[test]
+fn test_map_string_key_wrong_type_does_not_compile() {
+    for (rust, shown) in [
+        (
+            quote! { let _ = m.get(5); },
+            "`{integer}` is not a `StringKeyParam`",
+        ),
+        (
+            quote! { let _ = m.get(&5); },
+            "`&{integer}` is not a `StringKeyParam`",
+        ),
+        (
+            quote! { let _ = m.pin_mut().erase(String::from("a")); },
+            "String` is not a `StringKeyParam`",
+        ),
+    ] {
+        let err = do_run_test(
+            "",
+            MAP_LOOKUP_FIXTURES,
+            quote! {
+                let mut m = ffi::make_by_name();
+                #rust
+            },
+            directives_from_lists(&["make_by_name"], &[], None),
+            None,
+            None,
+            None,
+            "unsafe_ffi",
+            None,
+        )
+        .expect_err("a key of another type compiled");
+        match err {
+            TestError::RsBuild(diagnostics) => assert!(
+                diagnostics.contains(shown),
+                "expected rustc to say {shown}, but it said:\n{diagnostics}"
+            ),
+            other => panic!("expected a generated-Rust build failure, got {other:?}"),
+        }
+    }
+}
+
+/// A `movable!` class inserted under `&str` keys, through both containers.
+#[test]
+fn test_map_string_key_movable_class() {
+    for container in ["std::map", "std::unordered_map"] {
+        run_test_ex(
+            "",
+            &map_movable_fixtures(container),
+            quote! {
+                cxx::let_cxx_string!(k = "k");
+                cxx::let_cxx_string!(j = "j");
+                cxx::let_cxx_string!(fresh = "fresh");
+                cxx::let_cxx_string!(newer = "newer");
+                let mut witnesses = ffi::mv::make_witnesses();
+                assert!(!witnesses.pin_mut().try_insert("k", ffi::mv::make_witness(&fresh)));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+                assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("kept"));
+                assert!(witnesses.pin_mut().try_insert("j", ffi::mv::make_witness(&fresh)));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+                assert_eq!(ffi::mv::witness_at(&witnesses, &j).to_str(), Ok("fresh"));
+                assert!(!witnesses.pin_mut().insert_or_assign(&String::from("k"), ffi::mv::make_witness(&newer)));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+                assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("newer"));
+                assert!(witnesses.pin_mut().insert_or_assign("long key beyond any small-string buffer", ffi::mv::make_witness(&fresh)));
+                assert_eq!(witnesses.len(), 3);
+                assert!(witnesses.pin_mut().erase("j"));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+                assert_eq!(witnesses.len(), 2);
+            },
+            map_movable_directives(),
+            None,
+            None,
+            None,
+        );
+    }
 }
 
 // `index_mut` on bound std::map types.
@@ -11307,9 +11670,9 @@ fn test_map_insert_string_int() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
                     .to_string(),
-                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -11380,7 +11743,7 @@ fn test_map_insert_string_string() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -11980,14 +12343,14 @@ fn map_movable_rust() -> TokenStream {
 fn map_movable_signature_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
     let mut signatures = Vec::new();
     for (key, value) in [
-        ("autocxx :: c_uint", "output :: mv :: Label"),
-        ("cxx :: CxxString", "output :: mv :: Witness"),
-        ("autocxx :: c_uint", "output :: mv :: Pt"),
-        ("autocxx :: c_uint", "output :: mv :: Outer_Value"),
+        ("& autocxx :: c_uint", "output :: mv :: Label"),
+        ("impl autocxx :: StringKeyParam", "output :: mv :: Witness"),
+        ("& autocxx :: c_uint", "output :: mv :: Pt"),
+        ("& autocxx :: c_uint", "output :: mv :: Outer_Value"),
     ] {
         for method in ["try_insert", "insert_or_assign"] {
             signatures.push(format!(
-                "pub fn {method} (self : :: core :: pin :: Pin < & mut Self > , key : & {key} , value : :: cxx :: UniquePtr < {value} >) -> :: core :: primitive :: bool"
+                "pub fn {method} (self : :: core :: pin :: Pin < & mut Self > , key : {key} , value : :: cxx :: UniquePtr < {value} >) -> :: core :: primitive :: bool"
             ));
         }
     }
@@ -12891,7 +13254,7 @@ fn test_unordered_map_lookup_string_key_dropped_before_the_value_is_used() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
                 "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
