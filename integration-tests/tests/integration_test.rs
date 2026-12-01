@@ -3065,7 +3065,7 @@ fn test_specialization_of_refused_template_says_which_and_why() {
 // namespace, one of a few standard library templates over those, or a pointer
 // to one, autocxx names each specialization by them in a typedef of its own.
 // Any other map is refused as it always was. A map is bound by reference or
-// through std::unique_ptr, never by value.
+// through std::unique_ptr; one returned by value comes back as a UniquePtr.
 
 /// Factories handing Rust the two std::maps the fixtures below are called
 /// with, each holding one entry.
@@ -4506,26 +4506,243 @@ fn test_map_identity_same_specialization_in_two_bridges() {
 // call says which C++ function it reached: a wrong specialization would
 // select a sibling returning a different number.
 
-/// A std::map returned by value.
+/// A std::map returned by value comes back as a `UniquePtr`, which the
+/// wrapper fills with `new` rather than `std::make_unique`.
 #[test]
-fn test_map_identity_by_value_return_is_refused_as_by_value() {
+fn test_map_identity_by_value_return_binds() {
     let hdr = indoc! {"
         #include <map>
         #include <string>
         inline std::map<std::string, std::string> settings() {
-            return std::map<std::string, std::string>();
+            std::map<std::string, std::string> m;
+            m[\"a\"] = \"b\";
+            return m;
         }
+    "};
+    run_map_test(
+        hdr,
+        &["settings"],
+        quote! {
+            let m = ffi::settings();
+            assert_eq!(m.len(), 1);
+            cxx::let_cxx_string!(key = "a");
+            assert_eq!(m.get(&key).unwrap().to_str().unwrap(), "b");
+        },
+        &["typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>,"],
+        || {
+            vec![
+                make_string_finder(vec![
+                    "() -> UniquePtr < std_map_std_basic_string_char".to_string(),
+                ]),
+                Box::new(CppLineCount(&["std::unique_ptr<std_map_", ">(new std_map_", "(settings()))"], 1)),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
+            ]
+        },
+    );
+}
+
+/// Shapes of [`test_map_identity_by_value_return_binds`]: a free function and
+/// a method, each returning a map Rust reads through `len`, `get` and `iter`
+/// and hands back to C++ by reference.
+const MAP_BY_VALUE_RETURNS: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    inline std::map<int, int> make_pairs() {
+        std::map<int, int> m;
+        m[1] = 2;
+        m[3] = 4;
+        return m;
+    }
+    inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+    class Holder {
+    public:
+        Holder() : m_{{5, 6}} {}
+        std::map<int, int> snapshot() const { return m_; }
+        std::map<int, int> take() {
+            std::map<int, int> out;
+            out.swap(m_);
+            return out;
+        }
+    private:
+        std::map<int, int> m_;
+    };
+"};
+
+/// A free function and two methods returning a std::map by value.
+#[test]
+fn test_map_identity_by_value_return_from_function_and_method_is_usable() {
+    run_map_test(
+        MAP_BY_VALUE_RETURNS,
+        &["make_pairs", "count", "Holder"],
+        quote! {
+            use autocxx::c_int;
+            let m = ffi::make_pairs();
+            assert_eq!(m.len(), 2);
+            assert_eq!(m.get(&c_int(3)), Some(&c_int(4)));
+            assert_eq!(m.get(&c_int(9)), None);
+            let items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, vec![(1, 2), (3, 4)]);
+            assert_eq!(ffi::count(&m), 2);
+            let mut h = ffi::Holder::new().within_unique_ptr();
+            let s = h.snapshot();
+            assert_eq!(s.get(&c_int(5)), Some(&c_int(6)));
+            let t = h.pin_mut().take();
+            assert_eq!(t.len(), 1);
+            assert_eq!(h.snapshot().len(), 0);
+            assert_eq!(s.len(), 1);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                make_string_finder(vec![
+                    format!("() -> UniquePtr < {MAP_INT_INT} > ;"),
+                    format!("pub fn snapshot (self : & output :: Holder) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
+                    format!("pub fn take (self : :: core :: pin :: Pin < & mut output :: Holder >) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
+                ]),
+                Box::new(CppLineCount(&[">(new std_map_", "(make_pairs()))"], 1)),
+                Box::new(CppLineCount(&[">(new std_map_", "snapshot()))"], 1)),
+                Box::new(CppLineCount(&[">(new std_map_", "take()))"], 1)),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
+            ]
+        },
+    );
+}
+
+/// A map of a class value returned by value and dropped by Rust: each element
+/// is destroyed once when the `UniquePtr` drops; none is copied or moved.
+#[test]
+fn test_map_identity_by_value_return_destroys_each_value_once() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <tuple>
+        #include <utility>
+        inline uint32_t& destroyed() {
+            static uint32_t n = 0;
+            return n;
+        }
+        inline uint32_t& copied() {
+            static uint32_t n = 0;
+            return n;
+        }
+        inline uint32_t& moved() {
+            static uint32_t n = 0;
+            return n;
+        }
+        struct Counted {
+            Counted() = default;
+            Counted(const Counted&) { ++copied(); }
+            Counted(Counted&&) noexcept { ++moved(); }
+            Counted& operator=(const Counted&) = delete;
+            Counted& operator=(Counted&&) = delete;
+            ~Counted() { ++destroyed(); }
+        };
+        inline std::map<int, Counted> make_counted() {
+            std::map<int, Counted> m;
+            for (int k = 0; k < 3; ++k) {
+                m.emplace(std::piecewise_construct, std::forward_as_tuple(k), std::forward_as_tuple());
+            }
+            return m;
+        }
+        inline uint32_t destroyed_count() { return destroyed(); }
+        inline uint32_t copied_count() { return copied(); }
+        inline uint32_t moved_count() { return moved(); }
+    "};
+    run_map_test(
+        hdr,
+        &["make_counted", "destroyed_count", "copied_count", "moved_count"],
+        quote! {
+            let before = ffi::destroyed_count();
+            {
+                let m = ffi::make_counted();
+                assert_eq!(m.len(), 3);
+                assert_eq!(ffi::destroyed_count(), before);
+            }
+            assert_eq!(ffi::destroyed_count(), before + 3);
+            assert_eq!(ffi::copied_count(), 0);
+            assert_eq!(ffi::moved_count(), 0);
+        },
+        &["typedef std::map<int, Counted, std::less<int>, std::allocator<std::pair<const int, Counted>>>"],
+        Vec::new,
+    );
+}
+
+/// A std::map returned by `const` value: the wrapper could only copy it.
+#[test]
+fn test_map_identity_by_const_value_return_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        inline const std::map<int, int> frozen() { return std::map<int, int>(); }
     "};
     run_test_expect_fail_with_errors(
         "",
         hdr,
         quote! {},
-        &["settings"],
+        &["frozen"],
         &[],
         &[
-            "directive for 'settings' did not result in any usable code",
-            "passing or returning one by value is not supported",
+            "directive for 'frozen' did not result in any usable code",
+            "A std::map returned by const value is not supported",
         ],
+    );
+}
+
+/// A std::map parameter by value stays refused beside the return.
+#[test]
+fn test_map_identity_by_value_parameter_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        inline uint32_t size_of(std::map<int, int> m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["size_of"],
+        &[],
+        &[
+            "directive for 'size_of' did not result in any usable code",
+            "passing one by value is not supported",
+        ],
+    );
+}
+
+/// Other by-value returns which come back as a `UniquePtr` - a std::string
+/// and a concrete user template - keep their `std::make_unique` wrappers.
+#[test]
+fn test_map_identity_by_value_return_leaves_other_unique_ptr_returns_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <string>
+        template <typename T> struct Box1 { T t; };
+        inline std::string name() { return \"n\"; }
+        inline Box1<int> boxed() { return Box1<int>{3}; }
+        inline uint32_t unbox(const Box1<int>& b) { return static_cast<uint32_t>(b.t); }
+        inline std::map<int, int> pairs() { return std::map<int, int>{{1, 2}}; }
+    "};
+    run_map_test(
+        hdr,
+        &["name", "boxed", "unbox", "pairs"],
+        quote! {
+            assert_eq!(ffi::name().to_str().unwrap(), "n");
+            assert_eq!(ffi::unbox(&ffi::boxed()), 3);
+            assert_eq!(ffi::pairs().len(), 1);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                Box::new(CppLineCount(
+                    &["return std::make_unique<std::string>(name());"],
+                    1,
+                )),
+                Box::new(CppLineCount(&["std::make_unique<", "(boxed());"], 1)),
+                Box::new(CppLineCount(&[">(new std_map_", "(pairs()))"], 1)),
+                Box::new(CppLineCount(&["(new ", "name()"], 0)),
+                Box::new(CppLineCount(&["(new ", "boxed()"], 0)),
+            ]
+        },
     );
 }
 
@@ -5382,7 +5599,44 @@ fn test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused() {
             "SubclassCannotOverridePureVirtual",
             "'subclass' directive for 'MyObserver'",
             "pure virtual method take,",
-            "passing or returning one by value is not supported",
+            "passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value",
+        ],
+    );
+}
+
+/// As [`test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused`],
+/// for a pure virtual method which only returns a std::map by value: a
+/// by-value return binds as a `UniquePtr`, but no override may return one.
+#[test]
+fn test_map_identity_subclass_of_pure_virtual_by_value_map_return_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        using Map = std::map<int, int>;
+        struct Producer {
+            Producer() = default;
+            virtual ~Producer() = default;
+            virtual Map give() = 0;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            subclass!("Producer", MyProducer)
+        },
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MyProducer;
+            impl ffi::Producer_methods for MyProducer {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "'subclass' directive for 'MyProducer'",
+            "pure virtual method give,",
+            "nor is overriding a virtual method which takes or returns one by value",
         ],
     );
 }
@@ -5391,7 +5645,8 @@ fn test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused() {
 /// by value, and which has a constructor taking one: neither method can be
 /// overridden, so the subclass keeps the superclass's implementations, which
 /// C++ calls reach; no override, peer method, `_super` helper or subclass
-/// constructor takes or returns a map by value.
+/// constructor takes or returns a map by value. The superclass's own `give`
+/// binds as a method returning a `UniquePtr` and reaches its implementation.
 #[test]
 fn test_map_identity_subclass_of_virtual_by_value_map_keeps_the_superclass_implementation() {
     let hdr = indoc! {"
@@ -5429,6 +5684,8 @@ fn test_map_identity_subclass_of_virtual_by_value_map_keeps_the_superclass_imple
                 assert_eq!(ffi::call_take(MySub::as_Base_unique_ptr(make())), c_int(11));
                 assert_eq!(ffi::call_give(MySub::as_Base_unique_ptr(make())), c_int(2));
                 assert_eq!(ffi::call_other(MySub::as_Base_unique_ptr(make())), c_int(6));
+                let mut base = MySub::as_Base_unique_ptr(make());
+                assert_eq!(base.pin_mut().give().len(), 2);
             },
             quote! {
                 generate!("call_take")
@@ -5444,8 +5701,11 @@ fn test_map_identity_subclass_of_virtual_by_value_map_keeps_the_superclass_imple
                 "fn take (& mut self".to_string(),
                 "fn give (& self".to_string(),
                 "fn give (& mut self".to_string(),
-                "UniquePtr < output :: std_map".to_string(),
-            ])])),
+                "MySub_give".to_string(),
+            ]),
+            make_string_finder(vec![format!(
+                "pub fn give (self : :: core :: pin :: Pin < & mut output :: Base >) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"
+            )])])),
             Some(quote! {
                 use autocxx::subclass::prelude::*;
                 #[subclass]
