@@ -4254,4 +4254,41 @@ mod map_surface_tests {
             "{impls:#?}"
         );
     }
+
+    /// Under the wrapped-references policy a map copying out both its enum
+    /// key and its enum mapped value gets `iter`, whose items are values, on
+    /// `&self` as `len` is; the methods taking a key stay stubs.
+    #[test]
+    fn wrapped_references_keep_an_iter_copying_both_sides() {
+        let colour = CopiedEnum {
+            cpp: "E".to_string(),
+            repr: EnumRepr::from_rust("u32").unwrap(),
+            variants: Vec::new(),
+        };
+        let mut copied = int_lookup(Some(Ok(colour.clone())));
+        if let MapLookup::Typed { value_enum, .. } = &mut copied {
+            *value_enum = Some(Box::new(colour));
+        }
+        let items = surface(&copied, UnsafePolicy::ReferencesWrappedAllFunctionsSafe);
+        let impls = into_iterator(&items);
+        assert_eq!(impls.len(), 1, "{items:#?}");
+        assert!(
+            impls[0].contains("type Item = (autocxx :: c_int , autocxx :: c_int)"),
+            "{impls:#?}"
+        );
+        let holder = items
+            .iter()
+            .find(|item| item.contains("pub fn len (& self)"))
+            .unwrap();
+        assert!(holder.contains("pub fn iter (& self)"), "{holder}");
+        for stub in ["get_copied", "index_mut", "try_insert", "erase"] {
+            assert!(
+                holder.contains(&format!(
+                    "fn {stub} (_uhoh : autocxx :: BindingGenerationFailure)"
+                )),
+                "{holder}"
+            );
+        }
+        assert!(!holder.contains("& 'a autocxx"), "{holder}");
+    }
 }

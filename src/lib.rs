@@ -721,7 +721,7 @@ macro_rules! throws {
 
 /// States that a C++ class is nothrow move-constructible and nothrow
 /// move-assignable, so that a bound `std::map` or `std::unordered_map` whose
-/// mapped type it is gets `try_insert`, `insert_or_assign` and `erase`.
+/// mapped type it is gets `try_insert` and `insert_or_assign`.
 ///
 /// The syntax is:
 /// `movable!("ns::Widget")`
@@ -729,7 +729,7 @@ macro_rules! throws {
 /// Name the class in full as C++ spells it, a member class with the class
 /// which declares it: `movable!("ns::Outer::Value")`.
 ///
-/// Without the directive those three methods are stubs for a class mapped
+/// Without the directive those two methods are stubs for a class mapped
 /// type, because autocxx cannot tell whether C++ can move the class into the
 /// map. With it, the value is passed in a [`cxx::UniquePtr`]:
 ///
@@ -757,8 +757,10 @@ macro_rules! throws {
 /// own move constructor or move assignment without `noexcept` is not.
 ///
 /// A class autocxx knows to be abstract, or to have no destructor it may call,
-/// keeps the stubs, which say why. A directive which names no class mapped by
-/// a bound map is a build error, since it permitted nothing.
+/// keeps the stubs, which say why, as does a map whose methods taking a key
+/// are withheld, for its key or its comparator, say. A directive which names
+/// no class mapped by a bound map is a build error, since it permitted
+/// nothing.
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.

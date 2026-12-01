@@ -144,7 +144,7 @@ pub(crate) enum MapConstruction {
     /// The comparator, hasher, key equality and allocator are the standard
     /// library's; what is left needs the analysed classes, and
     /// `settle_map_lookups` decides it.
-    Unsettled(MapConstructionChecks),
+    Unsettled(Box<MapConstructionChecks>),
     Generated,
     Refused(MapNewRefusal),
 }
@@ -154,10 +154,27 @@ pub(crate) enum MapConstruction {
 pub(crate) struct MapConstructionChecks {
     /// Classes in the key or mapped type, which dropping the map destroys.
     pub(crate) destroyed: Vec<QualifiedName>,
-    /// The keys of `std::unordered_map`s hashed by `std::hash`, the map's
-    /// own and its mapped maps', where each is a class or enum: the standard
-    /// library hashes only an enum.
+    /// The map's own key, where `std::hash` hashes it and it is a class or
+    /// enum: the standard library hashes only an enum.
     pub(crate) hashed: Vec<QualifiedName>,
+    /// The classes and enums `std::hash` hashes in the maps the map holds,
+    /// which destroying the map destroys.
+    pub(crate) inner_hashed: Vec<QualifiedName>,
+    /// The functor and allocator classes of the maps the map holds, which
+    /// destroying the map destroys.
+    pub(crate) functors: Vec<DestroyedFunctor>,
+}
+
+/// A comparator, hasher, key equality or allocator class of a map held in a
+/// bound map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DestroyedFunctor {
+    pub(crate) class: QualifiedName,
+    /// The holding map, as C++ spells it.
+    pub(crate) map: String,
+    pub(crate) role: &'static str,
+    /// The class, as C++ spells it.
+    pub(crate) ty: String,
 }
 
 impl MapConstruction {
@@ -185,8 +202,23 @@ pub(crate) enum MapNewRefusal {
     KeyHash { hasher: String, key: String },
     /// A key or mapped type C++ may not be able to destroy.
     Undestroyable { ty: String, why: String },
+    /// `std::hash` of a key the standard library does not hash, in a map
+    /// destroying the map destroys.
+    InnerKeyHash { hasher: String, key: String },
+    /// A functor or allocator of a held map C++ may not be able to destroy.
+    UndestroyableFunctor(Box<FunctorRefusal>),
     /// Template arguments autocxx cannot read.
     Unreadable(String),
+}
+
+/// A functor or allocator `ty`, standing as `role` in the held map `map`,
+/// and why C++ may not be able to destroy it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FunctorRefusal {
+    pub(crate) map: String,
+    pub(crate) role: &'static str,
+    pub(crate) ty: String,
+    pub(crate) why: String,
 }
 
 impl std::fmt::Display for MapNewRefusal {
@@ -203,6 +235,15 @@ impl std::fmt::Display for MapNewRefusal {
             Self::Undestroyable { ty, why } => write!(
                 f,
                 "dropping the map destroys its `{ty}` entries, and autocxx cannot establish that C++ can destroy one: {why}"
+            ),
+            Self::InnerKeyHash { hasher, key } => write!(
+                f,
+                "the hasher `{hasher}` hashes `{key}`, which the standard library does not hash; autocxx cannot establish that it is enabled"
+            ),
+            Self::UndestroyableFunctor(refusal) => write!(
+                f,
+                "destroying a `{}` destroys its {} `{}`, and autocxx cannot establish that C++ can destroy one: {}",
+                refusal.map, refusal.role, refusal.ty, refusal.why
             ),
             Self::Unreadable(map) => write!(
                 f,
@@ -455,17 +496,20 @@ impl MapLookup {
                 };
                 (get, iter)
             }
+            // `iter` copying out both the key and the mapped value hands out
+            // no reference, and its receiver is the `&self` `len` has.
             Self::Typed {
+                key,
+                value,
                 enum_key,
                 value_enum,
                 ..
             } => {
-                let iter = if matches!(enum_key.as_deref(), Some(Ok(_))) && value_enum.is_some() {
-                    WrappedMethods::CopyingIter
-                } else {
-                    WrappedMethods::Iter
+                let iter = match (enum_key.as_deref(), value_enum) {
+                    (Some(Ok(_)), Some(_)) => Ok((key.as_ref(), value.as_ref())),
+                    _ => Err(MapLookupRefusal::WrappedReferences(WrappedMethods::Iter)),
                 };
-                (keyed, Err(MapLookupRefusal::WrappedReferences(iter)))
+                (keyed, iter)
             }
             _ => (keyed.clone(), keyed),
         }
@@ -736,8 +780,6 @@ pub(crate) enum WrappedMethods {
     TakingAKey,
     /// `iter`, whose items reference the map.
     Iter,
-    /// `iter` over a map whose key and mapped value it would both copy.
-    CopyingIter,
 }
 
 /// The keys a `container` gets `iter` and the methods taking a key for.
@@ -856,10 +898,6 @@ impl std::fmt::Display for MapLookupRefusal {
             Self::WrappedReferences(WrappedMethods::Iter) => write!(
                 f,
                 "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and iter hands out references into the map as plain Rust references"
-            ),
-            Self::WrappedReferences(WrappedMethods::CopyingIter) => write!(
-                f,
-                "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and autocxx withholds iter under it, though over this map iter would copy out the key and the mapped value rather than reference them"
             ),
             Self::ClassValueInsertion(v) => write!(
                 f,
