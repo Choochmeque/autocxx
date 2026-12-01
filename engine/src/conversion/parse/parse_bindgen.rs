@@ -44,6 +44,7 @@ pub(crate) struct ParseBindgen<'a> {
     config: &'a IncludeCppConfig,
     apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
+    blocked_enums: HashSet<QualifiedName>,
 }
 
 pub(super) fn api_name(
@@ -82,16 +83,17 @@ impl<'a> ParseBindgen<'a> {
             config,
             apis: ApiVec::new(),
             parse_callback_results,
+            blocked_enums: HashSet::new(),
         }
     }
 
     /// Parses items found in the `bindgen` output and returns a set of
-    /// `Api`s together with some other data.
+    /// `Api`s, with the names of the enums `block!` kept out of them.
     pub(crate) fn parse_items(
         mut self,
         items: &[Item],
         source_file_contents: &str,
-    ) -> Result<ApiVec<NullPhase>, ConvertError> {
+    ) -> Result<(ApiVec<NullPhase>, HashSet<QualifiedName>), ConvertError> {
         let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
         // A `concrete!` directive is keyed on the text the user wrote, so one
         // naming a map specialization would be a second type for the one
@@ -131,7 +133,7 @@ impl<'a> ParseBindgen<'a> {
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types();
-        Ok(self.apis)
+        Ok((self.apis, self.blocked_enums))
     }
 
     /// Some API items are not populated from bindgen output, but instead
@@ -378,7 +380,9 @@ impl<'a> ParseBindgen<'a> {
                     name: api_name_qualified(ns, e.ident.clone(), self.parse_callback_results)?,
                     item: e.clone().into(),
                 };
-                if !self.config.is_on_blocklist(&api.name().to_cpp_name()) {
+                if self.config.is_on_blocklist(&api.name().to_cpp_name()) {
+                    self.blocked_enums.insert(api.name().clone());
+                } else {
                     self.apis.push(api);
                 }
                 Ok(())
