@@ -332,6 +332,10 @@ macro_rules! name {
 /// All types must already be on the allowlist by having used
 /// `generate!` or similar.
 ///
+/// autocxx names each `std::map` and `std::unordered_map` specialization
+/// itself; a `concrete!` naming one is an error. See the book's
+/// [maps chapter](https://autocxx.dev/maps.html).
+///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.
 #[macro_export]

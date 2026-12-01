@@ -9,6 +9,7 @@
 - [Pointers, references, values](references_etc.md)
 - [Storage - stack and heaps](storage.md)
 - [Built-in types](primitives.md)
+- [Maps](maps.md)
 - [C++ type and function names](naming.md)
 - [C++ functions](cpp_functions.md)
 - [C++ exceptions](exceptions.md)
