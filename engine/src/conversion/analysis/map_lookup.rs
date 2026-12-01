@@ -686,7 +686,7 @@ mod tests {
 
     fn insertion(lookup: &MapLookup) -> Result<InsertedValue, MapLookupRefusal> {
         lookup
-            .insertion(&UnsafePolicy::AllFunctionsSafe, MapContainer::Ordered)
+            .insertion(&UnsafePolicy::AllFunctionsSafe)
             .map(|(_, _, form)| form)
     }
 
@@ -758,10 +758,7 @@ mod tests {
             Err(MapLookupRefusal::UserComparator(_))
         ));
         assert!(matches!(
-            typed(int(), int(), None).insertion(
-                &UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
-                MapContainer::Ordered
-            ),
+            typed(int(), int(), None).insertion(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
             Err(MapLookupRefusal::WrappedReferences)
         ));
         assert!(matches!(
@@ -898,15 +895,5 @@ mod tests {
             lookup_arguments(&five, MapContainer::Ordered),
             Err(MapLookupRefusal::OtherKey(_))
         ));
-    }
-
-    #[test]
-    fn unordered_map_insertion_is_withheld() {
-        let lookup = typed(int(), int(), None);
-        assert!(matches!(
-            lookup.insertion(&UnsafePolicy::AllFunctionsSafe, MapContainer::Unordered),
-            Err(MapLookupRefusal::UnorderedInsertion)
-        ));
-        assert!(lookup.index_mut(&UnsafePolicy::AllFunctionsSafe).is_ok());
     }
 }

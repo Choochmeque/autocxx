@@ -276,12 +276,8 @@ impl MapLookup {
     pub(crate) fn insertion(
         &self,
         policy: &UnsafePolicy,
-        container: MapContainer,
     ) -> Result<(&Type, &Type, InsertedValue), MapLookupRefusal> {
         let (key, value, form) = self.index_mut(policy)?;
-        if container == MapContainer::Unordered {
-            return Err(MapLookupRefusal::UnorderedInsertion);
-        }
         match (self, form) {
             (
                 Self::Typed {
@@ -318,7 +314,6 @@ pub(crate) enum MapLookupRefusal {
     OtherValue(String),
     WrappedReferences,
     ClassValueInsertion(String),
-    UnorderedInsertion,
 }
 
 const MAP_KEYS: &str =
@@ -392,10 +387,6 @@ impl std::fmt::Display for MapLookupRefusal {
                 f,
                 "the mapped type `{v}` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be copied into the map"
             ),
-            Self::UnorderedInsertion => write!(
-                f,
-                "try_insert, insert_or_assign and erase are not generated for std::unordered_map yet"
-            ),
         }
     }
 }
@@ -414,8 +405,9 @@ pub(crate) enum MapShim {
     GetStr,
     /// [`MapShim::Get`] on a mutable map, answering a mutable address.
     IndexMut,
-    /// Inserts with `emplace_hint` after `lower_bound` unless the key is
-    /// present.
+    /// Inserts unless the key is present: with `emplace_hint` after
+    /// `lower_bound` in a `std::map`, with `emplace` after `find` in a
+    /// `std::unordered_map`.
     TryInsert,
     /// [`MapShim::TryInsert`], assigning the value where the key is present.
     InsertOrAssign,

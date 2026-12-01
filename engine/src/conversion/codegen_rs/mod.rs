@@ -1973,7 +1973,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
-        let insertion: [ImplItem; 3] = match lookup.insertion(self.unsafe_policy, container) {
+        let insertion: [ImplItem; 3] = match lookup.insertion(self.unsafe_policy) {
             Ok((key, value, form)) => {
                 let (key, value): (&Type, &Type) = (key, value);
                 let try_insert_id = make_ident(MapShim::TryInsert.cpp_name(name, self.config));
