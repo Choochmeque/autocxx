@@ -2114,6 +2114,11 @@ impl<'a> RsCodeGenerator<'a> {
                 // A `std::string` value is any `autocxx::StringParam`, as a
                 // `std::string` key is.
                 let string_value = form == InsertedValue::ByReference;
+                let moved = form == InsertedValue::Moved;
+                // A moved value crosses as the pointer `into_raw` released:
+                // a `UniquePtr` in the bridge needs cxx's `unique_ptr` support
+                // for the class, which one bridge in a binary at most can
+                // define, its C++ symbols being named after the class.
                 let (value_param, bridge_value_param): (Type, Type) = match form {
                     InsertedValue::ByValue => (value.clone(), bridge_value),
                     InsertedValue::ByReference => (
@@ -2122,19 +2127,20 @@ impl<'a> RsCodeGenerator<'a> {
                     ),
                     InsertedValue::Moved => (
                         parse_quote! { ::cxx::UniquePtr<#value> },
-                        parse_quote! { UniquePtr<#bridge_value> },
+                        parse_quote! { *mut #bridge_value },
                     ),
                 };
+                let shim_unsafety = moved.then(|| quote! { unsafe });
                 for id in [&try_insert_id, &insert_or_assign_id] {
                     result.extern_c_mod_items.push(parse_quote! {
-                        fn #id(self_: Pin<&mut #bridge_id>, key: &#bridge_key, value: #bridge_value_param) -> bool;
+                        #shim_unsafety fn #id(self_: Pin<&mut #bridge_id>, key: &#bridge_key, value: #bridge_value_param) -> bool;
                     });
                 }
                 if string_key {
                     for shim in [MapShim::TryInsertStr, MapShim::InsertOrAssignStr] {
                         let id = make_ident(shim.cpp_name(name, self.config));
                         result.extern_c_mod_items.push(parse_quote! {
-                            fn #id(self_: Pin<&mut #bridge_id>, key: &str, value: #bridge_value_param) -> bool;
+                            #shim_unsafety fn #id(self_: Pin<&mut #bridge_id>, key: &str, value: #bridge_value_param) -> bool;
                         });
                     }
                 }
@@ -2173,6 +2179,17 @@ impl<'a> RsCodeGenerator<'a> {
                 } else {
                     (try_insert_doc, insert_or_assign_doc)
                 };
+                let (try_insert_doc, insert_or_assign_doc) = if moved && self.config.exclude_impls {
+                    (
+                        format!("{try_insert_doc}\n\n{}", map_moved_without_impls_doc()),
+                        format!(
+                            "{insert_or_assign_doc}\n\n{}",
+                            map_moved_without_impls_doc()
+                        ),
+                    )
+                } else {
+                    (try_insert_doc, insert_or_assign_doc)
+                };
                 let key_param = key_param(key);
                 // A C++ string value goes to the shim a C++ value always went
                 // to; a Rust string value to its `_str_value` twin, which
@@ -2182,7 +2199,14 @@ impl<'a> RsCodeGenerator<'a> {
                                       str_value_shim: MapShim,
                                       str_str_value_shim: MapShim|
                  -> TokenStream {
-                    let cxx_value = call(shim, str_shim, quote! { , value });
+                    // Released in the argument list: converting the key, which
+                    // may panic, comes first and leaves the value owned.
+                    let value_arg = if moved {
+                        quote! { , ::cxx::UniquePtr::into_raw(value) }
+                    } else {
+                        quote! { , value }
+                    };
+                    let cxx_value = call(shim, str_shim, value_arg);
                     if !string_value {
                         return cxx_value;
                     }
@@ -2194,46 +2218,61 @@ impl<'a> RsCodeGenerator<'a> {
                         }
                     }
                 };
-                let try_insert_call = insertion_call(
+                // SAFETY: the shim gets the non-null pointer `into_raw`
+                // released, owned by nothing else; its first act is to own it
+                // in a `std::unique_ptr`, which destroys it moved-from or not.
+                let moved_call = |call: TokenStream| -> TokenStream {
+                    if moved {
+                        quote! { unsafe { #call } }
+                    } else {
+                        call
+                    }
+                };
+                let try_insert_call = moved_call(insertion_call(
                     MapShim::TryInsert,
                     MapShim::TryInsertStr,
                     MapShim::TryInsertStrValue,
                     MapShim::TryInsertStrStrValue,
-                );
-                let insert_or_assign_call = insertion_call(
+                ));
+                let insert_or_assign_call = moved_call(insertion_call(
                     MapShim::InsertOrAssign,
                     MapShim::InsertOrAssignStr,
                     MapShim::InsertOrAssignStrValue,
                     MapShim::InsertOrAssignStrStrValue,
-                );
+                ));
                 // The shim dereferences the pointer it moves from.
-                let null_check = |method: &str| match form {
-                    InsertedValue::Moved => {
+                let null_check = |method: &str| {
+                    moved.then(|| {
                         let message = format!(
                             "{method} was handed a null UniquePtr<{}>, so there is no value to move into the map",
                             lookup.value_cpp().unwrap_or_default()
                         );
-                        Some(quote! {
+                        quote! {
                             if value.is_null() {
                                 ::core::panic!("{}", #message);
                             }
-                        })
-                    }
-                    _ => None,
+                        }
+                    })
                 };
                 let try_insert_null_check = null_check("try_insert");
                 let insert_or_assign_null_check = null_check("insert_or_assign");
+                // `exclude_impls!` withholds this bridge's `UniquePtr` support
+                // for the class. Higher-ranked, the bound is checked where the
+                // methods are called rather than where they are defined.
+                let unique_ptr_bound = (moved && self.config.exclude_impls).then(|| {
+                    quote! { where for<'a> #value: ::cxx::memory::UniquePtrTarget }
+                });
                 [
                     parse_quote! {
                         #[doc = #try_insert_doc]
-                        pub fn try_insert(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) -> ::core::primitive::bool {
+                        pub fn try_insert(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) -> ::core::primitive::bool #unique_ptr_bound {
                             #try_insert_null_check
                             #try_insert_call
                         }
                     },
                     parse_quote! {
                         #[doc = #insert_or_assign_doc]
-                        pub fn insert_or_assign(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) -> ::core::primitive::bool {
+                        pub fn insert_or_assign(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) -> ::core::primitive::bool #unique_ptr_bound {
                             #insert_or_assign_null_check
                             #insert_or_assign_call
                         }
@@ -3835,6 +3874,13 @@ fn map_insert_or_assign_moved_doc() -> String {
      C++ destroys the moved-from `value` before this returns. Panics if \
      `value` is null. C++ copies `key` into a new entry; if an allocation \
      fails the process aborts. Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
+        .to_string()
+}
+
+fn map_moved_without_impls_doc() -> String {
+    "`exclude_impls!` leaves this `include_cpp!` without `UniquePtr` support \
+     for the value type, so this can be called only once that support comes \
+     from elsewhere."
         .to_string()
 }
 

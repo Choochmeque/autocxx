@@ -1620,10 +1620,18 @@ impl<'a> CppCodeGenerator<'a> {
                 (format!("const {holder}::mapped_type& value"), "value")
             }
             Some(InsertedValue::Moved) => (
-                format!("::std::unique_ptr<{holder}::mapped_type> value"),
+                format!("{holder}::mapped_type* autocxx_value"),
                 "::std::move(*value)",
             ),
             _ => (format!("{holder}::mapped_type value"), "value"),
+        };
+        // A moved value arrives as the pointer Rust released, owned before
+        // anything else runs.
+        let own_value = match which.insertion {
+            Some(InsertedValue::Moved) => {
+                format!("::std::unique_ptr<{holder}::mapped_type> value(autocxx_value); ")
+            }
+            _ => String::new(),
         };
         if let (Some(cpp), Some(InsertedValue::Moved)) = (&which.moved, which.insertion) {
             lines.push(format!(
@@ -1734,10 +1742,10 @@ impl<'a> CppCodeGenerator<'a> {
                         )
                     }
                     MapShim::TryInsertStr => format!(
-                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {str_key} {str_find_hint} if (autocxx_present) {{ return false; }} {str_insert_new} }}"
+                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {own_value}{str_key} {str_find_hint} if (autocxx_present) {{ return false; }} {str_insert_new} }}"
                     ),
                     MapShim::InsertOrAssignStr => format!(
-                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {str_key} {str_find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {str_insert_new} }}"
+                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {own_value}{str_key} {str_find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {str_insert_new} }}"
                     ),
                     MapShim::TryInsertStrValue => format!(
                         "inline bool {name}({holder}& self, const {holder}::key_type& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ return false; }} {str_value_insert_new} }}"
@@ -1764,10 +1772,10 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline {holder}::mapped_type* {name}({holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
                     MapShim::TryInsert => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ return false; }} {insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {own_value}{find_hint} if (autocxx_present) {{ return false; }} {insert_new} }}"
                     ),
                     MapShim::InsertOrAssign => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {own_value}{find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {insert_new} }}"
                     ),
                     MapShim::Erase => format!(
                         "inline bool {name}({holder}& self, const {holder}::key_type& key) {{ return self.erase(key) != 0; }}"
