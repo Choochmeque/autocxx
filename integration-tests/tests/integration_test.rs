@@ -4450,8 +4450,8 @@ fn test_map_lookup_member_class_value() {
 }
 
 /// A member enum key whose `<` is the built-in one: every key-taking method,
-/// each shim asserting the key's `<` cannot throw, and `iter` a stub, as for
-/// an enum declared in a namespace.
+/// each shim asserting the key's `<` cannot throw, and `iter` yielding each
+/// key copied, as for an enum declared in a namespace.
 #[test]
 fn test_map_lookup_member_enum_key() {
     run_map_fixture_test(
@@ -4469,17 +4469,22 @@ fn test_map_lookup_member_enum_key() {
             assert_eq!(ffi::kind_value(&m, ffi::mb::Outer_Kind::Small), 6);
             assert!(m.pin_mut().erase(&ffi::mb::Outer_Kind::Large));
             assert_eq!(m.len(), 1);
+            let items: Vec<(ffi::mb::Outer_Kind, u32)> = m.iter().map(|(k, v)| (k, v.0)).collect();
+            assert!(items == vec![(ffi::mb::Outer_Kind::Small, 6)]);
         },
         || {
             vec![
-                Box::new(MapStubWithheld(
-                    "iter",
-                    "the key type `mb::Outer::Kind` is an enum; its Rust binding is a Rust enum",
-                )),
                 Box::new(CppLineCount(
                     &[
                         "static_assert(noexcept(::std::declval<const ",
                         "::key_type&>() < ::std::declval<const ",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(sizeof(::std::underlying_type<",
+                        "::key_type>::type) == sizeof(",
                     ],
                     1,
                 )),
@@ -4521,11 +4526,12 @@ fn test_map_lookup_member_enum_keys_with_user_ordering_are_withheld() {
     );
 }
 
-/// Member classes as keys, a member enum as the value, and a pointer to a
-/// member class inside a vector: the map binds, and `get` and `iter` are
-/// withheld for the reasons given for ones declared in a namespace.
+/// Member classes as keys and a pointer to a member class inside a vector:
+/// the map binds, and `get` and `iter` are withheld for the reasons given for
+/// ones declared in a namespace. A member enum value is copied out, as one
+/// declared in a namespace is, and its `get` stub names it as C++ does.
 #[test]
-fn test_map_lookup_member_class_keys_and_enum_values_are_withheld() {
+fn test_map_lookup_member_class_keys_are_withheld_and_enum_values_copied() {
     run_map_fixture_test(
         MAP_MEMBER_FIXTURES,
         &[
@@ -4540,19 +4546,67 @@ fn test_map_lookup_member_class_keys_and_enum_values_are_withheld() {
         quote! {
             assert_eq!(ffi::count_by_key(&ffi::make_by_key()), 100);
             assert_eq!(ffi::count_kinds(&ffi::make_kinds()), 100);
+            assert!(ffi::make_kinds().get_copied(&autocxx::c_int(1)).is_none());
+            assert_eq!(ffi::make_kinds().iter().count(), 0);
             assert_eq!(ffi::count_lists(&ffi::make_lists()), 200);
         },
         || {
             let mut checks =
                 get_and_iter_withheld("the key type `mb::Outer::Key` is a class or enumeration");
-            checks.extend(get_and_iter_withheld(
-                "the mapped type `mb::Outer::Kind` is an enum",
-            ));
+            checks.push(Box::new(MapStubWithheld(
+                "get",
+                "the mapped type `mb::Outer::Kind` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it",
+            )));
             checks.extend(get_and_iter_withheld(
                 "the mapped type `std::vector<const mb::Outer::Pt*, std::allocator<const mb::Outer::Pt*>>` is a container",
             ));
             checks
         },
+    );
+}
+
+/// A member enum value: `get_copied` and iteration copy it out, insertion
+/// takes it by value, and a value C++ stored which is no enumerator panics
+/// with the enum's C++ name, not its flattened one.
+#[test]
+fn test_map_lookup_member_enum_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Outer { enum class Kind { Small, Large }; };
+        typedef std::map<uint32_t, Outer::Kind> Kinds;
+        inline std::unique_ptr<Kinds> make_kinds() {
+            auto m = std::make_unique<Kinds>();
+            (*m)[1] = Outer::Kind::Large;
+            return m;
+        }
+        inline void store_raw_kind(Kinds& m, uint32_t k, int32_t raw) {
+            m[k] = static_cast<Outer::Kind>(raw);
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut m = ffi::make_kinds();
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(ffi::Outer_Kind::Large));
+            assert!(m.get_copied(&autocxx::c_uint(2)).is_none());
+            assert!(m.pin_mut().try_insert(&autocxx::c_uint(2), ffi::Outer_Kind::Small));
+            let items: Vec<(u32, ffi::Outer_Kind)> = m.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(1, ffi::Outer_Kind::Large), (2, ffi::Outer_Kind::Small)]);
+            ffi::store_raw_kind(m.pin_mut(), 3, 7);
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                m.get_copied(&autocxx::c_uint(3));
+            }))
+            .expect_err("no panic");
+            assert_eq!(
+                payload.downcast_ref::<String>().map(String::as_str),
+                Some("C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators")
+            );
+        },
+        &["make_kinds", "store_raw_kind", "Outer_Kind"],
+        &[],
     );
 }
 
@@ -7050,11 +7104,6 @@ const MAP_WITHHELD: &[(&str, &str, bool)] = &[
         true,
     ),
     (
-        "enum_value",
-        "the mapped type `wh::Colour` is an enum",
-        false,
-    ),
-    (
         "vector_value",
         "the mapped type `std::vector<int, std::allocator<int>>` is a container",
         false,
@@ -7288,8 +7337,8 @@ const MAP_ENUM_KEY_FIXTURES: &str = indoc! {"
 "};
 
 /// An enum key is taken by reference by every key-taking method, each shim
-/// asserts the key's `<` cannot throw, and `iter`, which would hand out a
-/// reference to a key, is a stub.
+/// asserts the key's `<` cannot throw, and `iter` yields each key copied out
+/// and checked, never a reference to one.
 #[test]
 fn test_map_lookup_enum_key() {
     run_map_fixture_test(
@@ -7319,17 +7368,21 @@ fn test_map_lookup_enum_key() {
             assert!(m.pin_mut().erase(&ffi::ek::Colour::Blue));
             assert!(!m.pin_mut().erase(&ffi::ek::Colour::Blue));
             assert_eq!(m.len(), 2);
+            let items: Vec<(ffi::ek::Colour, u32)> = m.iter().map(|(k, v)| (k, v.0)).collect();
+            assert!(items == vec![(ffi::ek::Colour::Red, 10), (ffi::ek::Colour::Green, 6)]);
             let shades = ffi::make_shades();
             assert_eq!(shades.get(&ffi::Shade::Dark), Some(&autocxx::c_uint(7)));
             assert_eq!(shades.get(&ffi::Shade::Light), None);
+            let mut shades = shades.iter();
+            assert!(shades.next().map(|(k, v)| (k, v.0)) == Some((ffi::Shade::Dark, 7)));
+            assert!(shades.next().is_none());
         },
         || {
             vec![
-                Box::new(MapStubWithheld(
-                    "iter",
-                    "the key type `ek::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to a key is handed out",
-                )),
-                Box::new(MapStubWithheld("iter", "the key type `Shade` is an enum")),
+                make_string_finder(vec![
+                    "type Item = (output :: ek :: Colour , & 'a autocxx :: c_uint)".to_string(),
+                    "type Item = (output :: Shade , & 'a autocxx :: c_uint)".to_string(),
+                ]),
                 Box::new(CppLineCount(
                     &[
                         "static_assert(noexcept(::std::declval<const ",
@@ -7337,7 +7390,14 @@ fn test_map_lookup_enum_key() {
                     ],
                     2,
                 )),
-                Box::new(CppLineCount(&["_autocxx_cursor_0x"], 0)),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(sizeof(::std::underlying_type<",
+                        "::key_type>::type) == sizeof(",
+                    ],
+                    2,
+                )),
+                Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 2)),
             ]
         },
     );
@@ -7442,73 +7502,63 @@ const MAP_ENUM_ORDERING_FIXTURES: &str = indoc! {"
 "};
 
 /// Every map in [`MAP_ENUM_ORDERING_FIXTURES`], with the start of the reason
-/// its key-taking stubs give and of the reason its `iter` stub gives.
-const MAP_ENUM_ORDERING: &[(&str, &str, &str)] = &[
+/// its key-taking stubs give.
+const MAP_ENUM_ORDERING: &[(&str, &str)] = &[
     (
         "declared_only",
         "the key type `uo::DeclaredOnly` has a user-declared comparison operator, which replaces the built-in operator< std::less<Key> would call",
-        "the key type `uo::DeclaredOnly` is an enum",
     ),
     (
         "by_reference",
         "the key type `uo::ByReference` has a user-declared comparison operator",
-        "the key type `uo::ByReference` is an enum",
     ),
     (
         "deleted",
         "the key type `uo::Deleted` has a user-declared comparison operator",
-        "the key type `uo::Deleted` is an enum",
     ),
     (
         "befriended",
         "the key type `uo::Befriended` has a user-declared comparison operator",
-        "the key type `uo::Befriended` is an enum",
     ),
     (
         "ref_alias",
         "the key type `ua::RefAliased` has a user-declared comparison operator",
-        "the key type `ua::RefAliased` is an enum",
     ),
     (
         "throwing_ref_alias",
         "the key type `ua::ThrowingRefAliased` has a user-declared comparison operator",
-        "the key type `ua::ThrowingRefAliased` is an enum",
     ),
     (
         "enum_alias",
         "the key type `ua::EnumAliased` has a user-declared comparison operator",
-        "the key type `ua::EnumAliased` is an enum",
     ),
     (
         "const_alias",
         "the key type `ua::ConstAliased` has a user-declared comparison operator",
-        "the key type `ua::ConstAliased` is an enum",
     ),
     (
         "rvalue_alias",
         "the key type `ua::RvalueAliased` has a user-declared comparison operator",
-        "the key type `ua::RvalueAliased` is an enum",
     ),
     (
         "global_shade",
         "the key type `GlobalShade` has a user-declared comparison operator",
-        "the key type `GlobalShade` is an enum",
     ),
     (
         "late",
         "the key type `Late` has a user-declared comparison operator",
-        "the key type `Late` is an enum",
     ),
 ];
 
 /// A user-declared `operator<` over an enum key withholds every key-taking
 /// method, saying why, with no C++ behind them; the map keeps `len` and
-/// still reaches the C++ function taking it.
+/// `iter`, which compares no keys, and still reaches the C++ function taking
+/// it.
 #[test]
 fn test_map_lookup_enum_key_with_user_ordering_is_withheld() {
     let mut generate: Vec<String> = Vec::new();
     let mut calls = Vec::new();
-    for (name, _, _) in MAP_ENUM_ORDERING {
+    for (name, _) in MAP_ENUM_ORDERING {
         generate.push(format!("make_{name}"));
         generate.push(format!("count_{name}"));
         let make = quote::format_ident!("make_{}", name);
@@ -7517,6 +7567,7 @@ fn test_map_lookup_enum_key_with_user_ordering_is_withheld() {
             let m = ffi::#make();
             assert_eq!(m.len(), 0);
             assert!(m.is_empty());
+            assert_eq!(m.iter().count(), 0);
             assert_eq!(ffi::#count(&m), 100);
         });
     }
@@ -7528,7 +7579,7 @@ fn test_map_lookup_enum_key_with_user_ordering_is_withheld() {
         quote! { #(#calls)* },
         || {
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
-            for (_, reason, iter_reason) in MAP_ENUM_ORDERING {
+            for (_, reason) in MAP_ENUM_ORDERING {
                 for method in [
                     "get",
                     "index_mut",
@@ -7538,11 +7589,317 @@ fn test_map_lookup_enum_key_with_user_ordering_is_withheld() {
                 ] {
                     checks.push(Box::new(MapStubWithheld(method, reason)));
                 }
-                checks.push(Box::new(MapStubWithheld("iter", iter_reason)));
             }
             checks.push(Box::new(CppLineCount(&["static_assert(noexcept("], 0)));
             checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
             checks
+        },
+    );
+}
+
+/// Maps of enums: a scoped enum in a namespace, a global unscoped enum with
+/// an alias enumerator, enums over `uint8_t`, `int64_t` and `bool`, and a
+/// scoped enum keying a map of another enum. `store_raw_*` stores a value
+/// which is no enumerator.
+const MAP_ENUM_VALUE_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    namespace ev {
+    enum class Colour { Red, Green, Blue };
+    }
+    enum Plain { PlainA, PlainB, PlainAlias = PlainB };
+    enum class Small : uint8_t { Zero = 0, Top = 255 };
+    enum class Big : int64_t { Neg = -5, Huge = 1099511627776 };
+    enum class Flag : bool { No, Yes };
+    typedef std::map<uint32_t, ev::Colour> ColourValues;
+    typedef std::unordered_map<uint32_t, ev::Colour> UColourValues;
+    typedef std::map<ev::Colour, Small> ColourSmalls;
+    inline std::unique_ptr<ColourValues> make_colour_values() {
+        auto m = std::make_unique<ColourValues>();
+        (*m)[1] = ev::Colour::Red;
+        (*m)[3] = ev::Colour::Blue;
+        return m;
+    }
+    inline std::unique_ptr<UColourValues> make_ucolour_values() {
+        auto m = std::make_unique<UColourValues>();
+        (*m)[1] = ev::Colour::Red;
+        (*m)[3] = ev::Colour::Blue;
+        return m;
+    }
+    inline uint32_t colour_at(const ColourValues& m, uint32_t k) {
+        const auto found = m.find(k);
+        return found == m.end() ? 100 : static_cast<uint32_t>(found->second);
+    }
+    inline uint32_t ucolour_at(const UColourValues& m, uint32_t k) {
+        const auto found = m.find(k);
+        return found == m.end() ? 100 : static_cast<uint32_t>(found->second);
+    }
+    inline void store_raw_colour(ColourValues& m, uint32_t k, int32_t raw) {
+        m[k] = static_cast<ev::Colour>(raw);
+    }
+    inline void ustore_raw_colour(UColourValues& m, uint32_t k, int32_t raw) {
+        m[k] = static_cast<ev::Colour>(raw);
+    }
+    inline std::unique_ptr<std::map<uint32_t, Plain>> make_plains() {
+        auto m = std::make_unique<std::map<uint32_t, Plain>>();
+        (*m)[1] = PlainAlias;
+        (*m)[2] = PlainA;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<uint32_t, Plain>> make_uplains() {
+        auto m = std::make_unique<std::unordered_map<uint32_t, Plain>>();
+        (*m)[1] = PlainAlias;
+        (*m)[2] = PlainA;
+        return m;
+    }
+    inline std::unique_ptr<std::map<uint32_t, Small>> make_smalls() {
+        auto m = std::make_unique<std::map<uint32_t, Small>>();
+        (*m)[1] = Small::Top;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<uint32_t, Big>> make_bigs() {
+        auto m = std::make_unique<std::unordered_map<uint32_t, Big>>();
+        (*m)[1] = Big::Huge;
+        (*m)[2] = Big::Neg;
+        return m;
+    }
+    inline std::unique_ptr<std::map<uint32_t, Flag>> make_flags() {
+        auto m = std::make_unique<std::map<uint32_t, Flag>>();
+        (*m)[1] = Flag::Yes;
+        return m;
+    }
+    inline std::unique_ptr<ColourSmalls> make_colour_smalls() {
+        auto m = std::make_unique<ColourSmalls>();
+        (*m)[ev::Colour::Blue] = Small::Top;
+        (*m)[ev::Colour::Red] = Small::Zero;
+        return m;
+    }
+    inline void store_raw_colour_key(ColourSmalls& m, int32_t raw) {
+        m[static_cast<ev::Colour>(raw)] = Small::Zero;
+    }
+"};
+
+/// Every function and enum [`MAP_ENUM_VALUE_FIXTURES`] declares.
+const MAP_ENUM_VALUE_GENERATE: &[&str] = &[
+    "make_colour_values",
+    "make_ucolour_values",
+    "colour_at",
+    "ucolour_at",
+    "store_raw_colour",
+    "ustore_raw_colour",
+    "make_plains",
+    "make_uplains",
+    "make_smalls",
+    "make_bigs",
+    "make_flags",
+    "make_colour_smalls",
+    "store_raw_colour_key",
+    "ev::Colour",
+    "Plain",
+    "Small",
+    "Big",
+    "Flag",
+];
+
+/// `get` and `index_mut` of an enum mapped value are stubs pointing at
+/// `get_copied`.
+const MAP_ENUM_VALUE_REASON: &str = "the mapped type `ev::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it";
+
+fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
+    vec![
+        Box::new(MapStubWithheld("get", MAP_ENUM_VALUE_REASON)),
+        Box::new(MapStubWithheld("index_mut", MAP_ENUM_VALUE_REASON)),
+        make_string_finder(vec![
+            "pub fn get_copied (& self , key : & autocxx :: c_uint) -> :: core :: option :: Option < output :: ev :: Colour >".to_string(),
+            "type Item = (& 'a autocxx :: c_uint , output :: ev :: Colour)".to_string(),
+            "type Item = (output :: ev :: Colour , output :: Small)".to_string(),
+        ]),
+        Box::new(CppLineCount(&["inline bool ", "_autocxx_get_copied_0x"], 8)),
+        Box::new(CppLineCount(&["is_signed"], 0)),
+        Box::new(CppLineCount(
+            &[
+                "static_assert(sizeof(::std::underlying_type<",
+                "::mapped_type>::type) == sizeof(",
+            ],
+            8,
+        )),
+    ]
+}
+
+/// A scoped enum mapped value in a std::map: `get_copied` hit and miss,
+/// `try_insert`, `insert_or_assign` and `erase` seen by C++, and `iter`
+/// yielding each value copied; the same over `uint8_t`, `bool` and an
+/// unscoped enum whose alias enumerator reads back as the variant of its
+/// value; and a map with an enum key and an enum value.
+#[test]
+fn test_map_lookup_enum_value() {
+    run_map_fixture_test(
+        MAP_ENUM_VALUE_FIXTURES,
+        MAP_ENUM_VALUE_GENERATE,
+        &[],
+        quote! {
+            use ffi::ev::Colour;
+            let mut m = ffi::make_colour_values();
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(Colour::Red));
+            assert!(m.get_copied(&autocxx::c_uint(3)) == Some(Colour::Blue));
+            assert!(m.get_copied(&autocxx::c_uint(2)).is_none());
+            assert!(m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Green));
+            assert!(!m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Red));
+            assert_eq!(ffi::colour_at(&m, 2), 1);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_uint(2), Colour::Blue));
+            assert_eq!(ffi::colour_at(&m, 2), 2);
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_uint(4), Colour::Red));
+            assert!(m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert!(!m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert_eq!(ffi::colour_at(&m, 1), 100);
+            assert_eq!(m.iter().len(), 3);
+            let items: Vec<(u32, Colour)> = m.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(2, Colour::Blue), (3, Colour::Blue), (4, Colour::Red)]);
+
+            let plains = ffi::make_plains();
+            assert!(plains.get_copied(&autocxx::c_uint(1)) == Some(ffi::Plain::PlainB));
+            assert!(plains.get_copied(&autocxx::c_uint(2)) == Some(ffi::Plain::PlainA));
+            let items: Vec<(u32, ffi::Plain)> = plains.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(1, ffi::Plain::PlainB), (2, ffi::Plain::PlainA)]);
+
+            let mut smalls = ffi::make_smalls();
+            assert!(smalls.get_copied(&autocxx::c_uint(1)) == Some(ffi::Small::Top));
+            assert!(smalls.pin_mut().try_insert(&autocxx::c_uint(0), ffi::Small::Zero));
+            let items: Vec<(u32, ffi::Small)> = smalls.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(0, ffi::Small::Zero), (1, ffi::Small::Top)]);
+
+            let mut flags = ffi::make_flags();
+            assert!(flags.get_copied(&autocxx::c_uint(1)) == Some(ffi::Flag::Yes));
+            assert!(flags.pin_mut().insert_or_assign(&autocxx::c_uint(2), ffi::Flag::No));
+            let items: Vec<(u32, ffi::Flag)> = flags.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(1, ffi::Flag::Yes), (2, ffi::Flag::No)]);
+
+            let mut both = ffi::make_colour_smalls();
+            assert!(both.get_copied(&Colour::Blue) == Some(ffi::Small::Top));
+            assert!(both.get_copied(&Colour::Green).is_none());
+            assert!(both.pin_mut().try_insert(&Colour::Green, ffi::Small::Top));
+            let items: Vec<(Colour, ffi::Small)> = both.iter().collect();
+            assert!(items == vec![
+                (Colour::Red, ffi::Small::Zero),
+                (Colour::Green, ffi::Small::Top),
+                (Colour::Blue, ffi::Small::Top),
+            ]);
+        },
+        map_enum_value_checks,
+    );
+}
+
+/// The same over std::unordered_map, with an `int64_t` enum.
+#[test]
+fn test_unordered_map_lookup_enum_value() {
+    run_map_fixture_test(
+        MAP_ENUM_VALUE_FIXTURES,
+        MAP_ENUM_VALUE_GENERATE,
+        &[],
+        quote! {
+            use ffi::ev::Colour;
+            let mut m = ffi::make_ucolour_values();
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(Colour::Red));
+            assert!(m.get_copied(&autocxx::c_uint(3)) == Some(Colour::Blue));
+            assert!(m.get_copied(&autocxx::c_uint(2)).is_none());
+            assert!(m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Green));
+            assert!(!m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Red));
+            assert_eq!(ffi::ucolour_at(&m, 2), 1);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_uint(2), Colour::Blue));
+            assert_eq!(ffi::ucolour_at(&m, 2), 2);
+            assert!(m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert!(!m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert_eq!(ffi::ucolour_at(&m, 1), 100);
+            let mut items: Vec<(u32, Colour)> = m.iter().map(|(k, v)| (k.0, v)).collect();
+            items.sort_by_key(|(k, _)| *k);
+            assert!(items == vec![(2, Colour::Blue), (3, Colour::Blue)]);
+
+            let plains = ffi::make_uplains();
+            assert!(plains.get_copied(&autocxx::c_uint(1)) == Some(ffi::Plain::PlainB));
+            let mut items: Vec<(u32, ffi::Plain)> = plains.iter().map(|(k, v)| (k.0, v)).collect();
+            items.sort_by_key(|(k, _)| *k);
+            assert!(items == vec![(1, ffi::Plain::PlainB), (2, ffi::Plain::PlainA)]);
+
+            let mut bigs = ffi::make_bigs();
+            assert!(bigs.get_copied(&autocxx::c_uint(1)) == Some(ffi::Big::Huge));
+            assert!(bigs.get_copied(&autocxx::c_uint(2)) == Some(ffi::Big::Neg));
+            assert!(!bigs.pin_mut().insert_or_assign(&autocxx::c_uint(1), ffi::Big::Neg));
+            let mut items: Vec<(u32, ffi::Big)> = bigs.iter().map(|(k, v)| (k.0, v)).collect();
+            items.sort_by_key(|(k, _)| *k);
+            assert!(items == vec![(1, ffi::Big::Neg), (2, ffi::Big::Neg)]);
+        },
+        map_enum_value_checks,
+    );
+}
+
+/// A value C++ stored which is no enumerator panics `get_copied` and the
+/// iterator reaching it, naming the value and the enum; other entries read
+/// as before.
+#[test]
+fn test_map_lookup_enum_value_not_an_enumerator_panics() {
+    run_test(
+        "",
+        MAP_ENUM_VALUE_FIXTURES,
+        quote! {
+            fn panic_message(f: impl FnOnce()) -> String {
+                let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                    .expect_err("no panic");
+                payload.downcast_ref::<String>().expect("a formatted message").clone()
+            }
+            let expected = "C++ stored 99 in a `ev::Colour`, which is not one of its enumerators";
+            let mut m = ffi::make_colour_values();
+            ffi::store_raw_colour(m.pin_mut(), 7, 99);
+            assert_eq!(panic_message(|| { m.get_copied(&autocxx::c_uint(7)); }), expected);
+            assert_eq!(panic_message(|| { m.iter().for_each(drop); }), expected);
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(ffi::ev::Colour::Red));
+            let mut m = ffi::make_ucolour_values();
+            ffi::ustore_raw_colour(m.pin_mut(), 7, 99);
+            assert_eq!(panic_message(|| { m.get_copied(&autocxx::c_uint(7)); }), expected);
+            assert_eq!(panic_message(|| { m.iter().for_each(drop); }), expected);
+            assert!(m.get_copied(&autocxx::c_uint(3)) == Some(ffi::ev::Colour::Blue));
+            let mut both = ffi::make_colour_smalls();
+            ffi::store_raw_colour_key(both.pin_mut(), -3);
+            assert_eq!(
+                panic_message(|| { both.iter().for_each(drop); }),
+                "C++ stored -3 in a `ev::Colour`, which is not one of its enumerators"
+            );
+            assert!(both.get_copied(&ffi::ev::Colour::Blue) == Some(ffi::Small::Top));
+        },
+        MAP_ENUM_VALUE_GENERATE,
+        &[],
+    );
+}
+
+/// `get_copied` is a method of an enum-valued map alone.
+#[test]
+fn test_map_lookup_get_copied_only_for_enum_values() {
+    assert_withheld_method_does_not_compile(
+        "user_comparator",
+        "get_copied",
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let _ = m.get_copied(key());
+        },
+    );
+}
+
+/// `index_mut` of an enum mapped value, which would hand out a `&mut` into
+/// C++ storage, does not compile.
+#[test]
+fn test_map_index_mut_enum_value_does_not_compile() {
+    assert_withheld_method_does_not_compile(
+        "enum_value",
+        "index_mut",
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let mut m = m;
+            let _ = m.pin_mut().index_mut(key());
         },
     );
 }
@@ -8265,14 +8622,24 @@ fn test_map_iter_withheld_class_key() {
     assert_withheld_iter_does_not_compile("class_key");
 }
 
+/// The enum-keyed and enum-valued maps of [`MAP_WITHHELD_FIXTURES`] iterate,
+/// yielding the enum by value.
 #[test]
-fn test_map_iter_withheld_enum_key() {
-    assert_withheld_iter_does_not_compile("enum_key");
-}
-
-#[test]
-fn test_map_iter_withheld_enum_value() {
-    assert_withheld_iter_does_not_compile("enum_value");
+fn test_map_iter_enum_key_and_enum_value() {
+    run_test(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {
+            let keyed = ffi::make_enum_key();
+            let keyed: Option<(ffi::wh::Colour, &autocxx::c_int)> = keyed.iter().next();
+            assert!(keyed.is_none());
+            let valued = ffi::make_enum_value();
+            let valued: Option<(&autocxx::c_int, ffi::wh::Colour)> = valued.iter().next();
+            assert!(valued.is_none());
+        },
+        &["make_enum_key", "make_enum_value"],
+        &[],
+    );
 }
 
 #[test]
@@ -10747,11 +11114,6 @@ const UMAP_WITHHELD: &[(&str, &str, bool)] = &[
     (
         "enum_key",
         "the key type `uw::Colour` is a class or enumeration",
-        false,
-    ),
-    (
-        "enum_value",
-        "the mapped type `uw::Colour` is an enum",
         false,
     ),
     (
