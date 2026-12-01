@@ -1,0 +1,430 @@
+Subject: Report comparison operators declared over an enumeration through `ParseCallbacks`
+
+Two values of an enumeration type compare with a built-in operator: `a < b`
+orders them as their underlying integers order, and cannot throw. A
+non-template `operator<`, `operator==` and so on declared over the type
+replaces it. Overload resolution drops the built-in candidate whose parameters
+are the user operator's, so `std::less<E>` and `std::equal_to<E>` call the
+user's function, whatever it does, wherever argument-dependent lookup finds
+it: in the enumeration's namespace, or as a friend of the class the
+enumeration is nested in.
+
+bindgen says nothing about any of this. An operator at namespace scope reaches
+`Function::parse` and, for want of an identifier to generate it under, is
+usually dropped there; a friend function is not a member, and the visitor in
+`CompInfo::from_ty` passes over the `CXCursor_FriendDecl` holding one. A
+consumer which emits C++ of its own cannot tell an enumeration which compares
+as its underlying integer from one which does not, and a consumer which relies
+on the built-in comparison - that it is a strict ordering, that it does not
+throw - has no way to know when it has been replaced.
+
+`--report-comparison-operators` records each non-template function declaration
+spelled `operator==`, `operator!=`, `operator<`, `operator>`, `operator<=`,
+`operator>=` or `operator<=>` one of whose parameters names an enumeration,
+through any reference, `const` and alias. Two places see them: `parse_one`,
+which every declaration at namespace scope passes through before `Item::parse`
+decides what to make of it, and the friend declarations `CompInfo::from_ty`
+visits. Recording before `Item::parse` means a declaration is seen whether or
+not bindgen goes on to generate a function for it, and whether it is defined,
+deleted or only declared.
+
+The report is made from the enumeration's codegen, through
+`denote_comparison_operator`, for every operator one of whose parameters is
+that enumeration: which comparison it is, and the enumeration each parameter
+names, so that a consumer can tell `operator<(E, E)` from `operator<(E, int)`.
+It is made there rather than where the operator was found because the operator
+may precede the enumeration's definition, and because only once everything is
+parsed can a parameter's type be resolved to the item codegen reports the
+enumeration as.
+
+Function templates are not recorded. libclang gives one a
+`CXCursor_FunctionTemplate`, and for two operands of the same enumeration type
+a template never beats the built-in candidate, which is an exact match and not
+a template specialization.
+
+Each declaration is reported, so a function declared and later defined is
+reported twice. That is the consumer's to fold together; the alternative is
+deduplicating by a declaration identity which C++ allows to be spread across
+headers.
+
+Opt-in, because a report made unconditionally would be a new one for every
+consumer which already implements `ParseCallbacks`. With the option off nothing
+changes at all.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -537,6 +537,31 @@
+     ) {
+     }
+ 
++    /// Report one non-member comparison operator declared over an
++    /// enumeration.
++    ///
++    /// C++ compares two values of an enumeration type with a built-in
++    /// operator unless a non-template `operator<`, `operator==` or the like
++    /// declared over that type replaces it - found by argument-dependent
++    /// lookup, so declared in the enumeration's namespace or as a friend of the
++    /// class it is nested in. bindgen generates nothing for such an operator
++    /// and says nothing about it, so a consumer cannot tell an enumeration
++    /// which compares as its underlying integer does from one which does not.
++    ///
++    /// Called, for each enumeration codegen writes out, once for every
++    /// declaration of every comparison operator one of whose parameters is
++    /// that enumeration: one at namespace scope, and one declared as a friend
++    /// inside a class. Each redeclaration is reported, so one operator may be
++    /// reported more than once. An operator *template* is not reported: for
++    /// two operands of one enumeration type, overload resolution never prefers
++    /// one to the built-in operator.
++    fn denote_comparison_operator(
++        &self,
++        _enumeration: DiscoveredItemId,
++        _operator: ComparisonOperatorInfo<'_>,
++    ) {
++    }
++
+     /// Report the exception specification a C++ function was declared with.
+     ///
+     /// Nothing bindgen generates carries one, and no ABI mangles one into a
+@@ -1037,6 +1062,43 @@
+     pub visibility: Visibility,
+ }
+ 
++/// Which comparison a [`ParseCallbacks::denote_comparison_operator`] report
++/// is of.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++#[non_exhaustive]
++pub enum ComparisonOperator {
++    /// `operator==`.
++    Equal,
++    /// `operator!=`.
++    NotEqual,
++    /// `operator<`.
++    Less,
++    /// `operator>`.
++    Greater,
++    /// `operator<=`.
++    LessEqual,
++    /// `operator>=`.
++    GreaterEqual,
++    /// `operator<=>`, from which C++20 rewrites the four relational
++    /// comparisons.
++    ThreeWay,
++}
++
++/// What [`ParseCallbacks::denote_comparison_operator`] reports about one
++/// comparison operator.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct ComparisonOperatorInfo<'a> {
++    /// Which comparison it is.
++    pub operator: ComparisonOperator,
++
++    /// The enumeration each parameter names, in declaration order, through
++    /// any reference, `const` and alias; `None` for a parameter which names
++    /// no enumeration, or one codegen writes nothing for. The enumeration the
++    /// report is made for is among them.
++    pub parameters: &'a [Option<DiscoveredItemId>],
++}
++
+ /// Whether a method is virtual or pure virtual.
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+ pub enum Virtualness {
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -5318,6 +5318,7 @@
+             ctx.options()
+                 .for_each_callback(|cb| cb.denote_scoped_enum(id));
+         }
++        ctx.report_comparison_operators_over(item.id());
+ 
+         let mut builder = EnumBuilder::new(
+             &name,
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -2088,6 +2088,17 @@
+                         }
+                     }
+                 }
++                // A friend function is no member, and C++ finds one declared
++                // here only by argument-dependent lookup, which is how it
++                // finds an operator over an enumeration nested in the class.
++                CXCursor_FriendDecl
++                    if ctx.options().report_comparison_operators =>
++                {
++                    cur.visit(|friend| {
++                        ctx.note_comparison_operator(&friend);
++                        CXChildVisit_Continue
++                    });
++                }
+                 // Intentionally not handled
+                 CXCursor_CXXAccessSpecifier | CXCursor_CXXFinalAttr => {}
+                 _ => {
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -11,7 +11,7 @@
+     CanDerive, CanDeriveCopy, CanDeriveDebug, CanDeriveDefault, CanDeriveEq,
+     CanDeriveHash, CanDeriveOrd, CanDerivePartialEq, CanDerivePartialOrd,
+ };
+-use super::function::Function;
++use super::function::{ComparisonOperatorDeclaration, Function};
+ use super::int::IntKind;
+ use super::item::{IsOpaque, Item, ItemAncestors, ItemSet};
+ use super::item_kind::ItemKind;
+@@ -19,6 +19,7 @@
+ use super::template::{TemplateInstantiation, TemplateParameters};
+ use super::traversal::{self, Edge, ItemTraversal};
+ use super::ty::{FloatKind, Type, TypeKind};
++use crate::callbacks::{ComparisonOperatorInfo, DiscoveredItemId};
+ use crate::clang::{self, ABIKind, Cursor};
+ use crate::codegen::CodegenError;
+ use crate::ir::item::ItemCanonicalName;
+@@ -436,6 +437,10 @@
+     /// template parameter. See `saw_dependent_length_array`.
+     dependent_length_arrays: HashSet<ItemId>,
+ 
++    /// The non-member comparison operators declared over an enumeration,
++    /// recorded during parsing for `--report-comparison-operators`.
++    comparison_operators: Vec<ComparisonOperatorDeclaration>,
++
+     /// Whether a bindgen complex was generated
+     generated_bindgen_complex: Cell<bool>,
+ 
+@@ -660,6 +665,7 @@
+             generated_bindgen_float16: Cell::new(false),
+             generated_opaque_array: Default::default(),
+             dependent_length_arrays: Default::default(),
++            comparison_operators: Default::default(),
+             allowlisted: None,
+             blocklisted_types_implement_traits: Default::default(),
+             codegen_items: None,
+@@ -3185,6 +3191,63 @@
+         self.dependent_length_arrays.contains(&id)
+     }
+ 
++    /// Record `cursor` if it declares a comparison operator over an
++    /// enumeration and `--report-comparison-operators` asks for them.
++    pub(crate) fn note_comparison_operator(&mut self, cursor: &Cursor) {
++        if !self.options().report_comparison_operators {
++            return;
++        }
++        if let Some(operator) = ComparisonOperatorDeclaration::from_cursor(cursor) {
++            self.comparison_operators.push(operator);
++        }
++    }
++
++    /// Report, for the enumeration parsed as `id`, every comparison operator
++    /// recorded over it.
++    ///
++    /// Answered at codegen, when every declaration has been parsed: an
++    /// operator may be declared before the enumeration is defined, or after
++    /// anything using it.
++    pub(crate) fn report_comparison_operators_over(&self, id: ItemId) {
++        for operator in &self.comparison_operators {
++            let parameters: Vec<_> = operator
++                .parameters()
++                .iter()
++                .map(|parameter| {
++                    parameter
++                        .as_ref()
++                        .and_then(|declaration| {
++                            self.get_resolved_type(declaration)
++                        })
++                        .map(|ty| {
++                            ty.into_resolver()
++                                .through_type_refs()
++                                .resolve(self)
++                                .id()
++                        })
++                })
++                .collect();
++            if !parameters.contains(&Some(id)) {
++                continue;
++            }
++            let parameters: Vec<_> = parameters
++                .into_iter()
++                .map(|parameter| {
++                    parameter.map(|id| DiscoveredItemId::new(id.as_usize()))
++                })
++                .collect();
++            self.options().for_each_callback(|cb| {
++                cb.denote_comparison_operator(
++                    DiscoveredItemId::new(id.as_usize()),
++                    ComparisonOperatorInfo {
++                        operator: operator.operator(),
++                        parameters: &parameters,
++                    },
++                );
++            });
++        }
++    }
++
+     /// Call if an opaque array is generated
+     pub(crate) fn generated_opaque_array(&self, align: usize) {
+         self.generated_opaque_array.borrow_mut().insert(align);
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -6,7 +6,7 @@
+ use super::item::Item;
+ use super::traversal::{EdgeKind, Trace, Tracer};
+ use super::ty::TypeKind;
+-use crate::callbacks::{ItemInfo, ItemKind};
++use crate::callbacks::{ComparisonOperator, ItemInfo, ItemKind};
+ use crate::clang::{self, ABIKind, Attribute};
+ use crate::parse::{ClangSubItemParser, ParseError, ParseResult};
+ use clang_sys::{
+@@ -1450,3 +1450,82 @@
+         }
+     }
+ }
++
++/// A non-member comparison operator one of whose parameters is an
++/// enumeration, recorded by `--report-comparison-operators`.
++///
++/// Read off the declaration's cursor rather than off any function bindgen
++/// made of it: an operator is a function bindgen may generate nothing for, and
++/// a friend defined in a class is never parsed as a function at all.
++#[derive(Debug, Clone)]
++pub(crate) struct ComparisonOperatorDeclaration {
++    operator: ComparisonOperator,
++    parameters: Vec<Option<clang::CanonicalTypeDeclaration>>,
++}
++
++impl ComparisonOperatorDeclaration {
++    /// Read one off a cursor.
++    ///
++    /// `None` for anything but a non-template function C++ spells as a
++    /// comparison operator, and for one none of whose parameters is an
++    /// enumeration. A function template is a `CXCursor_FunctionTemplate`, and
++    /// is passed over: for operands of one enumeration type, a template never
++    /// wins over the built-in operator.
++    pub(crate) fn from_cursor(cursor: &clang::Cursor) -> Option<Self> {
++        if cursor.kind() != clang_sys::CXCursor_FunctionDecl {
++            return None;
++        }
++        let operator = match cursor.spelling().strip_prefix("operator")? {
++            "==" => ComparisonOperator::Equal,
++            "!=" => ComparisonOperator::NotEqual,
++            "<" => ComparisonOperator::Less,
++            ">" => ComparisonOperator::Greater,
++            "<=" => ComparisonOperator::LessEqual,
++            ">=" => ComparisonOperator::GreaterEqual,
++            "<=>" => ComparisonOperator::ThreeWay,
++            _ => return None,
++        };
++        let parameters: Vec<_> = cursor
++            .cur_type()
++            .args()?
++            .iter()
++            .map(|parameter| {
++                // An alias may spell the reference, so it comes off the
++                // canonical type rather than the written one.
++                let parameter = parameter.canonical_type();
++                let parameter = match parameter.kind() {
++                    clang_sys::CXType_LValueReference |
++                    clang_sys::CXType_RValueReference => parameter
++                        .pointee_type()
++                        .map_or(parameter, |referent| referent.canonical_type()),
++                    _ => parameter,
++                };
++                if parameter.kind() == clang_sys::CXType_Enum {
++                    parameter.canonical_declaration(None)
++                } else {
++                    None
++                }
++            })
++            .collect();
++        if parameters.iter().all(Option::is_none) {
++            return None;
++        }
++        Some(Self {
++            operator,
++            parameters,
++        })
++    }
++
++    /// Which comparison it is.
++    pub(crate) fn operator(&self) -> ComparisonOperator {
++        self.operator
++    }
++
++    /// The enumeration each parameter names, through any reference, `const`
++    /// and alias; `None` for a parameter which names none.
++    pub(crate) fn parameters(
++        &self,
++    ) -> &[Option<clang::CanonicalTypeDeclaration>] {
++        &self.parameters
++    }
++}
+--- a/lib.rs
++++ b/lib.rs
+@@ -1131,6 +1131,11 @@
+         return;
+     }
+ 
++    // Every declaration at namespace scope passes through here, whatever
++    // `Item::parse` goes on to make of it, which for an operator may be
++    // nothing at all.
++    ctx.note_comparison_operator(&cursor);
++
+     match Item::parse(cursor, parent, ctx) {
+         Ok(..) => {}
+         Err(ParseError::Continue) => {}
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -487,6 +487,10 @@
+     /// Report the call operators of a class through `ParseCallbacks`.
+     #[arg(long)]
+     report_call_operators: bool,
++    /// Report the comparison operators declared over each enumeration
++    /// through `ParseCallbacks`.
++    #[arg(long)]
++    report_comparison_operators: bool,
+     /// Always be specific about the 'receiver' of a virtual function.
+     #[arg(long)]
+     use_specific_virtual_function_receiver: bool,
+@@ -742,6 +746,7 @@
+         report_member_function_templates,
+         report_conversion_functions,
+         report_call_operators,
++        report_comparison_operators,
+         use_specific_virtual_function_receiver,
+         use_distinct_char16_t,
+         use_distinct_wchar_t,
+@@ -1065,6 +1070,7 @@
+             report_member_function_templates,
+             report_conversion_functions,
+             report_call_operators,
++            report_comparison_operators,
+             use_specific_virtual_function_receiver,
+             use_distinct_char16_t,
+             use_distinct_wchar_t,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -305,6 +305,27 @@
+         as_args: "--report-call-operators",
+     },
+ 
++    /// Report the non-member comparison operators declared over each
++    /// enumeration through [`ParseCallbacks::denote_comparison_operator`]. One
++    /// replaces the built-in comparison of the enumeration's values, and
++    /// bindgen otherwise generates nothing for it and says nothing about it.
++    ///
++    /// Nothing is generated for them with the option on either.
++    ///
++    /// [`ParseCallbacks::denote_comparison_operator`]:
++    ///     callbacks::ParseCallbacks::denote_comparison_operator
++    report_comparison_operators: bool {
++        methods: {
++            /// If this is true, report the comparison operators declared over
++            /// each enumeration through `ParseCallbacks`.
++            pub fn report_comparison_operators(mut self, doit: bool) -> Builder {
++                self.options.report_comparison_operators = doit;
++                self
++            }
++        },
++        as_args: "--report-comparison-operators",
++    },
++
+     /// Use a newtype wrapper to denote types which are `const` in their own
+     /// right, as opposed to pointing at something `const`. Rust has no
+     /// spelling for that - `const int` and `int` are both `c_int`, and
