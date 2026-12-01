@@ -14,6 +14,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 env:
   RUST_BACKTRACE: short
   # CI builds don't benefit very much from this and it has bugs
@@ -31,36 +34,56 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Decides which jobs and matrix legs this run starts; .github/ci/plan.py
+  # holds the rules and the legs themselves. Every other job needs it, so a
+  # failure here fails the run rather than skipping its way to green.
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run_test: ${{ steps.plan.outputs.run_test }}
+      test_matrix: ${{ steps.plan.outputs.test_matrix }}
+      run_msrv: ${{ steps.plan.outputs.run_msrv }}
+      run_test_libclang: ${{ steps.plan.outputs.run_test_libclang }}
+      test_libclang_matrix: ${{ steps.plan.outputs.test_libclang_matrix }}
+      run_examples: ${{ steps.plan.outputs.run_examples }}
+      examples_matrix: ${{ steps.plan.outputs.examples_matrix }}
+      run_sanitizer: ${{ steps.plan.outputs.run_sanitizer }}
+      run_force_wrapper_generation: ${{ steps.plan.outputs.run_force_wrapper_generation }}
+      run_clippy: ${{ steps.plan.outputs.run_clippy }}
+      run_outdated: ${{ steps.plan.outputs.run_outdated }}
+      run_fmt: ${{ steps.plan.outputs.run_fmt }}
+      run_patch_series: ${{ steps.plan.outputs.run_patch_series }}
+      run_doc: ${{ steps.plan.outputs.run_doc }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        run: python3 .github/ci/plan.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # The plan's own decision table. Needs nothing, so that it still runs when
+  # the plan job is what broke.
+  plan-check:
+    name: Plan self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 .github/ci/plan.py self-test
+
   test:
     name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}
     runs-on: ${{matrix.os || 'ubuntu'}}-latest
 
+    needs: plan
+    if: needs.plan.outputs.run_test == 'true'
     strategy:
       fail-fast: false
-
-      matrix:
-        include:
-          - rust: nightly
-          - rust: beta
-          - rust: stable
-          - name: macOS
-            rust: nightly
-            os: macos
-          # Disabled upstream in 2022 for never-diagnosed failures
-          # (google/autocxx#1134). Turned back on advisorily in 2026, which
-          # revealed the cause of eight of its ten failures: nothing told
-          # clang to parse headers for a GNU target, so it used Microsoft's
-          # standard library and ABI while g++ compiled the generated C++
-          # against libstdc++. With that fixed (engine/src/clang_target.rs)
-          # the leg ran fully green and the job is blocking like its msvc
-          # sibling.
-          - name: Windows (gnu)
-            rust: nightly-x86_64-pc-windows-gnu
-            os: windows
-          - name: Windows (msvc)
-            rust: nightly-x86_64-pc-windows-msvc
-            os: windows
-            flags: /EHsc
+      # The legs and what each one is for are in .github/ci/plan.py.
+      matrix: ${{ fromJSON(needs.plan.outputs.test_matrix) }}
     env:
       CXXFLAGS: ${{matrix.flags}}
       # Replaced wholesale before the first step that compiles any of the
@@ -130,6 +153,8 @@ jobs:
   # something the `test` job already knows.
   msrv:
     name: MSRV
+    needs: plan
+    if: needs.plan.outputs.run_msrv == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -158,10 +183,12 @@ jobs:
   test-libclang:
     name: Test libclang ${{matrix.libclang}}
     runs-on: ubuntu-24.04  # apt.llvm.org has no repository for Ubuntu 26.04 yet, which ubuntu-latest resolves to since 2026-11
+    needs: plan
+    if: needs.plan.outputs.run_test_libclang == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        libclang: [19, 21, 22, 23]
+      # The versions are in .github/ci/plan.py.
+      matrix: ${{ fromJSON(needs.plan.outputs.test_libclang_matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -181,26 +208,12 @@ jobs:
   examples:
     name: Examples ${{matrix.name || format('Rust {0}', matrix.rust)}}
     runs-on: ${{matrix.os || 'ubuntu'}}-latest
+    needs: plan
+    if: needs.plan.outputs.run_examples == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - rust: nightly
-          - rust: beta
-          - rust: stable
-          - name: macOS
-            rust: nightly
-            os: macos
-          - name: Windows (gnu)
-            rust: nightly-x86_64-pc-windows-gnu
-            os: windows
-          - name: Windows (msvc)
-            rust: nightly-x86_64-pc-windows-msvc
-            os: windows
-            # For cxx's build script compiling cxx.cc: it adds no /EH
-            # model, and deny_warnings below makes its C4530 fatal.
-            # autocxx's own Builder passes /EHsc regardless.
-            flags: /EHsc
+      # The legs and what each one is for are in .github/ci/plan.py.
+      matrix: ${{ fromJSON(needs.plan.outputs.examples_matrix) }}
     env:
       CXXFLAGS: ${{matrix.flags}}
       # Build-only job, so =0 is nearly free: no test ever runs here. Build
@@ -280,6 +293,8 @@ jobs:
 
   sanitizer:
     name: Address Sanitizer
+    needs: plan
+    if: needs.plan.outputs.run_sanitizer == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -311,6 +326,8 @@ jobs:
 
   force-wrapper-generation:
     name: Test forcing wrapper generation
+    needs: plan
+    if: needs.plan.outputs.run_force_wrapper_generation == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -325,6 +342,8 @@ jobs:
   # Clippy check
   clippy:
     name: Clippy
+    needs: plan
+    if: needs.plan.outputs.run_clippy == 'true'
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -341,6 +360,8 @@ jobs:
   # Mention outdated dependencies
   outdated:
     name: Outdated
+    needs: plan
+    if: needs.plan.outputs.run_outdated == 'true'
     runs-on: ubuntu-latest
     env:
       CARGO_TERM_COLOR: always
@@ -352,6 +373,8 @@ jobs:
   # Check rustfmt is good
   fmt:
     name: Format
+    needs: plan
+    if: needs.plan.outputs.run_fmt == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -375,6 +398,8 @@ jobs:
   # of any job.
   patch-series:
     name: Patch series applies
+    needs: plan
+    if: needs.plan.outputs.run_patch_series == 'true'
     runs-on: ubuntu-latest
     env:
       # No test runs here - see the note on RUSTFLAGS at the top of the file.
@@ -390,6 +415,8 @@ jobs:
   # Detect cases where documentation links don't resolve and such.
   doc:
     name: Docs
+    needs: plan
+    if: needs.plan.outputs.run_doc == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
