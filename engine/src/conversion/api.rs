@@ -8,7 +8,7 @@
 
 use crate::vendored_bindgen::callbacks::{
     Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
-    SpecialMemberKind, TypeLayout, Virtualness,
+    SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
 };
 
 use syn::{
@@ -22,7 +22,7 @@ use crate::{
         Attribute, FnArg, Ident, ItemConst, ItemEnum, ItemStruct, ItemType, ReturnType, Type,
         Visibility,
     },
-    parse_callbacks::CppOriginalName,
+    parse_callbacks::{CppOriginalName, FunctorSpecialization},
 };
 use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath, UnsafePolicy};
 use indexmap::map::IndexMap as HashMap;
@@ -155,8 +155,11 @@ pub(crate) struct MapConstructionChecks {
     /// Classes in the key or mapped type, which dropping the map destroys.
     pub(crate) destroyed: Vec<QualifiedName>,
     /// The map's own key, where `std::hash` hashes it and it is a class or
-    /// enum: the standard library hashes only an enum.
-    pub(crate) hashed: Vec<QualifiedName>,
+    /// enum: the standard library hashes only an enum. With its C++ spelling.
+    pub(crate) hashed: Vec<(QualifiedName, String)>,
+    /// The key of a `std::map`, where it is a class or enum, which `new`
+    /// value-initializes a `std::less` of; with its C++ spelling.
+    pub(crate) ordered: Option<Box<(QualifiedName, String)>>,
     /// The classes and enums `std::hash` hashes in the maps the map holds,
     /// which destroying the map destroys.
     pub(crate) inner_hashed: Vec<QualifiedName>,
@@ -200,6 +203,16 @@ pub(crate) enum MapNewRefusal {
     },
     /// `std::hash` of a key the standard library does not hash.
     KeyHash { hasher: String, key: String },
+    /// A comparator, hasher or key equality, `functor` in its `role`, which
+    /// a specialization of the program's may replace.
+    SpecializedFunctor {
+        role: &'static str,
+        functor: String,
+        of_the_enum: bool,
+    },
+    /// An enum key nothing reported, so nothing says whether the functors
+    /// named are specialized.
+    UnknownSpecializations(String),
     /// A key or mapped type C++ may not be able to destroy.
     Undestroyable { ty: String, why: String },
     /// `std::hash` of a key the standard library does not hash, in a map
@@ -231,6 +244,26 @@ impl std::fmt::Display for MapNewRefusal {
             Self::KeyHash { hasher, key } => write!(
                 f,
                 "the hasher `{hasher}` hashes `{key}`, which the standard library does not hash; autocxx cannot establish that it is enabled and default-constructible"
+            ),
+            Self::SpecializedFunctor {
+                role,
+                functor,
+                of_the_enum: true,
+            } => write!(
+                f,
+                "the {role} `{functor}` is a specialization the program declares; autocxx cannot establish that it is default-constructible, so new is generated only for the standard library's own"
+            ),
+            Self::SpecializedFunctor {
+                role,
+                functor,
+                of_the_enum: false,
+            } => write!(
+                f,
+                "the {role} `{functor}` may be a partial specialization the program declares, which autocxx cannot rule out; autocxx cannot establish that it is default-constructible, so new is not generated"
+            ),
+            Self::UnknownSpecializations(functors) => write!(
+                f,
+                "autocxx cannot establish whether {functors} is a specialization the program declares, so new is not generated"
             ),
             Self::Undestroyable { ty, why } => write!(
                 f,
@@ -325,12 +358,13 @@ pub(crate) enum MapLookup {
         mapped_class: Box<MappedClass>,
     },
     Withheld(MapLookupRefusal),
-    /// A `std::map` keyed by a class or enum, which `settle_map_lookups`
-    /// decides: `lookup` if `key` is an enum autocxx generates, otherwise
+    /// A map keyed by a class or enum, which `settle_map_lookups` decides:
+    /// `lookup` if `key` is an enum autocxx generates, otherwise
     /// [`MapLookupRefusal::ClassOrEnumKey`].
     KeyUnsettled {
         key: QualifiedName,
         key_cpp: String,
+        container: MapContainer,
         lookup: Box<MapLookup>,
     },
 }
@@ -721,16 +755,28 @@ impl MapLookup {
 pub(crate) enum MapLookupRefusal {
     FloatKey(String, MapContainer),
     PointerKey(String),
-    CharacterKey(String, MapContainer),
-    ContainerKey(String, MapContainer),
-    ClassOrEnumKey(String, MapContainer),
-    OtherKey(String, MapContainer),
+    CharacterKey(String),
+    ContainerKey(String),
+    ClassOrEnumKey(String),
+    OtherKey(String),
     /// A non-template comparison operator over the enum key replaces the
     /// built-in `<`.
     UserEnumOrdering(String),
     /// Nothing reported whether the enum key has a comparison operator of its
     /// own.
     UnknownEnumOrdering(String),
+    /// A non-template `operator==` over the enum key replaces the built-in
+    /// `==`.
+    UserEnumEquality(String),
+    /// A specialization of a standard functor which may replace the standard
+    /// library's for the enum key.
+    SpecializedFunctor {
+        key: String,
+        specialization: FunctorSpecialization,
+    },
+    /// Nothing reported whether the enum key has a standard functor
+    /// specialized for it.
+    UnknownSpecializations(String),
     /// An enum key or mapped type which cannot be copied out of the map.
     UncopyableEnum {
         role: &'static str,
@@ -782,59 +828,62 @@ pub(crate) enum WrappedMethods {
     Iter,
 }
 
-/// The keys a `container` gets `iter` and the methods taking a key for.
-fn map_keys(container: MapContainer) -> &'static str {
-    match container {
-        MapContainer::Ordered => {
-            "iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys"
-        }
-        MapContainer::Unordered => {
-            "iter and the methods taking a key are generated only for bool, built-in integer and std::string keys"
-        }
+/// The keys both containers get `iter` and the methods taking a key for.
+const MAP_KEYS: &str = "iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys";
+
+/// The C++ name of a standard functor.
+fn functor_name(functor: StandardFunctor) -> &'static str {
+    match functor {
+        StandardFunctor::Hash => "std::hash",
+        StandardFunctor::Less => "std::less",
+        StandardFunctor::EqualTo => "std::equal_to",
+    }
+}
+
+/// What a standard functor does to keys.
+fn functor_use(functor: StandardFunctor) -> &'static str {
+    match functor {
+        StandardFunctor::Hash => "hashes",
+        StandardFunctor::Less => "orders",
+        StandardFunctor::EqualTo => "compares",
     }
 }
 
 impl std::fmt::Display for MapLookupRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::FloatKey(k, container @ MapContainer::Ordered) => write!(
+            Self::FloatKey(k, MapContainer::Ordered) => write!(
                 f,
                 "the key type `{k}` is floating-point; {} (NaN does not order under std::less)",
-                map_keys(*container)
+                MAP_KEYS
             ),
-            Self::FloatKey(k, container @ MapContainer::Unordered) => write!(
+            Self::FloatKey(k, MapContainer::Unordered) => write!(
                 f,
                 "the key type `{k}` is floating-point; {} (NaN is not equal to itself)",
-                map_keys(*container)
+                MAP_KEYS
             ),
             Self::PointerKey(k) => write!(
                 f,
                 "the key type `{k}` is a pointer; iter and the methods taking a key are not generated for pointer keys"
             ),
-            Self::CharacterKey(k, container) => write!(
+            Self::CharacterKey(k) => write!(
                 f,
                 "the key type `{k}` is a character type; {}",
-                map_keys(*container)
+                MAP_KEYS
             ),
-            Self::ContainerKey(k, container) => write!(
+            Self::ContainerKey(k) => write!(
                 f,
                 "the key type `{k}` is a container; {}",
-                map_keys(*container)
+                MAP_KEYS
             ),
-            Self::ClassOrEnumKey(k, container @ MapContainer::Ordered) => write!(
+            Self::ClassOrEnumKey(k) => write!(
                 f,
-                "the key type `{k}` is a class, or an enum autocxx does not generate; {}",
-                map_keys(*container)
+                "the key type `{k}` is a class, or an enum autocxx does not generate; {MAP_KEYS}"
             ),
-            Self::ClassOrEnumKey(k, container @ MapContainer::Unordered) => write!(
-                f,
-                "the key type `{k}` is a class or enum; {}",
-                map_keys(*container)
-            ),
-            Self::OtherKey(k, container) => write!(
+            Self::OtherKey(k) => write!(
                 f,
                 "the key type `{k}` is not supported; {}",
-                map_keys(*container)
+                MAP_KEYS
             ),
             Self::UserEnumOrdering(k) => write!(
                 f,
@@ -843,6 +892,43 @@ impl std::fmt::Display for MapLookupRefusal {
             Self::UnknownEnumOrdering(k) => write!(
                 f,
                 "autocxx cannot establish whether the key type `{k}` has a user-declared comparison operator, so the methods taking a key are not generated"
+            ),
+            Self::UserEnumEquality(k) => write!(
+                f,
+                "the key type `{k}` has a user-declared operator==, which replaces the built-in operator== std::equal_to<Key> would call; autocxx cannot establish that it does not throw or that it agrees with std::hash<Key>, so the methods taking a key are generated only where the built-in comparison is used"
+            ),
+            Self::SpecializedFunctor {
+                key,
+                specialization:
+                    FunctorSpecialization {
+                        functor,
+                        of_the_enum: true,
+                    },
+            } => {
+                let name = functor_name(*functor);
+                write!(
+                    f,
+                    "the key type `{key}` has a specialization of {name} the program declares, which replaces the standard library's {name}<Key>; autocxx cannot establish that it does not throw or how it {} keys, so the methods taking a key are generated only where the standard library's {name}<Key> is used",
+                    functor_use(*functor)
+                )
+            }
+            Self::SpecializedFunctor {
+                key,
+                specialization:
+                    FunctorSpecialization {
+                        functor,
+                        of_the_enum: false,
+                    },
+            } => {
+                let name = functor_name(*functor);
+                write!(
+                    f,
+                    "the program declares a partial specialization of {name}, or one over a type autocxx cannot read, which autocxx cannot rule out for the key type `{key}` and which would replace the standard library's {name}<Key>, so the methods taking a key are not generated"
+                )
+            }
+            Self::UnknownSpecializations(k) => write!(
+                f,
+                "autocxx cannot establish whether the program declares a specialization of std::hash, std::less or std::equal_to for the key type `{k}`, so the methods taking a key are not generated"
             ),
             Self::UncopyableEnum { role, ty, why } => write!(
                 f,

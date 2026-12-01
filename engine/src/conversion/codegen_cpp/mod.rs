@@ -1489,8 +1489,10 @@ impl<'a> CppCodeGenerator<'a> {
     /// the address of the mapped value in the map's own node, or null.
     /// `find` with `std::less` over the keys `get` is generated for cannot
     /// throw, nor can it with `std::hash` and `std::equal_to` over them. For an
-    /// enum key that rests on its `<` being the built-in one, which never
-    /// throws; a `static_assert` fails the build where it may.
+    /// enum key that rests on its `<`, or in a `std::unordered_map` its `==`,
+    /// being the built-in one, which never throws, and on `std::hash` being
+    /// the standard library's; a `static_assert` fails the build where the
+    /// operator may throw, and on libc++ and libstdc++ where the hasher may.
     /// `iter` allocates the cursor, which holds two `const_iterator`s
     /// and is all that is allocated; `next` compares, dereferences and
     /// increments one, none of which calls the comparator, hasher or key
@@ -1562,9 +1564,26 @@ impl<'a> CppCodeGenerator<'a> {
         }
         let enum_key_shims = which.keyed && which.enum_key;
         if enum_key_shims {
-            lines.push(format!(
-                "static_assert(noexcept(::std::declval<const {holder}::key_type&>() < ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator< which may throw, where autocxx found only the built-in one\");"
-            ));
+            match which.container {
+                MapContainer::Ordered => lines.push(format!(
+                    "static_assert(noexcept(::std::declval<const {holder}::key_type&>() < ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator< which may throw, where autocxx found only the built-in one\");"
+                )),
+                MapContainer::Unordered => {
+                    lines.push(format!(
+                        "static_assert(noexcept(::std::declval<const {holder}::key_type&>() == ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator== which may throw, where autocxx found only the built-in one\");"
+                    ));
+                    // libc++'s and libstdc++'s std::hash of an enum is
+                    // noexcept; the standard does not say so, and other
+                    // libraries go unchecked.
+                    lines.extend([
+                        "#if defined(_LIBCPP_VERSION) || defined(__GLIBCXX__)".to_string(),
+                        format!(
+                            "static_assert(noexcept(::std::declval<const {holder}::hasher&>()(::std::declval<const {holder}::key_type&>())), \"autocxx: the map's hasher may throw, where autocxx found only the standard library's std::hash of an enum\");"
+                        ),
+                        "#endif".to_string(),
+                    ]);
+                }
+            }
         }
         if which.get_str {
             shims.push(MapShim::GetStr);

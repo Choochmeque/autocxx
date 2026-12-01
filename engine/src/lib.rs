@@ -626,7 +626,11 @@ impl IncludeCppEngine {
             // Every namespace-scope function, function template and
             // using-declaration, which is what says whether `&ns::f` names
             // one function. See `analysis::fun::signature_check`.
-            .report_namespace_scope_overload_set_members(true);
+            .report_namespace_scope_overload_set_members(true)
+            // A program's specialization of std::hash, std::less or
+            // std::equal_to for an enum replaces what a map keyed by it
+            // calls, so the map gets no get.
+            .report_standard_functor_specializations(true);
 
         // 3. Passes allowlist and other options to the bindgen::Builder equivalent
         //    to --output-style=cxx --allowlist=<as passed in>

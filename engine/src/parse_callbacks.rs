@@ -15,7 +15,8 @@ use crate::vendored_bindgen::callbacks::{
     ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem, DiscoveredItemId,
     ExceptionSpecification, ExceptionSpecifications, Explicitness, MemberFunctionTemplateInfo,
     MethodKind, NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier,
-    SpecialMemberKind, TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, Visibility,
+    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -427,6 +428,17 @@ pub(crate) struct NamespaceScopeName {
     pub(crate) attributes: Vec<String>,
 }
 
+/// A specialization of `std::hash`, `std::less` or `std::equal_to` which may
+/// apply to an enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FunctorSpecialization {
+    pub(crate) functor: StandardFunctor,
+    /// Whether it was reported for the enum, rather than being a partial
+    /// specialization, or one over an unknown type, which cannot be ruled out
+    /// for it.
+    pub(crate) of_the_enum: bool,
+}
+
 /// A base class before its identifier has been turned back into a name.
 #[derive(Debug, Clone)]
 struct ReportedBase {
@@ -456,6 +468,11 @@ pub(crate) struct UnindexedParseCallbackResults {
     /// For each enum, the comparison operators whose two parameters are both
     /// it, as reported: one per declaration.
     enum_comparison_operators: HashMap<DiscoveredItemId, Vec<ComparisonOperator>>,
+    /// The standard functors specialized for each enumeration.
+    enum_functor_specializations: HashMap<DiscoveredItemId, Vec<StandardFunctor>>,
+    /// The standard functors with a specialization which may apply to any
+    /// enumeration.
+    unruled_out_functor_specializations: Vec<StandardFunctor>,
     names: HashMap<DiscoveredItemId, String>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
     bases: HashMap<DiscoveredItemId, Vec<ReportedBase>>,
@@ -875,6 +892,41 @@ impl ParseCallbackResults {
         )
     }
 
+    /// The specializations of `std::hash`, `std::less` and `std::equal_to`
+    /// which may apply to this enum, each once; `None` where nothing reported
+    /// the enum, so nothing says.
+    pub(crate) fn enum_functor_specializations(
+        &self,
+        name: &QualifiedName,
+    ) -> Option<Vec<FunctorSpecialization>> {
+        let id = self.id_by_name(name)?;
+        let of_the_enum = self
+            .results
+            .enum_functor_specializations
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|&functor| FunctorSpecialization {
+                functor,
+                of_the_enum: true,
+            });
+        let unruled_out = self
+            .results
+            .unruled_out_functor_specializations
+            .iter()
+            .map(|&functor| FunctorSpecialization {
+                functor,
+                of_the_enum: false,
+            });
+        let mut specializations: Vec<FunctorSpecialization> = Vec::new();
+        for specialization in of_the_enum.chain(unruled_out) {
+            if !specializations.contains(&specialization) {
+                specializations.push(specialization);
+            }
+        }
+        Some(specializations)
+    }
+
     /// Every base class bindgen reported for a type, including the ones it
     /// generates no field for: a base it finds zero-sized, and a virtual
     /// base, which the object reaches indirectly.
@@ -1221,6 +1273,24 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         }
     }
 
+    fn denote_standard_functor_specialization(
+        &self,
+        specialization: StandardFunctorSpecializationInfo,
+    ) {
+        let mut results = self.results.borrow_mut();
+        match specialization.argument {
+            SpecializedArgument::Enumeration(id) => results
+                .enum_functor_specializations
+                .entry(id)
+                .or_default()
+                .push(specialization.functor),
+            SpecializedArgument::NotAnEnumeration => {}
+            _ => results
+                .unruled_out_functor_specializations
+                .push(specialization.functor),
+        }
+    }
+
     fn denote_base_class(&self, derived: DiscoveredItemId, base: BaseClassInfo<'_>) {
         self.results
             .borrow_mut()
@@ -1345,7 +1415,9 @@ mod tests {
     use super::{
         resolve_exception_specification, AutocxxParseCallbacks, ComparisonOperator,
         ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
-        ExceptionSpecifications, ParseCallbacks, UnindexedParseCallbackResults,
+        ExceptionSpecifications, FunctorSpecialization, ParseCallbackResults, ParseCallbacks,
+        SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+        UnindexedParseCallbackResults,
     };
     use crate::types::QualifiedName;
     use std::{cell::RefCell, rc::Rc};
@@ -1403,6 +1475,88 @@ mod tests {
         assert_eq!(
             results.enum_comparison_operators(&QualifiedName::new_from_cpp_name("G")),
             None
+        );
+    }
+
+    /// Results naming the enums `E` and `F`, as 1 and 2, with `reports` of
+    /// standard functor specializations.
+    fn reporting_specializations(
+        reports: &[(StandardFunctor, SpecializedArgument)],
+    ) -> ParseCallbackResults {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        for (id, name) in [(1, "E"), (2, "F")] {
+            let id = DiscoveredItemId::new(id);
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Enum {
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            callbacks.denote_cpp_name(id, Some(name), Some(root));
+        }
+        for &(functor, argument) in reports {
+            callbacks.denote_standard_functor_specialization(StandardFunctorSpecializationInfo {
+                functor,
+                argument,
+                is_partial: argument == SpecializedArgument::Unknown,
+            });
+        }
+        drop(callbacks);
+        Rc::try_unwrap(results).unwrap().into_inner().index(true)
+    }
+
+    /// A specialization reported for an enum applies to it alone, each once;
+    /// one over no enumeration to none; one over an unknown type to every
+    /// enum.
+    #[test]
+    fn enum_functor_specializations_keep_those_which_may_apply() {
+        let of_e = SpecializedArgument::Enumeration(DiscoveredItemId::new(1));
+        let hash_of_e = FunctorSpecialization {
+            functor: StandardFunctor::Hash,
+            of_the_enum: true,
+        };
+        let e = QualifiedName::new_from_cpp_name("E");
+        let f = QualifiedName::new_from_cpp_name("F");
+        let results = reporting_specializations(&[
+            (StandardFunctor::Hash, of_e),
+            (StandardFunctor::Hash, of_e),
+            (StandardFunctor::Less, SpecializedArgument::NotAnEnumeration),
+        ]);
+        assert_eq!(
+            results.enum_functor_specializations(&e),
+            Some(vec![hash_of_e])
+        );
+        assert_eq!(results.enum_functor_specializations(&f), Some(vec![]));
+        assert_eq!(
+            results.enum_functor_specializations(&QualifiedName::new_from_cpp_name("G")),
+            None
+        );
+        let unruled_out = FunctorSpecialization {
+            functor: StandardFunctor::EqualTo,
+            of_the_enum: false,
+        };
+        let results = reporting_specializations(&[
+            (StandardFunctor::EqualTo, SpecializedArgument::Unknown),
+            (StandardFunctor::Hash, of_e),
+        ]);
+        assert_eq!(
+            results.enum_functor_specializations(&e),
+            Some(vec![hash_of_e, unruled_out])
+        );
+        assert_eq!(
+            results.enum_functor_specializations(&f),
+            Some(vec![unruled_out])
         );
     }
 

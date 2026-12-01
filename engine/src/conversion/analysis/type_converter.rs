@@ -2604,6 +2604,7 @@ impl<'a> TypeConverter<'a> {
                             Some((key, key_cpp)) => MapLookup::KeyUnsettled {
                                 key,
                                 key_cpp,
+                                container,
                                 lookup: Box::new(lookup),
                             },
                             None => lookup,
@@ -2681,10 +2682,10 @@ impl<'a> TypeConverter<'a> {
         let key_ty = match self.convert_lookup_argument(&key, &mut deps) {
             Ok(ty) => ty,
             Err(why) => {
-                return MapLookup::Withheld(MapLookupRefusal::OtherKey(
-                    format!("{}: {why}", key.cpp),
-                    container,
-                ))
+                return MapLookup::Withheld(MapLookupRefusal::OtherKey(format!(
+                    "{}: {why}",
+                    key.cpp
+                )))
             }
         };
         let value_ty = match self.convert_lookup_argument(&value, &mut deps) {
