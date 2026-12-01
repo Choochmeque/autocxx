@@ -1898,6 +1898,38 @@ impl<'a> RsCodeGenerator<'a> {
             fn #is_empty_id(self_: &#bridge_id) -> bool;
         });
         let (get, iter) = lookup.operations(self.unsafe_policy);
+        // A `std::string` key is any `autocxx::StringKeyParam`: a C++ string
+        // goes to the shim taking `key_type`, a Rust string to its `_str`
+        // twin, which builds the `std::string`.
+        let string_key = lookup.string_key();
+        let key_param = |key: &Type| -> Type {
+            if string_key {
+                parse_quote! { impl autocxx::StringKeyParam }
+            } else {
+                parse_quote! { &#key }
+            }
+        };
+        let key_doc = |doc: String| -> String {
+            if string_key {
+                format!("{doc}\n\n{}", map_string_key_doc())
+            } else {
+                doc
+            }
+        };
+        let call = |shim: MapShim, str_shim: MapShim, rest: TokenStream| -> TokenStream {
+            let id = make_ident(shim.cpp_name(name, self.config));
+            if string_key {
+                let str_id = make_ident(str_shim.cpp_name(name, self.config));
+                quote! {
+                    match autocxx::StringKeyParam::string_key(&key) {
+                        autocxx::StringKey::Cxx(key) => cxxbridge::#id(self, key #rest),
+                        autocxx::StringKey::Str(key) => cxxbridge::#str_id(self, key #rest),
+                    }
+                }
+            } else {
+                quote! { cxxbridge::#id(self, key #rest) }
+            }
+        };
         let get: ImplItem = match get {
             Ok((key, value)) => {
                 let (key, value): (&Type, &Type) = (key, value);
@@ -1907,11 +1939,15 @@ impl<'a> RsCodeGenerator<'a> {
                 result.extern_c_mod_items.push(parse_quote! {
                     fn #get_id(self_: &#bridge_id, key: &#bridge_key) -> *const #bridge_value;
                 });
-                let doc = map_get_doc(container);
+                let doc = key_doc(map_get_doc(container));
+                let key_param = key_param(key);
+                let found = call(MapShim::Get, MapShim::GetStr, quote! {});
                 // SAFETY: the shim answers null or the address of the mapped
                 // value in a node of the map `self` borrows - not a copy, and
-                // not `key`, which may go at once. A node and its value stay
-                // put until the map is mutated or destroyed, and the result
+                // not `key`, which may go at once (for a Rust string, the
+                // `get_str` shim's temporary `std::string` is gone before it
+                // returns). A node and its value stay put until the map is
+                // mutated or destroyed, and the result
                 // borrows `self`: Rust's only route to either is
                 // `Pin<&mut Self>` or dropping the owner, both shut out while
                 // it lives. C++ doing either behind a live reference is
@@ -1919,8 +1955,8 @@ impl<'a> RsCodeGenerator<'a> {
                 // policy.
                 parse_quote! {
                     #[doc = #doc]
-                    pub fn get(&self, key: &#key) -> ::core::option::Option<&#value> {
-                        let found = cxxbridge::#get_id(self, key);
+                    pub fn get(&self, key: #key_param) -> ::core::option::Option<&#value> {
+                        let found = #found;
                         unsafe { found.as_ref() }
                     }
                 }
@@ -1946,14 +1982,27 @@ impl<'a> RsCodeGenerator<'a> {
                         result.extern_c_mod_items.push(parse_quote! {
                             fn #get_copied_id(self_: &#bridge_id, key: &#bridge_key, value: &mut #repr) -> bool;
                         });
-                        let doc = map_get_copied_doc(container);
+                        if string_key {
+                            let str_id =
+                                make_ident(MapShim::GetCopiedStr.cpp_name(name, self.config));
+                            result.extern_c_mod_items.push(parse_quote! {
+                                fn #str_id(self_: &#bridge_id, key: &str, value: &mut #repr) -> bool;
+                            });
+                        }
+                        let doc = key_doc(map_get_copied_doc(container));
                         let raw = Ident::new("value", Span::call_site());
                         let checked = checked_enum(value, copied, &raw);
+                        let key_param = key_param(key);
+                        let found = call(
+                            MapShim::GetCopied,
+                            MapShim::GetCopiedStr,
+                            quote! { , &mut #raw },
+                        );
                         parse_quote! {
                             #[doc = #doc]
-                            pub fn get_copied(&self, key: &#key) -> ::core::option::Option<#value> {
+                            pub fn get_copied(&self, key: #key_param) -> ::core::option::Option<#value> {
                                 let mut #raw: ::core::primitive::#repr = 0;
-                                if !cxxbridge::#get_copied_id(self, key, &mut #raw) {
+                                if !#found {
                                     return ::core::option::Option::None;
                                 }
                                 ::core::option::Option::Some(#checked)
@@ -1976,20 +2025,10 @@ impl<'a> RsCodeGenerator<'a> {
                 fn #get_str_id(self_: &#bridge_id, key: &str) -> *const #bridge_value;
             });
             let doc = map_get_str_doc();
-            // SAFETY: the shim answers null or the address of the mapped
-            // value in a node of the map `self` borrows - never anything
-            // derived from `key`, whose bytes C++ copied into a temporary
-            // std::string that is gone before the shim returns. A node and its
-            // value stay put until the map is mutated or destroyed; the result
-            // borrows `self` (not `key`), and Rust's only routes to either are
-            // `Pin<&mut Self>` or dropping the owner, both shut out while it
-            // lives. C++ doing either behind a live reference is the caller's
-            // to exclude under autocxx's references policy.
             parse_quote! {
                 #[doc = #doc]
                 pub fn get_str(&self, key: &::core::primitive::str) -> ::core::option::Option<&#value> {
-                    let found = cxxbridge::#get_str_id(self, key);
-                    unsafe { found.as_ref() }
+                    self.get(key)
                 }
             }
         });
@@ -2002,7 +2041,15 @@ impl<'a> RsCodeGenerator<'a> {
                 result.extern_c_mod_items.push(parse_quote! {
                     fn #index_mut_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> *mut #bridge_value;
                 });
-                let doc = map_index_mut_doc(container);
+                if string_key {
+                    let str_id = make_ident(MapShim::IndexMutStr.cpp_name(name, self.config));
+                    result.extern_c_mod_items.push(parse_quote! {
+                        fn #str_id(self_: Pin<&mut #bridge_id>, key: &str) -> *mut #bridge_value;
+                    });
+                }
+                let doc = key_doc(map_index_mut_doc(container));
+                let key_param = key_param(key);
+                let found = call(MapShim::IndexMut, MapShim::IndexMutStr, quote! {});
                 match form {
                     // SAFETY: the shim answers null or `addressof` the mapped
                     // value in a node of the map `self` pins - not a copy, not
@@ -2023,8 +2070,8 @@ impl<'a> RsCodeGenerator<'a> {
                     MutableValue::Plain => parse_quote! {
                         #[doc = #doc]
                         #[doc(alias = "get_mut")]
-                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: &#key) -> ::core::option::Option<&'a mut #value> {
-                            let found = cxxbridge::#index_mut_id(self, key);
+                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: #key_param) -> ::core::option::Option<&'a mut #value> {
+                            let found = #found;
                             unsafe { found.as_mut() }
                         }
                     },
@@ -2041,8 +2088,8 @@ impl<'a> RsCodeGenerator<'a> {
                     MutableValue::Pinned => parse_quote! {
                         #[doc = #doc]
                         #[doc(alias = "get_mut")]
-                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: &#key) -> ::core::option::Option<::core::pin::Pin<&'a mut #value>> {
-                            let found = cxxbridge::#index_mut_id(self, key);
+                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: #key_param) -> ::core::option::Option<::core::pin::Pin<&'a mut #value>> {
+                            let found = #found;
                             unsafe { found.as_mut().map(|v| ::core::pin::Pin::new_unchecked(v)) }
                         }
                     },
@@ -2079,12 +2126,33 @@ impl<'a> RsCodeGenerator<'a> {
                         fn #id(self_: Pin<&mut #bridge_id>, key: &#bridge_key, value: #bridge_value_param) -> bool;
                     });
                 }
+                if string_key {
+                    for shim in [MapShim::TryInsertStr, MapShim::InsertOrAssignStr] {
+                        let id = make_ident(shim.cpp_name(name, self.config));
+                        result.extern_c_mod_items.push(parse_quote! {
+                            fn #id(self_: Pin<&mut #bridge_id>, key: &str, value: #bridge_value_param) -> bool;
+                        });
+                    }
+                }
                 let (try_insert_doc, insert_or_assign_doc) = match form {
                     InsertedValue::Moved => {
                         (map_try_insert_moved_doc(), map_insert_or_assign_moved_doc())
                     }
                     _ => (map_try_insert_doc(), map_insert_or_assign_doc()),
                 };
+                let (try_insert_doc, insert_or_assign_doc) =
+                    (key_doc(try_insert_doc), key_doc(insert_or_assign_doc));
+                let key_param = key_param(key);
+                let try_insert_call = call(
+                    MapShim::TryInsert,
+                    MapShim::TryInsertStr,
+                    quote! { , value },
+                );
+                let insert_or_assign_call = call(
+                    MapShim::InsertOrAssign,
+                    MapShim::InsertOrAssignStr,
+                    quote! { , value },
+                );
                 // The shim dereferences the pointer it moves from.
                 let null_check = |method: &str| match form {
                     InsertedValue::Moved => {
@@ -2105,16 +2173,16 @@ impl<'a> RsCodeGenerator<'a> {
                 [
                     parse_quote! {
                         #[doc = #try_insert_doc]
-                        pub fn try_insert(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                        pub fn try_insert(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) -> ::core::primitive::bool {
                             #try_insert_null_check
-                            cxxbridge::#try_insert_id(self, key, value)
+                            #try_insert_call
                         }
                     },
                     parse_quote! {
                         #[doc = #insert_or_assign_doc]
-                        pub fn insert_or_assign(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                        pub fn insert_or_assign(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) -> ::core::primitive::bool {
                             #insert_or_assign_null_check
-                            cxxbridge::#insert_or_assign_id(self, key, value)
+                            #insert_or_assign_call
                         }
                     },
                 ]
@@ -2141,11 +2209,19 @@ impl<'a> RsCodeGenerator<'a> {
                 result.extern_c_mod_items.push(parse_quote! {
                     fn #erase_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> bool;
                 });
-                let erase_doc = map_erase_doc();
+                if string_key {
+                    let str_id = make_ident(MapShim::EraseStr.cpp_name(name, self.config));
+                    result.extern_c_mod_items.push(parse_quote! {
+                        fn #str_id(self_: Pin<&mut #bridge_id>, key: &str) -> bool;
+                    });
+                }
+                let erase_doc = key_doc(map_erase_doc());
+                let key_param = key_param(key);
+                let erased = call(MapShim::Erase, MapShim::EraseStr, quote! {});
                 parse_quote! {
                     #[doc = #erase_doc]
-                    pub fn erase(self: ::core::pin::Pin<&mut Self>, key: &#key) -> ::core::primitive::bool {
-                        cxxbridge::#erase_id(self, key)
+                    pub fn erase(self: ::core::pin::Pin<&mut Self>, key: #key_param) -> ::core::primitive::bool {
+                        #erased
                     }
                 }
             }
@@ -3630,13 +3706,20 @@ fn map_get_copied_doc(container: MapContainer) -> String {
 }
 
 fn map_get_str_doc() -> String {
-    "The value stored under the key whose bytes are `key`, or `None`.\n\n\
-     Builds one C++ `std::string` from `key` on every call, which allocates \
-     when `key` is longer than the small-string buffer (15 bytes on \
-     libstdc++, 22 on libc++); if that allocation fails the process aborts. \
-     In a loop, build the key once with `cxx::let_cxx_string!` and call \
-     `get`. `key` may contain NUL bytes; keys stored in C++ which are not \
-     UTF-8 are reachable only through `get`."
+    "`get` with a `&str` key, which `get` also takes directly: kept so code \
+     written against it compiles."
+        .to_string()
+}
+
+fn map_string_key_doc() -> String {
+    "`key` is an [`autocxx::StringKeyParam`]. A C++ string (`&CxxString`, or \
+     `&k` for `k` from `cxx::let_cxx_string!`) is looked up as it is. A Rust \
+     string (`&str`, `&String`) has one C++ `std::string` built from its \
+     bytes on every call, NUL bytes included, which allocates when it is \
+     longer than the small-string buffer (15 bytes on libstdc++, 22 on \
+     libc++); if that allocation fails the process aborts. In a loop, build \
+     the key once with `cxx::let_cxx_string!`. Keys stored in C++ which are \
+     not UTF-8 are reachable only through a C++ string."
         .to_string()
 }
 

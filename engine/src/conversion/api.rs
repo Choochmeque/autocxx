@@ -538,6 +538,18 @@ impl MapLookup {
         self.keyed(policy).is_ok()
     }
 
+    /// Whether the key is `std::string`, so the methods taking one take an
+    /// `autocxx::StringKeyParam` and each has a `_str` shim beside it.
+    pub(crate) fn string_key(&self) -> bool {
+        matches!(
+            self,
+            Self::Typed {
+                string_key: true,
+                ..
+            }
+        )
+    }
+
     /// `get_str`'s mapped bridge type: exactly where `get` is generated and
     /// the key is `std::string`. Elsewhere there is no `get_str` at all.
     pub(crate) fn get_str(&self, policy: &UnsafePolicy) -> Option<&Type> {
@@ -888,16 +900,28 @@ pub(crate) enum MapShim {
     GetCopied,
     /// [`MapShim::Get`] with the key made from a `&str`'s bytes.
     GetStr,
+    /// [`MapShim::GetCopied`] with the key made from a `&str`'s bytes.
+    GetCopiedStr,
     /// [`MapShim::Get`] on a mutable map, answering a mutable address.
     IndexMut,
+    /// [`MapShim::IndexMut`] with the key made from a `&str`'s bytes.
+    IndexMutStr,
     /// Inserts unless the key is present: with `emplace_hint` after
     /// `lower_bound` in a `std::map`, with `emplace` after `find` in a
     /// `std::unordered_map`.
     TryInsert,
+    /// [`MapShim::TryInsert`] with the key made from a `&str`'s bytes and
+    /// moved into a new node.
+    TryInsertStr,
     /// [`MapShim::TryInsert`], assigning the value where the key is present.
     InsertOrAssign,
+    /// [`MapShim::InsertOrAssign`] as [`MapShim::TryInsertStr`] is to
+    /// [`MapShim::TryInsert`].
+    InsertOrAssignStr,
     /// `erase` by key.
     Erase,
+    /// [`MapShim::Erase`] with the key made from a `&str`'s bytes.
+    EraseStr,
     /// Makes the cursor `next` walks: the map's `begin` and `end`.
     Iter,
     /// Writes the addresses of the cursor's key and mapped value (or, for an
@@ -917,10 +941,15 @@ impl MapShim {
             Self::Get => "get",
             Self::GetCopied => "get_copied",
             Self::GetStr => "get_str",
+            Self::GetCopiedStr => "get_copied_str",
             Self::IndexMut => "index_mut",
+            Self::IndexMutStr => "index_mut_str",
             Self::TryInsert => "try_insert",
+            Self::TryInsertStr => "try_insert_str",
             Self::InsertOrAssign => "insert_or_assign",
+            Self::InsertOrAssignStr => "insert_or_assign_str",
             Self::Erase => "erase",
+            Self::EraseStr => "erase_str",
             Self::Iter => "iter",
             Self::Next => "next",
         }

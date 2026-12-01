@@ -274,6 +274,9 @@ struct MapShims {
     enum_key: bool,
     /// Whether the methods taking a key are generated.
     keyed: bool,
+    /// Whether the key is `std::string`, so each method taking one has a
+    /// `_str` shim beside it.
+    string_key: bool,
     /// `get_copied`, and the integer it writes the enum mapped value as.
     get_copied: Option<EnumRepr>,
     /// The integers `next` writes an enum key and an enum mapped value as,
@@ -459,6 +462,7 @@ impl<'a> CppCodeGenerator<'a> {
                                 moved,
                                 enum_key: lookup.enum_key(),
                                 keyed: lookup.takes_keys(policy),
+                                string_key: lookup.string_key(),
                                 get_copied: lookup
                                     .get_copied(policy)
                                     .and_then(Result::ok)
@@ -1494,9 +1498,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// `addressof`, because a class may overload `operator&`. `get_str` is
     /// `get` over a `std::string` made from the `&str`'s bytes: one
     /// allocation beyond the small-string buffer, aborting if it fails, as
-    /// cxx's thunks are `noexcept`. `index_mut` is `get` on a mutable map,
-    /// answering a `mapped_type*`: for a const `mapped_type` that is a
-    /// pointer to const, which cxx's typed function pointer refuses.
+    /// cxx's thunks are `noexcept`. Each other method taking a `std::string`
+    /// key has a `_str` shim alike, calling the one taking `key_type`, except
+    /// that insertion moves the `std::string` into the new node. `index_mut`
+    /// is `get` on a mutable map, answering a `mapped_type*`: for a const
+    /// `mapped_type` that is a pointer to const, which cxx's typed function
+    /// pointer refuses.
     ///
     /// An enum mapped value, or an enum key `next` hands over, is written as
     /// the integer of its Rust binding's `repr`, never by address; a
@@ -1545,6 +1552,9 @@ impl<'a> CppCodeGenerator<'a> {
         }
         if which.get_copied.is_some() {
             shims.push(MapShim::GetCopied);
+            if which.string_key {
+                shims.push(MapShim::GetCopiedStr);
+            }
         }
         let enum_key_shims = which.keyed && which.enum_key;
         if enum_key_shims {
@@ -1557,12 +1567,21 @@ impl<'a> CppCodeGenerator<'a> {
         }
         if which.index_mut {
             shims.push(MapShim::IndexMut);
+            if which.string_key {
+                shims.push(MapShim::IndexMutStr);
+            }
         }
         if which.insertion.is_some() {
             shims.extend([MapShim::TryInsert, MapShim::InsertOrAssign]);
+            if which.string_key {
+                shims.extend([MapShim::TryInsertStr, MapShim::InsertOrAssignStr]);
+            }
         }
         if which.erase {
             shims.push(MapShim::Erase);
+            if which.string_key {
+                shims.push(MapShim::EraseStr);
+            }
         }
         let (value_param, value_arg) = match which.insertion {
             Some(InsertedValue::ByReference) => {
@@ -1582,16 +1601,26 @@ impl<'a> CppCodeGenerator<'a> {
                 "static_assert(::std::is_nothrow_move_assignable<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called\");"
             ));
         }
-        let (find_hint, insert_new) = match which.container {
+        // `key` is the key to find, and `node_key` what the new node's key is
+        // constructed from.
+        let insertion_body = |key: &str, node_key: &str| {
+            match which.container {
             MapContainer::Ordered => (
-                "const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first);",
-                format!("self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple({value_arg})); return true;"),
+                format!("const auto autocxx_hint = self.lower_bound({key}); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()({key}, autocxx_hint->first);"),
+                format!("self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({value_arg})); return true;"),
             ),
             MapContainer::Unordered => (
-                "const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end();",
-                format!("self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple({value_arg})); return true;"),
+                format!("const auto autocxx_hint = self.find({key}); const bool autocxx_present = autocxx_hint != self.end();"),
+                format!("self.emplace(::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({value_arg})); return true;"),
             ),
+        }
         };
+        let (find_hint, insert_new) = insertion_body("key", "key");
+        // A key made from bytes is moved into the new node, not copied.
+        let (str_find_hint, str_insert_new) =
+            insertion_body("autocxx_key", "::std::move(autocxx_key)");
+        let str_key = format!("{holder}::key_type autocxx_key(key.data(), key.size());");
+        let base_name = |shim: MapShim| shim.cpp_name(tn, self.config);
         let (copied_key, copied_value) = if which.iter {
             (which.copied_key, which.copied_value)
         } else {
@@ -1653,6 +1682,31 @@ impl<'a> CppCodeGenerator<'a> {
                             "inline bool {name}(const {holder}& self, const {holder}::key_type& key, {integer}& value) {{ const auto autocxx_found = self.find(key); if (autocxx_found == self.end()) {{ return false; }} value = static_cast<{integer}>(autocxx_found->second); return true; }}"
                         )
                     }
+                    MapShim::GetCopiedStr => {
+                        let integer = which.get_copied.map_or("", EnumRepr::cpp_name);
+                        let base = base_name(MapShim::GetCopied);
+                        format!(
+                            "inline bool {name}(const {holder}& self, ::rust::Str key, {integer}& value) {{ return {base}(self, {holder}::key_type(key.data(), key.size()), value); }}"
+                        )
+                    }
+                    MapShim::IndexMutStr => {
+                        let base = base_name(MapShim::IndexMut);
+                        format!(
+                            "inline {holder}::mapped_type* {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                        )
+                    }
+                    MapShim::TryInsertStr => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {str_key} {str_find_hint} if (autocxx_present) {{ return false; }} {str_insert_new} }}"
+                    ),
+                    MapShim::InsertOrAssignStr => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {str_key} {str_find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {str_insert_new} }}"
+                    ),
+                    MapShim::EraseStr => {
+                        let base = base_name(MapShim::Erase);
+                        format!(
+                            "inline bool {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                        )
+                    }
                     MapShim::GetStr => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, ::rust::Str key) {{ const auto found = self.find({holder}::key_type(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
@@ -1682,7 +1736,7 @@ impl<'a> CppCodeGenerator<'a> {
             Header::System("memory"),
             Header::System("cstddef"),
         ];
-        if which.get_str {
+        if which.get_str || (which.string_key && which.keyed) {
             headers.extend([Header::System("string"), Header::CxxH]);
         }
         if which.insertion.is_some() {
