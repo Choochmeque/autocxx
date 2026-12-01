@@ -28,7 +28,7 @@ mod fallible;
 pub mod layout;
 mod reference_wrapper;
 mod rvalue_param;
-mod string_key_param;
+mod string_param;
 pub mod subclass;
 mod value_param;
 mod volatile;
@@ -39,8 +39,8 @@ pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,
 };
 #[doc(hidden)]
-pub use string_key_param::StringKey;
-pub use string_key_param::StringKeyParam;
+pub use string_param::StringForm;
+pub use string_param::StringParam;
 pub use volatile::{VolatileConstPtr, VolatilePtr};
 
 /// Include some C++ headers in your Rust project.
