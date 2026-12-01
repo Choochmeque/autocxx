@@ -11,8 +11,9 @@ use crate::{
     conversion::{
         analysis::map_lookup::{lookup_arguments, LookupArgument, MapArguments},
         api::{
-            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapLookup,
-            MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind, UnanalyzedApi,
+            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapContainer,
+            MapLookup, MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind,
+            UnanalyzedApi,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
@@ -424,8 +425,8 @@ pub(crate) struct TypeConverter<'a> {
     /// conversion worked one out. See [`Self::take_deferred_surfaces`].
     deferred_surfaces: HashMap<QualifiedName, HolderSurface>,
     /// Every concrete type made for an identity template's instantiation,
-    /// none of which may be passed or returned by value.
-    canonical_specializations: HashSet<QualifiedName>,
+    /// none of which may be passed or returned by value, with the template.
+    canonical_specializations: HashMap<QualifiedName, MapContainer>,
     config: &'a IncludeCppConfig,
     original_name_map: CppNameMap,
 }
@@ -487,8 +488,9 @@ impl<'a> TypeConverter<'a> {
                 .filter_map(|api| match api {
                     Api::ConcreteType {
                         provenance: ConcreteProvenance::CanonicalSpecialization,
+                        rs_definition: Some(rs_definition),
                         ..
-                    } => Some(api.name().clone()),
+                    } => Some((api.name().clone(), map_container(rs_definition))),
                     _ => None,
                 })
                 .collect(),
@@ -1432,28 +1434,44 @@ impl<'a> TypeConverter<'a> {
                 if p.qself.is_none() && p.path.is_ident("str"))
     }
 
-    /// Whether `ty`, converted for a function's signature, is a concrete
-    /// type made for an identity template's instantiation, which no function
-    /// may pass or return by value: see `FnAnalyzer::convert_boxed_type`.
-    pub(crate) fn is_specialization_by_value(&self, ty: &Annotated<Box<Type>>) -> bool {
-        matches!(ty.kind, TypeKind::Regular) && self.is_specialization(&ty.ty)
+    /// The template, if `ty`, converted for a function's signature, is a
+    /// concrete type made for an identity template's instantiation, which no
+    /// function may pass or return by value: see
+    /// `FnAnalyzer::convert_boxed_type`.
+    pub(crate) fn specialization_by_value(
+        &self,
+        ty: &Annotated<Box<Type>>,
+    ) -> Option<MapContainer> {
+        match ty.kind {
+            TypeKind::Regular => self.specialization(&ty.ty),
+            _ => None,
+        }
     }
 
-    /// Whether `ty`, converted for a function's signature, is an rvalue
-    /// reference to a concrete type made for an identity template's
+    /// The template, if `ty`, converted for a function's signature, is an
+    /// rvalue reference to a concrete type made for an identity template's
     /// instantiation.
-    pub(crate) fn is_specialization_by_rvalue_reference(&self, ty: &Annotated<Box<Type>>) -> bool {
-        matches!(ty.kind, TypeKind::RValueReference)
-            && match &*ty.ty {
-                Type::Ptr(pointer) => self.is_specialization(&pointer.elem),
-                Type::Reference(reference) => self.is_specialization(&reference.elem),
-                _ => false,
+    pub(crate) fn specialization_by_rvalue_reference(
+        &self,
+        ty: &Annotated<Box<Type>>,
+    ) -> Option<MapContainer> {
+        match (&ty.kind, &*ty.ty) {
+            (TypeKind::RValueReference, Type::Ptr(pointer)) => self.specialization(&pointer.elem),
+            (TypeKind::RValueReference, Type::Reference(reference)) => {
+                self.specialization(&reference.elem)
             }
+            _ => None,
+        }
     }
 
-    fn is_specialization(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Path(typ)
-            if self.canonical_specializations.contains(&QualifiedName::from_type_path(typ)))
+    fn specialization(&self, ty: &Type) -> Option<MapContainer> {
+        match ty {
+            Type::Path(typ) => self
+                .canonical_specializations
+                .get(&QualifiedName::from_type_path(typ))
+                .copied(),
+            _ => None,
+        }
     }
 
     fn convert_type_path_which_is_not_a_reference(
@@ -2512,7 +2530,7 @@ impl<'a> TypeConverter<'a> {
         let count = self
             .concrete_templates
             .values()
-            .filter(|name| !self.canonical_specializations.contains(*name))
+            .filter(|name| !self.canonical_specializations.contains_key(*name))
             .count();
         // We just use this as a hash key, essentially.
         let cpp_definition = self.original_name_map.type_to_cpp(rs_definition)?;
@@ -2548,9 +2566,13 @@ impl<'a> TypeConverter<'a> {
                 let incomplete_argument = self.incomplete_argument_of(rs_definition);
                 let holder_surface = match provenance {
                     ConcreteProvenance::Written => None,
-                    ConcreteProvenance::CanonicalSpecialization => Some(HolderSurface::Map {
-                        lookup: self.map_lookup(rs_definition),
-                    }),
+                    ConcreteProvenance::CanonicalSpecialization => {
+                        let container = map_container(rs_definition);
+                        Some(HolderSurface::Map {
+                            lookup: self.map_lookup(rs_definition, container),
+                            container,
+                        })
+                    }
                 };
                 let api = UnanalyzedApi::ConcreteType {
                     name: ApiName::new_in_root_namespace(make_ident(synthetic_ident)),
@@ -2562,7 +2584,8 @@ impl<'a> TypeConverter<'a> {
                     provenance,
                 };
                 if provenance == ConcreteProvenance::CanonicalSpecialization {
-                    self.canonical_specializations.insert(api.name().clone());
+                    self.canonical_specializations
+                        .insert(api.name().clone(), map_container(rs_definition));
                 }
                 if let Some(argument) = incomplete_argument {
                     self.instantiations_on_incomplete_types
@@ -2575,16 +2598,16 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
-    /// Whether the `std::map` specialization `map` gets `get` and `iter`,
+    /// Whether the `container` specialization `map` gets `get` and `iter`,
     /// and with what bridge types. See `analysis::map_lookup`.
-    fn map_lookup(&mut self, map: &Type) -> MapLookup {
+    fn map_lookup(&mut self, map: &Type, container: MapContainer) -> MapLookup {
         let MapArguments {
             key,
             value,
-            comparator,
+            get_ok,
             string_key,
             value_mut,
-        } = match lookup_arguments(map) {
+        } = match lookup_arguments(map, container) {
             Ok(arguments) => arguments,
             Err(refusal) => return MapLookup::Withheld(refusal),
         };
@@ -2612,7 +2635,7 @@ impl<'a> TypeConverter<'a> {
             value: value_ty,
             value_class: value.class,
             deps,
-            get_withheld: comparator.err(),
+            get_withheld: get_ok.err(),
             string_key,
             value_mut,
         }
@@ -3365,6 +3388,16 @@ fn names_a_marked_specialization(typ: &TypePath) -> bool {
         }),
         _ => false,
     })
+}
+
+/// The map template `rs_definition`, an identity template's instantiation,
+/// specializes.
+fn map_container(rs_definition: &Type) -> MapContainer {
+    match rs_definition {
+        Type::Path(typ) => MapContainer::of(&QualifiedName::from_type_path(typ)),
+        _ => None,
+    }
+    .expect("every identity template is a map template")
 }
 
 /// An instantiation of an identity template among the template arguments of

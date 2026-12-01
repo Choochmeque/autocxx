@@ -42,8 +42,9 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface, InsertedValue, MapShim,
-        Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface, InsertedValue,
+        MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -184,9 +185,10 @@ struct SubclassFunction<'a> {
     cpp_super_fn_name: Option<&'a Ident>,
 }
 
-/// Which of a bound `std::map`'s C++ helpers to write besides `len` and
+/// Which of a bound map's C++ helpers to write besides `len` and
 /// `is_empty`.
 struct MapShims {
+    container: MapContainer,
     get: bool,
     get_str: bool,
     index_mut: bool,
@@ -345,15 +347,19 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::ConstRef { .. }) => {
                             self.generate_const_ref_shims(api.name())
                         }
-                        Some(HolderSurface::Map { lookup }) => {
+                        Some(HolderSurface::Map { lookup, container }) => {
                             let policy = &self.config.unsafe_policy;
                             let (get, iter) = lookup.operations(policy);
                             let shims = MapShims {
+                                container: *container,
                                 get: get.is_ok(),
                                 get_str: lookup.get_str(policy).is_some(),
                                 index_mut: lookup.index_mut(policy).is_ok(),
                                 iter: iter.is_ok(),
-                                insertion: lookup.insertion(policy).ok().map(|(_, _, form)| form),
+                                insertion: lookup
+                                    .insertion(policy, *container)
+                                    .ok()
+                                    .map(|(_, _, form)| form),
                             };
                             self.generate_map_shims(api.name(), &shims)
                         }
@@ -1239,17 +1245,20 @@ impl<'a> CppCodeGenerator<'a> {
         })
     }
 
-    /// The C++ helpers behind the methods of a bound `std::map`: `len` and
-    /// `is_empty` always, the others as `which` says.
+    /// The C++ helpers behind the methods of a bound `std::map` or
+    /// `std::unordered_map`: `len` and `is_empty` always, the others as
+    /// `which` says.
     ///
     /// Written against the typedef's member types, so no argument is spelled
     /// again. Nothing but `try_insert`, `insert_or_assign` and `erase`
     /// mutates or copies: `get` is one `find`, answering
     /// the address of the mapped value in the map's own node, or null.
     /// `find` with `std::less` over the keys `get` is generated for cannot
-    /// throw. `iter` allocates the cursor, which holds two `const_iterator`s
+    /// throw, nor can it with `std::hash` and `std::equal_to` over them.
+    /// `iter` allocates the cursor, which holds two `const_iterator`s
     /// and is all that is allocated; `next` compares, dereferences and
-    /// increments one, none of which calls the comparator or throws.
+    /// increments one, none of which calls the comparator, hasher or key
+    /// equality, or throws.
     /// `addressof`, because a class may overload `operator&`. `get_str` is
     /// `get` over a `std::string` made from the `&str`'s bytes: one
     /// allocation beyond the small-string buffer, aborting if it fails, as
@@ -1328,7 +1337,7 @@ impl<'a> CppCodeGenerator<'a> {
             });
         let declaration = lines.into_iter().chain(declaration).join("\n");
         let mut headers = vec![
-            Header::System("map"),
+            Header::System(which.container.header()),
             Header::System("memory"),
             Header::System("cstddef"),
         ];

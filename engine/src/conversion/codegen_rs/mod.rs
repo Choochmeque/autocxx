@@ -57,8 +57,9 @@ use super::{
     },
     api::{
         map_cursor_name, map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CustomPtrShim, HolderSurface, InsertedValue, MapLookup, MapShim, MutableValue,
-        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        CustomPtrShim, HolderSurface, InsertedValue, MapContainer, MapLookup, MapShim,
+        MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
+        WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -896,9 +897,13 @@ impl<'a> RsCodeGenerator<'a> {
                     Some(HolderSurface::ConstRef { payload, .. }) => {
                         self.generate_const_ref_surface(&name, &bridge_id, &payload, &mut result)
                     }
-                    Some(HolderSurface::Map { lookup }) => {
-                        self.generate_map_surface(&name, &bridge_id, &lookup, &mut result)
-                    }
+                    Some(HolderSurface::Map { lookup, container }) => self.generate_map_surface(
+                        &name,
+                        &bridge_id,
+                        &lookup,
+                        container,
+                        &mut result,
+                    ),
                     None => {}
                 }
                 result
@@ -1822,7 +1827,7 @@ impl<'a> RsCodeGenerator<'a> {
         });
     }
 
-    /// Declare a bound `std::map`'s C++ helpers in the bridge, and put `len`,
+    /// Declare a bound map's C++ helpers in the bridge, and put `len`,
     /// `is_empty`, `get`, `index_mut`, `try_insert`, `insert_or_assign`,
     /// `erase` and `iter` on the map itself. Where any but the first two is
     /// withheld, an associated function of that name carries the reason, so
@@ -1832,6 +1837,7 @@ impl<'a> RsCodeGenerator<'a> {
         name: &QualifiedName,
         bridge_id: &crate::minisyn::Ident,
         lookup: &MapLookup,
+        container: MapContainer,
         result: &mut RsCodegenResult,
     ) {
         let holder = name.get_final_ident();
@@ -1853,7 +1859,7 @@ impl<'a> RsCodeGenerator<'a> {
                 result.extern_c_mod_items.push(parse_quote! {
                     fn #get_id(self_: &#bridge_id, key: &#bridge_key) -> *const #bridge_value;
                 });
-                let doc = map_get_doc();
+                let doc = map_get_doc(container);
                 // SAFETY: the shim answers null or the address of the mapped
                 // value in a node of the map `self` borrows - not a copy, and
                 // not `key`, which may go at once. A node and its value stay
@@ -1913,7 +1919,7 @@ impl<'a> RsCodeGenerator<'a> {
                 result.extern_c_mod_items.push(parse_quote! {
                     fn #index_mut_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> *mut #bridge_value;
                 });
-                let doc = map_index_mut_doc();
+                let doc = map_index_mut_doc(container);
                 match form {
                     // SAFETY: the shim answers null or `addressof` the mapped
                     // value in a node of the map `self` pins - not a copy, not
@@ -1922,8 +1928,9 @@ impl<'a> RsCodeGenerator<'a> {
                     // is the only reference to the map for 'a, so Rust reaches
                     // none of those, nor any other reference into the map,
                     // while the result lives. Keys are const in the node and
-                    // the comparator reads only keys, so writing the value
-                    // cannot disturb the ordering. The value is bool, a
+                    // the comparator, hasher and key equality read only keys,
+                    // so writing the value cannot disturb the ordering or the
+                    // buckets. The value is bool, a
                     // built-in integer (the `c_*` newtypes are
                     // repr(transparent) plain data) or a float: any bits Rust
                     // writes are a valid C++ value. A const mapped type is a
@@ -1966,7 +1973,7 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
-        let insertion: [ImplItem; 3] = match lookup.insertion(self.unsafe_policy) {
+        let insertion: [ImplItem; 3] = match lookup.insertion(self.unsafe_policy, container) {
             Ok((key, value, form)) => {
                 let (key, value): (&Type, &Type) = (key, value);
                 let try_insert_id = make_ident(MapShim::TryInsert.cpp_name(name, self.config));
@@ -2053,7 +2060,7 @@ impl<'a> RsCodeGenerator<'a> {
                     ) -> bool;
                 });
                 let iter_type = make_ident(map_iterator_name(name));
-                let iter_type_doc = map_iter_type_doc();
+                let iter_type_doc = map_iter_type_doc(container);
                 // SAFETY: `next` answered true, so it wrote the addresses of
                 // the key and the mapped value in one node of the map this
                 // iterator borrows for 'a: `std::addressof` of the node's
@@ -2103,7 +2110,7 @@ impl<'a> RsCodeGenerator<'a> {
                 result.output_mod_items.push(parse_quote! {
                     impl<'a> ::core::iter::FusedIterator for #iter_type<'a> {}
                 });
-                let doc = map_iter_doc();
+                let doc = map_iter_doc(container);
                 parse_quote! {
                     #[doc = #doc]
                     pub fn iter(&self) -> #iter_type<'_> {
@@ -2123,9 +2130,9 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
-        let holder_doc = map_holder_doc();
-        let len_doc = map_len_doc();
-        let is_empty_doc = map_is_empty_doc();
+        let holder_doc = map_holder_doc(container);
+        let len_doc = map_len_doc(container);
+        let is_empty_doc = map_is_empty_doc(container);
         result.output_mod_items.push(parse_quote! {
             #[doc = #holder_doc]
             impl #holder {
@@ -3309,26 +3316,33 @@ fn vector_holder_doc() -> String {
         .to_string()
 }
 
-fn map_holder_doc() -> String {
-    "A C++ `std::map`: its size, a lookup by key and iteration; values (not \
-     keys) may be changed in place with `index_mut`. Neither Send nor Sync, \
-     and owned only through a smart pointer C++ hands over."
-        .to_string()
+fn map_holder_doc(container: MapContainer) -> String {
+    format!(
+        "A C++ `{}`: its size, a lookup by key and iteration; values (not \
+         keys) may be changed in place with `index_mut`. Neither Send nor Sync, \
+         and owned only through a smart pointer C++ hands over.",
+        container.cpp_name()
+    )
 }
 
-fn map_len_doc() -> String {
-    "The number of entries - `std::map::size`.".to_string()
+fn map_len_doc(container: MapContainer) -> String {
+    format!("The number of entries - `{}::size`.", container.cpp_name())
 }
 
-fn map_is_empty_doc() -> String {
-    "Whether the map has no entries - `std::map::empty`.".to_string()
+fn map_is_empty_doc(container: MapContainer) -> String {
+    format!(
+        "Whether the map has no entries - `{}::empty`.",
+        container.cpp_name()
+    )
 }
 
-fn map_get_doc() -> String {
-    "The value stored under `key`, found by one `std::map::find`, or `None`.\n\n\
-     A reference into the map itself, not a copy: it lives as long as the \
-     borrow of the map, during which C++ must not mutate or destroy the map."
-        .to_string()
+fn map_get_doc(container: MapContainer) -> String {
+    format!(
+        "The value stored under `key`, found by one `{}::find`, or `None`.\n\n\
+         A reference into the map itself, not a copy: it lives as long as the \
+         borrow of the map, during which C++ must not mutate or destroy the map.",
+        container.cpp_name()
+    )
 }
 
 fn map_get_str_doc() -> String {
@@ -3342,13 +3356,15 @@ fn map_get_str_doc() -> String {
         .to_string()
 }
 
-fn map_index_mut_doc() -> String {
-    "The value stored under `key`, for changing in place, or `None` if \
-     absent: nothing is inserted. One `std::map::find`.\n\n\
-     Needs the map pinned: `map.pin_mut().index_mut(&k)`. Named like \
-     `CxxVector::index_mut` because `Pin::get_mut` takes `get_mut`. While \
-     the result lives C++ must not mutate or destroy the map."
-        .to_string()
+fn map_index_mut_doc(container: MapContainer) -> String {
+    format!(
+        "The value stored under `key`, for changing in place, or `None` if \
+         absent: nothing is inserted. One `{}::find`.\n\n\
+         Needs the map pinned: `map.pin_mut().index_mut(&k)`. Named like \
+         `CxxVector::index_mut` because `Pin::get_mut` takes `get_mut`. While \
+         the result lives C++ must not mutate or destroy the map.",
+        container.cpp_name()
+    )
 }
 
 fn map_try_insert_doc() -> String {
@@ -3375,17 +3391,27 @@ fn map_erase_doc() -> String {
         .to_string()
 }
 
-fn map_iter_doc() -> String {
-    "Every entry, in the map's own order (its comparator's), as references \
-     into the map itself.\n\n\
-     One C++ allocation per call, for the cursor; each item is one call into \
-     C++ and copies nothing. Items borrow the map, not the iterator, so they \
-     may outlive it; while any is live C++ must not mutate or destroy the map."
-        .to_string()
+fn map_iter_doc(container: MapContainer) -> String {
+    let order = match container {
+        MapContainer::Ordered => "in the map's own order (its comparator's)",
+        MapContainer::Unordered => {
+            "in an unspecified order (the hash table's, which inserting may change)"
+        }
+    };
+    format!(
+        "Every entry, {order}, as references \
+         into the map itself.\n\n\
+         One C++ allocation per call, for the cursor; each item is one call into \
+         C++ and copies nothing. Items borrow the map, not the iterator, so they \
+         may outlive it; while any is live C++ must not mutate or destroy the map."
+    )
 }
 
-fn map_iter_type_doc() -> String {
-    "The iterator a C++ `std::map`'s `iter` returns. Neither Send nor Sync.".to_string()
+fn map_iter_type_doc(container: MapContainer) -> String {
+    format!(
+        "The iterator a C++ `{}`'s `iter` returns. Neither Send nor Sync.",
+        container.cpp_name()
+    )
 }
 
 fn vector_len_doc() -> String {

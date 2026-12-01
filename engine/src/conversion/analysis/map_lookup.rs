@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Whether a bound `std::map` gets `get` and `iter`.
+//! Whether a bound `std::map` or `std::unordered_map` gets `get` and `iter`.
 //!
 //! Decided from the specialization's arguments when its concrete type is
 //! made ([`lookup_arguments`]), and settled against the mapped class once
@@ -17,7 +17,7 @@ use indexmap::map::IndexMap as HashMap;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
-    api::{Api, HolderSurface, MapLookup, MapLookupRefusal, MutableValue},
+    api::{Api, HolderSurface, MapContainer, MapLookup, MapLookupRefusal, MutableValue},
     apivec::ApiVec,
     parse::cpp_name_parts,
     ConvertErrorFromCpp,
@@ -97,13 +97,15 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
     }
 }
 
-/// What [`lookup_arguments`] found in a `std::map` specialization.
+/// What [`lookup_arguments`] found in a map specialization.
 #[derive(Debug)]
 pub(crate) struct MapArguments {
     pub(crate) key: LookupArgument,
     pub(crate) value: LookupArgument,
-    /// Whether the comparator is `std::less<Key>`, which only `get` needs.
-    pub(crate) comparator: Result<(), MapLookupRefusal>,
+    /// Whether the comparator is `std::less<Key>`, or the hasher and key
+    /// equality `std::hash<Key>` and `std::equal_to<Key>`, which only `get`
+    /// needs.
+    pub(crate) get_ok: Result<(), MapLookupRefusal>,
     /// Whether the key is `std::string`, which `get_str` needs.
     pub(crate) string_key: bool,
     /// How `index_mut` hands out the mapped value.
@@ -111,22 +113,36 @@ pub(crate) struct MapArguments {
 }
 
 /// The key and mapped type `get` and `iter` are generated over for the
-/// completed `std::map` specialization `map`, or why neither is generated.
+/// completed `container` specialization `map`, or why neither is generated.
 ///
 /// Keys are those whose `std::less` is the built-in `<` or
-/// `std::string`'s `noexcept` comparison, so `find` cannot throw; and `get`
-/// only under that comparator.
-pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefusal> {
+/// `std::string`'s `noexcept` comparison, and whose `std::hash` and
+/// `std::equal_to` do not throw either, so `find` cannot throw; and `get`
+/// only under those defaults.
+pub(crate) fn lookup_arguments(
+    map: &Type,
+    container: MapContainer,
+) -> Result<MapArguments, MapLookupRefusal> {
     let arguments = template_arguments(map);
-    let [key, value, comparator, _allocator] = arguments.as_slice() else {
-        return Err(MapLookupRefusal::OtherKey(
-            quote::ToTokens::to_token_stream(map).to_string(),
-        ));
+    let (key, value, functors) = match (container, arguments.as_slice()) {
+        (MapContainer::Ordered, [key, value, comparator, _allocator]) => {
+            (key, value, vec![comparator])
+        }
+        (MapContainer::Unordered, [key, value, hasher, equality, _allocator]) => {
+            (key, value, vec![hasher, equality])
+        }
+        _ => {
+            return Err(MapLookupRefusal::OtherKey(
+                quote::ToTokens::to_token_stream(map).to_string(),
+            ))
+        }
     };
     let (key, key_cpp) = cpp_name_parts(key).ok_or_else(|| unspelled(key))?;
     let (value, value_cpp) = cpp_name_parts(value).ok_or_else(|| unspelled(value))?;
-    let (comparator, comparator_cpp) =
-        cpp_name_parts(comparator).ok_or_else(|| unspelled(comparator))?;
+    let functors = functors
+        .into_iter()
+        .map(|functor| cpp_name_parts(functor).ok_or_else(|| unspelled(functor)))
+        .collect::<Result<Vec<_>, _>>()?;
     let string_key = matches!(kind(key, &key_cpp), Kind::String);
     let key = match kind(key, &key_cpp) {
         Kind::Integral => LookupArgument {
@@ -135,7 +151,7 @@ pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefu
             cpp: key_cpp,
         },
         Kind::String => string_argument(key_cpp),
-        Kind::Float => return Err(MapLookupRefusal::FloatKey(key_cpp)),
+        Kind::Float => return Err(MapLookupRefusal::FloatKey(key_cpp, container)),
         Kind::Character => return Err(MapLookupRefusal::CharacterKey(key_cpp)),
         Kind::Pointer => return Err(MapLookupRefusal::PointerKey(key_cpp)),
         Kind::Container => return Err(MapLookupRefusal::ContainerKey(key_cpp)),
@@ -166,11 +182,22 @@ pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefu
         Kind::Container => return Err(MapLookupRefusal::ContainerValue(value_cpp)),
         Kind::Other => return Err(MapLookupRefusal::OtherValue(value_cpp)),
     };
-    let comparator = check_comparator(comparator, comparator_cpp, &key.cpp);
+    let get_ok = match functors.as_slice() {
+        [(comparator, comparator_cpp)] => check_comparator(comparator, comparator_cpp, &key.cpp),
+        [(hasher, hasher_cpp), (equality, equality_cpp)] => {
+            check_default_functor(hasher, hasher_cpp, "hash", &key.cpp)
+                .map_err(MapLookupRefusal::UserHasher)
+                .and_then(|()| {
+                    check_default_functor(equality, equality_cpp, "equal_to", &key.cpp)
+                        .map_err(MapLookupRefusal::UserKeyEquality)
+                })
+        }
+        _ => unreachable!("one functor per ordered map, two per unordered map"),
+    };
     Ok(MapArguments {
         key,
         value,
-        comparator,
+        get_ok,
         string_key,
         value_mut,
     })
@@ -193,10 +220,10 @@ fn unspelled(argument: &Type) -> MapLookupRefusal {
 /// argument's type.
 fn check_comparator(
     comparator: &Type,
-    comparator_cpp: String,
+    comparator_cpp: &str,
     key_cpp: &str,
 ) -> Result<(), MapLookupRefusal> {
-    let refused = || MapLookupRefusal::UserComparator(comparator_cpp.clone());
+    let refused = || MapLookupRefusal::UserComparator(comparator_cpp.to_string());
     let Type::Path(typ) = comparator else {
         return Err(refused());
     };
@@ -223,6 +250,36 @@ fn check_comparator(
         {
             Err(MapLookupRefusal::TransparentComparator)
         }
+        _ => Err(refused()),
+    }
+}
+
+/// Whether `functor` is `std::<template><Key>`, or else its spelling. Its
+/// argument is compared by spelling, as [`check_comparator`]'s is.
+fn check_default_functor(
+    functor: &Type,
+    functor_cpp: &str,
+    template: &str,
+    key_cpp: &str,
+) -> Result<(), String> {
+    let refused = || functor_cpp.to_string();
+    let Type::Path(typ) = functor else {
+        return Err(refused());
+    };
+    let idents: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    if typ.qself.is_some() || idents != ["root", "std", template] {
+        return Err(refused());
+    }
+    match template_arguments(functor).as_slice() {
+        [argument] => match cpp_name_parts(argument) {
+            Some((_, argument_cpp)) if argument_cpp == key_cpp => Ok(()),
+            _ => Err(refused()),
+        },
         _ => Err(refused()),
     }
 }
@@ -263,6 +320,7 @@ pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                                 value_class: Some(class),
                                 ..
                             },
+                        ..
                     }),
                 ..
             } => Some(class.clone()),
@@ -340,7 +398,7 @@ pub(crate) fn withhold_lookup_over_ignored(
 fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
     match api {
         Api::ConcreteType {
-            holder_surface: Some(HolderSurface::Map { lookup }),
+            holder_surface: Some(HolderSurface::Map { lookup, .. }),
             ..
         } => Some(lookup),
         _ => None,
@@ -350,7 +408,9 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{lookup_arguments, LookupArgument};
-    use crate::conversion::api::{InsertedValue, MapLookup, MapLookupRefusal, MutableValue};
+    use crate::conversion::api::{
+        InsertedValue, MapContainer, MapLookup, MapLookupRefusal, MutableValue,
+    };
     use crate::types::QualifiedName;
     use autocxx_parser::UnsafePolicy;
     use syn::{parse_quote, Type};
@@ -391,8 +451,8 @@ mod tests {
         value: Type,
     ) -> Result<(LookupArgument, LookupArgument), MapLookupRefusal> {
         let comparator = less(&key);
-        let arguments = lookup_arguments(&map(&key, &value, &comparator))?;
-        assert!(arguments.comparator.is_ok());
+        let arguments = lookup_arguments(&map(&key, &value, &comparator), MapContainer::Ordered)?;
+        assert!(arguments.get_ok.is_ok());
         Ok((arguments.key, arguments.value))
     }
 
@@ -427,7 +487,7 @@ mod tests {
     fn only_a_string_key_is_a_string_key() {
         let string_key = |key: Type| {
             let comparator = less(&key);
-            lookup_arguments(&map(&key, &int(), &comparator))
+            lookup_arguments(&map(&key, &int(), &comparator), MapContainer::Ordered)
                 .unwrap()
                 .string_key
         };
@@ -469,9 +529,10 @@ mod tests {
 
     /// The comparator refuses `get` alone: the arguments still come back.
     fn comparator_refusal(comparator: &Type) -> MapLookupRefusal {
-        let arguments = lookup_arguments(&map(&int(), &int(), comparator)).unwrap();
+        let arguments =
+            lookup_arguments(&map(&int(), &int(), comparator), MapContainer::Ordered).unwrap();
         assert_eq!(arguments.key.ty, parse_quote! { ::std::os::raw::c_int });
-        arguments.comparator.unwrap_err()
+        arguments.get_ok.unwrap_err()
     }
 
     #[test]
@@ -502,7 +563,7 @@ mod tests {
         let char_value: Type =
             parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_char, "char"> };
         assert!(matches!(
-            lookup_arguments(&map(&int(), &char_value, &user)),
+            lookup_arguments(&map(&int(), &char_value, &user), MapContainer::Ordered),
             Err(MapLookupRefusal::CharacterValue(_))
         ));
     }
@@ -535,7 +596,7 @@ mod tests {
     fn value_mut(value: Type) -> MutableValue {
         let key = int();
         let comparator = less(&key);
-        lookup_arguments(&map(&key, &value, &comparator))
+        lookup_arguments(&map(&key, &value, &comparator), MapContainer::Ordered)
             .unwrap()
             .value_mut
     }
@@ -610,13 +671,14 @@ mod tests {
     /// `value`, with the mapped class `value_class`.
     fn typed(key: Type, value: Type, value_class: Option<&str>) -> MapLookup {
         let comparator = less(&key);
-        let arguments = lookup_arguments(&map(&key, &value, &comparator)).unwrap();
+        let arguments =
+            lookup_arguments(&map(&key, &value, &comparator), MapContainer::Ordered).unwrap();
         MapLookup::Typed {
             key: Box::new(crate::minisyn::Type(arguments.key.ty)),
             value: Box::new(crate::minisyn::Type(arguments.value.ty)),
             value_class: value_class.map(QualifiedName::new_from_cpp_name),
             deps: Default::default(),
-            get_withheld: arguments.comparator.err(),
+            get_withheld: arguments.get_ok.err(),
             string_key: arguments.string_key,
             value_mut: arguments.value_mut,
         }
@@ -624,7 +686,7 @@ mod tests {
 
     fn insertion(lookup: &MapLookup) -> Result<InsertedValue, MapLookupRefusal> {
         lookup
-            .insertion(&UnsafePolicy::AllFunctionsSafe)
+            .insertion(&UnsafePolicy::AllFunctionsSafe, MapContainer::Ordered)
             .map(|(_, _, form)| form)
     }
 
@@ -680,13 +742,14 @@ mod tests {
     #[test]
     fn insertion_follows_get() {
         let comparator: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
-        let arguments = lookup_arguments(&map(&int(), &int(), &comparator)).unwrap();
+        let arguments =
+            lookup_arguments(&map(&int(), &int(), &comparator), MapContainer::Ordered).unwrap();
         let withheld = MapLookup::Typed {
             key: Box::new(crate::minisyn::Type(arguments.key.ty)),
             value: Box::new(crate::minisyn::Type(arguments.value.ty)),
             value_class: None,
             deps: Default::default(),
-            get_withheld: arguments.comparator.err(),
+            get_withheld: arguments.get_ok.err(),
             string_key: false,
             value_mut: arguments.value_mut,
         };
@@ -695,14 +758,155 @@ mod tests {
             Err(MapLookupRefusal::UserComparator(_))
         ));
         assert!(matches!(
-            typed(int(), int(), None).insertion(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            typed(int(), int(), None).insertion(
+                &UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
+                MapContainer::Ordered
+            ),
             Err(MapLookupRefusal::WrappedReferences)
         ));
         assert!(matches!(
             insertion(&MapLookup::Withheld(MapLookupRefusal::FloatKey(
-                "float".to_string()
+                "float".to_string(),
+                MapContainer::Ordered
             ))),
-            Err(MapLookupRefusal::FloatKey(_))
+            Err(MapLookupRefusal::FloatKey(..))
         ));
+    }
+
+    fn std_functor(template: &str, of: &Type) -> Type {
+        let spelling = format!("std::{template}<{}>", spelling(of));
+        let template = quote::format_ident!("{}", template);
+        parse_quote! { __bindgen_marker_CppName<root::std::#template<#of>, #spelling> }
+    }
+
+    /// `std::unordered_map<K, V, H, E>`, with an allocator nothing reads.
+    fn unordered(key: &Type, value: &Type, hasher: &Type, equality: &Type) -> Type {
+        parse_quote! {
+            root::std::unordered_map<#key, #value, #hasher, #equality,
+                __bindgen_marker_CppName<root::std::allocator<::std::os::raw::c_int>, "std::allocator<int>">>
+        }
+    }
+
+    fn unordered_arguments(
+        key: &Type,
+        hasher: &Type,
+        equality: &Type,
+    ) -> Result<super::MapArguments, MapLookupRefusal> {
+        lookup_arguments(
+            &unordered(key, &int(), hasher, equality),
+            MapContainer::Unordered,
+        )
+    }
+
+    #[test]
+    fn unordered_map_with_default_hash_and_equality_gets_get() {
+        for key in [int(), string()] {
+            let arguments = unordered_arguments(
+                &key,
+                &std_functor("hash", &key),
+                &std_functor("equal_to", &key),
+            )
+            .unwrap();
+            assert!(arguments.get_ok.is_ok());
+        }
+        let arguments = unordered_arguments(
+            &string(),
+            &std_functor("hash", &string()),
+            &std_functor("equal_to", &string()),
+        )
+        .unwrap();
+        assert!(arguments.string_key);
+        assert_eq!(arguments.key.ty, parse_quote! { root::std::string });
+    }
+
+    #[test]
+    fn unordered_map_with_other_hash_or_equality_withholds_get_alone() {
+        let user: Type = parse_quote! { __bindgen_marker_CppName<root::H, "H"> };
+        let long: Type = parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_long, "long"> };
+        let key = int();
+        let default_equality = std_functor("equal_to", &key);
+        let default_hash = std_functor("hash", &key);
+        for (hasher, equality, expected) in [
+            (
+                &user,
+                &default_equality,
+                "the hasher `H` is not std::hash<Key>",
+            ),
+            (
+                &std_functor("hash", &long),
+                &default_equality,
+                "the hasher `std::hash<long>` is not std::hash<Key>",
+            ),
+            (
+                &default_hash,
+                &user,
+                "the key equality `H` is not std::equal_to<Key>",
+            ),
+            (
+                &default_hash,
+                &std_functor("equal_to", &long),
+                "the key equality `std::equal_to<long>` is not std::equal_to<Key>",
+            ),
+            (
+                &default_equality,
+                &default_hash,
+                "the hasher `std::equal_to<int>`",
+            ),
+        ] {
+            let arguments = unordered_arguments(&key, hasher, equality).unwrap();
+            assert_eq!(arguments.key.ty, parse_quote! { ::std::os::raw::c_int });
+            let text = arguments.get_ok.unwrap_err().to_string();
+            assert!(text.starts_with(expected), "{text}");
+        }
+        let both = unordered_arguments(&key, &user, &user).unwrap();
+        assert!(matches!(both.get_ok, Err(MapLookupRefusal::UserHasher(_))));
+    }
+
+    #[test]
+    fn unordered_map_float_key_says_why_for_hashing() {
+        let float: Type = parse_quote! { __bindgen_marker_CppName<f32, "float"> };
+        let text = unordered_arguments(
+            &float,
+            &std_functor("hash", &float),
+            &std_functor("equal_to", &float),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(text.ends_with("(NaN is not equal to itself)"), "{text}");
+        let text = refusal(float, int());
+        assert!(
+            text.ends_with("(NaN does not order under std::less)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn argument_count_follows_the_container() {
+        let key = int();
+        let four = map(&key, &int(), &less(&key));
+        assert!(matches!(
+            lookup_arguments(&four, MapContainer::Unordered),
+            Err(MapLookupRefusal::OtherKey(_))
+        ));
+        let five = unordered(
+            &key,
+            &int(),
+            &std_functor("hash", &key),
+            &std_functor("equal_to", &key),
+        );
+        assert!(matches!(
+            lookup_arguments(&five, MapContainer::Ordered),
+            Err(MapLookupRefusal::OtherKey(_))
+        ));
+    }
+
+    #[test]
+    fn unordered_map_insertion_is_withheld() {
+        let lookup = typed(int(), int(), None);
+        assert!(matches!(
+            lookup.insertion(&UnsafePolicy::AllFunctionsSafe, MapContainer::Unordered),
+            Err(MapLookupRefusal::UnorderedInsertion)
+        ));
+        assert!(lookup.index_mut(&UnsafePolicy::AllFunctionsSafe).is_ok());
     }
 }
