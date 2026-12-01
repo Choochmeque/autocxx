@@ -1855,7 +1855,8 @@ impl<'a> RsCodeGenerator<'a> {
     /// `erase` and `iter` on the map itself, and for an enum mapped type
     /// `get_copied`. Where any but the first two is
     /// withheld, an associated function of that name carries the reason, so
-    /// calling it as a method does not compile.
+    /// calling it as a method does not compile. `&Map` is `IntoIterator`
+    /// exactly where `iter` is generated.
     fn generate_map_surface(
         &self,
         name: &QualifiedName,
@@ -2284,6 +2285,17 @@ impl<'a> RsCodeGenerator<'a> {
                 // `next` never advances past the end.
                 result.output_mod_items.push(parse_quote! {
                     impl<'a> ::core::iter::FusedIterator for #iter_type<'a> {}
+                });
+                // Shared only: nothing iterates the map mutably.
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::IntoIterator for &'a #holder {
+                        type Item = #item_type;
+                        type IntoIter = #iter_type<'a>;
+
+                        fn into_iter(self) -> Self::IntoIter {
+                            self.iter()
+                        }
+                    }
                 });
                 let doc = match (copied_key, copied_value) {
                     (None, None) => map_iter_doc(container),
@@ -3695,7 +3707,7 @@ fn map_iter_doc(container: MapContainer) -> String {
     };
     format!(
         "Every entry, {order}, as references \
-         into the map itself.\n\n\
+         into the map itself; `for (key, value) in &map` does the same.\n\n\
          One C++ allocation per call, for the cursor; each item is one call into \
          C++ and copies nothing. Items borrow the map, not the iterator, so they \
          may outlive it; while any is live C++ must not mutate or destroy the map."
@@ -3723,7 +3735,8 @@ fn map_iter_copied_doc(container: MapContainer, copied: &str) -> String {
         )
     };
     format!(
-        "Every entry, {order}, with the enum {copied} {items}.\n\n\
+        "Every entry, {order}, with the enum {copied} {items}; \
+         `for (key, value) in &map` does the same.\n\n\
          One C++ allocation per call, for the cursor; each item is one call into \
          C++. {lifetime}\n\n\
          # Panics\n\n\
@@ -3963,4 +3976,136 @@ fn test_maybe_unsafes_to_tokens() {
         }
         .to_string()
     );
+}
+
+#[cfg(test)]
+mod map_surface_tests {
+    use super::{RsCodeGenerator, RsCodegenResult};
+    use crate::conversion::api::{
+        CopiedEnum, EnumRepr, MapConstruction, MapContainer, MapLookup, MapLookupRefusal,
+        MappedClass, MutableValue,
+    };
+    use crate::conversion::apivec::ApiVec;
+    use crate::conversion::codegen_cpp::type_to_cpp::CppNameMap;
+    use crate::conversion::{
+        analysis::bridge_type_names::BridgeTypeNames, derives::DeriveRequests,
+    };
+    use crate::types::{make_ident, Namespace, QualifiedName};
+    use autocxx_parser::{IncludeCppConfig, UnsafePolicy};
+    use indexmap::set::IndexSet as HashSet;
+    use quote::ToTokens;
+    use syn::parse_quote;
+
+    fn int_lookup(enum_key: Option<Result<CopiedEnum, MapLookupRefusal>>) -> MapLookup {
+        let int: syn::Type = parse_quote! { autocxx::c_int };
+        MapLookup::Typed {
+            key: Box::new(crate::minisyn::Type(int.clone())),
+            value: Box::new(crate::minisyn::Type(int)),
+            value_class: None,
+            value_is_map: false,
+            value_cpp: "int".to_string(),
+            deps: Default::default(),
+            get_withheld: None,
+            string_key: false,
+            value_mut: MutableValue::Plain,
+            enum_key: enum_key.map(Box::new),
+            value_enum: None,
+            mapped_class: Box::new(MappedClass::Unstated),
+        }
+    }
+
+    /// The Rust items generated for a map `IntMap` with `lookup`.
+    fn surface(lookup: &MapLookup, policy: UnsafePolicy) -> Vec<String> {
+        let config = IncludeCppConfig::default();
+        let apis = ApiVec::new();
+        let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
+        let derive_requests = DeriveRequests::new();
+        let duplicated = HashSet::new();
+        let generator = RsCodeGenerator {
+            unsafe_policy: &policy,
+            include_list: &[],
+            bindgen_mod: parse_quote! { mod bindgen {} },
+            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new()),
+            config: &config,
+            header_name: None,
+            names_duplicated_by_bindgen: &duplicated,
+            bridge_type_names: &bridge_type_names,
+            derive_requests: &derive_requests,
+        };
+        let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
+        let mut result = RsCodegenResult::default();
+        generator.generate_map_surface(
+            &name,
+            &make_ident("IntMap"),
+            lookup,
+            MapContainer::Ordered,
+            &MapConstruction::Generated,
+            &mut result,
+        );
+        result
+            .output_mod_items
+            .iter()
+            .map(|item| item.to_token_stream().to_string())
+            .collect()
+    }
+
+    fn into_iterator(items: &[String]) -> Vec<&String> {
+        items
+            .iter()
+            .filter(|item| item.contains("IntoIterator"))
+            .collect()
+    }
+
+    #[test]
+    fn into_iterator_only_beside_a_generated_iter() {
+        let items = surface(&int_lookup(None), UnsafePolicy::AllFunctionsSafe);
+        let impls = into_iterator(&items);
+        assert_eq!(impls.len(), 1, "{items:#?}");
+        let expected: syn::Item = parse_quote! {
+            impl<'a> ::core::iter::IntoIterator for &'a IntMap {
+                type Item = (&'a autocxx::c_int, &'a autocxx::c_int);
+                type IntoIter = IntMap_autocxx_iterator<'a>;
+
+                fn into_iter(self) -> Self::IntoIter {
+                    self.iter()
+                }
+            }
+        };
+        assert_eq!(*impls[0], expected.to_token_stream().to_string());
+        assert!(items
+            .iter()
+            .any(|item| item.contains("pub fn iter (& self)")));
+
+        // `iter` withheld under the wrapped-references policy.
+        let items = surface(
+            &int_lookup(None),
+            UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
+        );
+        assert!(into_iterator(&items).is_empty(), "{items:#?}");
+        assert!(!items.iter().any(|item| item.contains("pub fn iter")));
+
+        // `iter` a stub: an enum key it cannot copy out.
+        let refused = int_lookup(Some(Err(MapLookupRefusal::UnknownEnumOrdering(
+            "E".to_string(),
+        ))));
+        let items = surface(&refused, UnsafePolicy::AllFunctionsSafe);
+        assert!(into_iterator(&items).is_empty(), "{items:#?}");
+        assert!(items
+            .iter()
+            .any(|item| item.contains("fn iter (_uhoh : autocxx :: BindingGenerationFailure)")));
+
+        // A copied enum key: the impl's item is `iter`'s.
+        let copied = int_lookup(Some(Ok(CopiedEnum {
+            cpp: "E".to_string(),
+            repr: EnumRepr::from_rust("u32").unwrap(),
+            variants: Vec::new(),
+        })));
+        let items = surface(&copied, UnsafePolicy::AllFunctionsSafe);
+        let impls = into_iterator(&items);
+        assert_eq!(impls.len(), 1, "{items:#?}");
+        assert!(
+            impls[0].contains("type Item = (autocxx :: c_int , & 'a autocxx :: c_int)"),
+            "{impls:#?}"
+        );
+    }
 }
