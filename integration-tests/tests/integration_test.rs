@@ -4498,9 +4498,8 @@ fn test_map_identity_does_not_renumber_a_clashing_concrete_name() {
 /// One std::map specialization in two `include_cpp!` blocks of one crate:
 /// each bridge has its own concrete type, and both build, link and run. Each
 /// block binds functions of its own, because cxx names a function's thunk
-/// after the function alone; and the map is handed over by pointer, because
-/// a `UniquePtr` of it would have cxx define its support functions, named
-/// after the C++ type, once per bridge.
+/// after the function alone. `test_map_unique_ptr_two_bridges_link` hands
+/// the map over in a `UniquePtr` instead.
 #[test]
 fn test_map_identity_same_specialization_in_two_bridges() {
     let hdr = indoc! {"
@@ -11746,8 +11745,9 @@ fn test_unordered_map_new_withheld_get() {
     check_map_new_withheld_get(&UMAP_NEW);
 }
 
-/// A user comparator or hasher gets a stub with the reason, no C++ behind
-/// it and no typedef for the bridge; calling it does not compile.
+/// A user comparator or hasher gets a stub with the reason and no C++ behind
+/// it; calling it does not compile. The bridge still names the map by its
+/// own typedef.
 fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
     let user = case.user;
     run_map_new_test(case, &["user_count"], quote! {}, || {
@@ -11755,10 +11755,10 @@ fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
             Box::new(MapStubWithheld("new", case.user_reason)),
             Box::new(CppLineCountOf(vec![format!("{user}_autocxx_new_0x")], 0)),
             Box::new(CppLineCountOf(
-                vec![format!("{user}_autocxx_bridged_0x")],
-                0,
+                vec![format!("typedef {user} {user}_autocxx_bridged_0x")],
+                1,
             )),
-            make_string_absence_finder(vec![format!("{user}_autocxx_bridged_0x")]),
+            make_string_finder(vec![format!("# [cxx_name = \"{user}_autocxx_bridged_0x")]),
         ]
     });
     let holder = quote::format_ident!("{}", user);
@@ -12026,6 +12026,122 @@ fn test_unordered_map_new_two_bridges_link() {
     check_map_new_two_bridges_link(&UMAP_NEW);
 }
 
+/// One map with `new` and one whose `new` is a stub, each handed to both of
+/// two `include_cpp!` blocks in a `UniquePtr` by C++ functions of the block's
+/// own: each block names each map by its own typedef, so the `UniquePtr`
+/// support cxx defines for it is distinct, and both link.
+fn check_map_unique_ptr_two_bridges_link(case: &'static MapNewCase) {
+    let container = case.container;
+    let header = case.header;
+    let user = case.user_arguments;
+    let hdr = format!(
+        indoc! {"
+            #include <cstddef>
+            #include <functional>
+            #include <memory>
+            #include <{header}>
+            namespace nw {{
+            struct ByDesc {{
+                bool operator()(int a, int b) const {{ return a > b; }}
+            }};
+            struct Hasher {{
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            inline std::unique_ptr<{container}<int, int>> plain_one() {{
+                std::unique_ptr<{container}<int, int>> m(new {container}<int, int>());
+                (*m)[1] = 2;
+                return m;
+            }}
+            inline std::unique_ptr<{container}<int, int>> plain_two() {{
+                std::unique_ptr<{container}<int, int>> m(new {container}<int, int>());
+                (*m)[3] = 4;
+                (*m)[5] = 6;
+                return m;
+            }}
+            inline std::unique_ptr<{container}<{user}>> user_one() {{
+                std::unique_ptr<{container}<{user}>> m(new {container}<{user}>());
+                (*m)[7] = 8;
+                return m;
+            }}
+            inline std::unique_ptr<{container}<{user}>> user_two() {{
+                std::unique_ptr<{container}<{user}>> m(new {container}<{user}>());
+                (*m)[9] = 10;
+                (*m)[11] = 12;
+                return m;
+            }}
+            }}
+        "},
+        header = header,
+        container = container,
+        user = user
+    );
+    let plain = quote::format_ident!("{}", case.int_int);
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("nw::plain_one")
+            generate!("nw::user_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("nw::plain_two")
+            generate!("nw::user_two")
+        }
+        fn main() {
+            let one = ffi::nw::plain_one();
+            assert_eq!(one.len(), 1);
+            assert_eq!(one.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            let two = ffi2::nw::plain_two();
+            assert_eq!(two.len(), 2);
+            assert_eq!(two.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            let made = ffi2::#plain::new();
+            assert!(made.is_empty());
+            let user_one = ffi::nw::user_one();
+            assert_eq!(user_one.len(), 1);
+            let user_two = ffi2::nw::user_two();
+            assert_eq!(user_two.len(), 2);
+            assert!(!user_two.is_empty());
+        }
+    };
+    do_run_test_manual(
+        "",
+        &hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "typedef ",
+                parts: &["_autocxx_bridged_0x"],
+                count: 4,
+            }),
+            Box::new(CppLineCountOf(
+                vec![format!("typedef {0} {0}_autocxx_bridged_0x", case.user)],
+                2,
+            )),
+            Box::new(CppLineCountOf(
+                vec![format!("{}_autocxx_new_0x", case.user)],
+                0,
+            )),
+        ])),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_map_unique_ptr_two_bridges_link() {
+    check_map_unique_ptr_two_bridges_link(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_unique_ptr_two_bridges_link() {
+    check_map_unique_ptr_two_bridges_link(&UMAP_NEW);
+}
+
 /// Under `unsafe_references_wrapped`, which withholds `get`, `new` is
 /// generated: it hands out an owner, not a reference. autocxx accepts the
 /// policy only on nightly Rust.
@@ -12103,8 +12219,8 @@ fn test_unordered_map_new_holder_doc() {
 }
 
 /// Wants the bridge's declaration of the map `.0` to carry a `cxx_name` of
-/// `<.0>_autocxx_bridged_0x<hash>` if `.1`, and no `cxx_name` otherwise.
-struct BridgeTypeCxxName(&'static str, bool);
+/// `<.0>_autocxx_bridged_0x<hash>`.
+struct BridgeTypeCxxName(&'static str);
 
 impl CodeCheckerFns for BridgeTypeCxxName {
     fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
@@ -12121,14 +12237,9 @@ impl CodeCheckerFns for BridgeTypeCxxName {
             .filter(|attribute| before[*attribute..].ends_with("\"] "))
             .map(|attribute| &before[attribute + "# [cxx_name = \"".len()..at - "\"] ".len()]);
         let wanted = format!("{}_autocxx_bridged_0x", self.0);
-        let ok = match named {
-            Some(name) => {
-                self.1
-                    && name.starts_with(&wanted)
-                    && name[wanted.len()..].chars().all(|c| c.is_ascii_hexdigit())
-            }
-            None => !self.1,
-        };
+        let ok = named.is_some_and(|name| {
+            name.starts_with(&wanted) && name[wanted.len()..].chars().all(|c| c.is_ascii_hexdigit())
+        });
         if ok {
             Ok(())
         } else {
@@ -12139,13 +12250,13 @@ impl CodeCheckerFns for BridgeTypeCxxName {
     }
 }
 
-/// A map with `new` is named in its bridge by its per-bridge typedef; a map
-/// whose `new` is a stub keeps its own name.
+/// A map is named in its bridge by its per-bridge typedef, whether `new` is
+/// generated or a stub.
 fn check_map_new_bridge_name(case: &'static MapNewCase) {
     run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
         vec![
-            Box::new(BridgeTypeCxxName(case.int_int, true)),
-            Box::new(BridgeTypeCxxName(case.user, false)),
+            Box::new(BridgeTypeCxxName(case.int_int)),
+            Box::new(BridgeTypeCxxName(case.user)),
         ]
     });
 }
