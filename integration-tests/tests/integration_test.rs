@@ -13427,6 +13427,698 @@ fn test_unordered_map_new_bridge_name() {
     check_map_new_bridge_name(&UMAP_NEW);
 }
 
+// The signature check: a static_assert in the generated C++ that each
+// parameter and return naming a bound map has the type autocxx bound it as,
+// read off the compiler with `decltype(&f)`. Made only where `&f` names one
+// function: for a free function, where C++ declares nothing else of that name
+// in that namespace; for a member function, where the class declares nothing
+// else of that name, and then through a partial specialization which applies
+// only where `&C::f` is valid.
+
+/// The checks wanted of a free function: `parts` on exactly one line.
+fn free_signature_check(parts: &'static [&'static str]) -> autocxx_integration_tests::CodeChecker {
+    Box::new(CppLineCount(parts, 1))
+}
+
+/// Wants no line of the generated C++ to contain any of `patterns`.
+fn no_signature_check(patterns: &'static [&'static str]) -> autocxx_integration_tests::CodeChecker {
+    Box::new(CppMatcher::new(&[], patterns))
+}
+
+/// Free functions taking and returning a std::map in each shape the check
+/// spells, through a typedef and directly, in a namespace.
+#[test]
+fn test_map_signature_check_free_functions() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        namespace shelf {
+        using Ints = std::map<int, int>;
+        inline std::unique_ptr<std::map<int, int>> make() {
+            auto m = std::make_unique<std::map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline std::map<int, int> copy(const Ints& m) { return m; }
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        inline uint32_t count_alias(const Ints& m) { return static_cast<uint32_t>(m.size()); }
+        inline void fill(std::map<int, int>& m) { m[5] = 6; }
+        }
+    "};
+    run_map_test(
+        hdr,
+        &[
+            "shelf::make",
+            "shelf::copy",
+            "shelf::count",
+            "shelf::count_alias",
+            "shelf::fill",
+        ],
+        quote! {
+            let mut m = ffi::shelf::make();
+            ffi::shelf::fill(m.pin_mut());
+            assert_eq!(ffi::shelf::count(&m), 2);
+            assert_eq!(ffi::shelf::count_alias(&m), 2);
+            assert_eq!(ffi::shelf::copy(&m).len(), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::shelf::make)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count_alias)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::fill)>(nullptr))"]),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_0x"], 6)),
+                Box::new(CppLineCount(&["struct autocxx_signature_0x"], 1)),
+            ]
+        },
+    );
+}
+
+/// Member functions, const, mutable and static, taking and returning a
+/// std::map in each shape the check spells.
+#[test]
+fn test_map_signature_check_methods() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        class Shelf {
+        public:
+            uint32_t count(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()); }
+            void fill(std::map<int, int>& m) { m[7] = 8; }
+            std::unique_ptr<std::map<int, int>> make() const {
+                auto m = std::make_unique<std::map<int, int>>();
+                (*m)[1] = 2;
+                return m;
+            }
+            std::map<int, int> copy(const std::map<int, int>& m) const { return m; }
+            static uint32_t measure(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        };
+    "};
+    run_map_test(
+        hdr,
+        &["Shelf"],
+        quote! {
+            let mut shelf = ffi::Shelf::new().within_unique_ptr();
+            let mut m = shelf.make();
+            shelf.pin_mut().fill(m.pin_mut());
+            assert_eq!(shelf.count(&m), 2);
+            assert_eq!(ffi::Shelf::measure(&m), 2);
+            assert_eq!(shelf.copy(&m).len(), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                Box::new(CppLineCount(&["decltype(void(&C::count))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::fill))",
+                    "::param_is<0, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::make))",
+                    "::return_is<std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::copy))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::copy))",
+                    "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::measure))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::measure)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Shelf>::value"], 6)),
+            ]
+        },
+    );
+}
+
+/// A method of a member class, named through the class it is nested in, and
+/// free functions over a map whose value is a member class.
+#[test]
+fn test_map_signature_check_of_member_classes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ns {
+        struct Outer {
+            struct Value { int a; };
+            struct Inner {
+                uint32_t count(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+        };
+        using Values = std::map<int, Outer::Value>;
+        inline uint32_t count_values(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size()) + 2; }
+        inline void put(std::map<int, Outer::Value>& m, int k) { m[k].a = k; }
+        }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["ns::Outer::Inner", "ns::Values", "ns::count_values", "ns::put"]),
+        quote! {
+            let mut m = ffi::ns::Values::new();
+            ffi::ns::put(m.pin_mut(), autocxx::c_int(4));
+            assert_eq!(ffi::ns::count_values(&m), 3);
+            let inner = ffi::ns::Outer_Inner::new().within_unique_ptr();
+            assert_eq!(inner.count(&ffi::make_default()), 2);
+        },
+        &[
+            MAP_INT_INT_TYPEDEF,
+            "typedef std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
+        ],
+        || {
+            vec![
+                free_signature_check(&["::param_is<0, const std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::count_values)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::put)>(nullptr))"]),
+                Box::new(CppLineCount(&["decltype(void(&C::count))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::ns::Outer::Inner>::value"], 1)),
+            ]
+        },
+    );
+}
+
+/// The same for std::unordered_map, a free function and a method.
+#[test]
+fn test_unordered_map_signature_check_free_function_and_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <unordered_map>
+        inline std::unique_ptr<std::unordered_map<int, int>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+        struct Tally {
+            void fill(std::unordered_map<int, int>& m) const { m[3] = 4; }
+        };
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count", "Tally"],
+        quote! {
+            let mut m = ffi::make();
+            ffi::Tally::new().within_unique_ptr().fill(m.pin_mut());
+            assert_eq!(ffi::count(&m), 2);
+        },
+        &[UMAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std::unique_ptr<std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::make)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                Box::new(CppLineCount(&["decltype(void(&C::fill))",
+                    "::param_is<0, std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Tally>::value"], 1)),
+            ]
+        },
+    );
+}
+
+/// A map parameter of a function whose header has no bound map in any other
+/// position, and a function with none at all: only the first is checked.
+#[test]
+fn test_map_signature_check_only_positions_naming_a_map() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        inline uint32_t count(const std::map<int, int>& m, uint32_t extra) {
+            return static_cast<uint32_t>(m.size()) + extra;
+        }
+        inline uint32_t plain(uint32_t x) { return x; }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["count", "plain"]),
+        quote! {
+            assert_eq!(ffi::count(&ffi::make_default(), 3), 4);
+            assert_eq!(ffi::plain(5), 5);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                no_signature_check(&["param_is<1,", "decltype(&::plain)"]),
+            ]
+        },
+    );
+}
+
+/// Function templates of the same name in other scopes - one in another
+/// namespace, one declared in a namespace and defined at file scope, and a
+/// member template defined out of line at file scope - are not in the root
+/// `pick`'s overload set, so it is checked.
+#[test]
+fn test_map_signature_check_beside_templates_of_other_scopes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace depot {
+            template <class T> uint32_t pick(const T&);
+        }
+        template <class T> uint32_t depot::pick(const T&) { return 100; }
+        namespace elsewhere {
+            template <class T> uint32_t pick(const T&) { return 100; }
+        }
+        struct Chooser {
+            template <class T> uint32_t pick(const T&) const;
+        };
+        template <class T> uint32_t Chooser::pick(const T&) const { return 100; }
+        inline uint32_t pick(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["pick", "Chooser"]),
+        quote! {
+            assert_eq!(ffi::pick(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::pick)>(nullptr))"])]
+        },
+    );
+}
+
+/// Runs `call`, which wants 2, over a header whose `which` or `pick` C++
+/// cannot take the address of without saying which: a check of it would not
+/// compile, so wants none.
+fn run_signature_check_skipped(
+    hdr: &str,
+    generate: &[&str],
+    call: TokenStream,
+    absent: &'static [&'static str],
+) {
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(generate),
+        quote! {
+            assert_eq!(#call, 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || vec![no_signature_check(absent)],
+    );
+}
+
+/// An overloaded free function.
+#[test]
+fn test_map_signature_check_skips_an_overloaded_function() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t which(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            inline uint32_t which(uint32_t x) { return x; }
+        "},
+        &["which"],
+        quote! { ffi::which(&ffi::make_default()) },
+        &["decltype(&::which)"],
+    );
+}
+
+/// An overload bindgen does not parse: a function with hidden visibility,
+/// off Windows, where the attribute is not available. On Windows bindgen
+/// binds both overloads, and the check is left out for that reason instead.
+#[test]
+fn test_map_signature_check_skips_a_function_with_an_overload_bindgen_passes_over() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t which(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            #if defined(__GNUC__) && !defined(_WIN32)
+            __attribute__((visibility(\"hidden\")))
+            #endif
+            inline uint32_t which(uint32_t x) { return x; }
+        "},
+        &["which"],
+        quote! { ffi::which(&ffi::make_default()) },
+        &["decltype(&::which)"],
+    );
+}
+
+/// A free function beside a function template of the same name.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_function_template() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t pick(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            template <class T> uint32_t pick(const T&) { return 100; }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &["decltype(&::pick)"],
+    );
+}
+
+/// A free function beside a function template in an inline namespace, which
+/// qualified lookup in the enclosing namespace finds.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_template_in_an_inline_namespace() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline namespace lib {
+                template <class T> uint32_t pick(const T&) { return 100; }
+            }
+            inline uint32_t pick(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &["decltype(&::pick)"],
+    );
+}
+
+/// A free function beside a using-declaration of the same name.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_using_declaration() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            namespace other {
+                inline uint32_t take(uint32_t x) { return x; }
+            }
+            using other::take;
+            inline uint32_t take(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        "},
+        &["take"],
+        quote! { ffi::take(&ffi::make_default()) },
+        &["decltype(&::take)"],
+    );
+}
+
+/// A free function sharing its name with one in an unnamed namespace inside
+/// its own.
+#[test]
+fn test_map_signature_check_skips_a_function_named_in_an_unnamed_namespace() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            namespace counted {
+                namespace {
+                    inline uint32_t tally(uint32_t x) { return x; }
+                }
+                inline uint32_t tally(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+                inline uint32_t use_unnamed() { return tally(2u); }
+            }
+        "},
+        &["counted::tally", "counted::use_unnamed"],
+        quote! { ffi::counted::tally(&ffi::make_default()) },
+        &["decltype(&::counted::tally)"],
+    );
+}
+
+/// One extern "C" function declared in two namespaces is one function, which
+/// both namespaces' lookup finds: `api::pick` is overloaded, whatever
+/// `first::pick` is. Off Windows, where they have hidden visibility, bindgen
+/// passes over both C declarations, and only the report of every declaration
+/// says so; elsewhere bindgen binds the C function too, and the map overload
+/// takes the next name. `call_pick` reaches the map overload either way, and
+/// the C function is defined out of line, for a binding of it to link.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_c_function_declared_in_another_namespace() {
+    run_map_test_with_cxx(
+        indoc! {"
+            namespace first {
+                extern \"C\" uint32_t pick(uint32_t x) { return x; }
+            }
+        "},
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            #if defined(__GNUC__) && !defined(_WIN32)
+            #define HIDDEN __attribute__((visibility(\"hidden\")))
+            #else
+            #define HIDDEN
+            #endif
+            namespace first {
+                extern \"C\" HIDDEN uint32_t pick(uint32_t);
+            }
+            namespace api {
+                extern \"C\" HIDDEN uint32_t pick(uint32_t);
+                inline uint32_t pick(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+                inline uint32_t call_pick(const std::map<int, int>& m) { return pick(m); }
+            }
+        "}),
+        &with_factory_names(&["api::pick", "api::call_pick"]),
+        quote! {
+            assert_eq!(ffi::api::call_pick(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || vec![no_signature_check(&["decltype(&::api::pick)"])],
+    );
+}
+
+/// A function declared, then defined in the namespace reopened, is one
+/// function, and is checked.
+#[test]
+fn test_map_signature_check_of_a_function_redeclared_in_a_reopened_namespace() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            namespace api {
+                uint32_t solo(const std::map<int, int>& m);
+            }
+            namespace api {
+                inline uint32_t solo(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            }
+        "}),
+        &with_factory_names(&["api::solo"]),
+        quote! {
+            assert_eq!(ffi::api::solo(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![free_signature_check(&[
+                "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::api::solo)>(nullptr))",
+            ])]
+        },
+    );
+}
+
+/// A function whose address clang forbids taking, for a parameter's
+/// `pass_object_size`, is not checked; a member function of the same shape
+/// is, through the partial specialization which then does not apply. Both
+/// return by value, which is bound through a wrapper calling them: bound
+/// directly, cxx would take the address itself. Beside them, functions whose
+/// attributes the check compiles beside are checked: one on the function -
+/// `warn_unused_result`, which GCC puts on the function's type - and one on a
+/// parameter, each written out as the compiler in use takes it at C++14, and
+/// an export macro's visibility, which libclang names whoever writes it. A
+/// deprecated function, which the check would warn on naming, is not.
+/// bindgen always parses as clang; a compiler without `pass_object_size` is
+/// given the plain declaration, whose check would be good, and is skipped all
+/// the same.
+#[test]
+fn test_map_signature_check_of_attributed_functions() {
+    run_map_test(
+        indoc! {"
+            #include <cstdint>
+            #include <map>
+            #include <memory>
+            #if defined(__clang__)
+            inline std::map<int, int> make_sized(const char* const data __attribute__((pass_object_size(0)))) {
+                return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+            }
+            struct Sized {
+                std::map<int, int> make(const char* const data __attribute__((pass_object_size(0)))) const {
+                    return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+                }
+            };
+            #else
+            inline std::map<int, int> make_sized(const char* const data) {
+                return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+            }
+            struct Sized {
+                std::map<int, int> make(const char* const data) const {
+                    return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+                }
+            };
+            #endif
+            #if defined(_MSC_VER)
+            __declspec(noinline) inline uint32_t count(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+            inline uint32_t count_tagged(const std::map<int, int>& m, uint32_t tag) noexcept {
+                (void)tag;
+                return static_cast<uint32_t>(m.size());
+            }
+            #else
+            __attribute__((warn_unused_result)) inline uint32_t count(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+            inline uint32_t count_tagged(const std::map<int, int>& m, __attribute__((unused)) uint32_t tag) noexcept {
+                (void)tag;
+                return static_cast<uint32_t>(m.size());
+            }
+            #endif
+            #if defined(_WIN32)
+            #define EXPORTED
+            #else
+            #define EXPORTED __attribute__((visibility(\"default\")))
+            #endif
+            EXPORTED inline uint32_t count_exported(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+            [[deprecated(\"use count\")]] inline uint32_t count_old(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+        "},
+        &[
+            "make_sized",
+            "count",
+            "count_tagged",
+            "count_exported",
+            "count_old",
+            "Sized",
+        ],
+        quote! {},
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                no_signature_check(&["decltype(&::make_sized)", "decltype(&::count_old)"]),
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_tagged)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_exported)>(nullptr))"]),
+                Box::new(CppLineCount(&["decltype(void(&C::make))",
+                    "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
+            ]
+        },
+    );
+}
+
+/// A variadic member function, which is refused, and a deprecated function.
+#[test]
+fn test_map_signature_check_skips_variadic_and_deprecated_functions() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            struct Spreader {
+                uint32_t spread(const std::map<int, int>& m, ...) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+            [[deprecated(\"use count\")]] inline uint32_t old_count(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        "},
+        &["Spreader", "old_count", "count"],
+        quote! { ffi::count(&ffi::make_default()) },
+        &["decltype(void(&C::spread))", "decltype(&::old_count)"],
+    );
+}
+
+/// Member functions whose name a member template, a using-declaration or
+/// another overload shares, and one inherited from a base: none is checked.
+#[test]
+fn test_map_signature_check_skips_members_sharing_their_name() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            struct Templated {
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+            struct Source {
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+            struct Importer : public Source {
+                using Source::pick;
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+            struct Overloaded {
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+                uint32_t pick(uint32_t x) const { return x; }
+            };
+            struct Base {
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+            struct Derived : public Base {};
+        "},
+        &["Templated", "Source", "Importer", "Overloaded", "Derived"],
+        quote! {
+            ffi::Templated::new().within_unique_ptr().pick(&ffi::make_default())
+                + ffi::Importer::new().within_unique_ptr().pick(&ffi::make_default())
+                + ffi::Overloaded::new().within_unique_ptr().pick(&ffi::make_default())
+                + ffi::Derived::new().within_unique_ptr().pick(&ffi::make_default())
+                - 6
+        },
+        &["decltype(void(&C::pick))"],
+    );
+}
+
+/// A member function with an overload bindgen passes over, off Windows, where
+/// it has hidden visibility: the check is made, and the partial specialization it is
+/// made through does not apply, so the build goes through.
+#[test]
+fn test_map_signature_check_of_a_member_with_an_unparsed_overload_still_builds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Hidden {
+            uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            #if defined(__GNUC__) && !defined(_WIN32)
+            __attribute__((visibility(\"hidden\")))
+            #endif
+            uint32_t pick(uint32_t x) const { return x; }
+        };
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["Hidden"]),
+        quote! {
+            assert_eq!(ffi::Hidden::new().within_unique_ptr().pick(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            if cfg!(windows) {
+                Vec::new()
+            } else {
+                vec![Box::new(CppLineCount(&["decltype(void(&C::pick))"], 1))]
+            }
+        },
+    );
+}
+
+/// The check has teeth: bindgen is told a define the C++ compiler is not, so
+/// clang reads `count` as taking `std::map<int, int>` and binds it so, while
+/// the compiler is building a `count` which takes `std::map<int, long>`. The
+/// assertions on the free function and the method both fail, saying which
+/// parameter and what autocxx bound it as.
+#[test]
+fn test_map_signature_check_fails_the_build_on_a_mismatch() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #if defined(AUTOCXX_TEST_BINDGEN_ONLY)
+        typedef int Value;
+        #else
+        typedef long Value;
+        #endif
+        inline uint32_t count(const std::map<int, Value>& m) { return static_cast<uint32_t>(m.size()); }
+        struct Shelf {
+            uint32_t count(const std::map<int, Value>& m) const { return static_cast<uint32_t>(m.size()); }
+        };
+    "};
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["count", "Shelf"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-DAUTOCXX_TEST_BINDGEN_ONLY"]),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("the C++ build should have failed");
+    let reported = format!("{err:?}");
+    assert!(matches!(err, TestError::CppBuild(_)), "{reported}");
+    for expected in [
+        "autocxx bound parameter 0 of ::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+        "autocxx bound parameter 0 of ::Shelf::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+    ] {
+        assert!(reported.contains(expected), "wanted {expected:?} in {reported}");
+    }
+}
+
 /// A member returning an instantiation of a *member* template of the same class
 /// template. The instantiation supplies its own template argument and not the
 /// enclosing template's, so its rendering would name a parameter it does not
