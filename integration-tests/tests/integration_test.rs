@@ -3140,7 +3140,7 @@ fn map_checks_for(
 /// std::unordered_map in the generated Rust: a map is an opaque extern type
 /// only. A map's name ends in `AutocxxConcrete`, optionally numbered; what
 /// autocxx generates beside a map, and stubs for C++ items named after one,
-/// continue past it.
+/// continue past it. `IntoIterator` for `&'a` a map is `iter`, not the map's.
 struct NoMapStructOrTraitImpl;
 
 impl CodeCheckerFns for NoMapStructOrTraitImpl {
@@ -3189,6 +3189,10 @@ fn test_map_checks_refuse_a_struct_or_trait_impl_for_a_map() {
     assert!(check(quote! {
         pub struct std_map_int_int_AutocxxConcrete_autocxx_iterator<'a> { a: &'a i32 }
         impl<'a> Iterator for std_map_int_int_AutocxxConcrete_autocxx_iterator<'a> {}
+    })
+    .is_ok());
+    assert!(check(quote! {
+        impl<'a> IntoIterator for &'a std_map_int_int_AutocxxConcrete {}
     })
     .is_ok());
     assert!(check(quote! { impl Clone for std_map_int_int_AutocxxConcrete1 {} }).is_err());
@@ -8789,8 +8793,8 @@ fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
             "pub fn get_copied (& self , key : & autocxx :: c_uint) -> :: core :: option :: Option < output :: ev :: Colour >".to_string(),
             "type Item = (& 'a autocxx :: c_uint , output :: ev :: Colour)".to_string(),
             "type Item = (output :: ev :: Colour , output :: Small)".to_string(),
-            "with the enum key and mapped value copied out of the map and checked.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items are copies, so they may outlive the iterator and the map.".to_string(),
-            "with the enum mapped value copied out of the map and checked, and the other as a reference into the map itself.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items borrow the map, not the iterator, so they may outlive it;".to_string(),
+            "with the enum key and mapped value copied out of the map and checked; `for (key, value) in &map` does the same.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items are copies, so they may outlive the iterator and the map.".to_string(),
+            "with the enum mapped value copied out of the map and checked, and the other as a reference into the map itself; `for (key, value) in &map` does the same.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items borrow the map, not the iterator, so they may outlive it;".to_string(),
         ]),
         Box::new(CppLineCount(&["inline bool ", "_autocxx_get_copied_0x"], 8)),
         Box::new(CppLineCount(&["is_signed"], 0)),
@@ -9918,7 +9922,8 @@ fn test_map_iter_helpers_only_read() {
 
 /// One std::map specialization in two `include_cpp!` blocks: each block has
 /// a cursor type of its own, so neither the cursors nor their `UniquePtr`
-/// support collide, and each block iterates the map it is handed.
+/// support collide, and each block iterates the map it is handed, by `iter`
+/// and by `for` over its own `IntoIterator` impl.
 #[test]
 fn test_map_iter_two_bridges_link() {
     let hdr = indoc! {"
@@ -9949,10 +9954,18 @@ fn test_map_iter_two_bridges_link() {
                 unsafe { &*ffi::the_map_one() };
             let two: &ffi2::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
                 unsafe { &*ffi2::the_map_two() };
+            let mut looped = Vec::new();
+            for (k, v) in one {
+                looped.push((k.0, v.0));
+            }
+            for (k, v) in two {
+                looped.push((k.0, v.0));
+            }
             let one: Vec<(i32, i32)> = one.iter().map(|(k, v)| (k.0, v.0)).collect();
             let two: Vec<(i32, i32)> = two.iter().map(|(k, v)| (k.0, v.0)).collect();
             assert_eq!(one, vec![(1, 2), (3, 4)]);
             assert_eq!(one, two);
+            assert_eq!(looped, vec![(1, 2), (3, 4), (1, 2), (3, 4)]);
         }
     };
     do_run_test_manual(
@@ -10085,6 +10098,270 @@ fn test_map_iter_holders_whose_names_flatten_alike() {
                 make_string_finder(vec!["pub struct AutocxxConcrete_".to_string()]),
             ]
         },
+    );
+}
+
+// `for (key, value) in &map` over bound std::map and std::unordered_map
+// types.
+
+/// Maps of every item shape `iter` yields, for the `IntoIterator` tests below.
+const MAP_INTO_ITER_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    namespace ii {
+    struct Pt { int x; int y; };
+    enum class Colour { Red, Green, Blue };
+    using Ranks = std::map<std::string, uint32_t>;
+    using Deep = std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>;
+    }
+    inline std::unique_ptr<std::map<int, int>> make_ii_ints() {
+        auto m = std::make_unique<std::map<int, int>>();
+        (*m)[1] = 2;
+        (*m)[3] = 4;
+        return m;
+    }
+    inline std::unique_ptr<std::map<std::string, std::string>> make_ii_words() {
+        auto m = std::make_unique<std::map<std::string, std::string>>();
+        (*m)[\"b\"] = \"y\";
+        (*m)[\"a\"] = \"x\";
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, ii::Pt>> make_ii_points() {
+        auto m = std::make_unique<std::map<int, ii::Pt>>();
+        (*m)[7] = ii::Pt{1, 2};
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, ii::Colour>> make_ii_colours() {
+        auto m = std::make_unique<std::map<int, ii::Colour>>();
+        (*m)[1] = ii::Colour::Green;
+        (*m)[2] = ii::Colour::Blue;
+        return m;
+    }
+    inline std::unique_ptr<std::map<ii::Colour, ii::Colour>> make_ii_swaps() {
+        auto m = std::make_unique<std::map<ii::Colour, ii::Colour>>();
+        (*m)[ii::Colour::Blue] = ii::Colour::Red;
+        (*m)[ii::Colour::Red] = ii::Colour::Blue;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<int, int>> make_ii_hashed() {
+        auto m = std::make_unique<std::unordered_map<int, int>>();
+        (*m)[5] = 50;
+        (*m)[6] = 60;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, std::map<int, int>>> make_ii_nested() {
+        auto m = std::make_unique<std::map<int, std::map<int, int>>>();
+        (*m)[1][10] = 100;
+        (*m)[1][11] = 110;
+        (*m)[2][20] = 200;
+        return m;
+    }
+    inline std::unique_ptr<ii::Ranks> make_ii_ranks() {
+        auto m = std::make_unique<ii::Ranks>();
+        (*m)[\"x\"] = static_cast<uint32_t>(1);
+        (*m)[\"y\"] = static_cast<uint32_t>(2);
+        return m;
+    }
+    inline std::unique_ptr<ii::Deep> make_ii_deep() {
+        auto m = std::make_unique<ii::Deep>();
+        (*m)[\"a\"][\"b\"][\"c\"] = \"d\";
+        return m;
+    }
+"};
+
+/// `&map` is `IntoIterator` with `iter`'s items, in `iter`'s order: integers,
+/// std::string, a POD, an enum value and an enum key and value copied out, an
+/// unordered map, a map of maps at both levels, a namespaced alias, and maps
+/// three deep named by hash; through `&*`, `as_ref().unwrap()` and a generic
+/// function, with the length known up front.
+#[test]
+fn test_map_into_iter_for_loops() {
+    run_map_fixture_test(
+        MAP_INTO_ITER_FIXTURES,
+        &[
+            "make_ii_ints",
+            "make_ii_words",
+            "make_ii_points",
+            "make_ii_colours",
+            "make_ii_swaps",
+            "make_ii_hashed",
+            "make_ii_nested",
+            "make_ii_ranks",
+            "make_ii_deep",
+            "ii::Colour",
+        ],
+        &["ii::Pt"],
+        quote! {
+            use ffi::ii::Colour;
+            fn total<'a, I: IntoIterator<Item = (&'a autocxx::c_int, &'a autocxx::c_int)>>(
+                items: I,
+            ) -> i32 {
+                items.into_iter().map(|(k, v)| k.0 + v.0).sum()
+            }
+            let ints = ffi::make_ii_ints();
+            let mut seen = Vec::new();
+            for (k, v) in &*ints {
+                seen.push((k.0, v.0));
+            }
+            assert_eq!(seen, vec![(1, 2), (3, 4)]);
+            let mut again = Vec::new();
+            for (k, v) in ints.as_ref().unwrap() {
+                again.push((k.0, v.0));
+            }
+            assert_eq!(again, seen);
+            let mut it = (&*ints).into_iter();
+            assert_eq!(it.len(), 2);
+            it.next();
+            assert_eq!(it.len(), 1);
+            assert_eq!(total(&*ints), 10);
+            assert_eq!(total(ints.as_ref().unwrap()), 10);
+
+            let words = ffi::make_ii_words();
+            let mut pairs = Vec::new();
+            for (k, v) in &*words {
+                let (k, v): (&cxx::CxxString, &cxx::CxxString) = (k, v);
+                pairs.push((k.to_str().unwrap().to_string(), v.to_str().unwrap().to_string()));
+            }
+            assert_eq!(
+                pairs,
+                vec![("a".to_string(), "x".to_string()), ("b".to_string(), "y".to_string())]
+            );
+
+            let points = ffi::make_ii_points();
+            let mut count = 0;
+            for (k, p) in &*points {
+                let (k, p): (&autocxx::c_int, &ffi::ii::Pt) = (k, p);
+                assert_eq!((k.0, p.x, p.y), (7, 1, 2));
+                count += 1;
+            }
+            assert_eq!(count, 1);
+
+            let colours = ffi::make_ii_colours();
+            let mut values = Vec::new();
+            for (k, v) in &*colours {
+                let (k, v): (&autocxx::c_int, Colour) = (k, v);
+                values.push((k.0, v));
+            }
+            assert!(values == vec![(1, Colour::Green), (2, Colour::Blue)]);
+
+            let swaps = ffi::make_ii_swaps();
+            let mut swapped = Vec::new();
+            for (k, v) in &*swaps {
+                let (k, v): (Colour, Colour) = (k, v);
+                swapped.push((k, v));
+            }
+            assert!(swapped == vec![(Colour::Red, Colour::Blue), (Colour::Blue, Colour::Red)]);
+
+            let hashed = ffi::make_ii_hashed();
+            let mut buckets = Vec::new();
+            for (k, v) in &*hashed {
+                buckets.push((k.0, v.0));
+            }
+            buckets.sort();
+            assert_eq!(buckets, vec![(5, 50), (6, 60)]);
+            assert_eq!(total(&*hashed), 121);
+
+            let nested = ffi::make_ii_nested();
+            let mut flat = Vec::new();
+            for (k, inner) in &*nested {
+                for (ik, iv) in inner {
+                    flat.push((k.0, ik.0, iv.0));
+                }
+                assert_eq!(inner.into_iter().len(), inner.len());
+            }
+            assert_eq!(flat, vec![(1, 10, 100), (1, 11, 110), (2, 20, 200)]);
+            let (_, first) = (&*nested).into_iter().next().unwrap();
+            assert_eq!(total(first), 231);
+
+            let ranks: cxx::UniquePtr<ffi::ii::Ranks> = ffi::make_ii_ranks();
+            let mut ranked = Vec::new();
+            for (k, v) in &*ranks {
+                ranked.push((k.to_str().unwrap().to_string(), v.0));
+            }
+            assert_eq!(ranked, vec![("x".to_string(), 1u32), ("y".to_string(), 2u32)]);
+
+            let deep: cxx::UniquePtr<ffi::ii::Deep> = ffi::make_ii_deep();
+            let mut leaves = Vec::new();
+            for (a, two) in &*deep {
+                for (b, three) in two {
+                    for (c, d) in three {
+                        leaves.push(format!("{}{}{}{}", a, b, c, d));
+                    }
+                }
+            }
+            assert_eq!(leaves, vec!["abcd".to_string()]);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "impl < 'a > :: core :: iter :: IntoIterator for & 'a std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete { type Item = (& 'a autocxx :: c_int , & 'a autocxx :: c_int) ; type IntoIter = std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator < 'a > ; fn into_iter (self) -> Self :: IntoIter { self . iter () } }".to_string(),
+                "into the map itself; `for (key, value) in &map` does the same.".to_string(),
+                "IntoIterator for & 'a std_unordered_map_int_int_".to_string(),
+                "IntoIterator for & 'a AutocxxConcrete_".to_string(),
+            ])]
+        },
+    );
+}
+
+/// `&map` is not `IntoIterator` where `iter` is a stub.
+#[test]
+fn test_map_into_iter_withheld_is_not_into_iterator() {
+    let err = do_run_test(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {
+            let m = ffi::make_float_key();
+            for _ in &*m {}
+        },
+        directives_from_lists(&["make_float_key"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a map without iter was IntoIterator");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0277") && diagnostics.contains("is not an iterator"),
+            "expected `&map` not to be an iterator, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+/// While `for` iterates `&map`, the map cannot be passed to C++ to be
+/// written through.
+#[test]
+fn test_map_into_iter_blocks_pin_mut() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            for (_, v) in &*m {
+                ffi::fill(m.pin_mut());
+                assert_eq!(v.0, 2);
+            }
+        },
+        "E0502",
+    );
+}
+
+/// Nor can what it yields outlive the `UniquePtr` owning the map.
+#[test]
+fn test_map_into_iter_item_does_not_outlive_the_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let mut last = None;
+            for (_, v) in &*m {
+                last = Some(v);
+            }
+            drop(m);
+            assert_eq!(last.unwrap().0, 2);
+        },
+        "E0505",
     );
 }
 
