@@ -264,9 +264,9 @@ struct MapShims {
     get_str: bool,
     index_mut: bool,
     iter: bool,
-    /// `try_insert`, `insert_or_assign` and `erase`, and how the first two
-    /// take the value.
+    /// `try_insert` and `insert_or_assign`, and how they take the value.
     insertion: Option<InsertedValue>,
+    erase: bool,
     /// The mapped class's C++ spelling, for its assertions, where
     /// [`InsertedValue::Moved`].
     moved: Option<String>,
@@ -455,6 +455,7 @@ impl<'a> CppCodeGenerator<'a> {
                                 index_mut: lookup.index_mut(policy).is_ok(),
                                 iter: iter.is_ok(),
                                 insertion,
+                                erase: lookup.erase(policy).is_ok(),
                                 moved,
                                 enum_key: lookup.enum_key(),
                                 keyed: lookup.takes_keys(policy),
@@ -1558,7 +1559,10 @@ impl<'a> CppCodeGenerator<'a> {
             shims.push(MapShim::IndexMut);
         }
         if which.insertion.is_some() {
-            shims.extend([MapShim::TryInsert, MapShim::InsertOrAssign, MapShim::Erase]);
+            shims.extend([MapShim::TryInsert, MapShim::InsertOrAssign]);
+        }
+        if which.erase {
+            shims.push(MapShim::Erase);
         }
         let (value_param, value_arg) = match which.insertion {
             Some(InsertedValue::ByReference) => {

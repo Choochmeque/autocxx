@@ -13,8 +13,8 @@ use crate::{
             construction, key_class, lookup_arguments, LookupArgument, MapArguments,
         },
         api::{
-            AnalysisPhase, Api, ApiName, ClassInsertion, ConcreteProvenance, HolderSurface,
-            MapContainer, MapLookup, MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind,
+            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapContainer,
+            MapLookup, MapLookupRefusal, MappedClass, NullPhase, OpaqueTypedefReason, TypedefKind,
             UnanalyzedApi,
         },
         apivec::ApiVec,
@@ -2639,10 +2639,10 @@ impl<'a> TypeConverter<'a> {
         let key_ty = match self.convert_lookup_argument(&key, &mut deps) {
             Ok(ty) => ty,
             Err(why) => {
-                return MapLookup::Withheld(MapLookupRefusal::OtherKey(format!(
-                    "{}: {why}",
-                    key.cpp
-                )))
+                return MapLookup::Withheld(MapLookupRefusal::OtherKey(
+                    format!("{}: {why}", key.cpp),
+                    container,
+                ))
             }
         };
         let value_ty = match self.convert_lookup_argument(&value, &mut deps) {
@@ -2665,7 +2665,7 @@ impl<'a> TypeConverter<'a> {
             value_mut,
             enum_key: None,
             value_enum: None,
-            class_insertion: Box::new(ClassInsertion::Unstated),
+            mapped_class: Box::new(MappedClass::Unsettled),
         }
     }
 

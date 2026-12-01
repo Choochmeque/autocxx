@@ -14,7 +14,7 @@
 //! [`withhold_lookup_over_ignored`]).
 //! Either way only `get` and `iter` are withheld: the map itself stays bound.
 //! `new` is decided apart from them ([`construction`]), and settled with them,
-//! as is whether a class mapped value is moved in ([`class_insertion`]).
+//! as is whether a class mapped value is moved in ([`mapped_class`]).
 
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
@@ -22,9 +22,9 @@ use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
     api::{
-        Api, ClassInsertion, CopiedEnum, EnumRepr, HolderSurface, MapConstruction,
-        MapConstructionChecks, MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal,
-        MutableValue, TypeKind,
+        Api, CopiedEnum, EnumRepr, HolderSurface, MapConstruction, MapConstructionChecks,
+        MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue,
+        TypeKind,
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
@@ -147,9 +147,9 @@ pub(crate) fn lookup_arguments(
         },
         Kind::String => string_argument(key_cpp),
         Kind::Float => return Err(MapLookupRefusal::FloatKey(key_cpp, container)),
-        Kind::Character => return Err(MapLookupRefusal::CharacterKey(key_cpp)),
+        Kind::Character => return Err(MapLookupRefusal::CharacterKey(key_cpp, container)),
         Kind::Pointer => return Err(MapLookupRefusal::PointerKey(key_cpp)),
-        Kind::Container => return Err(MapLookupRefusal::ContainerKey(key_cpp)),
+        Kind::Container => return Err(MapLookupRefusal::ContainerKey(key_cpp, container)),
         // Read as an enum: [`key_class`] has `settle_map_lookups` refuse any
         // other class.
         Kind::Class(qn) if container == MapContainer::Ordered => LookupArgument {
@@ -157,8 +157,8 @@ pub(crate) fn lookup_arguments(
             class: Some(qn),
             cpp: key_cpp,
         },
-        Kind::Class(_) => return Err(MapLookupRefusal::ClassOrEnumKey(key_cpp)),
-        Kind::Other => return Err(MapLookupRefusal::OtherKey(key_cpp)),
+        Kind::Class(_) => return Err(MapLookupRefusal::ClassOrEnumKey(key_cpp, container)),
+        Kind::Other => return Err(MapLookupRefusal::OtherKey(key_cpp, container)),
     };
     // Only the kinds the match below accepts reach `index_mut`: a
     // cv-qualified mapped type is a `__bindgen_marker_Const` or
@@ -235,14 +235,15 @@ fn spelled_arguments(
         _ => {
             return Err(MapLookupRefusal::OtherKey(
                 quote::ToTokens::to_token_stream(map).to_string(),
+                container,
             ))
         }
     };
-    let key = cpp_name_parts(key).ok_or_else(|| unspelled(key))?;
-    let value = cpp_name_parts(value).ok_or_else(|| unspelled(value))?;
+    let key = cpp_name_parts(key).ok_or_else(|| unspelled(key, container))?;
+    let value = cpp_name_parts(value).ok_or_else(|| unspelled(value, container))?;
     let functors = functors
         .into_iter()
-        .map(|functor| cpp_name_parts(functor).ok_or_else(|| unspelled(functor)))
+        .map(|functor| cpp_name_parts(functor).ok_or_else(|| unspelled(functor, container)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(SpelledArguments {
         key,
@@ -475,13 +476,14 @@ fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
     }
 }
 
-/// How a class `movable!` names is inserted, given whether C++ lets anyone
-/// destroy it: the moved-from object is destroyed with its `UniquePtr`, and
-/// an abstract class has no object to move.
-pub(crate) fn class_insertion(destructible: Result<(), String>) -> ClassInsertion {
-    match destructible {
-        Ok(()) => ClassInsertion::Moved,
-        Err(why) => ClassInsertion::Refused(why),
+/// What a class mapped type allows, given whether `movable!` names it and
+/// whether C++ lets anyone destroy it: `erase` destroys a value, and an
+/// inserted one is moved out of an object destroyed with its `UniquePtr`.
+pub(crate) fn mapped_class(movable: bool, destructible: Result<(), String>) -> MappedClass {
+    match (movable, destructible) {
+        (true, Ok(())) => MappedClass::Moved,
+        (false, Ok(())) => MappedClass::Unstated,
+        (movable, Err(why)) => MappedClass::Undestroyable { movable, why },
     }
 }
 
@@ -493,8 +495,11 @@ fn string_argument(cpp: String) -> LookupArgument {
     }
 }
 
-fn unspelled(argument: &Type) -> MapLookupRefusal {
-    MapLookupRefusal::OtherKey(quote::ToTokens::to_token_stream(argument).to_string())
+fn unspelled(argument: &Type, container: MapContainer) -> MapLookupRefusal {
+    MapLookupRefusal::OtherKey(
+        quote::ToTokens::to_token_stream(argument).to_string(),
+        container,
+    )
 }
 
 /// Whether `comparator` is `std::less<Key>`. Its argument is compared by
@@ -686,7 +691,10 @@ fn settle_keys(
                     let facts = &keys[&*key];
                     let unsettled = std::mem::replace(
                         lookup,
-                        MapLookup::Withheld(MapLookupRefusal::ClassOrEnumKey(String::new())),
+                        MapLookup::Withheld(MapLookupRefusal::ClassOrEnumKey(
+                            String::new(),
+                            MapContainer::Ordered,
+                        )),
                     );
                     *lookup = settle_key(unsettled, facts);
                 }
@@ -771,7 +779,10 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
         return lookup;
     };
     let KeyFacts::Enum { operators, copied } = facts else {
-        return MapLookup::Withheld(MapLookupRefusal::ClassOrEnumKey(key_cpp));
+        return MapLookup::Withheld(MapLookupRefusal::ClassOrEnumKey(
+            key_cpp,
+            MapContainer::Ordered,
+        ));
     };
     match *lookup {
         MapLookup::Typed {
@@ -785,7 +796,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             value_mut,
             enum_key: _,
             value_enum,
-            class_insertion,
+            mapped_class,
         } => {
             let ordering = match operators {
                 None => Some(MapLookupRefusal::UnknownEnumOrdering(key_cpp.clone())),
@@ -812,7 +823,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
                 value_mut,
                 enum_key: Some(Box::new(spelled_as(copied, &key_cpp))),
                 value_enum,
-                class_insertion,
+                mapped_class,
             }
         }
         lookup => lookup,
@@ -842,7 +853,7 @@ fn spelled_as(
 }
 
 fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVec<FnPhase> {
-    let classes: HashMap<(QualifiedName, String), Option<ValueSettlement>> = apis
+    let classes: HashMap<(QualifiedName, String), ValueSettlement> = apis
         .iter()
         .filter_map(|api| match api {
             Api::ConcreteType {
@@ -865,7 +876,7 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVe
             ((class, value_cpp), settlement)
         })
         .collect();
-    if classes.values().all(Option::is_none) {
+    if classes.is_empty() {
         return apis;
     }
     apis = apis
@@ -879,18 +890,15 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVe
                 } = lookup
                 {
                     match classes.get(&(class.clone(), value_cpp.clone())) {
-                        Some(Some(ValueSettlement::Refused(refusal))) => {
+                        Some(ValueSettlement::Refused(refusal)) => {
                             *lookup = MapLookup::Withheld(refusal.clone());
                         }
-                        Some(Some(ValueSettlement::Movable(insertion))) => {
-                            if let MapLookup::Typed {
-                                class_insertion, ..
-                            } = lookup
-                            {
-                                **class_insertion = insertion.clone();
+                        Some(ValueSettlement::Class(settled)) => {
+                            if let MapLookup::Typed { mapped_class, .. } = lookup {
+                                **mapped_class = settled.clone();
                             }
                         }
-                        Some(Some(ValueSettlement::Enum(copied))) => {
+                        Some(ValueSettlement::Enum(copied)) => {
                             if let MapLookup::Typed {
                                 value_class,
                                 value_enum,
@@ -901,7 +909,7 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVe
                                 *value_enum = Some(Box::new(copied.clone()));
                             }
                         }
-                        _ => {}
+                        None => {}
                     }
                 }
             }
@@ -911,18 +919,16 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVe
     apis
 }
 
-/// What a mapped class turned out to be, where not a class `get` and `iter`
-/// may name as it stands.
+/// What a mapped class turned out to be.
 enum ValueSettlement {
     /// An enum, copied out rather than referenced.
     Enum(CopiedEnum),
     Refused(MapLookupRefusal),
-    /// A class `movable!` names.
-    Movable(ClassInsertion),
+    /// A class autocxx generates, which `get` and `iter` name.
+    Class(MappedClass),
 }
 
-/// What `class`, a mapped class C++ spells `value`, settles to, where it
-/// cannot be named by `get` and `iter` as a class or `movable!` names it.
+/// What `class`, a mapped class C++ spells `value`, settles to.
 ///
 /// `movable!` is asked about every class here, not only those it can act on,
 /// so that one naming a class the map withholds its lookups over is not
@@ -933,31 +939,25 @@ fn settle_value_class(
     class: &QualifiedName,
     value: &str,
     config: &IncludeCppConfig,
-) -> Option<ValueSettlement> {
+) -> ValueSettlement {
     let found = apis.iter().find(|api| api.name() == class);
-    if !matches!(found, Some(Api::Enum { .. })) && config.is_movable(value) {
-        if let Some(Api::Struct { analysis, .. }) = found {
-            return Some(ValueSettlement::Movable(class_insertion(destructible(
-                analysis,
-            ))));
-        }
-    }
+    let movable = !matches!(found, Some(Api::Enum { .. })) && config.is_movable(value);
     let value = value.to_string();
     let why = match found {
-        Some(Api::Struct { .. }) => return None,
+        Some(Api::Struct { analysis, .. }) => {
+            return ValueSettlement::Class(mapped_class(movable, destructible(analysis)))
+        }
         Some(Api::Enum { item, .. }) => {
-            return Some(match copied_enum(item, value, "mapped type") {
+            return match copied_enum(item, value, "mapped type") {
                 Ok(copied) => ValueSettlement::Enum(copied),
                 Err(refusal) => ValueSettlement::Refused(refusal),
-            })
+            }
         }
         Some(Api::IgnoredItem { err, .. }) => err.to_string(),
         Some(_) => "it is not a class autocxx generates".to_string(),
         None => "nothing declares it".to_string(),
     };
-    Some(ValueSettlement::Refused(
-        MapLookupRefusal::ValueNotGenerated { value, why },
-    ))
+    ValueSettlement::Refused(MapLookupRefusal::ValueNotGenerated { value, why })
 }
 
 /// Withholds `get` and `iter` from a map which depends on an item `ignored`
@@ -1006,13 +1006,12 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{
-        class_insertion, construction, copied_enum, is_transparent, key_class, lookup_arguments,
+        construction, copied_enum, is_transparent, key_class, lookup_arguments, mapped_class,
         settle_construction, settle_key, ClassFacts, KeyFacts, LookupArgument,
     };
     use crate::conversion::api::{
-        ClassInsertion, CopiedEnum, EnumRepr, InsertedValue, MapConstruction,
-        MapConstructionChecks, MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal,
-        MutableValue,
+        CopiedEnum, EnumRepr, InsertedValue, MapConstruction, MapConstructionChecks, MapContainer,
+        MapLookup, MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue, WrappedMethods,
     };
     use crate::types::QualifiedName;
     use crate::vendored_bindgen::callbacks::ComparisonOperator;
@@ -1250,7 +1249,7 @@ mod tests {
             value_mut: MutableValue::Pinned,
             enum_key: None,
             value_enum: None,
-            class_insertion: Box::new(ClassInsertion::Unstated),
+            mapped_class: Box::new(MappedClass::Unstated),
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -1263,7 +1262,9 @@ mod tests {
         ));
         assert!(matches!(
             typed(None).index_mut(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
-            Err(MapLookupRefusal::WrappedReferences)
+            Err(MapLookupRefusal::WrappedReferences(
+                WrappedMethods::TakingAKey
+            ))
         ));
         assert!(matches!(
             MapLookup::Withheld(MapLookupRefusal::TransparentComparator).index_mut(&safe),
@@ -1286,7 +1287,7 @@ mod tests {
             value_mut: MutableValue::Plain,
             enum_key: None,
             value_enum: None,
-            class_insertion: Box::new(ClassInsertion::Unstated),
+            mapped_class: Box::new(MappedClass::Unstated),
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(lookup.get_str(&safe).is_none());
@@ -1317,7 +1318,7 @@ mod tests {
             value_mut: arguments.value_mut,
             enum_key: None,
             value_enum: None,
-            class_insertion: Box::new(ClassInsertion::Unstated),
+            mapped_class: Box::new(MappedClass::Unstated),
         }
     }
 
@@ -1371,25 +1372,23 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("try_insert, insert_or_assign and erase"),
+            text.contains("try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types"),
             "{text}"
         );
+        assert!(lookup.erase(&UnsafePolicy::AllFunctionsSafe).is_ok());
         assert!(text.ends_with(
             "unless a movable!(\"ns::V\") directive states that it is nothrow move-constructible and nothrow move-assignable"
         ), "{text}");
     }
 
-    fn class_lookup(insertion: ClassInsertion) -> MapLookup {
+    fn class_lookup(insertion: MappedClass) -> MapLookup {
         let mut lookup = typed(
             int(),
             parse_quote! { __bindgen_marker_CppName<root::ns::Outer_V, "ns::Outer::V"> },
             Some("ns::Outer_V"),
         );
-        if let MapLookup::Typed {
-            class_insertion, ..
-        } = &mut lookup
-        {
-            **class_insertion = insertion;
+        if let MapLookup::Typed { mapped_class, .. } = &mut lookup {
+            **mapped_class = insertion;
         }
         lookup
     }
@@ -1398,7 +1397,7 @@ mod tests {
     /// `index_mut` are as for any class.
     #[test]
     fn a_movable_class_value_is_moved_in() {
-        let lookup = class_lookup(ClassInsertion::Moved);
+        let lookup = class_lookup(MappedClass::Moved);
         assert_eq!(insertion(&lookup).unwrap(), InsertedValue::Moved);
         assert!(matches!(
             lookup.index_mut(&UnsafePolicy::AllFunctionsSafe),
@@ -1407,35 +1406,136 @@ mod tests {
         assert_eq!(lookup.value_cpp(), Some("ns::Outer::V"));
         assert!(matches!(
             lookup.insertion(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
-            Err(MapLookupRefusal::WrappedReferences)
+            Err(MapLookupRefusal::WrappedReferences(
+                WrappedMethods::TakingAKey
+            ))
         ));
     }
 
-    /// A class `movable!` names which autocxx knows has no object to move, or
-    /// none C++ may destroy, keeps the stubs, saying why.
+    /// A class which autocxx knows has no object to move, or none C++ may
+    /// destroy, keeps the insertion stubs where `movable!` names it, saying
+    /// why, and the `erase` stub whether or not it does.
     #[test]
-    fn an_unmovable_class_value_is_refused() {
-        for (destructible, why) in [
-            (Err("it is abstract".to_string()), "it is abstract"),
-            (
-                Err("autocxx found no destructor it may call".to_string()),
-                "autocxx found no destructor it may call",
-            ),
+    fn an_undestroyable_class_value_is_refused() {
+        for why in ["it is abstract", "autocxx found no destructor it may call"] {
+            for movable in [true, false] {
+                let lookup = class_lookup(mapped_class(movable, Err(why.to_string())));
+                let text = insertion(&lookup).unwrap_err().to_string();
+                if movable {
+                    assert_eq!(
+                        text,
+                        format!("the mapped type `ns::Outer::V` is named by movable!, but autocxx cannot move it into the map, so try_insert and insert_or_assign are not generated: {why}")
+                    );
+                } else {
+                    assert_eq!(
+                        text,
+                        format!("the mapped type `ns::Outer::V` is a class autocxx cannot move into the map, so try_insert and insert_or_assign are not generated: {why}")
+                    );
+                }
+                let text = lookup
+                    .erase(&UnsafePolicy::AllFunctionsSafe)
+                    .unwrap_err()
+                    .to_string();
+                assert_eq!(
+                    text,
+                    format!("erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `ns::Outer::V`, so erase is not generated: {why}")
+                );
+            }
+        }
+        assert_eq!(mapped_class(true, Ok(())), MappedClass::Moved);
+        assert_eq!(mapped_class(false, Ok(())), MappedClass::Unstated);
+    }
+
+    /// `erase` is generated over any value C++ may destroy, insertable or
+    /// not, and follows `get` otherwise.
+    #[test]
+    fn erase_follows_get_and_the_destructor() {
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        for lookup in [
+            typed(int(), int(), None),
+            typed(int(), string(), None),
+            class_lookup(MappedClass::Unstated),
+            class_lookup(MappedClass::Moved),
         ] {
-            let refusal = insertion(&class_lookup(class_insertion(destructible))).unwrap_err();
+            assert!(lookup.erase(&safe).is_ok());
+        }
+        let mut lookup = class_lookup(MappedClass::Unstated);
+        if let MapLookup::Typed { get_withheld, .. } = &mut lookup {
+            *get_withheld = Some(MapLookupRefusal::TransparentComparator);
+        }
+        assert!(matches!(
+            lookup.erase(&safe),
+            Err(MapLookupRefusal::TransparentComparator)
+        ));
+        assert!(matches!(
+            class_lookup(MappedClass::Unstated)
+                .erase(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(MapLookupRefusal::WrappedReferences(
+                WrappedMethods::TakingAKey
+            ))
+        ));
+        assert!(matches!(
+            MapLookup::Withheld(MapLookupRefusal::OtherValue("const int".to_string())).erase(&safe),
+            Err(MapLookupRefusal::OtherValue(_))
+        ));
+    }
+
+    /// Each key refusal names the keys its container takes.
+    #[test]
+    fn key_refusals_name_the_keys_of_their_container() {
+        let ordered = "iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys";
+        let unordered = "iter and the methods taking a key are generated only for bool, built-in integer and std::string keys";
+        for (container, keys) in [
+            (MapContainer::Ordered, ordered),
+            (MapContainer::Unordered, unordered),
+        ] {
+            for refusal in [
+                MapLookupRefusal::FloatKey("float".to_string(), container),
+                MapLookupRefusal::CharacterKey("char".to_string(), container),
+                MapLookupRefusal::ContainerKey("std::vector<int>".to_string(), container),
+                MapLookupRefusal::ClassOrEnumKey("K".to_string(), container),
+                MapLookupRefusal::OtherKey("K".to_string(), container),
+            ] {
+                let text = refusal.to_string();
+                assert!(text.contains(keys), "{text}");
+            }
+        }
+        assert_eq!(
+            MapLookupRefusal::ClassOrEnumKey("K".to_string(), MapContainer::Ordered).to_string(),
+            format!("the key type `K` is a class, or an enum autocxx does not generate; {ordered}")
+        );
+        assert_eq!(
+            MapLookupRefusal::ClassOrEnumKey("K".to_string(), MapContainer::Unordered).to_string(),
+            format!("the key type `K` is a class or enum; {unordered}")
+        );
+        for refusal in [
+            MapLookupRefusal::PointerKey("int*".to_string()),
+            MapLookupRefusal::PointerValue("int*".to_string()),
+            MapLookupRefusal::CharacterValue("char".to_string()),
+            MapLookupRefusal::ContainerValue("std::vector<int>".to_string()),
+            MapLookupRefusal::OtherValue("V".to_string()),
+        ] {
             let text = refusal.to_string();
-            assert_eq!(
-                text,
-                format!("the mapped type `ns::Outer::V` is named by movable!, but autocxx cannot move it into the map, so try_insert, insert_or_assign and erase are not generated: {why}")
+            assert!(!text.contains("yet"), "{text}");
+            assert!(
+                text.contains("iter and the methods taking a key are not generated"),
+                "{text}"
             );
         }
-        assert_eq!(class_insertion(Ok(())), ClassInsertion::Moved);
+        for refusal in [
+            MapLookupRefusal::UserEnumOrdering("E".to_string()),
+            MapLookupRefusal::UnknownEnumOrdering("E".to_string()),
+        ] {
+            let text = refusal.to_string();
+            assert!(text.contains("the methods taking a key are"), "{text}");
+            assert!(!text.contains("so get is"), "{text}");
+        }
     }
 
     /// `get`'s refusal comes before what `movable!` says.
     #[test]
     fn a_movable_class_value_follows_get() {
-        let mut lookup = class_lookup(ClassInsertion::Moved);
+        let mut lookup = class_lookup(MappedClass::Moved);
         if let MapLookup::Typed { get_withheld, .. } = &mut lookup {
             *get_withheld = Some(MapLookupRefusal::TransparentComparator);
         }
@@ -1461,7 +1561,7 @@ mod tests {
             value_mut: arguments.value_mut,
             enum_key: None,
             value_enum: None,
-            class_insertion: Box::new(ClassInsertion::Unstated),
+            mapped_class: Box::new(MappedClass::Unstated),
         };
         assert!(matches!(
             insertion(&withheld),
@@ -1469,7 +1569,9 @@ mod tests {
         ));
         assert!(matches!(
             typed(int(), int(), None).insertion(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
-            Err(MapLookupRefusal::WrappedReferences)
+            Err(MapLookupRefusal::WrappedReferences(
+                WrappedMethods::TakingAKey
+            ))
         ));
         assert!(matches!(
             insertion(&MapLookup::Withheld(MapLookupRefusal::FloatKey(
@@ -1615,7 +1717,7 @@ mod tests {
             assert!(matches!(refusal, MapLookupRefusal::TransparentKeyEquality));
             assert_eq!(
                 refusal.to_string(),
-                "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>"
+                "the key equality is the transparent std::equal_to<void>; the methods taking a key are generated only for the default std::equal_to<Key>"
             );
         }
         let user: Type = parse_quote! { __bindgen_marker_CppName<root::H, "H"> };
@@ -1909,7 +2011,7 @@ mod tests {
         let four = map(&key, &int(), &less(&key));
         assert!(matches!(
             lookup_arguments(&four, MapContainer::Unordered),
-            Err(MapLookupRefusal::OtherKey(_))
+            Err(MapLookupRefusal::OtherKey(..))
         ));
         let five = unordered(
             &key,
@@ -1919,7 +2021,7 @@ mod tests {
         );
         assert!(matches!(
             lookup_arguments(&five, MapContainer::Ordered),
-            Err(MapLookupRefusal::OtherKey(_))
+            Err(MapLookupRefusal::OtherKey(..))
         ));
     }
 
@@ -1954,7 +2056,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            text.starts_with("the key type `ns::Colour` is a class or enumeration"),
+            text.starts_with("the key type `ns::Colour` is a class or enum; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys"),
             "{text}"
         );
     }
@@ -1978,7 +2080,7 @@ mod tests {
                 value_mut: arguments.value_mut,
                 enum_key: None,
                 value_enum: None,
-                class_insertion: Box::new(ClassInsertion::Unstated),
+                mapped_class: Box::new(MappedClass::Unstated),
             }),
         }
     }
@@ -2128,6 +2230,64 @@ mod tests {
         lookup
     }
 
+    /// Under `unsafe_references_wrapped` the methods taking a key and `iter`
+    /// are withheld, each saying why it is: `iter` hands out references, or
+    /// over enums on both sides copies but is withheld all the same. The
+    /// comparator, hasher and key equality refusals name the methods taking a
+    /// key, and never `iter`, which they leave.
+    #[test]
+    fn withheld_methods_are_named_by_what_withholds_them() {
+        let wrapped = UnsafePolicy::ReferencesWrappedAllFunctionsSafe;
+        let prefix = "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and ";
+        let ints = typed(int(), int(), None);
+        let (get, iter) = ints.operations(&wrapped);
+        assert_eq!(
+            get.unwrap_err().to_string(),
+            format!("{prefix}the methods taking a key take it as a plain Rust reference")
+        );
+        assert_eq!(
+            iter.unwrap_err().to_string(),
+            format!("{prefix}iter hands out references into the map as plain Rust references")
+        );
+        let valued = colour_valued();
+        let (_, iter) = valued.operations(&wrapped);
+        assert!(matches!(
+            iter,
+            Err(MapLookupRefusal::WrappedReferences(WrappedMethods::Iter))
+        ));
+        let mut both = colour_valued();
+        if let MapLookup::Typed { enum_key, .. } = &mut both {
+            *enum_key = Some(Box::new(Ok(colour_enum())));
+        }
+        let (_, iter) = both.operations(&wrapped);
+        assert_eq!(
+            iter.unwrap_err().to_string(),
+            format!("{prefix}autocxx withholds iter under it, though over this map iter would copy out the key and the mapped value rather than reference them")
+        );
+        for refusal in [
+            MapLookupRefusal::TransparentComparator,
+            MapLookupRefusal::UserComparator("C".to_string()),
+            MapLookupRefusal::UserHasher("H".to_string()),
+            MapLookupRefusal::UserKeyEquality("E".to_string()),
+            MapLookupRefusal::TransparentKeyEquality,
+        ] {
+            let text = refusal.to_string();
+            assert!(
+                text.contains("the methods taking a key are generated only for the default"),
+                "{text}"
+            );
+            assert!(!text.contains("get is") && !text.contains("iter"), "{text}");
+        }
+        assert_eq!(
+            MapLookupRefusal::UninsertableClass {
+                value: "V".to_string(),
+                why: "it is abstract".to_string(),
+            }
+            .to_string(),
+            "the mapped type `V` is a class autocxx cannot move into the map, so try_insert and insert_or_assign are not generated: it is abstract"
+        );
+    }
+
     /// No reference to an enum value: `get` and `index_mut` are stubs,
     /// `get_copied` and `iter` copy it out, and it is inserted by value.
     #[test]
@@ -2154,7 +2314,9 @@ mod tests {
         assert!(lookup.get_str(&safe).is_none());
         assert!(matches!(
             lookup.get_copied(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
-            Some(Err(MapLookupRefusal::WrappedReferences))
+            Some(Err(MapLookupRefusal::WrappedReferences(
+                WrappedMethods::TakingAKey
+            )))
         ));
         assert!(typed(int(), int(), None).get_copied(&safe).is_none());
     }
@@ -2176,7 +2338,7 @@ mod tests {
             value_mut: arguments.value_mut,
             enum_key: None,
             value_enum: Some(Box::new(colour_enum())),
-            class_insertion: Box::new(ClassInsertion::Unstated),
+            mapped_class: Box::new(MappedClass::Unstated),
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -2213,7 +2375,7 @@ mod tests {
                 value_mut: arguments.value_mut,
                 enum_key: None,
                 value_enum: Some(Box::new(colour_enum())),
-                class_insertion: Box::new(ClassInsertion::Unstated),
+                mapped_class: Box::new(MappedClass::Unstated),
             }),
         };
         let settled = settle_key(unsettled, &enum_with(&[]));
@@ -2309,7 +2471,7 @@ mod tests {
         for refusal in [get.unwrap_err(), iter.unwrap_err()] {
             assert!(refusal
                 .to_string()
-                .starts_with("the key type `ns::Colour` is a class or enumeration"));
+                .starts_with("the key type `ns::Colour` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys"));
         }
     }
 

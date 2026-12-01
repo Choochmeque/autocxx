@@ -2047,13 +2047,12 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
-        let insertion: [ImplItem; 3] = match lookup.insertion(self.unsafe_policy) {
+        let insertion: [ImplItem; 2] = match lookup.insertion(self.unsafe_policy) {
             Ok((key, value, form)) => {
                 let (key, value): (&Type, &Type) = (key, value);
                 let try_insert_id = make_ident(MapShim::TryInsert.cpp_name(name, self.config));
                 let insert_or_assign_id =
                     make_ident(MapShim::InsertOrAssign.cpp_name(name, self.config));
-                let erase_id = make_ident(MapShim::Erase.cpp_name(name, self.config));
                 let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
                 let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
                 let (value_param, bridge_value_param): (Type, Type) = match form {
@@ -2071,16 +2070,12 @@ impl<'a> RsCodeGenerator<'a> {
                         fn #id(self_: Pin<&mut #bridge_id>, key: &#bridge_key, value: #bridge_value_param) -> bool;
                     });
                 }
-                result.extern_c_mod_items.push(parse_quote! {
-                    fn #erase_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> bool;
-                });
                 let (try_insert_doc, insert_or_assign_doc) = match form {
                     InsertedValue::Moved => {
                         (map_try_insert_moved_doc(), map_insert_or_assign_moved_doc())
                     }
                     _ => (map_try_insert_doc(), map_insert_or_assign_doc()),
                 };
-                let erase_doc = map_erase_doc();
                 // The shim dereferences the pointer it moves from.
                 let null_check = |method: &str| match form {
                     InsertedValue::Moved => {
@@ -2113,12 +2108,6 @@ impl<'a> RsCodeGenerator<'a> {
                             cxxbridge::#insert_or_assign_id(self, key, value)
                         }
                     },
-                    parse_quote! {
-                        #[doc = #erase_doc]
-                        pub fn erase(self: ::core::pin::Pin<&mut Self>, key: &#key) -> ::core::primitive::bool {
-                            cxxbridge::#erase_id(self, key)
-                        }
-                    },
                 ]
             }
             Err(refusal) => {
@@ -2132,11 +2121,31 @@ impl<'a> RsCodeGenerator<'a> {
                         #[doc = #doc]
                         fn insert_or_assign(_uhoh: autocxx::BindingGenerationFailure) {}
                     },
-                    parse_quote! {
-                        #[doc = #doc]
-                        fn erase(_uhoh: autocxx::BindingGenerationFailure) {}
-                    },
                 ]
+            }
+        };
+        let erase: ImplItem = match lookup.erase(self.unsafe_policy) {
+            Ok(key) => {
+                let key: &Type = key;
+                let erase_id = make_ident(MapShim::Erase.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #erase_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> bool;
+                });
+                let erase_doc = map_erase_doc();
+                parse_quote! {
+                    #[doc = #erase_doc]
+                    pub fn erase(self: ::core::pin::Pin<&mut Self>, key: &#key) -> ::core::primitive::bool {
+                        cxxbridge::#erase_id(self, key)
+                    }
+                }
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                parse_quote! {
+                    #[doc = #doc]
+                    fn erase(_uhoh: autocxx::BindingGenerationFailure) {}
+                }
             }
         };
         let iter: ImplItem = match iter {
@@ -2293,7 +2302,19 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
-        let holder_doc = map_holder_doc(container, construction.new_fn().is_ok());
+        let policy = self.unsafe_policy;
+        let holder_doc = map_holder_doc(
+            container,
+            MapSurface {
+                new: construction.new_fn().is_ok(),
+                lookup: lookup.operations(policy).0.is_ok()
+                    || matches!(lookup.get_copied(policy), Some(Ok(_))),
+                iter: lookup.operations(policy).1.is_ok(),
+                index_mut: lookup.index_mut(policy).is_ok(),
+                insertion: lookup.insertion(policy).is_ok(),
+                erase: lookup.erase(policy).is_ok(),
+            },
+        );
         let len_doc = map_len_doc(container);
         let is_empty_doc = map_is_empty_doc(container);
         result.output_mod_items.push(parse_quote! {
@@ -2320,6 +2341,8 @@ impl<'a> RsCodeGenerator<'a> {
                 #index_mut
 
                 #(#insertion)*
+
+                #erase
 
                 #iter
             }
@@ -3498,18 +3521,52 @@ fn vector_holder_doc() -> String {
         .to_string()
 }
 
-fn map_holder_doc(container: MapContainer, new: bool) -> String {
-    let owned = if new {
+/// Which of a bound map's methods are generated rather than stubs, for its
+/// doc.
+struct MapSurface {
+    new: bool,
+    /// `get` or `get_copied`.
+    lookup: bool,
+    iter: bool,
+    index_mut: bool,
+    insertion: bool,
+    erase: bool,
+}
+
+fn map_holder_doc(container: MapContainer, surface: MapSurface) -> String {
+    let owned = if surface.new {
         "created empty with `new()` or owned through a smart pointer C++ hands over"
     } else {
         "owned only through a smart pointer C++ hands over"
     };
-    format!(
-        "A C++ `{}`: its size, a lookup by key and iteration; values (not \
-         keys) may be changed in place with `index_mut`. Neither Send nor Sync, \
-         and {owned}.",
-        container.cpp_name()
-    )
+    let mut reads = vec!["its size"];
+    if surface.lookup {
+        reads.push("a lookup by key");
+    }
+    if surface.iter {
+        reads.push("iteration");
+    }
+    let reads = match reads.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    };
+    let mut doc = format!("A C++ `{}`: {reads}.", container.cpp_name());
+    if surface.index_mut {
+        doc.push_str(" Values (not keys) may be changed in place with `index_mut`.");
+    }
+    match (surface.insertion, surface.erase) {
+        (true, true) => doc.push_str(
+            " Entries may be added with `try_insert` and `insert_or_assign` and removed with `erase`.",
+        ),
+        (true, false) => {
+            doc.push_str(" Entries may be added with `try_insert` and `insert_or_assign`.")
+        }
+        (false, true) => doc.push_str(" Entries may be removed with `erase`."),
+        (false, false) => {}
+    }
+    doc.push_str(&format!(" Neither Send nor Sync, and {owned}."));
+    doc
 }
 
 fn map_new_doc(container: MapContainer) -> String {
@@ -3587,8 +3644,9 @@ fn map_try_insert_doc() -> String {
 fn map_insert_or_assign_doc() -> String {
     "Stores `value` under `key`, assigning it over the value of an entry \
      already there, and answers whether a new entry was inserted.\n\n\
-     C++ copies `key` and `value`; if an allocation fails the process aborts. \
-     Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
+     C++ copies `value` into the map, and `key` into a new entry; if an \
+     allocation fails the process aborts. Needs the map pinned: \
+     `map.pin_mut().insert_or_assign(&k, v)`."
         .to_string()
 }
 
@@ -3598,8 +3656,8 @@ fn map_try_insert_moved_doc() -> String {
      value: unlike Rust's `insert`, nothing is overwritten, and nothing is \
      moved out of `value`.\n\n\
      Either way C++ destroys `value` before this returns, moved-from or not. \
-     Panics if `value` is null. C++ copies `key`; if an allocation fails \
-     the process aborts. Needs the map pinned: \
+     Panics if `value` is null. C++ copies `key` into a new entry; if an \
+     allocation fails the process aborts. Needs the map pinned: \
      `map.pin_mut().try_insert(&k, v)`."
         .to_string()
 }
@@ -3609,8 +3667,8 @@ fn map_insert_or_assign_moved_doc() -> String {
      over the value of an entry already there, and answers whether a new \
      entry was inserted.\n\n\
      C++ destroys the moved-from `value` before this returns. Panics if \
-     `value` is null. C++ copies `key`; if an allocation fails the process \
-     aborts. Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
+     `value` is null. C++ copies `key` into a new entry; if an allocation \
+     fails the process aborts. Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
         .to_string()
 }
 
@@ -3643,12 +3701,23 @@ fn map_iter_copied_doc(container: MapContainer, copied: &str) -> String {
             "in an unspecified order (the hash table's, which inserting may change)"
         }
     };
+    let (items, lifetime) = if copied == "key and mapped value" {
+        (
+            "copied out of the map and checked",
+            "Items are copies, so they may outlive the iterator and the map.",
+        )
+    } else {
+        (
+            "copied out of the map and checked, and the other as a reference into \
+             the map itself",
+            "Items borrow the map, not the iterator, so they may outlive it; while \
+             any reference is live C++ must not mutate or destroy the map.",
+        )
+    };
     format!(
-        "Every entry, {order}, with the enum {copied} copied out of the map and \
-         checked, and anything else as a reference into the map itself.\n\n\
+        "Every entry, {order}, with the enum {copied} {items}.\n\n\
          One C++ allocation per call, for the cursor; each item is one call into \
-         C++. Items borrow the map, not the iterator, so they may outlive it; \
-         while any reference is live C++ must not mutate or destroy the map.\n\n\
+         C++. {lifetime}\n\n\
          # Panics\n\n\
          The iterator panics on reaching an entry where C++ stored a value which \
          is not one of the enum's enumerators."
