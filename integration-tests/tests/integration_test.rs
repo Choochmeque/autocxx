@@ -9676,8 +9676,7 @@ fn run_unordered_map_lookup_test(
 }
 
 /// An int key found, missed and looked up in an empty map; `len` and
-/// `is_empty`; a lookup after C++ wrote through the map. Insertion is not
-/// generated for std::unordered_map yet.
+/// `is_empty`; a lookup after C++ wrote through the map.
 #[test]
 fn test_unordered_map_lookup_int_key_hit_and_miss() {
     run_unordered_map_lookup_test(
@@ -9708,11 +9707,6 @@ fn test_unordered_map_lookup_int_key_hit_and_miss() {
                     "std::unordered_map::find".to_string(),
                 ]),
                 Box::new(CppLineCount(&["#include <unordered_map>"], 1)),
-                Box::new(MapStubWithheld(
-                    "try_insert",
-                    "try_insert, insert_or_assign and erase are not generated for std::unordered_map yet",
-                )),
-                Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)),
             ]
         },
     );
@@ -10712,6 +10706,406 @@ fn test_unordered_map_identity_by_const_value_return_is_refused() {
             "A std::unordered_map returned by const value is not supported",
         ],
     );
+}
+
+// `try_insert`, `insert_or_assign` and `erase` on bound std::unordered_map
+// types.
+
+/// More maps and readers for the std::unordered_map insertion tests.
+const UMAP_INSERT_FIXTURES: &str = indoc! {"
+    inline std::unique_ptr<std::unordered_map<std::string, std::string>> make_tags() {
+        auto m = std::make_unique<std::unordered_map<std::string, std::string>>();
+        (*m)[\"k\"] = \"v\";
+        return m;
+    }
+    inline bool tag_is(const std::unordered_map<std::string, std::string>& m, const std::string& key, const std::string& want) {
+        const auto found = m.find(key);
+        return found != m.end() && found->second == want;
+    }
+    inline uint32_t bucket_total(const std::unordered_map<int, int>& m) {
+        return static_cast<uint32_t>(m.bucket_count());
+    }
+"};
+
+/// [`run_map_fixture_test_for`] over [`UMAP_LOOKUP_FIXTURES`],
+/// [`UMAP_MUT_FIXTURES`] and [`UMAP_INSERT_FIXTURES`].
+fn run_unordered_map_insert_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test_for(
+        UMAP,
+        &format!("{UMAP_LOOKUP_FIXTURES}{UMAP_MUT_FIXTURES}{UMAP_INSERT_FIXTURES}"),
+        generate,
+        pods,
+        rust,
+        extra,
+    )
+}
+
+/// An int map: `try_insert` inserts an absent key and leaves a present one
+/// alone, `insert_or_assign` inserts or assigns, `erase` removes once; C++
+/// reads each result, and `iter` sees every entry.
+#[test]
+fn test_unordered_map_insert_int_int() {
+    run_unordered_map_insert_test(
+        &["make_ints", "int_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(5)), 6);
+            assert!(!m.pin_mut().try_insert(&autocxx::c_int(1), autocxx::c_int(9)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 2);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_int(3), autocxx::c_int(7)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(3)), 7);
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_int(-2), autocxx::c_int(8)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(-2)), 8);
+            assert_eq!(m.len(), 4);
+            let mut items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            items.sort();
+            assert_eq!(items, [(-2, 8), (1, 2), (3, 7), (5, 6)]);
+            assert!(m.pin_mut().erase(&autocxx::c_int(1)));
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 0);
+            assert_eq!(m.get(&autocxx::c_int(1)), None);
+            assert_eq!(m.len(), 3);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// Enough insertions to rehash several times: every entry stays reachable,
+/// through `get` and from C++.
+#[test]
+fn test_unordered_map_insert_through_rehashes() {
+    run_unordered_map_insert_test(
+        &["make_no_ints", "int_at", "bucket_total", "checksum"],
+        &[],
+        quote! {
+            let mut m = ffi::make_no_ints();
+            let buckets = ffi::bucket_total(&m);
+            for k in 0..2000 {
+                assert!(m.pin_mut().try_insert(&autocxx::c_int(k), autocxx::c_int(k * 2)));
+            }
+            assert!(ffi::bucket_total(&m) > buckets);
+            assert_eq!(m.len(), 2000);
+            for k in 0..2000 {
+                assert_eq!(m.get(&autocxx::c_int(k)), Some(&autocxx::c_int(k * 2)));
+                assert_eq!(ffi::int_at(&m, autocxx::c_int(k)), (k * 2) as u32);
+            }
+            let sum = m.iter().fold(0u32, |sum, (k, v)| {
+                sum.wrapping_add((k.0 as u32).wrapping_mul(7)).wrapping_add(v.0 as u32)
+            });
+            assert_eq!(sum, ffi::checksum(&m));
+            for k in (0..2000).step_by(2) {
+                assert!(m.pin_mut().erase(&autocxx::c_int(k)));
+            }
+            assert_eq!(m.len(), 1000);
+            assert_eq!(m.get(&autocxx::c_int(1999)), Some(&autocxx::c_int(3998)));
+            assert_eq!(m.get(&autocxx::c_int(1998)), None);
+        },
+        Vec::new,
+    );
+}
+
+/// A std::string key, one longer than any small-string buffer, with an int
+/// value.
+#[test]
+fn test_unordered_map_insert_string_int() {
+    run_unordered_map_insert_test(
+        &["make_by_name", "by_name_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_by_name();
+            cxx::let_cxx_string!(a = "a");
+            cxx::let_cxx_string!(long = "a key much longer than any small-string buffer holds");
+            cxx::let_cxx_string!(b = "b");
+            assert!(m.pin_mut().try_insert(&b, autocxx::c_int(3)));
+            assert_eq!(ffi::by_name_at(&m, &b), 3);
+            assert!(!m.pin_mut().try_insert(&long, autocxx::c_int(9)));
+            assert_eq!(ffi::by_name_at(&m, &long), 2);
+            assert!(!m.pin_mut().insert_or_assign(&a, autocxx::c_int(10)));
+            assert_eq!(m.get_str("a"), Some(&autocxx::c_int(10)));
+            assert_eq!(b.to_str(), Ok("b"));
+            assert!(m.pin_mut().erase(&long));
+            assert_eq!(m.len(), 2);
+        },
+        Vec::new,
+    );
+}
+
+/// A std::string value, copied by C++ from a reference.
+#[test]
+fn test_unordered_map_insert_bool_string() {
+    run_unordered_map_insert_test(
+        &["make_flags", "flag_length"],
+        &[],
+        quote! {
+            let mut m = ffi::make_flags();
+            cxx::let_cxx_string!(no = "no");
+            assert!(m.pin_mut().try_insert(&false, &no));
+            assert_eq!(ffi::flag_length(&m, false), 2);
+            cxx::let_cxx_string!(sure = "sure");
+            assert!(!m.pin_mut().try_insert(&true, &sure));
+            assert_eq!(m.get(&true).unwrap().to_str(), Ok("yes"));
+            assert!(!m.pin_mut().insert_or_assign(&true, &sure));
+            assert_eq!(m.get(&true).unwrap().to_str(), Ok("sure"));
+            assert_eq!(sure.to_str(), Ok("sure"));
+            assert!(m.pin_mut().erase(&false));
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & bool , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// std::string keys and values.
+#[test]
+fn test_unordered_map_insert_string_string() {
+    run_unordered_map_insert_test(
+        &["make_tags", "tag_is"],
+        &[],
+        quote! {
+            let mut m = ffi::make_tags();
+            cxx::let_cxx_string!(k = "k");
+            cxx::let_cxx_string!(v = "v");
+            cxx::let_cxx_string!(w = "w");
+            assert!(!m.pin_mut().try_insert(&k, &w));
+            assert!(ffi::tag_is(&m, &k, &v));
+            assert!(!m.pin_mut().insert_or_assign(&k, &w));
+            assert!(ffi::tag_is(&m, &k, &w));
+            assert!(m.pin_mut().try_insert(&w, &v));
+            assert!(ffi::tag_is(&m, &w, &v));
+            assert_eq!(m.len(), 2);
+        },
+        Vec::new,
+    );
+}
+
+/// An unsigned long key and a double value.
+#[test]
+fn test_unordered_map_insert_unsigned_long_double() {
+    run_unordered_map_insert_test(
+        &["make_wide", "wide_tenths"],
+        &[],
+        quote! {
+            let mut m = ffi::make_wide();
+            assert!(m.pin_mut().try_insert(&autocxx::c_ulong(9), 1.5));
+            assert_eq!(ffi::wide_tenths(&m, autocxx::c_ulong(9)), 15);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_ulong(7), 0.25));
+            assert_eq!(m.get(&autocxx::c_ulong(7)), Some(&0.25));
+            assert_eq!(m.len(), 3);
+        },
+        Vec::new,
+    );
+}
+
+/// While what `get` handed out is live, `try_insert` cannot pin the map,
+/// so no reference survives a rehash.
+#[test]
+fn test_unordered_map_insert_blocked_while_get_result_live() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            m.pin_mut().try_insert(&autocxx::c_int(9), autocxx::c_int(9));
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0502",
+    );
+}
+
+/// While an iterator is live, `erase` cannot pin the map.
+#[test]
+fn test_unordered_map_erase_blocked_while_iter_live() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let mut it = m.iter();
+            m.pin_mut().erase(&autocxx::c_int(1));
+            let _ = it.next();
+        },
+        "E0502",
+    );
+}
+
+/// A class value and a hasher of the header's own leave all three stubs
+/// with no C++ behind them.
+#[test]
+fn test_unordered_map_insert_withheld_is_a_stub() {
+    run_unordered_map_insert_test(
+        &["make_points", "make_by_tens"],
+        &["ul::Pt"],
+        quote! {
+            assert_eq!(ffi::make_points().len(), 1);
+            assert_eq!(ffi::make_by_tens().len(), 1);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in ["try_insert", "insert_or_assign", "erase"] {
+                for reason in [
+                    "the mapped type `ul::Pt` is a class; try_insert, insert_or_assign and erase are generated only for",
+                    "the hasher `ul::ByTens` is not std::hash<Key>",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+            }
+            checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+            checks
+        },
+    );
+}
+
+/// The C++ behind the three: `find`, then `emplace` from copies only for an
+/// absent key, assignment only in `insert_or_assign`, and `erase` by key.
+#[test]
+fn test_unordered_map_insert_helper_text() {
+    run_unordered_map_insert_test(
+        &["make_ints", "make_flags"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+            assert_eq!(ffi::make_flags().len(), 1);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_try_insert_0x",
+                        "::mapped_type value) { const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_insert_or_assign_0x",
+                        "::mapped_type value) { const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { autocxx_hint->second = value; return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_erase_0x",
+                        "::key_type& key) { return self.erase(key) != 0; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &["_autocxx_try_insert_0x", "std_unordered_map_bool_std_basic_string", "::mapped_type& value) {"],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline bool ", "_autocxx_try_insert_0x"], 2)),
+                Box::new(CppLineCount(&["inline bool ", "_autocxx_erase_0x"], 2)),
+                Box::new(CppLineCount(&["#include <tuple>"], 1)),
+                Box::new(CppLineCount(&["#include <map>"], 0)),
+            ];
+            const FORBIDDEN: &[[&str; 3]] = &[
+                [
+                    "inline bool ",
+                    "_autocxx_try_insert_0x",
+                    "autocxx_hint->second =",
+                ],
+                ["inline bool ", "_autocxx_try_insert_0x", "lower_bound"],
+                ["inline bool ", "_autocxx_try_insert_0x", "emplace_hint"],
+                ["inline bool ", "_autocxx_try_insert_0x", ".insert("],
+                ["inline bool ", "_autocxx_try_insert_0x", "try_emplace"],
+                ["inline bool ", "_autocxx_try_insert_0x", "::std::move"],
+                ["inline bool ", "_autocxx_try_insert_0x", "operator[]"],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "lower_bound",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", ".insert("],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    ".insert_or_assign(",
+                ],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "::std::move",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", "operator[]"],
+            ];
+            for forbidden in FORBIDDEN {
+                checks.push(Box::new(CppLineCount(forbidden, 0)));
+            }
+            checks
+        },
+    );
+}
+
+/// One std::unordered_map specialization in two `include_cpp!` blocks: what
+/// one block inserts the other reads and erases. Each block binds a function
+/// of its own and is handed the map by pointer.
+#[test]
+fn test_unordered_map_insert_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <unordered_map>
+        inline std::unordered_map<int, int>* the_map() {
+            static std::unordered_map<int, int> m;
+            return &m;
+        }
+        inline std::unordered_map<int, int>* the_map_one() { return the_map(); }
+        inline std::unordered_map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi::the_map_one()) };
+            assert!(one.try_insert(&autocxx::c_int(1), autocxx::c_int(2)));
+            let two = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi2::the_map_two()) };
+            assert_eq!(two.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert!(two.erase(&autocxx::c_int(1)));
+            let one: &ffi::std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi::the_map_one() };
+            assert!(one.is_empty());
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(DistinctCppNames {
+            prefix: "inline ",
+            parts: &["_autocxx_try_insert_0x"],
+            count: 2,
+        })])),
+    )
+    .unwrap();
 }
 
 /// A member returning an instantiation of a *member* template of the same class
