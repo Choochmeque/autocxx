@@ -73,7 +73,7 @@ impl TypeConversionPolicy {
     ) -> Result<String, ConvertErrorFromCpp> {
         match self {
             Self::Whole {
-                cpp: WholeCppConversion::FromValueToUniquePtr,
+                cpp: WholeCppConversion::FromValueToUniquePtr { .. },
                 ..
             } => self.unique_ptr_wrapped_type(cpp_name_map),
             Self::Pointer {
@@ -168,13 +168,20 @@ impl TypeConversionPolicy {
                 ..
             } => Some(format!("::autocxx_move_or_copy({var_name})")),
             Self::Whole {
-                cpp: WholeCppConversion::FromValueToUniquePtr,
+                cpp: WholeCppConversion::FromValueToUniquePtr { direct_new: false },
                 ..
             } => Some(format!(
                 "std::make_unique<{}>({})",
                 self.unconverted_type(cpp_name_map)?,
                 var_name
             )),
+            Self::Whole {
+                cpp: WholeCppConversion::FromValueToUniquePtr { direct_new: true },
+                ..
+            } => {
+                let ty = self.unconverted_type(cpp_name_map)?;
+                Some(format!("std::unique_ptr<{ty}>(new {ty}({var_name}))"))
+            }
             Self::Whole {
                 ty,
                 cpp: WholeCppConversion::FromPtrToRValueReference { is_const },

@@ -176,8 +176,8 @@ pub(crate) enum RustRenameStrategy {
 pub(crate) struct FnAnalysis {
     /// Whether a parameter or the return is a std::map specialization by
     /// value, whatever else refused the function. Nothing generated from the
-    /// function - a wrapper, an override, a `_super` helper - may take or
-    /// return one.
+    /// function - an override, a `_super` helper - may take or return one;
+    /// only the function's own wrapper returns one, as a `std::unique_ptr`.
     pub(crate) passes_specialization_by_value: bool,
     /// Whether a parameter or the return is a std::map specialization by
     /// rvalue reference, which a subclass override would take by value.
@@ -1017,8 +1017,9 @@ impl<'a> FnAnalyzer<'a> {
         let ctx = TypeConversionContext::OuterType {};
         let mut annotated = self.type_converter.convert_boxed_type(ty, ns, &ctx)?;
         // Converted all the same, so that the function's parameters are
-        // complete for telling its overloads apart, and refused where its
-        // parameters and return are: see `analyze_foreign_fn`.
+        // complete for telling its overloads apart, and refused as a
+        // parameter: see `analyze_foreign_fn`. A return is bound as a
+        // `UniquePtr`: see `convert_return_type`.
         if self.type_converter.is_specialization_by_value(&annotated) {
             self.specialization_by_value = true;
         }
@@ -3318,6 +3319,7 @@ impl<'a> FnAnalyzer<'a> {
                 Err(problem) => set_ignore_reason(problem),
             }
         } else if self.specialization_by_value {
+            // Parameters only: the return is converted further down.
             set_ignore_reason(ConvertErrorFromCpp::SpecializationByValue)
         } else if is_assignment_operator {
             // Be careful with the order of this if-else tree. Anything above here means we won't
@@ -3451,9 +3453,6 @@ impl<'a> FnAnalyzer<'a> {
                 set_ignore_reason(err);
                 ReturnTypeAnalysis::default()
             });
-        if self.specialization_by_value {
-            set_ignore_reason(ConvertErrorFromCpp::SpecializationByValue);
-        }
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
 
@@ -4783,6 +4782,12 @@ impl<'a> FnAnalyzer<'a> {
                 let pointee_was_volatile_rvalue_reference =
                     pointee_was_volatile && returns_rvalue_reference;
                 let was_const = annotated_type.is_const;
+                let is_map_by_value = self
+                    .type_converter
+                    .is_specialization_by_value(&annotated_type);
+                if is_map_by_value && was_const {
+                    return Err(ConvertErrorFromCpp::SpecializationByConstValue);
+                }
                 let boxed_type = annotated_type.ty;
                 let ty: &Type = boxed_type.as_ref();
                 // The wrapper `was_volatile` asks for has `return f();` for a
@@ -4895,8 +4900,11 @@ impl<'a> FnAnalyzer<'a> {
                             // (CxxString) or because they're a concrete type where we haven't attempted to do
                             // the analysis to work out the type's size. For these, we always return a plain old
                             // UniquePtr<T>. These restrictions may be fixed in future.
-                            let conversion =
-                                Some(TypeConversionPolicy::new_to_unique_ptr(ty.clone()));
+                            let conversion = Some(if is_map_by_value {
+                                TypeConversionPolicy::new_map_to_unique_ptr(ty.clone())
+                            } else {
+                                TypeConversionPolicy::new_to_unique_ptr(ty.clone())
+                            });
                             ReturnTypeAnalysis {
                                 rt: ReturnType::Type(*rarrow, boxed_type),
                                 conversion,
