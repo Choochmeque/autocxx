@@ -28,12 +28,14 @@ import sys
 import urllib.parse
 
 # One unit per job, or per leg of a matrix job. A leg's "matrix" is that leg's
-# entry in the job's `include`, unchanged; ci.yml's steps read these keys.
+# entry in the job's `include`, unchanged; ci.yml's steps read these keys. A
+# leg with "shards" becomes that many entries, each running its share of the
+# integration suite through .github/ci/test-shard.sh.
 UNITS = [
     {"id": "test:nightly", "job": "test", "matrix": {"rust": "nightly"}},
     {"id": "test:beta", "job": "test", "matrix": {"rust": "beta"}},
     {"id": "test:stable", "job": "test", "matrix": {"rust": "stable"}},
-    {"id": "test:macos", "job": "test",
+    {"id": "test:macos", "job": "test", "shards": 3,
      "matrix": {"name": "macOS", "rust": "nightly", "os": "macos"}},
     # Disabled upstream in 2022 for never-diagnosed failures
     # (google/autocxx#1134). Turned back on advisorily in 2026, which
@@ -43,10 +45,10 @@ UNITS = [
     # against libstdc++. With that fixed (engine/src/clang_target.rs)
     # the leg ran fully green and the job is blocking like its msvc
     # sibling.
-    {"id": "test:windows-gnu", "job": "test",
+    {"id": "test:windows-gnu", "job": "test", "shards": 3,
      "matrix": {"name": "Windows (gnu)",
                 "rust": "nightly-x86_64-pc-windows-gnu", "os": "windows"}},
-    {"id": "test:windows-msvc", "job": "test",
+    {"id": "test:windows-msvc", "job": "test", "shards": 3,
      "matrix": {"name": "Windows (msvc)",
                 "rust": "nightly-x86_64-pc-windows-msvc", "os": "windows",
                 "flags": "/EHsc"}},
@@ -270,8 +272,15 @@ def outputs(plan):
         out["run_" + key] = "true" if units else "false"
         if job in MATRIX_JOBS:
             out[key + "_matrix"] = json.dumps(
-                {"include": [u["matrix"] for u in units]}, separators=(",", ":"))
+                {"include": [leg for u in units for leg in legs(u)]}, separators=(",", ":"))
     return out
+
+
+def legs(unit):
+    shards = unit.get("shards")
+    if not shards:
+        return [unit["matrix"]]
+    return [dict(unit["matrix"], shard=k, shards=shards) for k in range(1, shards + 1)]
 
 
 def summary(plan):
@@ -457,6 +466,11 @@ def check_sets():
         problems.append("no label reaches {}".format(sorted(ALL - CORE - groups)))
     if not groups <= ALL:
         problems.append("labels name unknown units {}".format(sorted(groups - ALL)))
+    for job in MATRIX_JOBS:
+        entries = json.loads(outputs(decide(Facts("push")))[job.replace("-", "_") + "_matrix"])
+        keys = [json.dumps(entry, sort_keys=True) for entry in entries["include"]]
+        if len(keys) != len(set(keys)):
+            problems.append("job `{}` has duplicate legs".format(job))
     if decide(pr(labels=["ci:libclng"])).warnings == []:
         problems.append("a misspelt ci: label gives no warning")
     return problems
