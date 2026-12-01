@@ -6493,6 +6493,8 @@ const MAP_WITHHELD_FIXTURES: &str = indoc! {"
         bool operator()(int a, int b) const { return a > b; }
     };
     struct Blocked { int v; };
+    enum class Ranked { Low, High };
+    bool operator<(Ranked, Ranked);
     }
     #define WITHHELD(name, ...) \\
         inline std::unique_ptr<std::map<__VA_ARGS__>> make_##name() { \\
@@ -6506,6 +6508,7 @@ const MAP_WITHHELD_FIXTURES: &str = indoc! {"
     WITHHELD(vector_key, std::vector<int>, int)
     WITHHELD(class_key, wh::Key, int)
     WITHHELD(enum_key, wh::Colour, int)
+    WITHHELD(user_ordered_enum_key, wh::Ranked, int)
     WITHHELD(transparent, int, int, std::less<>)
     WITHHELD(user_comparator, int, int, wh::ByDesc)
     WITHHELD(enum_value, int, wh::Colour)
@@ -6529,11 +6532,6 @@ const MAP_WITHHELD: &[(&str, &str, bool)] = &[
     (
         "class_key",
         "the key type `wh::Key` is a class or enumeration",
-        false,
-    ),
-    (
-        "enum_key",
-        "the key type `wh::Colour` is a class or enumeration",
         false,
     ),
     (
@@ -6714,8 +6712,8 @@ fn test_map_lookup_withheld_class_key() {
 }
 
 #[test]
-fn test_map_lookup_withheld_enum_key() {
-    assert_withheld_get_does_not_compile("enum_key");
+fn test_map_lookup_withheld_user_ordered_enum_key() {
+    assert_withheld_get_does_not_compile("user_ordered_enum_key");
 }
 
 #[test]
@@ -6751,6 +6749,297 @@ fn test_map_lookup_withheld_char_value() {
 #[test]
 fn test_map_lookup_withheld_blocked_value() {
     assert_withheld_get_does_not_compile("blocked_value");
+}
+
+/// Maps keyed by enums whose `<` is the built-in one: a scoped enum in a
+/// namespace with an `operator==` of its own, spelled through a typedef, and
+/// a global unscoped enum with an `operator<` the built-in one beats.
+const MAP_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    namespace ek {
+    enum class Colour { Red, Green, Blue };
+    inline bool operator==(Colour, Colour) { return false; }
+    }
+    enum Shade { Light, Dark };
+    inline bool operator<(Shade, int) { return false; }
+    typedef std::map<ek::Colour, uint32_t> ColourMap;
+    inline std::unique_ptr<ColourMap> make_colours() {
+        auto m = std::make_unique<ColourMap>();
+        (*m)[ek::Colour::Red] = 1;
+        (*m)[ek::Colour::Blue] = 3;
+        return m;
+    }
+    inline uint32_t colour_value(const ColourMap& m, ek::Colour c) {
+        const auto found = m.find(c);
+        return found == m.end() ? 0 : found->second;
+    }
+    inline std::unique_ptr<std::map<Shade, uint32_t>> make_shades() {
+        auto m = std::make_unique<std::map<Shade, uint32_t>>();
+        (*m)[Dark] = 7;
+        return m;
+    }
+"};
+
+/// An enum key is taken by reference by every key-taking method, each shim
+/// asserts the key's `<` cannot throw, and `iter`, which would hand out a
+/// reference to a key, is a stub.
+#[test]
+fn test_map_lookup_enum_key() {
+    run_map_fixture_test(
+        MAP_ENUM_KEY_FIXTURES,
+        &[
+            "make_colours",
+            "colour_value",
+            "make_shades",
+            "ek::Colour",
+            "Shade",
+        ],
+        &[],
+        quote! {
+            let mut m = ffi::make_colours();
+            assert_eq!(m.get(&ffi::ek::Colour::Red), Some(&autocxx::c_uint(1)));
+            assert_eq!(m.get(&ffi::ek::Colour::Blue), Some(&autocxx::c_uint(3)));
+            assert_eq!(m.get(&ffi::ek::Colour::Green), None);
+            assert_eq!(m.len(), 2);
+            *m.pin_mut().index_mut(&ffi::ek::Colour::Red).unwrap() = autocxx::c_uint(10);
+            assert_eq!(ffi::colour_value(&m, ffi::ek::Colour::Red), 10);
+            assert!(m.pin_mut().index_mut(&ffi::ek::Colour::Green).is_none());
+            assert!(m.pin_mut().try_insert(&ffi::ek::Colour::Green, autocxx::c_uint(5)));
+            assert!(!m.pin_mut().try_insert(&ffi::ek::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(ffi::colour_value(&m, ffi::ek::Colour::Green), 5);
+            assert!(!m.pin_mut().insert_or_assign(&ffi::ek::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(m.get(&ffi::ek::Colour::Green), Some(&autocxx::c_uint(6)));
+            assert!(m.pin_mut().erase(&ffi::ek::Colour::Blue));
+            assert!(!m.pin_mut().erase(&ffi::ek::Colour::Blue));
+            assert_eq!(m.len(), 2);
+            let shades = ffi::make_shades();
+            assert_eq!(shades.get(&ffi::Shade::Dark), Some(&autocxx::c_uint(7)));
+            assert_eq!(shades.get(&ffi::Shade::Light), None);
+        },
+        || {
+            vec![
+                Box::new(MapStubWithheld(
+                    "iter",
+                    "the key type `ek::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to a key is handed out",
+                )),
+                Box::new(MapStubWithheld("iter", "the key type `Shade` is an enum")),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::key_type&>() < ::std::declval<const ",
+                    ],
+                    2,
+                )),
+                Box::new(CppLineCount(&["_autocxx_cursor_0x"], 0)),
+            ]
+        },
+    );
+}
+
+/// An `operator<` hidden from autocxx's parse, which may throw, fails the C++
+/// build at the assertion rather than being called by `get`.
+#[test]
+fn test_map_lookup_enum_key_with_hidden_ordering_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        enum class Hidden { A, B };
+        #ifndef BINDGEN
+        inline bool operator<(Hidden l, Hidden r) {
+            return static_cast<int>(l) > static_cast<int>(r);
+        }
+        #endif
+        inline std::unique_ptr<std::map<Hidden, uint32_t>> make_hidden() {
+            return std::make_unique<std::map<Hidden, uint32_t>>();
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["make_hidden"],
+        &[],
+        "autocxx: the map's key type has an operator< which may throw",
+    );
+}
+
+/// Maps keyed by enums with a non-template `operator<` of their own: declared
+/// only, taking `const` references, deleted, a friend of a class, with
+/// parameters spelled through aliases of a reference, of the enum and of a
+/// `const` enum, at global scope for a global enum, and declared after the
+/// functions using the map. One taking rvalue references through an alias
+/// is no candidate for `std::less`'s `const` operands, and is withheld all
+/// the same.
+const MAP_ENUM_ORDERING_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    namespace uo {
+    enum class DeclaredOnly { A, B };
+    bool operator<(DeclaredOnly, DeclaredOnly);
+    enum class ByReference { A, B };
+    inline bool operator<(const ByReference& l, const ByReference& r) {
+        return static_cast<int>(l) > static_cast<int>(r);
+    }
+    enum class Deleted { A, B };
+    bool operator<(Deleted, Deleted) = delete;
+    enum class Befriended { A, B };
+    struct Friend {
+        friend bool operator<(Befriended l, Befriended r) {
+            return static_cast<int>(l) > static_cast<int>(r);
+        }
+    };
+    }
+    namespace ua {
+    enum class RefAliased { A, B };
+    using RefAlias = const RefAliased&;
+    bool operator<(RefAlias, RefAlias) noexcept;
+    enum class ThrowingRefAliased { A, B };
+    using ThrowingRefAlias = const ThrowingRefAliased&;
+    inline bool operator<(ThrowingRefAlias l, ThrowingRefAlias r) {
+        return static_cast<int>(l) > static_cast<int>(r);
+    }
+    enum class EnumAliased { A, B };
+    using EnumAlias = EnumAliased;
+    bool operator<(EnumAlias, const EnumAlias&);
+    enum class ConstAliased { A, B };
+    using ConstAlias = const ConstAliased;
+    bool operator<(ConstAlias, ConstAlias);
+    enum class RvalueAliased { A, B };
+    using RvalueAlias = RvalueAliased&&;
+    bool operator<(RvalueAlias, RvalueAlias);
+    }
+    enum GlobalShade { GlobalLight, GlobalDark };
+    bool operator<(GlobalShade, GlobalShade);
+    enum class Late { A, B };
+    #define ORDERED(name, key) \\
+        inline std::unique_ptr<std::map<key, uint32_t>> make_##name() { \\
+            return std::make_unique<std::map<key, uint32_t>>(); \\
+        } \\
+        inline uint32_t count_##name(const std::map<key, uint32_t>& m) { \\
+            return static_cast<uint32_t>(m.size() + 100); \\
+        }
+    ORDERED(declared_only, uo::DeclaredOnly)
+    ORDERED(by_reference, uo::ByReference)
+    ORDERED(deleted, uo::Deleted)
+    ORDERED(befriended, uo::Befriended)
+    ORDERED(ref_alias, ua::RefAliased)
+    ORDERED(throwing_ref_alias, ua::ThrowingRefAliased)
+    ORDERED(enum_alias, ua::EnumAliased)
+    ORDERED(const_alias, ua::ConstAliased)
+    ORDERED(rvalue_alias, ua::RvalueAliased)
+    ORDERED(global_shade, GlobalShade)
+    ORDERED(late, Late)
+    inline bool operator<(Late, Late) { return false; }
+"};
+
+/// Every map in [`MAP_ENUM_ORDERING_FIXTURES`], with the start of the reason
+/// its key-taking stubs give and of the reason its `iter` stub gives.
+const MAP_ENUM_ORDERING: &[(&str, &str, &str)] = &[
+    (
+        "declared_only",
+        "the key type `uo::DeclaredOnly` has a user-declared comparison operator, which replaces the built-in operator< std::less<Key> would call",
+        "the key type `uo::DeclaredOnly` is an enum",
+    ),
+    (
+        "by_reference",
+        "the key type `uo::ByReference` has a user-declared comparison operator",
+        "the key type `uo::ByReference` is an enum",
+    ),
+    (
+        "deleted",
+        "the key type `uo::Deleted` has a user-declared comparison operator",
+        "the key type `uo::Deleted` is an enum",
+    ),
+    (
+        "befriended",
+        "the key type `uo::Befriended` has a user-declared comparison operator",
+        "the key type `uo::Befriended` is an enum",
+    ),
+    (
+        "ref_alias",
+        "the key type `ua::RefAliased` has a user-declared comparison operator",
+        "the key type `ua::RefAliased` is an enum",
+    ),
+    (
+        "throwing_ref_alias",
+        "the key type `ua::ThrowingRefAliased` has a user-declared comparison operator",
+        "the key type `ua::ThrowingRefAliased` is an enum",
+    ),
+    (
+        "enum_alias",
+        "the key type `ua::EnumAliased` has a user-declared comparison operator",
+        "the key type `ua::EnumAliased` is an enum",
+    ),
+    (
+        "const_alias",
+        "the key type `ua::ConstAliased` has a user-declared comparison operator",
+        "the key type `ua::ConstAliased` is an enum",
+    ),
+    (
+        "rvalue_alias",
+        "the key type `ua::RvalueAliased` has a user-declared comparison operator",
+        "the key type `ua::RvalueAliased` is an enum",
+    ),
+    (
+        "global_shade",
+        "the key type `GlobalShade` has a user-declared comparison operator",
+        "the key type `GlobalShade` is an enum",
+    ),
+    (
+        "late",
+        "the key type `Late` has a user-declared comparison operator",
+        "the key type `Late` is an enum",
+    ),
+];
+
+/// A user-declared `operator<` over an enum key withholds every key-taking
+/// method, saying why, with no C++ behind them; the map keeps `len` and
+/// still reaches the C++ function taking it.
+#[test]
+fn test_map_lookup_enum_key_with_user_ordering_is_withheld() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _, _) in MAP_ENUM_ORDERING {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(m.len(), 0);
+            assert!(m.is_empty());
+            assert_eq!(ffi::#count(&m), 100);
+        });
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    run_map_fixture_test(
+        MAP_ENUM_ORDERING_FIXTURES,
+        &generate,
+        &[],
+        quote! { #(#calls)* },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for (_, reason, iter_reason) in MAP_ENUM_ORDERING {
+                for method in [
+                    "get",
+                    "index_mut",
+                    "try_insert",
+                    "insert_or_assign",
+                    "erase",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+                checks.push(Box::new(MapStubWithheld("iter", iter_reason)));
+            }
+            checks.push(Box::new(CppLineCount(&["static_assert(noexcept("], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+            checks
+        },
+    );
 }
 
 /// Under `unsafe_references_wrapped` a C++ reference reaches Rust as a
