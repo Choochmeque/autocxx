@@ -1500,7 +1500,11 @@ impl<'a> CppCodeGenerator<'a> {
     /// allocation beyond the small-string buffer, aborting if it fails, as
     /// cxx's thunks are `noexcept`. Each other method taking a `std::string`
     /// key has a `_str` shim alike, calling the one taking `key_type`, except
-    /// that insertion moves the `std::string` into the new node. `index_mut`
+    /// that insertion moves the `std::string` into the new node. A
+    /// `std::string` mapped value from a `&str` has `try_insert` and
+    /// `insert_or_assign` shims of its own, for each key form: the node's value
+    /// is constructed from the bytes, or a present key's value assigned them,
+    /// with no intermediate `std::string`. `index_mut`
     /// is `get` on a mutable map, answering a `mapped_type*`: for a const
     /// `mapped_type` that is a pointer to const, which cxx's typed function
     /// pointer refuses.
@@ -1576,6 +1580,15 @@ impl<'a> CppCodeGenerator<'a> {
             if which.string_key {
                 shims.extend([MapShim::TryInsertStr, MapShim::InsertOrAssignStr]);
             }
+            if which.insertion == Some(InsertedValue::ByReference) {
+                shims.extend([MapShim::TryInsertStrValue, MapShim::InsertOrAssignStrValue]);
+                if which.string_key {
+                    shims.extend([
+                        MapShim::TryInsertStrStrValue,
+                        MapShim::InsertOrAssignStrStrValue,
+                    ]);
+                }
+            }
         }
         if which.erase {
             shims.push(MapShim::Erase);
@@ -1601,24 +1614,30 @@ impl<'a> CppCodeGenerator<'a> {
                 "static_assert(::std::is_nothrow_move_assignable<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called\");"
             ));
         }
-        // `key` is the key to find, and `node_key` what the new node's key is
-        // constructed from.
-        let insertion_body = |key: &str, node_key: &str| {
+        // `key` is the key to find, `node_key` what the new node's key is
+        // constructed from, and `node_value` its mapped value's arguments.
+        let insertion_body = |key: &str, node_key: &str, node_value: &str| {
             match which.container {
             MapContainer::Ordered => (
                 format!("const auto autocxx_hint = self.lower_bound({key}); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()({key}, autocxx_hint->first);"),
-                format!("self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({value_arg})); return true;"),
+                format!("self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({node_value})); return true;"),
             ),
             MapContainer::Unordered => (
                 format!("const auto autocxx_hint = self.find({key}); const bool autocxx_present = autocxx_hint != self.end();"),
-                format!("self.emplace(::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({value_arg})); return true;"),
+                format!("self.emplace(::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({node_value})); return true;"),
             ),
         }
         };
-        let (find_hint, insert_new) = insertion_body("key", "key");
+        let (find_hint, insert_new) = insertion_body("key", "key", value_arg);
         // A key made from bytes is moved into the new node, not copied.
         let (str_find_hint, str_insert_new) =
-            insertion_body("autocxx_key", "::std::move(autocxx_key)");
+            insertion_body("autocxx_key", "::std::move(autocxx_key)", value_arg);
+        // A `std::string` value made from bytes is constructed in the node.
+        let str_value = "value.data(), value.size()";
+        let (_, str_value_insert_new) = insertion_body("key", "key", str_value);
+        let (_, str_str_value_insert_new) =
+            insertion_body("autocxx_key", "::std::move(autocxx_key)", str_value);
+        let str_value_assign = format!("autocxx_hint->second.assign({str_value});");
         let str_key = format!("{holder}::key_type autocxx_key(key.data(), key.size());");
         let base_name = |shim: MapShim| shim.cpp_name(tn, self.config);
         let (copied_key, copied_value) = if which.iter {
@@ -1701,6 +1720,18 @@ impl<'a> CppCodeGenerator<'a> {
                     MapShim::InsertOrAssignStr => format!(
                         "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {str_key} {str_find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {str_insert_new} }}"
                     ),
+                    MapShim::TryInsertStrValue => format!(
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ return false; }} {str_value_insert_new} }}"
+                    ),
+                    MapShim::InsertOrAssignStrValue => format!(
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ {str_value_assign} return false; }} {str_value_insert_new} }}"
+                    ),
+                    MapShim::TryInsertStrStrValue => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, ::rust::Str value) {{ {str_key} {str_find_hint} if (autocxx_present) {{ return false; }} {str_str_value_insert_new} }}"
+                    ),
+                    MapShim::InsertOrAssignStrStrValue => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, ::rust::Str value) {{ {str_key} {str_find_hint} if (autocxx_present) {{ {str_value_assign} return false; }} {str_str_value_insert_new} }}"
+                    ),
                     MapShim::EraseStr => {
                         let base = base_name(MapShim::Erase);
                         format!(
@@ -1736,7 +1767,10 @@ impl<'a> CppCodeGenerator<'a> {
             Header::System("memory"),
             Header::System("cstddef"),
         ];
-        if which.get_str || (which.string_key && which.keyed) {
+        if which.get_str
+            || (which.string_key && which.keyed)
+            || which.insertion == Some(InsertedValue::ByReference)
+        {
             headers.extend([Header::System("string"), Header::CxxH]);
         }
         if which.insertion.is_some() {

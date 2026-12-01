@@ -396,7 +396,9 @@ pub(crate) enum MutableValue {
 pub(crate) enum InsertedValue {
     /// By value: bool, a built-in integer, f32, f64 or an enum.
     ByValue,
-    /// By reference, copied by C++: std::string.
+    /// std::string, as any `autocxx::StringParam`: a C++ string by reference,
+    /// copied by C++, or a Rust string's bytes, which C++ constructs the value
+    /// from.
     ByReference,
     /// In a `UniquePtr`, moved out of by C++: a class `movable!` names.
     Moved,
@@ -539,7 +541,7 @@ impl MapLookup {
     }
 
     /// Whether the key is `std::string`, so the methods taking one take an
-    /// `autocxx::StringKeyParam` and each has a `_str` shim beside it.
+    /// `autocxx::StringParam` and each has a `_str` shim beside it.
     pub(crate) fn string_key(&self) -> bool {
         matches!(
             self,
@@ -918,6 +920,18 @@ pub(crate) enum MapShim {
     /// [`MapShim::InsertOrAssign`] as [`MapShim::TryInsertStr`] is to
     /// [`MapShim::TryInsert`].
     InsertOrAssignStr,
+    /// [`MapShim::TryInsert`] of a `std::string` mapped value constructed in
+    /// the new node from a `&str`'s bytes.
+    TryInsertStrValue,
+    /// [`MapShim::InsertOrAssign`] as [`MapShim::TryInsertStrValue`] is to
+    /// [`MapShim::TryInsert`], assigning the bytes where the key is present.
+    InsertOrAssignStrValue,
+    /// [`MapShim::TryInsertStrValue`] with the key as in
+    /// [`MapShim::TryInsertStr`].
+    TryInsertStrStrValue,
+    /// [`MapShim::InsertOrAssignStrValue`] with the key as in
+    /// [`MapShim::InsertOrAssignStr`].
+    InsertOrAssignStrStrValue,
     /// `erase` by key.
     Erase,
     /// [`MapShim::Erase`] with the key made from a `&str`'s bytes.
@@ -948,6 +962,10 @@ impl MapShim {
             Self::TryInsertStr => "try_insert_str",
             Self::InsertOrAssign => "insert_or_assign",
             Self::InsertOrAssignStr => "insert_or_assign_str",
+            Self::TryInsertStrValue => "try_insert_str_value",
+            Self::InsertOrAssignStrValue => "insert_or_assign_str_value",
+            Self::TryInsertStrStrValue => "try_insert_str_str_value",
+            Self::InsertOrAssignStrStrValue => "insert_or_assign_str_str_value",
             Self::Erase => "erase",
             Self::EraseStr => "erase_str",
             Self::Iter => "iter",

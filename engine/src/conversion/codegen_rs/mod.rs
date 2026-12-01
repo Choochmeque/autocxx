@@ -1898,13 +1898,13 @@ impl<'a> RsCodeGenerator<'a> {
             fn #is_empty_id(self_: &#bridge_id) -> bool;
         });
         let (get, iter) = lookup.operations(self.unsafe_policy);
-        // A `std::string` key is any `autocxx::StringKeyParam`: a C++ string
+        // A `std::string` key is any `autocxx::StringParam`: a C++ string
         // goes to the shim taking `key_type`, a Rust string to its `_str`
         // twin, which builds the `std::string`.
         let string_key = lookup.string_key();
         let key_param = |key: &Type| -> Type {
             if string_key {
-                parse_quote! { impl autocxx::StringKeyParam }
+                parse_quote! { impl autocxx::StringParam }
             } else {
                 parse_quote! { &#key }
             }
@@ -1921,9 +1921,9 @@ impl<'a> RsCodeGenerator<'a> {
             if string_key {
                 let str_id = make_ident(str_shim.cpp_name(name, self.config));
                 quote! {
-                    match autocxx::StringKeyParam::string_key(&key) {
-                        autocxx::StringKey::Cxx(key) => cxxbridge::#id(self, key #rest),
-                        autocxx::StringKey::Str(key) => cxxbridge::#str_id(self, key #rest),
+                    match autocxx::StringParam::string_form(&key) {
+                        autocxx::StringForm::Cxx(key) => cxxbridge::#id(self, key #rest),
+                        autocxx::StringForm::Str(key) => cxxbridge::#str_id(self, key #rest),
                     }
                 }
             } else {
@@ -2111,11 +2111,15 @@ impl<'a> RsCodeGenerator<'a> {
                     make_ident(MapShim::InsertOrAssign.cpp_name(name, self.config));
                 let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
                 let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                // A `std::string` value is any `autocxx::StringParam`, as a
+                // `std::string` key is.
+                let string_value = form == InsertedValue::ByReference;
                 let (value_param, bridge_value_param): (Type, Type) = match form {
                     InsertedValue::ByValue => (value.clone(), bridge_value),
-                    InsertedValue::ByReference => {
-                        (parse_quote! { &#value }, parse_quote! { &#bridge_value })
-                    }
+                    InsertedValue::ByReference => (
+                        parse_quote! { impl autocxx::StringParam },
+                        parse_quote! { &#bridge_value },
+                    ),
                     InsertedValue::Moved => (
                         parse_quote! { ::cxx::UniquePtr<#value> },
                         parse_quote! { UniquePtr<#bridge_value> },
@@ -2134,6 +2138,25 @@ impl<'a> RsCodeGenerator<'a> {
                         });
                     }
                 }
+                if string_value {
+                    for shim in [MapShim::TryInsertStrValue, MapShim::InsertOrAssignStrValue] {
+                        let id = make_ident(shim.cpp_name(name, self.config));
+                        result.extern_c_mod_items.push(parse_quote! {
+                            fn #id(self_: Pin<&mut #bridge_id>, key: &#bridge_key, value: &str) -> bool;
+                        });
+                    }
+                    if string_key {
+                        for shim in [
+                            MapShim::TryInsertStrStrValue,
+                            MapShim::InsertOrAssignStrStrValue,
+                        ] {
+                            let id = make_ident(shim.cpp_name(name, self.config));
+                            result.extern_c_mod_items.push(parse_quote! {
+                                fn #id(self_: Pin<&mut #bridge_id>, key: &str, value: &str) -> bool;
+                            });
+                        }
+                    }
+                }
                 let (try_insert_doc, insert_or_assign_doc) = match form {
                     InsertedValue::Moved => {
                         (map_try_insert_moved_doc(), map_insert_or_assign_moved_doc())
@@ -2142,16 +2165,46 @@ impl<'a> RsCodeGenerator<'a> {
                 };
                 let (try_insert_doc, insert_or_assign_doc) =
                     (key_doc(try_insert_doc), key_doc(insert_or_assign_doc));
+                let (try_insert_doc, insert_or_assign_doc) = if string_value {
+                    (
+                        format!("{try_insert_doc}\n\n{}", map_string_value_doc()),
+                        format!("{insert_or_assign_doc}\n\n{}", map_string_value_doc()),
+                    )
+                } else {
+                    (try_insert_doc, insert_or_assign_doc)
+                };
                 let key_param = key_param(key);
-                let try_insert_call = call(
+                // A C++ string value goes to the shim a C++ value always went
+                // to; a Rust string value to its `_str_value` twin, which
+                // constructs the mapped value from the bytes.
+                let insertion_call = |shim: MapShim,
+                                      str_shim: MapShim,
+                                      str_value_shim: MapShim,
+                                      str_str_value_shim: MapShim|
+                 -> TokenStream {
+                    let cxx_value = call(shim, str_shim, quote! { , value });
+                    if !string_value {
+                        return cxx_value;
+                    }
+                    let str_value = call(str_value_shim, str_str_value_shim, quote! { , value });
+                    quote! {
+                        match autocxx::StringParam::string_form(&value) {
+                            autocxx::StringForm::Cxx(value) => #cxx_value,
+                            autocxx::StringForm::Str(value) => #str_value,
+                        }
+                    }
+                };
+                let try_insert_call = insertion_call(
                     MapShim::TryInsert,
                     MapShim::TryInsertStr,
-                    quote! { , value },
+                    MapShim::TryInsertStrValue,
+                    MapShim::TryInsertStrStrValue,
                 );
-                let insert_or_assign_call = call(
+                let insert_or_assign_call = insertion_call(
                     MapShim::InsertOrAssign,
                     MapShim::InsertOrAssignStr,
-                    quote! { , value },
+                    MapShim::InsertOrAssignStrValue,
+                    MapShim::InsertOrAssignStrStrValue,
                 );
                 // The shim dereferences the pointer it moves from.
                 let null_check = |method: &str| match form {
@@ -3712,7 +3765,7 @@ fn map_get_str_doc() -> String {
 }
 
 fn map_string_key_doc() -> String {
-    "`key` is an [`autocxx::StringKeyParam`]. A C++ string (`&CxxString`, or \
+    "`key` is an [`autocxx::StringParam`]. A C++ string (`&CxxString`, or \
      `&k` for `k` from `cxx::let_cxx_string!`) is looked up as it is. A Rust \
      string (`&str`, `&String`) has one C++ `std::string` built from its \
      bytes on every call, NUL bytes included, which allocates when it is \
@@ -3720,6 +3773,16 @@ fn map_string_key_doc() -> String {
      libc++); if that allocation fails the process aborts. In a loop, build \
      the key once with `cxx::let_cxx_string!`. Keys stored in C++ which are \
      not UTF-8 are reachable only through a C++ string."
+        .to_string()
+}
+
+fn map_string_value_doc() -> String {
+    "`value` is an [`autocxx::StringParam`]. A C++ string (`&CxxString`, or \
+     `&v` for `v` from `cxx::let_cxx_string!`) is copied into the map and left \
+     as it was. From a Rust string (`&str`, `&String`) the stored value is \
+     constructed, or a present key's value assigned, directly from its bytes, \
+     NUL bytes included, with no `std::string` in between; if allocating \
+     fails the process aborts."
         .to_string()
 }
 
