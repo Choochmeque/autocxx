@@ -1,0 +1,134 @@
+Subject: Mark `std::nullptr_t` with a newtype wrapper
+
+bindgen renders `std::nullptr_t` - `decltype(nullptr)` - as `*const c_void`,
+the same tokens it writes for a `const void*`. The two are different C++ types:
+a function overloaded on both is two functions, and a template instantiated on
+each is two specializations. Nothing in the output says which of the two a
+`*const c_void` was, so a consumer which writes a signature or a template
+argument back out in C++ names `const void*` for both - which beside an
+overload taking `const void*` calls that overload, and elsewhere does not
+compile.
+
+`--use-nullptr-newtype-wrapper` writes the type as
+`__bindgen_marker_NullPtr<*const c_void>`, the same shape
+`--use-opaque-newtype-wrapper` and `--use-reference-newtype-wrapper` already
+use: a fake type the caller declares itself, through `--raw-line` or by
+post-processing. What it wraps is unchanged, so a caller who declares the
+marker `#[repr(transparent)]` or as an alias gets today's layout.
+
+The wrap is at the `TypeKind::NullPtr` arm of `TryToRustTy for Type`, the one
+place the kind is rendered, so the marker appears exactly where
+`*const c_void` stood for a `std::nullptr_t` and nowhere else. Off by default,
+so no existing output changes.
+
+--- a/codegen/helpers.rs
++++ b/codegen/helpers.rs
+@@ -300,6 +300,27 @@
+     }
+ }
+ 
++/// The name of the marker newtype `nullptr_wrapper` puts round a
++/// `std::nullptr_t`.
++const NULLPTR_MARKER: &str = "__bindgen_marker_NullPtr";
++
++/// A C++ `std::nullptr_t`, wrapped in a marker newtype if one was asked for.
++///
++/// `ty` is the `*const c_void` bindgen renders it as, which is the right size
++/// and the same tokens as a `const void*`. The marker says which of the two
++/// the caller is looking at, without changing either.
++pub(crate) fn nullptr_wrapper(
++    ty: syn::Type,
++    ctx: &BindgenContext,
++) -> syn::Type {
++    if ctx.options().use_nullptr_newtype_wrapper {
++        let marker = Ident::new(NULLPTR_MARKER, Span::call_site());
++        syn::parse_quote! { #marker < #ty > }
++    } else {
++        ty
++    }
++}
++
+ /// Undoes [`const_wrapper`] and [`volatile_wrapper`], for the one place which
+ /// needs to *name* a type rather than declare something of it: a newtype
+ /// alias's constructor. A marker is not part of that constructor's name, and
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -5856,9 +5856,9 @@
+ 
+         match *self.kind() {
+             TypeKind::Void => Ok(c_void(ctx)),
+-            // TODO: we should do something smart with nullptr, or maybe *const
+-            // c_void is enough?
+-            TypeKind::NullPtr => Ok(c_void(ctx).to_ptr(true)),
++            TypeKind::NullPtr => {
++                Ok(helpers::nullptr_wrapper(c_void(ctx).to_ptr(true), ctx))
++            }
+             TypeKind::Int(ik) => {
+                 Ok(int_kind_rust_type(ctx, ik, self.layout(ctx)))
+             }
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -508,6 +508,9 @@
+     /// Wrap __float128 in a newtype marker
+     #[arg(long)]
+     use_float128_newtype_wrapper: bool,
++    /// Wrap std::nullptr_t in a newtype marker
++    #[arg(long)]
++    use_nullptr_newtype_wrapper: bool,
+     /// Output C++ overloaded operators
+     #[arg(long)]
+     represent_cxx_operators: bool,
+@@ -753,6 +756,7 @@
+         use_specialization_newtype_wrapper,
+         use_long_double_newtype_wrapper,
+         use_float128_newtype_wrapper,
++        use_nullptr_newtype_wrapper,
+         vtable_generation,
+         sort_semantically,
+         merge_extern_blocks,
+@@ -1075,6 +1079,7 @@
+             use_specialization_newtype_wrapper,
+             use_long_double_newtype_wrapper,
+             use_float128_newtype_wrapper,
++            use_nullptr_newtype_wrapper,
+             vtable_generation,
+             sort_semantically,
+             merge_extern_blocks,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -476,6 +476,35 @@
+         as_args: "--use-float128-newtype-wrapper",
+     },
+ 
++    /// Whether a C++ `std::nullptr_t` should be marked as one.
++    ///
++    /// bindgen renders `std::nullptr_t` - `decltype(nullptr)` - as
++    /// `*const c_void`, which is the right size and the same tokens as a
++    /// `const void*`. The two are different C++ types: a function overloaded
++    /// on both is two functions, and a template instantiated on each is two
++    /// specializations. A consumer which writes a signature or a template
++    /// argument back out in C++ cannot tell from the output which of the two
++    /// it is looking at.
++    ///
++    /// `--use-nullptr-newtype-wrapper` writes it as
++    /// `__bindgen_marker_NullPtr<*const c_void>`, the same shape
++    /// `--use-opaque-newtype-wrapper` and `--use-reference-newtype-wrapper`
++    /// already use: a fake type the caller declares itself, through
++    /// `--raw-line` or by post-processing. What it wraps is unchanged, so a
++    /// caller who declares it `#[repr(transparent)]` or as an alias gets the
++    /// layout it had before. Off by default.
++    use_nullptr_newtype_wrapper: bool {
++        methods: {
++            /// If this is true, wrap `std::nullptr_t` in
++            /// `__bindgen_marker_NullPtr`. Disabled by default.
++            pub fn use_nullptr_newtype_wrapper(mut self, doit: bool) -> Builder {
++                self.options.use_nullptr_newtype_wrapper = doit;
++                self
++            }
++        },
++        as_args: "--use-nullptr-newtype-wrapper",
++    },
++
+     /// Whether we should distinguish between C++'s `char16_t` and `u16`.
+     /// The C++ type `char16_t` is its own special type; it's not a typedef
+     /// of some other integer (this differs from C).

@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
@@ -214,7 +215,8 @@ fn allocate(
         preferred
     };
     for counter in 1.. {
-        let candidate = collapse_underscore_runs(&format!("{stem}_autocxx{counter}"));
+        let candidate =
+            collapse_underscore_runs(&generated_names::numbered_bridge_name(&stem, counter));
         validate_ident_ok_for_cxx(&candidate)?;
         if taken.insert(candidate.clone()) {
             return Ok(candidate);

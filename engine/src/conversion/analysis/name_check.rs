@@ -12,12 +12,12 @@ use crate::minisyn::Ident;
 
 use crate::{
     conversion::{
-        api::{Api, SubclassName},
+        api::{Api, ApiName, Provenance, SubclassName},
         apivec::ApiVec,
         error_reporter::convert_item_apis,
-        ConvertErrorFromCpp,
+        generated_names, ConvertErrorFromCpp,
     },
-    types::validate_ident_ok_for_cxx,
+    types::{validate_ident_ok_for_cxx, InvalidIdentError},
 };
 
 use super::bridge_type_names::{declares_bridge_type, fixed_bridge_names, BridgeTypeNames};
@@ -43,6 +43,7 @@ pub(crate) fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeType
         | Api::Enum { ref name, .. }
         | Api::Struct { ref name, .. } => {
             validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
+            refuse_names_reserved_for_generated_ones(name)?;
             if let Some(cpp_name) = name.cpp_name_if_present() {
                 // The C++ name might itself be outer_type::inner_type and thus may
                 // have multiple segments.
@@ -59,12 +60,17 @@ pub(crate) fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeType
             validate_all_segments_ok_for_cxx(superclass.segment_iter())?;
             Ok(Box::new(std::iter::once(api)))
         }
-        Api::Function { ref name, .. } => {
+        Api::Function {
+            ref name, ref fun, ..
+        } => {
             // we don't handle function names here because
             // the function analysis does an equivalent check. Instead of just rejecting
             // the function, it creates a wrapper function instead with a more
             // palatable name. That's preferable to rejecting the API entirely.
             validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
+            if matches!(fun.provenance, Provenance::Bindgen) {
+                refuse_names_reserved_for_generated_ones(name)?;
+            }
             Ok(Box::new(std::iter::once(api)))
         }
         Api::ConcreteType { .. }
@@ -119,6 +125,22 @@ fn bridge_name(api: &Api<FnPhase>, bridge_type_names: &BridgeTypeNames) -> Optio
     fixed_bridge_names(api)
         .first()
         .map(crate::types::make_ident)
+}
+
+/// Refuses an item from C++ named where autocxx names the companions it
+/// generates beside a holder, so the two can never meet.
+fn refuse_names_reserved_for_generated_ones(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
+    let spelled = match name.cpp_name_if_present() {
+        Some(cpp_name) => cpp_name.for_validation(),
+        None => name.name.get_final_item(),
+    };
+    let last = spelled.rsplit("::").next().unwrap_or(spelled);
+    if generated_names::is_reserved_for_holder_companions(last) {
+        return Err(ConvertErrorFromCpp::InvalidIdent(
+            InvalidIdentError::ReservedForGeneratedName(last.to_string()),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_all_segments_ok_for_cxx<'a>(

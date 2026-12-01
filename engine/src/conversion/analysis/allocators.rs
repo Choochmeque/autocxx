@@ -8,6 +8,7 @@
 
 //! Code to create functions to alloc and free while unitialized.
 
+use crate::conversion::generated_names;
 use autocxx_parser::IncludeCppConfig;
 use syn::{parse_quote, punctuated::Punctuated, token::Comma, FnArg, ReturnType};
 
@@ -109,6 +110,7 @@ fn create_alloc_and_free(ty_name: QualifiedName) -> impl Iterator<Item = Api<Pod
                     ref_qualifier: CppRefQualifier::None,
                     exception_specification: ExceptionSpecification::None,
                     explicit_object: false,
+                    is_volatile: false,
                 }),
                 analysis: (),
             }
@@ -117,15 +119,15 @@ fn create_alloc_and_free(ty_name: QualifiedName) -> impl Iterator<Item = Api<Pod
 }
 
 pub(crate) fn get_alloc_name(ty_name: &QualifiedName) -> QualifiedName {
-    get_name(ty_name, "autocxx_alloc")
+    get_name(ty_name, "alloc")
 }
 
 pub(crate) fn get_free_name(ty_name: &QualifiedName) -> QualifiedName {
-    get_name(ty_name, "autocxx_free")
+    get_name(ty_name, "free")
 }
 
 fn get_name(ty_name: &QualifiedName, label: &str) -> QualifiedName {
-    let name = format!("{}_{}", ty_name.get_final_item(), label);
+    let name = generated_names::companion(ty_name.get_final_item(), label);
     let name_id = make_ident(name);
     QualifiedName::new(ty_name.get_namespace(), name_id)
 }

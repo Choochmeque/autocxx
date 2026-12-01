@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use crate::{
     conversion::{
         api::Api,
@@ -23,10 +24,10 @@ use quote::ToTokens;
 use std::iter::once;
 use syn::Type;
 
-/// The suffix we append to a type's name to make the alias which lets us refer
+/// The role of the alias, a companion of the type's name, which lets us refer
 /// to it even though its own name is hidden by a variable. See
 /// [`UnshadowingAlias`].
-const UNSHADOWING_SUFFIX: &str = "_autocxx_unshadowed";
+const UNSHADOWING_ROLE: &str = "unshadowed";
 
 /// A typedef we generate so that a type whose name is hidden by a same-named
 /// variable or function can still be named.
@@ -131,7 +132,7 @@ impl CppNameMap {
                     UnshadowingAlias {
                         tag,
                         original_cpp_name: unaliased_cpp_name(&original_names, name),
-                        alias: format!("{}{UNSHADOWING_SUFFIX}", name.get_final_item()),
+                        alias: generated_names::companion(name.get_final_item(), UNSHADOWING_ROLE),
                     },
                 ))
             })

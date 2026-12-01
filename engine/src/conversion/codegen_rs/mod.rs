@@ -16,6 +16,7 @@ mod non_pod_struct;
 pub(crate) mod unqualify;
 mod utils;
 
+use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -55,9 +56,9 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CustomPtrShim, HolderSurface,
-        MapLookup, MapLookupRefusal, MapShim, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim, SUPER_FN_SUFFIX,
+        map_cursor_name, map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
+        CustomPtrShim, HolderSurface, InsertedValue, MapLookup, MapShim, MutableValue,
+        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -100,10 +101,10 @@ fn super_fn_names(methods: &[SuperclassMethod]) -> Vec<Ident> {
         .iter()
         .map(|m| {
             let mut marks = String::new();
-            let mut candidate = format!("{}{}{}", m.name, marks, SUPER_FN_SUFFIX);
+            let mut candidate = generated_names::super_fn(&m.name.to_string(), &marks);
             while taken.contains(&candidate) {
                 marks.push_str("_autocxx");
-                candidate = format!("{}{}{}", m.name, marks, SUPER_FN_SUFFIX);
+                candidate = generated_names::super_fn(&m.name.to_string(), &marks);
             }
             taken.insert(candidate.clone());
             make_ident(candidate).0
@@ -639,7 +640,8 @@ impl<'a> RsCodeGenerator<'a> {
         let bridge_id = self.bridge_type_names.get(&name);
         match api {
             Api::StringConstructor { .. } => {
-                let make_string_name = make_ident(self.config.get_makestring_name());
+                let make_string_name =
+                    make_ident(generated_names::make_string_function(self.config));
                 RsCodegenResult {
                     extern_c_mod_items: vec![ForeignItem::Fn(parse_quote!(
                         /// Make a C++ [`cxx::UniquePtr`] to a [`cxx::CxxString`]
@@ -1139,11 +1141,11 @@ impl<'a> RsCodeGenerator<'a> {
         };
 
         // Once for each superclass, in future...
-        let as_id = make_ident(format!("As_{super_name}"));
+        let as_id = make_ident(generated_names::subclass_as(super_name, ""));
         extern_c_mod_items.push(parse_quote! {
             fn #as_id(self: &#cpp_id) -> &#super_cxxxbridge_id;
         });
-        let as_mut_id = make_ident(format!("As_{super_name}_mut"));
+        let as_mut_id = make_ident(generated_names::subclass_as(super_name, "_mut"));
         extern_c_mod_items.push(parse_quote! {
             fn #as_mut_id(self: Pin<&mut #cpp_id>) -> Pin<&mut #super_cxxxbridge_id>;
         });
@@ -1177,11 +1179,13 @@ impl<'a> RsCodeGenerator<'a> {
                 Some(CppVisibility::Public)
             )
         {
-            let as_unique_ptr_id = make_ident(format!("{cpp_id}_As_{super_name}_UniquePtr"));
+            let (as_unique_ptr, rs_as_unique_ptr) =
+                generated_names::subclass_as_unique_ptr(&cpp_id.to_string(), super_name);
+            let as_unique_ptr_id = make_ident(as_unique_ptr);
             extern_c_mod_items.push(parse_quote! {
                 fn #as_unique_ptr_id(u: UniquePtr<#cpp_id>) -> UniquePtr<#super_cxxxbridge_id>;
             });
-            let rs_as_unique_ptr_id = make_ident(format!("as_{super_name}_unique_ptr"));
+            let rs_as_unique_ptr_id = make_ident(rs_as_unique_ptr);
             output_mod_items.push(parse_quote! {
                 impl super::#id {
                     pub fn #rs_as_unique_ptr_id(u: cxx::UniquePtr<#cpp_id>) -> cxx::UniquePtr<cxxbridge::#super_cxxxbridge_id> {
@@ -1819,9 +1823,10 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     /// Declare a bound `std::map`'s C++ helpers in the bridge, and put `len`,
-    /// `is_empty` and `get` on the map itself. Where `get` is withheld, an
-    /// associated function of that name carries the reason, so `map.get(..)`
-    /// does not compile.
+    /// `is_empty`, `get`, `index_mut`, `try_insert`, `insert_or_assign`,
+    /// `erase` and `iter` on the map itself. Where any but the first two is
+    /// withheld, an associated function of that name carries the reason, so
+    /// calling it as a method does not compile.
     fn generate_map_surface(
         &self,
         name: &QualifiedName,
@@ -1838,19 +1843,8 @@ impl<'a> RsCodeGenerator<'a> {
         result.extern_c_mod_items.push(parse_quote! {
             fn #is_empty_id(self_: &#bridge_id) -> bool;
         });
-        let lookup = match lookup {
-            MapLookup::Get { .. }
-                if matches!(
-                    self.unsafe_policy,
-                    UnsafePolicy::ReferencesWrappedAllFunctionsSafe
-                ) =>
-            {
-                Err(MapLookupRefusal::WrappedReferences)
-            }
-            MapLookup::Get { key, value, .. } => Ok((key, value)),
-            MapLookup::Withheld(refusal) => Err(refusal.clone()),
-        };
-        let get: ImplItem = match lookup {
+        let (get, iter) = lookup.operations(self.unsafe_policy);
+        let get: ImplItem = match get {
             Ok((key, value)) => {
                 let (key, value): (&Type, &Type) = (key, value);
                 let get_id = make_ident(MapShim::Get.cpp_name(name, self.config));
@@ -1871,7 +1865,7 @@ impl<'a> RsCodeGenerator<'a> {
                 // policy.
                 parse_quote! {
                     #[doc = #doc]
-                    pub fn get(&self, key: &#key) -> Option<&#value> {
+                    pub fn get(&self, key: &#key) -> ::core::option::Option<&#value> {
                         let found = cxxbridge::#get_id(self, key);
                         unsafe { found.as_ref() }
                     }
@@ -1885,6 +1879,250 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
+        let get_str: Option<ImplItem> = lookup.get_str(self.unsafe_policy).map(|value| {
+            let value: &Type = value;
+            let get_str_id = make_ident(MapShim::GetStr.cpp_name(name, self.config));
+            let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+            result.extern_c_mod_items.push(parse_quote! {
+                fn #get_str_id(self_: &#bridge_id, key: &str) -> *const #bridge_value;
+            });
+            let doc = map_get_str_doc();
+            // SAFETY: the shim answers null or the address of the mapped
+            // value in a node of the map `self` borrows - never anything
+            // derived from `key`, whose bytes C++ copied into a temporary
+            // std::string that is gone before the shim returns. A node and its
+            // value stay put until the map is mutated or destroyed; the result
+            // borrows `self` (not `key`), and Rust's only routes to either are
+            // `Pin<&mut Self>` or dropping the owner, both shut out while it
+            // lives. C++ doing either behind a live reference is the caller's
+            // to exclude under autocxx's references policy.
+            parse_quote! {
+                #[doc = #doc]
+                pub fn get_str(&self, key: &::core::primitive::str) -> ::core::option::Option<&#value> {
+                    let found = cxxbridge::#get_str_id(self, key);
+                    unsafe { found.as_ref() }
+                }
+            }
+        });
+        let index_mut: ImplItem = match lookup.index_mut(self.unsafe_policy) {
+            Ok((key, value, form)) => {
+                let (key, value): (&Type, &Type) = (key, value);
+                let index_mut_id = make_ident(MapShim::IndexMut.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #index_mut_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> *mut #bridge_value;
+                });
+                let doc = map_index_mut_doc();
+                match form {
+                    // SAFETY: the shim answers null or `addressof` the mapped
+                    // value in a node of the map `self` pins - not a copy, not
+                    // `key`. A node stays put until its entry is erased or the
+                    // map is cleared, assigned, swapped or destroyed; `self`
+                    // is the only reference to the map for 'a, so Rust reaches
+                    // none of those, nor any other reference into the map,
+                    // while the result lives. Keys are const in the node and
+                    // the comparator reads only keys, so writing the value
+                    // cannot disturb the ordering. The value is bool, a
+                    // built-in integer (the `c_*` newtypes are
+                    // repr(transparent) plain data) or a float: any bits Rust
+                    // writes are a valid C++ value. A const mapped type is a
+                    // pointer to const, which cxx refuses for `*mut`. C++
+                    // touching the map behind a live reference is the
+                    // caller's to exclude under autocxx's references policy.
+                    MutableValue::Plain => parse_quote! {
+                        #[doc = #doc]
+                        #[doc(alias = "get_mut")]
+                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: &#key) -> ::core::option::Option<&'a mut #value> {
+                            let found = cxxbridge::#index_mut_id(self, key);
+                            unsafe { found.as_mut() }
+                        }
+                    },
+                    // SAFETY: the address and the exclusive borrow as for a
+                    // plain value. Pinning: the value lives in a node, which
+                    // never moves, and C++ destroys it in place when the
+                    // entry is erased or the map destroyed, so it is not moved
+                    // or reused before its destructor runs. A POD is Unpin, so
+                    // the Pin adds nothing and Rust may overwrite the whole
+                    // value without C++'s assignment operator - the exposure
+                    // every by-value POD already has, which generate_pod!
+                    // bounds by asserting IsRelocatable and
+                    // is_trivially_destructible.
+                    MutableValue::Pinned => parse_quote! {
+                        #[doc = #doc]
+                        #[doc(alias = "get_mut")]
+                        pub fn index_mut<'a>(self: ::core::pin::Pin<&'a mut Self>, key: &#key) -> ::core::option::Option<::core::pin::Pin<&'a mut #value>> {
+                            let found = cxxbridge::#index_mut_id(self, key);
+                            unsafe { found.as_mut().map(|v| ::core::pin::Pin::new_unchecked(v)) }
+                        }
+                    },
+                }
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                parse_quote! {
+                    #[doc = #doc]
+                    fn index_mut(_uhoh: autocxx::BindingGenerationFailure) {}
+                }
+            }
+        };
+        let insertion: [ImplItem; 3] = match lookup.insertion(self.unsafe_policy) {
+            Ok((key, value, form)) => {
+                let (key, value): (&Type, &Type) = (key, value);
+                let try_insert_id = make_ident(MapShim::TryInsert.cpp_name(name, self.config));
+                let insert_or_assign_id =
+                    make_ident(MapShim::InsertOrAssign.cpp_name(name, self.config));
+                let erase_id = make_ident(MapShim::Erase.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                let (value_param, bridge_value_param): (Type, Type) = match form {
+                    InsertedValue::ByValue => (value.clone(), bridge_value),
+                    InsertedValue::ByReference => {
+                        (parse_quote! { &#value }, parse_quote! { &#bridge_value })
+                    }
+                };
+                for id in [&try_insert_id, &insert_or_assign_id] {
+                    result.extern_c_mod_items.push(parse_quote! {
+                        fn #id(self_: Pin<&mut #bridge_id>, key: &#bridge_key, value: #bridge_value_param) -> bool;
+                    });
+                }
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #erase_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> bool;
+                });
+                let try_insert_doc = map_try_insert_doc();
+                let insert_or_assign_doc = map_insert_or_assign_doc();
+                let erase_doc = map_erase_doc();
+                [
+                    parse_quote! {
+                        #[doc = #try_insert_doc]
+                        pub fn try_insert(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                            cxxbridge::#try_insert_id(self, key, value)
+                        }
+                    },
+                    parse_quote! {
+                        #[doc = #insert_or_assign_doc]
+                        pub fn insert_or_assign(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                            cxxbridge::#insert_or_assign_id(self, key, value)
+                        }
+                    },
+                    parse_quote! {
+                        #[doc = #erase_doc]
+                        pub fn erase(self: ::core::pin::Pin<&mut Self>, key: &#key) -> ::core::primitive::bool {
+                            cxxbridge::#erase_id(self, key)
+                        }
+                    },
+                ]
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                [
+                    parse_quote! {
+                        #[doc = #doc]
+                        fn try_insert(_uhoh: autocxx::BindingGenerationFailure) {}
+                    },
+                    parse_quote! {
+                        #[doc = #doc]
+                        fn insert_or_assign(_uhoh: autocxx::BindingGenerationFailure) {}
+                    },
+                    parse_quote! {
+                        #[doc = #doc]
+                        fn erase(_uhoh: autocxx::BindingGenerationFailure) {}
+                    },
+                ]
+            }
+        };
+        let iter: ImplItem = match iter {
+            Ok((key, value)) => {
+                let (key, value): (&Type, &Type) = (key, value);
+                let cursor_id = make_ident(map_cursor_name(name, self.config));
+                let iter_id = make_ident(MapShim::Iter.cpp_name(name, self.config));
+                let next_id = make_ident(MapShim::Next.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                result.extern_c_mod_items.push(parse_quote! {
+                    type #cursor_id;
+                });
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #iter_id(self_: &#bridge_id) -> UniquePtr<#cursor_id>;
+                });
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #next_id(
+                        cursor: Pin<&mut #cursor_id>,
+                        key: &mut *const #bridge_key,
+                        value: &mut *const #bridge_value,
+                    ) -> bool;
+                });
+                let iter_type = make_ident(map_iterator_name(name));
+                let iter_type_doc = map_iter_type_doc();
+                // SAFETY: `next` answered true, so it wrote the addresses of
+                // the key and the mapped value in one node of the map this
+                // iterator borrows for 'a: `std::addressof` of the node's
+                // `first` and `second`, not copies and nothing inside the
+                // cursor. Both are non-null, aligned and point at live objects
+                // of exactly these types. A node and its contents stay put
+                // until that entry is erased or the map is cleared, assigned,
+                // swapped or destroyed; Rust reaches none of those except
+                // through `Pin<&mut>` or by dropping the owner, which the
+                // `&'a` in `map` shuts out for 'a, so the references are valid
+                // for 'a whether or not this iterator still lives. They are
+                // shared: the key is bool, a built-in integer or std::string,
+                // and the mapped type passed the checks `get`'s result passes.
+                // C++ mutating or destroying the map behind a live borrow is
+                // already the caller's to exclude under autocxx's references
+                // policy.
+                result.output_mod_items.push(parse_quote! {
+                    #[doc = #iter_type_doc]
+                    pub struct #iter_type<'a> {
+                        cursor: ::cxx::UniquePtr<cxxbridge::#cursor_id>,
+                        remaining: ::core::primitive::usize,
+                        map: ::core::marker::PhantomData<&'a #holder>,
+                    }
+                });
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::Iterator for #iter_type<'a> {
+                        type Item = (&'a #key, &'a #value);
+                        fn next(&mut self) -> ::core::option::Option<Self::Item> {
+                            let mut key: *const #key = ::core::ptr::null();
+                            let mut value: *const #value = ::core::ptr::null();
+                            if !cxxbridge::#next_id(self.cursor.pin_mut(), &mut key, &mut value) {
+                                return ::core::option::Option::None;
+                            }
+                            self.remaining = self.remaining.saturating_sub(1);
+                            unsafe { ::core::option::Option::Some((&*key, &*value)) }
+                        }
+
+                        fn size_hint(&self) -> (::core::primitive::usize, ::core::option::Option<::core::primitive::usize>) {
+                            (self.remaining, ::core::option::Option::Some(self.remaining))
+                        }
+                    }
+                });
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::ExactSizeIterator for #iter_type<'a> {}
+                });
+                // `next` never advances past the end.
+                result.output_mod_items.push(parse_quote! {
+                    impl<'a> ::core::iter::FusedIterator for #iter_type<'a> {}
+                });
+                let doc = map_iter_doc();
+                parse_quote! {
+                    #[doc = #doc]
+                    pub fn iter(&self) -> #iter_type<'_> {
+                        #iter_type {
+                            cursor: cxxbridge::#iter_id(self),
+                            remaining: self.len(),
+                            map: ::core::marker::PhantomData,
+                        }
+                    }
+                }
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                parse_quote! {
+                    #[doc = #doc]
+                    fn iter(_uhoh: autocxx::BindingGenerationFailure) {}
+                }
+            }
+        };
         let holder_doc = map_holder_doc();
         let len_doc = map_len_doc();
         let is_empty_doc = map_is_empty_doc();
@@ -1892,16 +2130,24 @@ impl<'a> RsCodeGenerator<'a> {
             #[doc = #holder_doc]
             impl #holder {
                 #[doc = #len_doc]
-                pub fn len(&self) -> usize {
+                pub fn len(&self) -> ::core::primitive::usize {
                     cxxbridge::#len_id(self)
                 }
 
                 #[doc = #is_empty_doc]
-                pub fn is_empty(&self) -> bool {
+                pub fn is_empty(&self) -> ::core::primitive::bool {
                     cxxbridge::#is_empty_id(self)
                 }
 
                 #get
+
+                #get_str
+
+                #index_mut
+
+                #(#insertion)*
+
+                #iter
             }
         });
     }
@@ -3064,9 +3310,9 @@ fn vector_holder_doc() -> String {
 }
 
 fn map_holder_doc() -> String {
-    "A C++ `std::map`, read-only from Rust: its size, and a lookup by key. \
-     Neither Send nor Sync, and owned only through a smart pointer C++ hands \
-     over."
+    "A C++ `std::map`: its size, a lookup by key and iteration; values (not \
+     keys) may be changed in place with `index_mut`. Neither Send nor Sync, \
+     and owned only through a smart pointer C++ hands over."
         .to_string()
 }
 
@@ -3083,6 +3329,63 @@ fn map_get_doc() -> String {
      A reference into the map itself, not a copy: it lives as long as the \
      borrow of the map, during which C++ must not mutate or destroy the map."
         .to_string()
+}
+
+fn map_get_str_doc() -> String {
+    "The value stored under the key whose bytes are `key`, or `None`.\n\n\
+     Builds one C++ `std::string` from `key` on every call, which allocates \
+     when `key` is longer than the small-string buffer (15 bytes on \
+     libstdc++, 22 on libc++); if that allocation fails the process aborts. \
+     In a loop, build the key once with `cxx::let_cxx_string!` and call \
+     `get`. `key` may contain NUL bytes; keys stored in C++ which are not \
+     UTF-8 are reachable only through `get`."
+        .to_string()
+}
+
+fn map_index_mut_doc() -> String {
+    "The value stored under `key`, for changing in place, or `None` if \
+     absent: nothing is inserted. One `std::map::find`.\n\n\
+     Needs the map pinned: `map.pin_mut().index_mut(&k)`. Named like \
+     `CxxVector::index_mut` because `Pin::get_mut` takes `get_mut`. While \
+     the result lives C++ must not mutate or destroy the map."
+        .to_string()
+}
+
+fn map_try_insert_doc() -> String {
+    "Inserts `value` under `key` if no entry has that key, and answers \
+     whether it did. An entry already there keeps its value: unlike Rust's \
+     `insert`, nothing is overwritten.\n\n\
+     C++ copies `key` and `value` into a new node; if that allocation fails \
+     the process aborts. Needs the map pinned: \
+     `map.pin_mut().try_insert(&k, v)`."
+        .to_string()
+}
+
+fn map_insert_or_assign_doc() -> String {
+    "Stores `value` under `key`, assigning it over the value of an entry \
+     already there, and answers whether a new entry was inserted.\n\n\
+     C++ copies `key` and `value`; if an allocation fails the process aborts. \
+     Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
+        .to_string()
+}
+
+fn map_erase_doc() -> String {
+    "Removes the entry under `key`, and answers whether there was one.\n\n\
+     Needs the map pinned: `map.pin_mut().erase(&k)`."
+        .to_string()
+}
+
+fn map_iter_doc() -> String {
+    "Every entry, in the map's own order (its comparator's), as references \
+     into the map itself.\n\n\
+     One C++ allocation per call, for the cursor; each item is one call into \
+     C++ and copies nothing. Items borrow the map, not the iterator, so they \
+     may outlive it; while any is live C++ must not mutate or destroy the map."
+        .to_string()
+}
+
+fn map_iter_type_doc() -> String {
+    "The iterator a C++ `std::map`'s `iter` returns. Neither Send nor Sync.".to_string()
 }
 
 fn vector_len_doc() -> String {

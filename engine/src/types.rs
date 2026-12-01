@@ -321,6 +321,8 @@ pub enum InvalidIdentError {
     BindgenTy,
     #[error("The item name '{0}' is a reserved word in Rust.")]
     ReservedName(String),
+    #[error("The name '{0}' is reserved: autocxx names what it generates beside a type it manufactures '<type>_autocxx_<role>', where '<type>' contains 'AutocxxConcrete'")]
+    ReservedForGeneratedName(String),
 }
 
 /// cxx doesn't allow identifiers containing __. These are OK elsewhere
@@ -386,7 +388,10 @@ pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String 
                 // name is engine-internal (user-visible names come from
                 // the C++ original-name annotation plus the overload
                 // tracker), so make it collision-proof by construction.
-                format!("{stem}_autocxx_dedup_{overload_digits}")
+                crate::conversion::generated_names::companion(
+                    stem,
+                    &format!("dedup_{overload_digits}"),
+                )
             }
         })
         .unwrap_or_else(|| effective_fun_name.to_string())

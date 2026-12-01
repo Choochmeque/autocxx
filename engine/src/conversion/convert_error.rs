@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use indexmap::set::IndexSet as HashSet;
 
 use crate::minisyn::Ident;
@@ -98,12 +99,16 @@ pub enum ConvertErrorFromCpp {
     LongDouble,
     #[error("This signature mentions C++'s `__float128`, a 128-bit floating-point type Rust has no equivalent for: `f128` is not a stable Rust type, and the 128-bit type Rust does have, `u128`, is an integer - the same bits read as a different kind of number. bindgen substitutes that `u128` because it is the right size, and autocxx will not put it in a signature, because the shim would compile and the arithmetic on either side of it would be wrong. `unsigned __int128`, which arrives as the same `u128` token and really is that integer, is supported as `autocxx::c_u128`. Declaring the C++ function in terms of `double`, or adding a C++ wrapper which converts, is the way across. A `__float128` *field* is unaffected: it is bytes the struct carries and Rust never reads.")]
     Float128,
+    #[error("This signature mentions C++'s `std::nullptr_t` (`decltype(nullptr)`), which bindgen renders as `*const c_void`: the Rust type of a `const void*`. A binding declared that way names `const void*` where C++ has `std::nullptr_t`. On its own the generated C++ does not compile; beside an overload taking `const void*` the call would reach that overload instead; as a template argument it names a different specialization. A `std::nullptr_t` has one value, so a C++ wrapper of your own which takes no such parameter and passes `nullptr` is the way across. A `std::nullptr_t` struct member is unaffected: it is bytes the struct carries.")]
+    NullPtr,
     #[error("The C++ variable {0} is `volatile`, and autocxx has no way to keep that promise. Rust expresses volatility in the *access* - `read_volatile`/`write_volatile` - and never in the type, so a re-exported C++ variable is read by ordinary loads which the compiler may cache, reorder or elide. `const volatile`, the way a read-only hardware register is declared, is worse still: the `const` alone would make it an immutable Rust `static`, which the compiler may constant-fold outright. Binding it is therefore refused rather than done wrongly. Add a C++ accessor function which performs the volatile read or write, and bind that.")]
     VolatileVariable(String),
     #[error("The function {0} returns a `volatile`-qualified value of a type autocxx will not copy out of C++. A cv-qualified return type is part of a function's type, and cxx declares a function by taking its address, so autocxx calls it through a wrapper of its own which returns the unqualified type - the same thing it does for a `const` return. That wrapper's body copy-initializes a `T` from a `volatile T`. For a scalar - a built-in, an enumeration or a pointer - that is a read, and the wrapper is generated. For a class it needs a constructor taking `volatile T&` or `const volatile T&`, which C++ does not implicitly declare, so the wrapper does not compile at C++14 - the standard autocxx builds its generated code at. (C++17 initializes the result directly and would accept it; autocxx does not rely on that.) Return the unqualified type, or add a C++ wrapper which copies.")]
     VolatileReturn(String),
     #[error("A template argument here is `volatile`-qualified, and Rust has nowhere to put the qualifier. autocxx names a concrete instantiation in the generated C++ by writing its arguments out again, so the argument would be written without the `volatile` - naming a different specialization from the one C++ declared, which would compile and be the wrong type. Declare the instantiation in C++ with a non-`volatile` argument, or add an accessor which performs the volatile access itself.")]
     VolatileTemplateArgument,
+    #[error("This names a specialization through an alias template which reorders, fixes or defaults the arguments of the template it aliases (for example `template <class A, class B> using Flip = E<B, A>`). bindgen writes such a use with the alias's own arguments in the aliased template's parameters, so `Flip<X, Y>` would be named back to C++ as `E<X, Y>`, which is a different specialization from the `E<Y, X>` it is. autocxx will not name it. Spell the specialization the alias stands for in the signature.")]
+    WrittenArgumentsDiffer,
     #[error("This signature has an rvalue reference to something `volatile` - a `volatile T&&`. autocxx hands a `volatile` pointee over as an `autocxx::VolatilePtr<T>`, which is an address and says nothing about rvalue-ness, and there is nothing useful it could say: an rvalue reference exists to be moved out of, and moving out of `volatile` storage is not a thing C++ offers - it would be a read, which is what an ordinary `volatile T&` already expresses. Binding it previously dropped the qualifier silently. Declare the parameter `volatile T&` or `volatile T*` instead.")]
     VolatileRValueReference,
     #[error("Encountered static data whose type autocxx can't represent - only variables of POD type, or of a type which bindgen expresses directly in Rust, are supported")]
@@ -352,6 +357,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This member function takes a C++23 explicit object parameter (`this Self& self`), which autocxx does not bind: bindgen reports the object parameter as an ordinary one, and a binding made from that would pass the object twice. Bind a C++ function of your own which takes the class and calls the member there.")]
     ExplicitObjectMemberFunction,
+    #[error("This member function is declared `volatile`, which autocxx does not bind: bindgen does not report the qualifier, so a binding would treat the member as one which is not `volatile`. Beside an overload of the same name which is not `volatile` it would call that overload instead, and on its own the C++ generated for it may not compile. Bind a C++ function of your own which takes the class and calls the member there.")]
+    VolatileMemberFunction,
     #[error("autocxx could not read the Rust signature bindgen reported for this member function of a class template: {0}. Nothing about the C++ decides this - bindgen renders that signature from the Rust types it would itself have generated - so there is nothing to change in the header; please report it.")]
     TemplateMemberSignatureNotRust(String),
     #[error("This is a member function template, declared with template parameters of its own ({0} of them). autocxx does not bind member function templates: a call has to reach one chosen specialization, and nothing autocxx generates can name one. Bind a non-template C++ function which calls it, choosing the template arguments there. Writing an explicit specialization or an explicit instantiation in the header is not enough on its own - libclang reports either outside the class, so autocxx does not see it as a member. See https://github.com/google/autocxx/issues/109.")]
@@ -404,9 +411,14 @@ pub enum ConvertErrorFromCpp {
     /// arguments itself.
     #[error("concrete!(\"{0}\") names a std::map specialization. autocxx names each std::map specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates.")]
     ConcreteDirectiveForIdentityTemplate(String),
-    /// An identity template's specialization, passed or returned by value.
-    #[error("A std::map is bound by reference or through std::unique_ptr; passing or returning one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
+    /// An identity template's specialization passed by value, or taken or
+    /// returned by value or by rvalue reference by an overridable method.
+    #[error("A std::map is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
     SpecializationByValue,
+    /// An identity template's specialization returned by `const` value, which
+    /// the wrapper could only copy into its `std::unique_ptr`.
+    #[error("A std::map returned by const value is not supported: the const return cannot be moved from, so binding it would copy every element and would not compile for a move-only value. Return it non-const.")]
+    SpecializationByConstValue,
     #[error("This is a typedef to a type in an anonymous namespace, not currently supported.")]
     TypedefToTypeInAnonymousNamespace,
     #[error("This type refers to a generic type parameter of an outer type, which is not yet supported.")]
@@ -637,7 +649,10 @@ impl ErrorContext {
             // that remains how we look this error up.
             Some(_) => Self(
                 Box::new(ErrorContextType::SanitizedItem {
-                    display: make_ident(format!("{self_ty}_{method}")),
+                    display: make_ident(generated_names::member_item(
+                        &self_ty.to_string(),
+                        &method.to_string(),
+                    )),
                     lookup: self_ty,
                 }),
                 PhantomSanitized,
@@ -646,11 +661,17 @@ impl ErrorContext {
     }
 
     /// Because errors may be generated for invalid types or identifiers,
-    /// we may need to scrub the name
+    /// we may need to scrub the name: one clashing with a built-in type, or
+    /// one reserved for what autocxx generates, whose stub would meet it.
     fn sanitize_error_ident(id: &Ident) -> Option<Ident> {
         let qn = QualifiedName::new(&Namespace::new(), id.clone());
-        if known_types().conflicts_with_built_in_type(&qn) {
-            Some(make_ident(format!("{}_autocxx_error", qn.get_final_item())))
+        if known_types().conflicts_with_built_in_type(&qn)
+            || generated_names::is_reserved_for_holder_companions(qn.get_final_item())
+        {
+            Some(make_ident(generated_names::companion(
+                qn.get_final_item(),
+                "error",
+            )))
         } else {
             None
         }
@@ -696,7 +717,24 @@ impl std::fmt::Display for ConvertErrorWithContext {
 
 #[cfg(test)]
 mod tests {
-    use super::ConvertErrorFromCpp;
+    use super::{ConvertErrorFromCpp, ErrorContext, ErrorContextType};
+    use crate::types::make_ident;
+
+    /// The stub for a C++ item named where autocxx names a holder's
+    /// companions goes under a name of its own, so it cannot meet the
+    /// companion either.
+    #[test]
+    fn a_reserved_items_stub_is_filed_aside() {
+        let reserved = "std_map_int_int_AutocxxConcrete_autocxx_iterator";
+        let ctx = ErrorContext::new_for_item(make_ident(reserved));
+        match ctx.get_type() {
+            ErrorContextType::SanitizedItem { display, lookup } => {
+                assert_eq!(display.to_string(), format!("{reserved}_autocxx_error"));
+                assert_eq!(lookup.to_string(), reserved);
+            }
+            other => panic!("not filed aside: {other:?}"),
+        }
+    }
     use crate::types::QualifiedName;
     use indexmap::set::IndexSet as HashSet;
 

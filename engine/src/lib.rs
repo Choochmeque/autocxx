@@ -488,7 +488,11 @@ impl IncludeCppEngine {
         // build and read, so a newtype leaves the caller holding a
         // `__bindgen_marker_StdArray<[u8; 4]>` where the array is what they
         // wrote and what they compare against.
-        let bindgen_marker_aliases = ["Const", "Volatile", "StdArray"];
+        //
+        // `NullPtr` is one so that whatever bindgen declares with it - a
+        // field, a variable, a POD struct - keeps the `*const c_void` it had.
+        // Only signatures read it, and they refuse it.
+        let bindgen_marker_aliases = ["Const", "Volatile", "StdArray", "NullPtr"];
         let raw_line = bindgen_marker_newtypes
             .iter()
             .map(|t| {
@@ -564,6 +568,7 @@ impl IncludeCppEngine {
             .use_specialization_newtype_wrapper(true)
             .use_long_double_newtype_wrapper(true)
             .use_float128_newtype_wrapper(true)
+            .use_nullptr_newtype_wrapper(true)
             .represent_cxx_operators(true)
             .represent_std_array(true)
             .use_std_array_newtype_wrapper(true)
@@ -1320,5 +1325,82 @@ mod specialization_marker_tests {
             assert!(rs.contains(&format!("pub fn {f}")), "{rs}");
             assert_eq!(tuple_of(&rs, f), None, "{rs}");
         }
+    }
+}
+
+#[cfg(test)]
+mod written_arguments_differ_tests {
+    //! bindgen's mark on an instantiation written through an alias template
+    //! which reorders, fixes or defaults the arguments of what it aliases.
+
+    use super::bindgen;
+
+    const HDR: &str = "
+        template <class A, class B> struct E { A a; B b; };
+        template <class T> struct W { T t; };
+        template <class T, int N> struct A { T v[N]; };
+        template <class... T> struct P { int n; };
+        struct X {};
+        struct Y {};
+        typedef X XT;
+        template <class A, class B> using Flip = E<B, A>;
+        template <class T> using Fix = E<int, T>;
+        template <class A, class B = X> using Dflt = E<B, A>;
+        template <class A, class B> using Flip2 = Flip<A, B>;
+        template <class T> using Same = E<T, T>;
+        template <class T> using A3 = A<T, 3>;
+        template <class... T> using PA = P<T...>;
+        template <class T> struct One { T value; };
+        template <class T, class Tag> using Tagged = One<T>;
+        template <class A, class B> using Second = One<B>;
+        void flip(const Flip<X, Y>&);
+        void fix(const Fix<X>&);
+        void dflt(const Dflt<Y>&);
+        void flip2(const Flip2<X, Y>&);
+        void nested(const W<Flip<X, Y>>&);
+        void direct(const E<Y, X>&);
+        void same(const Same<X>&);
+        void typedef_arg(const E<XT, Y>&);
+        void nttp(const W<A3<X>>&);
+        void pack(const W<PA<int, char>>&);
+        void tagged(const Tagged<int, double>&);
+        void second(const Second<X, Y>&);
+    ";
+
+    fn generate(on: bool) -> String {
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++14"])
+            .enable_cxx_namespaces()
+            .formatter(bindgen::Formatter::None)
+            .use_specialization_newtype_wrapper(on)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+    }
+
+    fn signature<'a>(rs: &'a str, function: &str) -> &'a str {
+        let start = rs
+            .find(&format!("pub fn {function}"))
+            .unwrap_or_else(|| panic!("no {function}: {rs}"));
+        &rs[start..start + rs[start..].find(';').expect("a declaration ends")]
+    }
+
+    const MARK: &str = "__bindgen_marker_WrittenArgumentsDiffer";
+
+    #[test]
+    fn marks_only_arguments_which_differ() {
+        let rs = generate(true);
+        for f in ["flip", "fix", "dflt", "flip2", "nested", "second"] {
+            assert!(signature(&rs, f).contains(MARK), "{f}: {rs}");
+        }
+        for f in ["direct", "same", "typedef_arg", "nttp", "pack", "tagged"] {
+            assert!(!signature(&rs, f).contains(MARK), "{f}: {rs}");
+        }
+    }
+
+    #[test]
+    fn off_by_default() {
+        assert!(!generate(false).contains(MARK));
     }
 }

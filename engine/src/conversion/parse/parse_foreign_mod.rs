@@ -15,7 +15,8 @@ use crate::conversion::{
     convert_error::ConvertErrorWithContext,
     convert_error::ErrorContext,
     type_helpers::{
-        is_volatile_qualified, mentions_float128, mentions_long_double, strip_const_markers,
+        is_volatile_qualified, mentions_float128, mentions_long_double, mentions_nullptr,
+        strip_const_markers,
     },
 };
 use crate::minisyn::{minisynize_punctuated, minisynize_vec};
@@ -110,6 +111,7 @@ impl<'a> ParseForeignMod<'a> {
                         .parse_callback_results
                         .get_exception_specification(&qn),
                     explicit_object: self.parse_callback_results.is_explicit_object_member(&qn),
+                    is_volatile: self.parse_callback_results.is_volatile_member(&qn),
                 });
                 Ok(())
             }
@@ -219,6 +221,9 @@ fn analyze_static(
     }
     if mentions_float128(ty) {
         return Err(ConvertErrorFromCpp::Float128);
+    }
+    if mentions_nullptr(ty) {
+        return Err(ConvertErrorFromCpp::NullPtr);
     }
     // The variable's own type, not anything it points at: a `volatile int *`
     // variable is an ordinary pointer, and reading it is an ordinary read.

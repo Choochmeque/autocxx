@@ -28,7 +28,15 @@
 //! as another template's argument is named in C++ by that template's
 //! arguments, which are as bindgen wrote them; and any other instantiation
 //! keeps the identity it always had.
+//!
+//! bindgen also marks an instantiation written through an alias template
+//! which reorders, fixes or defaults the arguments of what it aliases, as
+//! `__bindgen_marker_WrittenArgumentsDiffer<T>`: its `Written` names another
+//! specialization. The mark is dropped wherever `Written` is layout, and kept
+//! in a use for the type converter to refuse, unless the use is an identity
+//! template's instantiation which is completed from its canonical arguments.
 
+use crate::conversion::type_helpers::unwrap_written_arguments_differ;
 use crate::known_types::{known_types, CxxGenericType};
 use crate::types::QualifiedName;
 use syn::{
@@ -73,8 +81,22 @@ fn marker_arguments<'a>(
 }
 
 /// Writes every marker back as its `Written`, which is what bindgen emits
-/// without the marker.
-struct Strip;
+/// without the marker. The written-arguments mark is dropped too unless
+/// `keep_differ`.
+struct Strip {
+    keep_differ: bool,
+}
+
+/// For layout: the verbatim mod, fields and variables.
+fn strip(ty: &mut Type) {
+    Strip { keep_differ: false }.visit_type_mut(ty);
+}
+
+/// For a use, where an instantiation written with the wrong arguments has to
+/// stay recognisable.
+fn strip_keeping_differ(ty: &mut Type) {
+    Strip { keep_differ: true }.visit_type_mut(ty);
+}
 
 impl VisitMut for Strip {
     fn visit_type_mut(&mut self, ty: &mut Type) {
@@ -84,6 +106,13 @@ impl VisitMut for Strip {
                 self.visit_type_mut(ty);
                 return;
             }
+            if !self.keep_differ {
+                if let Some(inner) = unwrap_written_arguments_differ(typ) {
+                    *ty = inner.clone();
+                    self.visit_type_mut(ty);
+                    return;
+                }
+            }
         }
         visit_mut::visit_type_mut(self, ty);
     }
@@ -92,7 +121,7 @@ impl VisitMut for Strip {
 /// The bindgen mod as bindgen writes it without the marker: what is emitted
 /// verbatim.
 pub(crate) fn strip_specialization_markers(module: &mut ItemMod) {
-    Strip.visit_item_mod_mut(module);
+    Strip { keep_differ: false }.visit_item_mod_mut(module);
 }
 
 /// The items the analysis reads: every marker completed or written back.
@@ -113,18 +142,18 @@ impl VisitMut for Resolve {
             Item::Struct(s) => strip_fields(&mut s.fields),
             Item::Union(u) => {
                 for field in u.fields.named.iter_mut() {
-                    Strip.visit_type_mut(&mut field.ty);
+                    strip(&mut field.ty);
                 }
             }
             // A variable's type is the layout of its storage.
-            Item::Static(s) => Strip.visit_type_mut(&mut s.ty),
-            Item::Const(c) => Strip.visit_type_mut(&mut c.ty),
+            Item::Static(s) => strip(&mut s.ty),
+            Item::Const(c) => strip(&mut c.ty),
             _ => visit_mut::visit_item_mut(self, item),
         }
     }
 
     fn visit_foreign_item_static_mut(&mut self, item: &mut syn::ForeignItemStatic) {
-        Strip.visit_type_mut(&mut item.ty);
+        strip(&mut item.ty);
     }
 
     fn visit_type_mut(&mut self, ty: &mut Type) {
@@ -134,7 +163,7 @@ impl VisitMut for Resolve {
 
 fn strip_fields(fields: &mut Fields) {
     for field in fields.iter_mut() {
-        Strip.visit_type_mut(&mut field.ty);
+        strip(&mut field.ty);
     }
 }
 
@@ -143,6 +172,21 @@ fn strip_fields(fields: &mut Fields) {
 fn resolve(ty: &mut Type) {
     match ty {
         Type::Path(typ) => {
+            if let Some(inner) = unwrap_written_arguments_differ(typ) {
+                // Completing from the canonical arguments does not read the
+                // written ones.
+                let completed = match inner {
+                    Type::Path(inner) => marker_parts(inner).filter(|(written, arguments)| {
+                        names_an_identity_template(written) && allowed_arguments(arguments, None)
+                    }),
+                    _ => None,
+                };
+                match completed {
+                    Some((written, arguments)) => *ty = complete(written, arguments),
+                    None => strip_keeping_differ(ty),
+                }
+                return;
+            }
             if let Some((written, arguments)) = marker_parts(typ) {
                 if names_an_identity_template(written) && allowed_arguments(arguments, None) {
                     *ty = complete(written, arguments);
@@ -160,7 +204,7 @@ fn resolve(ty: &mut Type) {
                             if holds_a_use {
                                 resolve(arg);
                             } else {
-                                Strip.visit_type_mut(arg);
+                                strip_keeping_differ(arg);
                             }
                         }
                     }
@@ -179,7 +223,7 @@ fn resolve(ty: &mut Type) {
                 resolve(ret);
             }
         }
-        _ => Strip.visit_type_mut(ty),
+        _ => strip_keeping_differ(ty),
     }
 }
 
@@ -648,6 +692,90 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("__bindgen_marker"), "{text}");
+    }
+
+    /// `E<Y, X>` written `root::E<root::X, root::Y>`, marked as such.
+    const FLIPPED: &str = "__bindgen_marker_WrittenArgumentsDiffer<__bindgen_marker_Specialization<
+        root::E<root::X, root::Y>,
+        (__bindgen_marker_CppName<root::Y, \"Y\">, __bindgen_marker_CppName<root::X, \"X\">,)>>";
+
+    const KEPT: &str =
+        "__bindgen_marker_WrittenArgumentsDiffer < root :: E < root :: X , root :: Y > >";
+
+    fn flipped() -> syn::Type {
+        syn::parse_str(FLIPPED).unwrap()
+    }
+
+    #[test]
+    fn written_arguments_differ_is_dropped_from_layout() {
+        let flipped = flipped();
+        let mut module: ItemMod = parse_quote! {
+            mod bindgen {
+                pub struct S { pub m: #flipped }
+                pub type T = #flipped;
+                extern "C" {
+                    pub fn f(w: *const #flipped);
+                    pub static mut v: #flipped;
+                }
+            }
+        };
+        strip_specialization_markers(&mut module);
+        let text = module.to_token_stream().to_string();
+        assert!(!text.contains("__bindgen_marker"), "{text}");
+        let text = analysed(parse_quote! {
+            pub struct S { pub m: #flipped }
+        });
+        assert!(
+            text.contains("pub m : root :: E < root :: X , root :: Y > }"),
+            "{text}"
+        );
+        let text = analysed(parse_quote! {
+            extern "C" { pub static mut v: #flipped; }
+        });
+        assert!(!text.contains("__bindgen_marker"), "{text}");
+    }
+
+    #[test]
+    fn written_arguments_differ_is_kept_in_uses() {
+        let flipped = flipped();
+        let uses: [syn::Type; 5] = [
+            parse_quote! { *const #flipped },
+            parse_quote! { *const __bindgen_marker_Specialization<
+            root::W<#flipped>,
+            (__bindgen_marker_CppName<root::E<root::Y, root::X>, "E<Y, X>">,)> },
+            parse_quote! { root::std::unique_ptr<#flipped> },
+            parse_quote! { ::std::option::Option<unsafe extern "C" fn(a: *const #flipped)> },
+            parse_quote! { [#flipped; 2] },
+        ];
+        for ty in uses {
+            let text = analysed(taker(ty));
+            assert!(text.contains(KEPT), "{text}");
+            assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        }
+        let text = analysed(parse_quote! { pub type T = #flipped; });
+        assert!(text.contains(KEPT), "{text}");
+    }
+
+    #[test]
+    fn written_arguments_differ_on_a_map_is_completed() {
+        let allowed = map(&syn::parse_str(INT).unwrap());
+        let text = analysed(taker(parse_quote! {
+            *const __bindgen_marker_WrittenArgumentsDiffer<#allowed>
+        }));
+        assert!(text.contains("root :: std :: map <"), "{text}");
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        assert!(!text.contains("WrittenArgumentsDiffer"), "{text}");
+        let outside = map(&syn::parse_str(
+            "__bindgen_marker_CppName<root::Outer_Inner, \"Outer::Inner\">",
+        )
+        .unwrap());
+        let text = analysed(taker(parse_quote! {
+            *const __bindgen_marker_WrittenArgumentsDiffer<#outside>
+        }));
+        assert!(
+            text.contains("__bindgen_marker_WrittenArgumentsDiffer < root :: std :: map >"),
+            "{text}"
+        );
     }
 
     #[test]

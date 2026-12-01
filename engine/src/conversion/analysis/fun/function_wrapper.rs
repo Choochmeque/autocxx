@@ -250,7 +250,14 @@ pub(crate) enum WholeCppConversion {
     FromPtrToRValueReference {
         is_const: bool,
     },
-    FromValueToUniquePtr,
+    /// `direct_new` spells the wrapper's body `std::unique_ptr<T>(new
+    /// T(call))` rather than `std::make_unique<T>(call)`, so that the call's
+    /// result initializes the new object without a move (guaranteed from
+    /// C++17). Set for a std::map specialization only, whose move constructor
+    /// allocates on MSVC.
+    FromValueToUniquePtr {
+        direct_new: bool,
+    },
     FromReturnValueToPlacementPtr,
     /// Build a `std::string_view` over bytes Rust lent for this call, which
     /// the bridge carries as the `rust::Slice<const uint8_t>` cxx spells a
@@ -292,8 +299,10 @@ impl WholeCppConversion {
             Self::None | Self::MoveOrCopy => Self::None,
             Self::FromUniquePtrToValue
             | Self::FromPtrToValue
-            | Self::FromPtrToRValueReference { .. } => Self::FromValueToUniquePtr,
-            Self::FromValueToUniquePtr => Self::FromUniquePtrToValue,
+            | Self::FromPtrToRValueReference { .. } => {
+                Self::FromValueToUniquePtr { direct_new: false }
+            }
+            Self::FromValueToUniquePtr { .. } => Self::FromUniquePtrToValue,
             // `Move` changes no type either, but it is not the same as nothing:
             // it is what a by-value parameter of a type with no copy
             // constructor gets, and handing one of those on without the
@@ -485,7 +494,17 @@ impl TypeConversionPolicy {
     pub(crate) fn new_to_unique_ptr(ty: Type) -> Self {
         Self::whole(
             ty,
-            WholeCppConversion::FromValueToUniquePtr,
+            WholeCppConversion::FromValueToUniquePtr { direct_new: false },
+            WholeRustConversion::None,
+        )
+    }
+
+    /// A std::map specialization returned by value: see
+    /// [`WholeCppConversion::FromValueToUniquePtr`].
+    pub(crate) fn new_map_to_unique_ptr(ty: Type) -> Self {
+        Self::whole(
+            ty,
+            WholeCppConversion::FromValueToUniquePtr { direct_new: true },
             WholeRustConversion::None,
         )
     }
@@ -535,7 +554,7 @@ impl TypeConversionPolicy {
         match self {
             Self::Whole {
                 ty,
-                cpp: WholeCppConversion::FromValueToUniquePtr,
+                cpp: WholeCppConversion::FromValueToUniquePtr { .. },
                 ..
             } => unique_ptr_of(ty),
             _ => self.cxxbridge_type(),
@@ -995,7 +1014,7 @@ mod tests {
             TypeConversionPolicy::new_to_unique_ptr(ty("Bob")),
             TypeConversionPolicy::whole(
                 ty("CxxString"),
-                WholeCppConversion::FromValueToUniquePtr,
+                WholeCppConversion::FromValueToUniquePtr { direct_new: false },
                 WholeRustConversion::FromStr,
             ),
             // A return which is emplaced into a caller's pointer instead.
@@ -1067,10 +1086,10 @@ mod tests {
                 "Move",
                 "Move",
                 "None",
-                "FromValueToUniquePtr",
-                "FromValueToUniquePtr",
-                "FromValueToUniquePtr",
-                "FromValueToUniquePtr",
+                "FromValueToUniquePtr { direct_new: false }",
+                "FromValueToUniquePtr { direct_new: false }",
+                "FromValueToUniquePtr { direct_new: false }",
+                "FromValueToUniquePtr { direct_new: false }",
                 "FromUniquePtrToValue",
                 "FromUniquePtrToValue",
                 "-",

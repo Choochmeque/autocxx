@@ -6,18 +6,18 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Whether a bound `std::map` gets `get`.
+//! Whether a bound `std::map` gets `get` and `iter`.
 //!
 //! Decided from the specialization's arguments when its concrete type is
 //! made ([`lookup_arguments`]), and settled against the mapped class once
 //! analysis is done ([`settle_map_lookups`], [`withhold_lookup_over_ignored`]).
-//! Either way only `get` is withheld: the map itself stays bound.
+//! Either way only `get` and `iter` are withheld: the map itself stays bound.
 
 use indexmap::map::IndexMap as HashMap;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
-    api::{Api, HolderSurface, MapLookup, MapLookupRefusal},
+    api::{Api, HolderSurface, MapLookup, MapLookupRefusal, MutableValue},
     apivec::ApiVec,
     parse::cpp_name_parts,
     ConvertErrorFromCpp,
@@ -43,7 +43,8 @@ const INTEGERS: &[&str] = &[
     "c_ulonglong",
 ];
 
-/// A key or mapped type `get` is generated over, before conversion.
+/// A key or mapped type `get` and `iter` are generated over, before
+/// conversion.
 #[derive(Debug, PartialEq)]
 pub(crate) struct LookupArgument {
     /// What to convert for the bridge.
@@ -96,15 +97,26 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
     }
 }
 
-/// The key and mapped type `get` is generated over for the completed
-/// `std::map` specialization `map`, or why it is not generated.
+/// What [`lookup_arguments`] found in a `std::map` specialization.
+#[derive(Debug)]
+pub(crate) struct MapArguments {
+    pub(crate) key: LookupArgument,
+    pub(crate) value: LookupArgument,
+    /// Whether the comparator is `std::less<Key>`, which only `get` needs.
+    pub(crate) comparator: Result<(), MapLookupRefusal>,
+    /// Whether the key is `std::string`, which `get_str` needs.
+    pub(crate) string_key: bool,
+    /// How `index_mut` hands out the mapped value.
+    pub(crate) value_mut: MutableValue,
+}
+
+/// The key and mapped type `get` and `iter` are generated over for the
+/// completed `std::map` specialization `map`, or why neither is generated.
 ///
 /// Keys are those whose `std::less` is the built-in `<` or
-/// `std::string`'s `noexcept` comparison, so `find` cannot throw; and only
-/// under that comparator.
-pub(crate) fn lookup_arguments(
-    map: &Type,
-) -> Result<(LookupArgument, LookupArgument), MapLookupRefusal> {
+/// `std::string`'s `noexcept` comparison, so `find` cannot throw; and `get`
+/// only under that comparator.
+pub(crate) fn lookup_arguments(map: &Type) -> Result<MapArguments, MapLookupRefusal> {
     let arguments = template_arguments(map);
     let [key, value, comparator, _allocator] = arguments.as_slice() else {
         return Err(MapLookupRefusal::OtherKey(
@@ -115,6 +127,7 @@ pub(crate) fn lookup_arguments(
     let (value, value_cpp) = cpp_name_parts(value).ok_or_else(|| unspelled(value))?;
     let (comparator, comparator_cpp) =
         cpp_name_parts(comparator).ok_or_else(|| unspelled(comparator))?;
+    let string_key = matches!(kind(key, &key_cpp), Kind::String);
     let key = match kind(key, &key_cpp) {
         Kind::Integral => LookupArgument {
             ty: key.clone(),
@@ -129,7 +142,13 @@ pub(crate) fn lookup_arguments(
         Kind::Class(_) => return Err(MapLookupRefusal::ClassOrEnumKey(key_cpp)),
         Kind::Other => return Err(MapLookupRefusal::OtherKey(key_cpp)),
     };
-    check_comparator(comparator, comparator_cpp, &key.cpp)?;
+    // Only the kinds the match below accepts reach `index_mut`: a
+    // cv-qualified mapped type is a `__bindgen_marker_Const` or
+    // `__bindgen_marker_Volatile`, so `Kind::Other`, and refused there.
+    let value_mut = match kind(value, &value_cpp) {
+        Kind::Integral | Kind::Float => MutableValue::Plain,
+        _ => MutableValue::Pinned,
+    };
     let value = match kind(value, &value_cpp) {
         Kind::Integral | Kind::Float => LookupArgument {
             ty: value.clone(),
@@ -147,7 +166,14 @@ pub(crate) fn lookup_arguments(
         Kind::Container => return Err(MapLookupRefusal::ContainerValue(value_cpp)),
         Kind::Other => return Err(MapLookupRefusal::OtherValue(value_cpp)),
     };
-    Ok((key, value))
+    let comparator = check_comparator(comparator, comparator_cpp, &key.cpp);
+    Ok(MapArguments {
+        key,
+        value,
+        comparator,
+        string_key,
+        value_mut,
+    })
 }
 
 fn string_argument(cpp: String) -> LookupArgument {
@@ -219,11 +245,12 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
     }
 }
 
-/// Withholds `get` from every map whose mapped class did not come through
-/// analysis as a class autocxx generates.
+/// Withholds `get` and `iter` from every map whose mapped class did not come
+/// through analysis as a class autocxx generates.
 ///
 /// Run before ignored items' dependents are removed, so that a mapped class
-/// which cannot be bound costs the map its `get` and not the map itself.
+/// which cannot be bound costs the map its `get` and `iter` and not the map
+/// itself.
 pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     let classes: HashMap<QualifiedName, Option<MapLookupRefusal>> = apis
         .iter()
@@ -232,7 +259,7 @@ pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                 holder_surface:
                     Some(HolderSurface::Map {
                         lookup:
-                            MapLookup::Get {
+                            MapLookup::Typed {
                                 value_class: Some(class),
                                 ..
                             },
@@ -253,7 +280,7 @@ pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
         .into_iter()
         .map(|mut api| {
             if let Some(lookup) = map_lookup_mut(&mut api) {
-                if let MapLookup::Get {
+                if let MapLookup::Typed {
                     value_class: Some(class),
                     ..
                 } = lookup
@@ -269,7 +296,8 @@ pub(crate) fn settle_map_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
     apis
 }
 
-/// Why `class`, a mapped class, cannot be named by `get`, if it cannot.
+/// Why `class`, a mapped class, cannot be named by `get` and `iter`, if it
+/// cannot.
 fn refusal_for_class(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> Option<MapLookupRefusal> {
     let value = class.to_cpp_name();
     let why = match apis.iter().find(|api| api.name() == class) {
@@ -282,15 +310,15 @@ fn refusal_for_class(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> Option<Ma
     Some(MapLookupRefusal::ValueNotGenerated { value, why })
 }
 
-/// Withholds `get` from a map which depends on an item `ignored` lists,
-/// which only its mapped class can be, rather than leave the map to be
+/// Withholds `get` and `iter` from a map which depends on an item `ignored`
+/// lists, which only its mapped class can be, rather than leave the map to be
 /// ignored with it.
 pub(crate) fn withhold_lookup_over_ignored(
     mut api: Api<FnPhase>,
     ignored: &HashMap<QualifiedName, ConvertErrorFromCpp>,
 ) -> Api<FnPhase> {
     if let Some(lookup) = map_lookup_mut(&mut api) {
-        if let MapLookup::Get {
+        if let MapLookup::Typed {
             deps, value_class, ..
         } = lookup
         {
@@ -322,7 +350,9 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{lookup_arguments, LookupArgument};
-    use crate::conversion::api::MapLookupRefusal;
+    use crate::conversion::api::{InsertedValue, MapLookup, MapLookupRefusal, MutableValue};
+    use crate::types::QualifiedName;
+    use autocxx_parser::UnsafePolicy;
     use syn::{parse_quote, Type};
 
     fn int() -> Type {
@@ -361,7 +391,9 @@ mod tests {
         value: Type,
     ) -> Result<(LookupArgument, LookupArgument), MapLookupRefusal> {
         let comparator = less(&key);
-        lookup_arguments(&map(&key, &value, &comparator))
+        let arguments = lookup_arguments(&map(&key, &value, &comparator))?;
+        assert!(arguments.comparator.is_ok());
+        Ok((arguments.key, arguments.value))
     }
 
     fn refusal(key: Type, value: Type) -> String {
@@ -388,6 +420,22 @@ mod tests {
         assert_eq!(key.ty, parse_quote! { bool });
         assert_eq!(value.ty, parse_quote! { f64 });
         assert!(lookup(int(), string()).is_ok());
+    }
+
+    /// `get_str` is for a `std::string` key alone.
+    #[test]
+    fn only_a_string_key_is_a_string_key() {
+        let string_key = |key: Type| {
+            let comparator = less(&key);
+            lookup_arguments(&map(&key, &int(), &comparator))
+                .unwrap()
+                .string_key
+        };
+        assert!(string_key(string()));
+        assert!(!string_key(int()));
+        assert!(!string_key(
+            parse_quote! { __bindgen_marker_CppName<bool, "bool"> }
+        ));
     }
 
     #[test]
@@ -419,25 +467,43 @@ mod tests {
         }
     }
 
+    /// The comparator refuses `get` alone: the arguments still come back.
+    fn comparator_refusal(comparator: &Type) -> MapLookupRefusal {
+        let arguments = lookup_arguments(&map(&int(), &int(), comparator)).unwrap();
+        assert_eq!(arguments.key.ty, parse_quote! { ::std::os::raw::c_int });
+        arguments.comparator.unwrap_err()
+    }
+
     #[test]
     fn comparators_other_than_less_of_the_key_are_refused() {
         let transparent: Type = parse_quote! {
             __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::less<void>">
         };
         assert!(matches!(
-            lookup_arguments(&map(&int(), &int(), &transparent)),
-            Err(MapLookupRefusal::TransparentComparator)
+            comparator_refusal(&transparent),
+            MapLookupRefusal::TransparentComparator
         ));
         let user: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
         assert!(matches!(
-            lookup_arguments(&map(&int(), &int(), &user)),
-            Err(MapLookupRefusal::UserComparator(c)) if c == "ByDesc"
+            comparator_refusal(&user),
+            MapLookupRefusal::UserComparator(c) if c == "ByDesc"
         ));
         let other_less =
             less(&parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_long, "long"> });
         assert!(matches!(
-            lookup_arguments(&map(&int(), &int(), &other_less)),
-            Err(MapLookupRefusal::UserComparator(_))
+            comparator_refusal(&other_less),
+            MapLookupRefusal::UserComparator(_)
+        ));
+    }
+
+    #[test]
+    fn a_refused_value_is_reported_before_the_comparator() {
+        let user: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
+        let char_value: Type =
+            parse_quote! { __bindgen_marker_CppName<::std::os::raw::c_char, "char"> };
+        assert!(matches!(
+            lookup_arguments(&map(&int(), &char_value, &user)),
+            Err(MapLookupRefusal::CharacterValue(_))
         ));
     }
 
@@ -464,5 +530,179 @@ mod tests {
             let text = refusal(int(), value);
             assert!(text.contains(why), "{text}");
         }
+    }
+
+    fn value_mut(value: Type) -> MutableValue {
+        let key = int();
+        let comparator = less(&key);
+        lookup_arguments(&map(&key, &value, &comparator))
+            .unwrap()
+            .value_mut
+    }
+
+    #[test]
+    fn plain_values_are_plain_and_string_and_class_values_pinned() {
+        assert_eq!(value_mut(int()), MutableValue::Plain);
+        assert_eq!(
+            value_mut(parse_quote! { __bindgen_marker_CppName<bool, "bool"> }),
+            MutableValue::Plain
+        );
+        assert_eq!(
+            value_mut(parse_quote! { __bindgen_marker_CppName<f64, "double"> }),
+            MutableValue::Plain
+        );
+        assert_eq!(value_mut(string()), MutableValue::Pinned);
+        assert_eq!(
+            value_mut(parse_quote! { __bindgen_marker_CppName<root::ns::V, "ns::V"> }),
+            MutableValue::Pinned
+        );
+    }
+
+    /// `index_mut` never sees a const mapped type: it is refused with `get`.
+    #[test]
+    fn a_const_value_is_refused() {
+        for value in [
+            parse_quote! {
+                __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">
+            },
+            parse_quote! {
+                __bindgen_marker_CppName<__bindgen_marker_Const<root::ns::V>, "const ns::V">
+            },
+        ] {
+            assert!(matches!(
+                lookup(int(), value),
+                Err(MapLookupRefusal::OtherValue(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn index_mut_follows_get() {
+        let typed = |get_withheld| MapLookup::Typed {
+            key: Box::new(parse_quote! { ::std::os::raw::c_int }),
+            value: Box::new(parse_quote! { root::std::string }),
+            value_class: None,
+            deps: Default::default(),
+            get_withheld,
+            string_key: false,
+            value_mut: MutableValue::Pinned,
+        };
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        assert!(matches!(
+            typed(None).index_mut(&safe),
+            Ok((_, _, MutableValue::Pinned))
+        ));
+        assert!(matches!(
+            typed(Some(MapLookupRefusal::TransparentComparator)).index_mut(&safe),
+            Err(MapLookupRefusal::TransparentComparator)
+        ));
+        assert!(matches!(
+            typed(None).index_mut(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(MapLookupRefusal::WrappedReferences)
+        ));
+        assert!(matches!(
+            MapLookup::Withheld(MapLookupRefusal::TransparentComparator).index_mut(&safe),
+            Err(MapLookupRefusal::TransparentComparator)
+        ));
+    }
+
+    /// The lookup `lookup_arguments` and type conversion make of `key` and
+    /// `value`, with the mapped class `value_class`.
+    fn typed(key: Type, value: Type, value_class: Option<&str>) -> MapLookup {
+        let comparator = less(&key);
+        let arguments = lookup_arguments(&map(&key, &value, &comparator)).unwrap();
+        MapLookup::Typed {
+            key: Box::new(crate::minisyn::Type(arguments.key.ty)),
+            value: Box::new(crate::minisyn::Type(arguments.value.ty)),
+            value_class: value_class.map(QualifiedName::new_from_cpp_name),
+            deps: Default::default(),
+            get_withheld: arguments.comparator.err(),
+            string_key: arguments.string_key,
+            value_mut: arguments.value_mut,
+        }
+    }
+
+    fn insertion(lookup: &MapLookup) -> Result<InsertedValue, MapLookupRefusal> {
+        lookup
+            .insertion(&UnsafePolicy::AllFunctionsSafe)
+            .map(|(_, _, form)| form)
+    }
+
+    #[test]
+    fn scalar_values_are_inserted_by_value_and_strings_by_reference() {
+        for (key, value) in [
+            (int(), int()),
+            (
+                parse_quote! { __bindgen_marker_CppName<bool, "bool"> },
+                parse_quote! { __bindgen_marker_CppName<f64, "double"> },
+            ),
+            (
+                string(),
+                parse_quote! { __bindgen_marker_CppName<f32, "float"> },
+            ),
+        ] {
+            assert_eq!(
+                insertion(&typed(key, value, None)).unwrap(),
+                InsertedValue::ByValue
+            );
+        }
+        assert_eq!(
+            insertion(&typed(int(), string(), None)).unwrap(),
+            InsertedValue::ByReference
+        );
+        assert_eq!(
+            insertion(&typed(string(), string(), None)).unwrap(),
+            InsertedValue::ByReference
+        );
+    }
+
+    #[test]
+    fn a_class_value_is_not_inserted() {
+        let lookup = typed(
+            int(),
+            parse_quote! { __bindgen_marker_CppName<root::ns::V, "ns::V"> },
+            Some("ns::V"),
+        );
+        assert!(lookup.index_mut(&UnsafePolicy::AllFunctionsSafe).is_ok());
+        let refusal = insertion(&lookup).unwrap_err();
+        assert!(matches!(&refusal, MapLookupRefusal::ClassValueInsertion(v) if v == "ns::V"));
+        let text = refusal.to_string();
+        assert!(
+            text.contains("the mapped type `ns::V` is a class"),
+            "{text}"
+        );
+        assert!(
+            text.contains("try_insert, insert_or_assign and erase"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn insertion_follows_get() {
+        let comparator: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
+        let arguments = lookup_arguments(&map(&int(), &int(), &comparator)).unwrap();
+        let withheld = MapLookup::Typed {
+            key: Box::new(crate::minisyn::Type(arguments.key.ty)),
+            value: Box::new(crate::minisyn::Type(arguments.value.ty)),
+            value_class: None,
+            deps: Default::default(),
+            get_withheld: arguments.comparator.err(),
+            string_key: false,
+            value_mut: arguments.value_mut,
+        };
+        assert!(matches!(
+            insertion(&withheld),
+            Err(MapLookupRefusal::UserComparator(_))
+        ));
+        assert!(matches!(
+            typed(int(), int(), None).insertion(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(MapLookupRefusal::WrappedReferences)
+        ));
+        assert!(matches!(
+            insertion(&MapLookup::Withheld(MapLookupRefusal::FloatKey(
+                "float".to_string()
+            ))),
+            Err(MapLookupRefusal::FloatKey(_))
+        ));
     }
 }

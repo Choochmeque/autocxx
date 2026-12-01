@@ -18,6 +18,7 @@ mod convert_error;
 mod derives;
 mod doc_attr;
 mod error_reporter;
+pub(crate) mod generated_names;
 mod inner_type_traits;
 mod layout_assertions;
 mod parse;

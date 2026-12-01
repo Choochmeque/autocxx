@@ -1245,6 +1245,24 @@ mod tests {
         assert!(bvc.is_pod(&t_id));
     }
 
+    /// A `decltype(nullptr)` member, alone and as an array element, is the
+    /// pointer its marker wraps.
+    #[test]
+    fn test_nullptr_field_is_pod() {
+        let mut bvc = ByValueChecker::new();
+        let t: ItemStruct = parse_quote! {
+            struct Bar {
+                p: __bindgen_marker_NullPtr<*const ::std::os::raw::c_void>,
+                ps: [__bindgen_marker_NullPtr<*const ::std::os::raw::c_void>; 2usize],
+                tail: u32,
+            }
+        };
+        let t_id = ty_from_ident(&t.ident);
+        bvc.ingest_struct(&t, &Namespace::new());
+        bvc.satisfy_requests(vec![t_id.clone()]).unwrap();
+        assert!(bvc.is_pod(&t_id));
+    }
+
     /// The same field with an element which cannot be POD, which is what tells
     /// the peeling apart from its absence: the element refuses the struct, where
     /// the unpeeled marker refuses it for naming a type this knows nothing

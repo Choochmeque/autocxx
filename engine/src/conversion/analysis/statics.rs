@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::parse_quote;
@@ -30,7 +31,6 @@ use crate::{
 use super::{
     fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
     pod::{PodAnalysis, PodPhase},
-    type_converter::concrete_type_ident,
 };
 use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 
@@ -207,11 +207,14 @@ fn holder_for(
             .clone()
             .ok_or_else(|| ConvertErrorFromCpp::StaticDataHolderAlreadyTaken(cpp_ty.clone()));
     }
-    let stem = concrete_type_ident(&cpp_definition);
+    let stem = generated_names::concrete_type(&cpp_definition);
     let mut name = QualifiedName::new(&Namespace::new(), make_ident(&stem));
     let mut n = 1;
     while names_taken.contains(&name) {
-        name = QualifiedName::new(&Namespace::new(), make_ident(format!("{stem}{n}")));
+        name = QualifiedName::new(
+            &Namespace::new(),
+            make_ident(generated_names::numbered(&stem, n)),
+        );
         n += 1;
     }
     names_taken.insert(name.clone());
@@ -278,6 +281,7 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             ref_qualifier: CppRefQualifier::None,
             exception_specification: ExceptionSpecification::None,
             explicit_object: false,
+            is_volatile: false,
         }),
         name,
         analysis: (),

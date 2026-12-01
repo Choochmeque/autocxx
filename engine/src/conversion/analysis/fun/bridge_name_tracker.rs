@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use crate::types::Namespace;
 use itertools::Itertools;
 use std::collections::HashMap;
@@ -104,7 +105,7 @@ impl BridgeNameTracker {
             *count += 1;
             prefix
         } else {
-            let r = format!("{prefix}_autocxx{count}");
+            let r = generated_names::numbered_bridge_name(&prefix, *count);
             *count += 1;
             r
         }

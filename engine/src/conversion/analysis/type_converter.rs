@@ -6,9 +6,10 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use crate::{
     conversion::{
-        analysis::map_lookup::{lookup_arguments, LookupArgument},
+        analysis::map_lookup::{lookup_arguments, LookupArgument, MapArguments},
         api::{
             AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapLookup,
             MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind, UnanalyzedApi,
@@ -18,10 +19,12 @@ use crate::{
         inner_type_traits::inner_types_required_of_params,
         type_helpers::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
-            mentions_cpp_array, mentions_float128, mentions_long_double, mentions_volatile,
-            ptr_is_mut, strip_qualifier_markers, unqualified_array_element_type, unwrap_bitfield,
-            unwrap_const, unwrap_float128, unwrap_function_pointer, unwrap_has_opaque,
-            unwrap_long_double, unwrap_reference, unwrap_std_array, unwrap_volatile,
+            mentions_cpp_array, mentions_float128, mentions_long_double, mentions_nullptr,
+            mentions_volatile, mentions_written_arguments_differ, nullptr_target, ptr_is_mut,
+            strip_qualifier_markers, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
+            unwrap_float128, unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double,
+            unwrap_nullptr, unwrap_reference, unwrap_std_array, unwrap_volatile,
+            unwrap_written_arguments_differ,
         },
         ConvertErrorFromCpp,
     },
@@ -30,10 +33,9 @@ use crate::{
     types::{is_va_list, make_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::SpecialMemberKind,
 };
-use autocxx_parser::{stable_hash, IncludeCppConfig};
+use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
-use itertools::Itertools;
 use proc_macro2::Ident;
 use quote::ToTokens;
 use std::borrow::Borrow;
@@ -837,6 +839,13 @@ impl<'a> TypeConverter<'a> {
                 return Err(ConvertErrorFromCpp::LongDouble);
             }
             self.convert_type(ty.clone(), ns, ctx)
+        } else if let Some(ty) = unwrap_written_arguments_differ(&typ) {
+            // Only uses keep the mark; see `conversion::parse::specializations`.
+            // A template already refused keeps its own reason.
+            if let Type::Path(inner) = ty {
+                self.refuse_ignored_template(&QualifiedName::from_type_path(inner))?;
+            }
+            Err(ConvertErrorFromCpp::WrittenArgumentsDiffer)
         } else if let Some(ty) = unwrap_float128(&typ) {
             // C++ `__float128`. bindgen substituted `u128`, which is the right
             // size and an integer; Rust has no 128-bit float to offer instead.
@@ -851,6 +860,15 @@ impl<'a> TypeConverter<'a> {
             // by value for the same ABI reason.
             if !ctx.within_struct_field() {
                 return Err(ConvertErrorFromCpp::Float128);
+            }
+            self.convert_type(ty.clone(), ns, ctx)
+        } else if let Some(ty) = unwrap_nullptr(&typ) {
+            // C++ `std::nullptr_t`, which bindgen renders as `*const c_void`.
+            // A signature would name that back as `const void*`, a different
+            // C++ type. As field data it is a pointer's bytes; an alias's
+            // target is asked again at each use of the alias.
+            if !ctx.pointee_is_only_data() {
+                return Err(ConvertErrorFromCpp::NullPtr);
             }
             self.convert_type(ty.clone(), ns, ctx)
         } else if let Some(ty) = unwrap_bitfield(&typ) {
@@ -1500,6 +1518,13 @@ impl<'a> TypeConverter<'a> {
             // the target is whatever bindgen wrote beside the alias.
             return self.convert_type(target, original_tn.get_namespace(), ctx);
         }
+        // The alias's analysed target is the bare `*const c_void`, so the
+        // marker's refusal is asked here, of what bindgen wrote.
+        if !ctx.pointee_is_only_data()
+            && nullptr_target(&Type::Path(typ.clone()), |tn| self.alias_targets.get(tn)).is_some()
+        {
+            return Err(ConvertErrorFromCpp::NullPtr);
+        }
         let mut deps = HashSet::new();
 
         // Now convert this type itself.
@@ -1764,20 +1789,8 @@ impl<'a> TypeConverter<'a> {
                 // this a bit.
                 // Ignores the generic parameters.
                 let qn = QualifiedName::from_type_path(&typ);
-                // An identity template's instantiation arrives with every
-                // argument of the specialization, so what bindgen dropped is
-                // back and is no reason to refuse it. Any other reason is.
                 let identity = known_types().is_identity_template(&qn);
-                match self.ignored_types.get(&qn) {
-                    Some(ConvertErrorFromCpp::UnusedTemplateParam) if identity => {}
-                    Some(reason) => {
-                        return Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
-                            name: qn,
-                            reason: Box::new(reason.clone()),
-                        });
-                    }
-                    None => {}
-                }
+                self.refuse_ignored_template(&qn)?;
                 // Another template's instantiation is named in C++ by its
                 // arguments as bindgen wrote them, and an identity template
                 // among them is written without any: `W<std::map>` names no
@@ -1787,6 +1800,9 @@ impl<'a> TypeConverter<'a> {
                         name: argument,
                         reason: Box::new(ConvertErrorFromCpp::UnusedTemplateParam),
                     });
+                }
+                if mentions_written_arguments_differ(&Type::Path(typ.clone())) {
+                    return Err(ConvertErrorFromCpp::WrittenArgumentsDiffer);
                 }
                 // The concrete instantiation is named in C++ by writing its
                 // arguments out again, and this branch does not convert them
@@ -1798,6 +1814,11 @@ impl<'a> TypeConverter<'a> {
                 }
                 if mentions_float128(&Type::Path(typ.clone())) {
                     return Err(ConvertErrorFromCpp::Float128);
+                }
+                // Written out again, the marker's `*const c_void` names
+                // `const void*`: another specialization.
+                if mentions_nullptr(&Type::Path(typ.clone())) {
+                    return Err(ConvertErrorFromCpp::NullPtr);
                 }
                 // Same reasoning, and one step worse: writing the arguments out
                 // again drops the qualifier rather than leaking a marker name,
@@ -2499,7 +2520,7 @@ impl<'a> TypeConverter<'a> {
         match e {
             Some(tn) => Ok((tn.clone(), None)),
             None => {
-                let synthetic_ident = concrete_type_ident(&cpp_definition);
+                let synthetic_ident = generated_names::concrete_type(&cpp_definition);
                 // Ensure we're not duplicating some existing concrete template name.
                 // If so, we'll invent a name which is guaranteed to be unique.
                 let synthetic_ident = match self
@@ -2512,9 +2533,11 @@ impl<'a> TypeConverter<'a> {
                     // A std::map specialization, new here, takes a name derived
                     // from its definition, which depends on nothing else.
                     Some(_) => match provenance {
-                        ConcreteProvenance::Written => format!("AutocxxConcrete{count}"),
+                        ConcreteProvenance::Written => {
+                            generated_names::concrete_type_numbered(count)
+                        }
                         ConcreteProvenance::CanonicalSpecialization => {
-                            format!("AutocxxConcrete_{:x}", stable_hash(&cpp_definition))
+                            generated_names::concrete_type_hashed(&cpp_definition)
                         }
                     },
                 };
@@ -2552,10 +2575,16 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
-    /// Whether the `std::map` specialization `map` gets `get`, and with
-    /// what bridge types. See `analysis::map_lookup`.
+    /// Whether the `std::map` specialization `map` gets `get` and `iter`,
+    /// and with what bridge types. See `analysis::map_lookup`.
     fn map_lookup(&mut self, map: &Type) -> MapLookup {
-        let (key, value) = match lookup_arguments(map) {
+        let MapArguments {
+            key,
+            value,
+            comparator,
+            string_key,
+            value_mut,
+        } = match lookup_arguments(map) {
             Ok(arguments) => arguments,
             Err(refusal) => return MapLookup::Withheld(refusal),
         };
@@ -2578,11 +2607,14 @@ impl<'a> TypeConverter<'a> {
                 })
             }
         };
-        MapLookup::Get {
+        MapLookup::Typed {
             key: key_ty,
             value: value_ty,
             value_class: value.class,
             deps,
+            get_withheld: comparator.err(),
+            string_key,
+            value_mut,
         }
     }
 
@@ -2834,7 +2866,9 @@ impl<'a> TypeConverter<'a> {
 
     /// What every alias in `apis` was written as pointing at, as bindgen wrote
     /// it. See the field of the same name.
-    fn find_alias_targets<A: AnalysisPhase>(apis: &ApiVec<A>) -> HashMap<QualifiedName, Type> {
+    pub(crate) fn find_alias_targets<A: AnalysisPhase>(
+        apis: &ApiVec<A>,
+    ) -> HashMap<QualifiedName, Type> {
         apis.iter()
             .filter_map(|api| match api {
                 Api::Typedef {
@@ -2984,6 +3018,26 @@ impl<'a> TypeConverter<'a> {
                 }
             }
             _ => ConvertErrorFromCpp::TypeContainingForwardDeclaration(qn),
+        }
+    }
+
+    /// Refuses a concrete instantiation of `qn` if `qn` was itself refused.
+    ///
+    /// An identity template's instantiation arrives with every argument of the
+    /// specialization, so what bindgen dropped is back and is no reason to
+    /// refuse it. Any other reason is.
+    fn refuse_ignored_template(&self, qn: &QualifiedName) -> Result<(), ConvertErrorFromCpp> {
+        match self.ignored_types.get(qn) {
+            Some(ConvertErrorFromCpp::UnusedTemplateParam)
+                if known_types().is_identity_template(qn) =>
+            {
+                Ok(())
+            }
+            Some(reason) => Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
+                name: qn.clone(),
+                reason: Box::new(reason.clone()),
+            }),
+            None => Ok(()),
         }
     }
 
@@ -3299,18 +3353,6 @@ fn refuse_aliased_atom_payload(
         }
     }
     Ok(())
-}
-
-/// The identifier autocxx gives a concrete type it manufactures for a C++ type
-/// cxx cannot spell, derived from that type's C++ definition so that the same
-/// definition always earns the same name.
-pub(crate) fn concrete_type_ident(cpp_definition: &str) -> String {
-    let ident = format!(
-        "{}_AutocxxConcrete",
-        cpp_definition.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
-    );
-    // Remove runs of multiple _s. Trying to avoid a dependency on regex.
-    ident.split('_').filter(|s| !s.is_empty()).join("_")
 }
 
 /// Whether `typ` instantiates a template with arguments bindgen's

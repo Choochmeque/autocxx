@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use std::ops::DerefMut;
 
 use indexmap::map::IndexMap as HashMap;
@@ -139,6 +140,7 @@ pub(super) fn create_subclass_fn_wrapper(
         // method promises.
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_volatile: false,
     })
 }
 
@@ -359,8 +361,10 @@ pub(super) fn create_subclass_constructor(
         // destination, no other parameters
         cpp_impl,
     });
-    let subclass_constructor_name =
-        make_ident(format!("{}_{}", cpp.get_final_item(), cpp.get_final_item()));
+    let subclass_constructor_name = make_ident(generated_names::member_item(
+        cpp.get_final_item(),
+        cpp.get_final_item(),
+    ));
     let mut existing_params = fun.inputs.clone();
     if let Some(FnArg::Typed(PatType { ty, .. })) =
         existing_params.first_mut().map(DerefMut::deref_mut)
@@ -405,6 +409,7 @@ pub(super) fn create_subclass_constructor(
         ref_qualifier: CppRefQualifier::None,
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_volatile: false,
     });
     let subclass_constructor_name = ApiName::new_with_cpp_name(
         &Namespace::new(),

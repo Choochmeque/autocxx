@@ -24,7 +24,7 @@ use crate::{
     },
     parse_callbacks::CppOriginalName,
 };
-use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath};
+use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath, UnsafePolicy};
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
@@ -38,6 +38,7 @@ use super::{
         ReceiverMutability,
     },
     convert_error::{ConvertErrorWithContext, ErrorContext},
+    generated_names,
     parse::CppRefQualifier,
     ConvertErrorFromCpp, CppEffectiveName,
 };
@@ -126,29 +127,133 @@ pub(crate) enum HolderSurface {
         deps: HashSet<QualifiedName>,
     },
     /// A `std::map` specialization: `len` and `is_empty` always, and `get`
-    /// where [`MapLookup`] allows it.
+    /// and `iter` where [`MapLookup`] allows them.
     Map { lookup: MapLookup },
 }
 
-/// Whether a bound `std::map` gets `get`, and with what types.
+/// Whether a bound `std::map` hands out references to its keys and mapped
+/// values, and with what types.
 #[derive(Debug)]
 pub(crate) enum MapLookup {
-    Get {
+    Typed {
         /// The key, as the `cxx::bridge` spells it.
         key: Box<Type>,
         /// The mapped type, as the `cxx::bridge` spells it.
         value: Box<Type>,
         /// The mapped type, where it is a class, which has to be generated
-        /// for `get` to name it.
+        /// for `get` and `iter` to name it.
         value_class: Option<QualifiedName>,
         /// Every name converting the key and the mapped type met.
         deps: HashSet<QualifiedName>,
+        /// Why `get` alone is withheld: the comparator. `iter` never compares
+        /// keys.
+        get_withheld: Option<MapLookupRefusal>,
+        /// Whether the key is `std::string`, so `get` has a `&str` sibling.
+        string_key: bool,
+        /// How `index_mut` hands out the mapped value.
+        value_mut: MutableValue,
     },
     Withheld(MapLookupRefusal),
 }
 
-/// Why a bound `std::map` has no `get`. Displayed as the reason on the stub
-/// generated in its place.
+/// How `index_mut` hands out a mapped value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MutableValue {
+    /// `&mut V`: bool, a built-in integer, f32 or f64.
+    Plain,
+    /// `Pin<&mut V>`: std::string or a class.
+    Pinned,
+}
+
+/// How `try_insert` and `insert_or_assign` take the mapped value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InsertedValue {
+    /// By value: bool, a built-in integer, f32 or f64.
+    ByValue,
+    /// By reference, copied by C++: std::string.
+    ByReference,
+}
+
+/// One operation's (key, mapped) bridge types, or why it is withheld.
+pub(crate) type MapOperation<'a> = Result<(&'a Type, &'a Type), MapLookupRefusal>;
+
+impl MapLookup {
+    /// `get`'s and `iter`'s bridge types, or why each is withheld. Both code
+    /// generators decide by this alone.
+    pub(crate) fn operations(&self, policy: &UnsafePolicy) -> (MapOperation<'_>, MapOperation<'_>) {
+        match self {
+            Self::Withheld(refusal) => (Err(refusal.clone()), Err(refusal.clone())),
+            Self::Typed { .. }
+                if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) =>
+            {
+                (
+                    Err(MapLookupRefusal::WrappedReferences),
+                    Err(MapLookupRefusal::WrappedReferences),
+                )
+            }
+            Self::Typed {
+                key,
+                value,
+                get_withheld,
+                ..
+            } => {
+                let types = (key.as_ref(), value.as_ref());
+                (get_withheld.clone().map_or(Ok(types), Err), Ok(types))
+            }
+        }
+    }
+
+    /// `get_str`'s mapped bridge type: exactly where `get` is generated and
+    /// the key is `std::string`. Elsewhere there is no `get_str` at all.
+    pub(crate) fn get_str(&self, policy: &UnsafePolicy) -> Option<&Type> {
+        match (self.operations(policy).0, self) {
+            (
+                Ok((_, value)),
+                Self::Typed {
+                    string_key: true, ..
+                },
+            ) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// `index_mut`'s bridge types and return form: exactly where `get` is
+    /// generated, and otherwise `get`'s refusal.
+    pub(crate) fn index_mut(
+        &self,
+        policy: &UnsafePolicy,
+    ) -> Result<(&Type, &Type, MutableValue), MapLookupRefusal> {
+        let (key, value) = self.operations(policy).0?;
+        match self {
+            Self::Typed { value_mut, .. } => Ok((key, value, *value_mut)),
+            Self::Withheld(refusal) => Err(refusal.clone()),
+        }
+    }
+
+    /// The bridge types of `try_insert`, `insert_or_assign` and `erase`, and
+    /// how the first two take the value: where `get` is generated and the
+    /// mapped type is not a class, otherwise `get`'s refusal or the class's.
+    pub(crate) fn insertion(
+        &self,
+        policy: &UnsafePolicy,
+    ) -> Result<(&Type, &Type, InsertedValue), MapLookupRefusal> {
+        let (key, value, form) = self.index_mut(policy)?;
+        match (self, form) {
+            (
+                Self::Typed {
+                    value_class: Some(class),
+                    ..
+                },
+                _,
+            ) => Err(MapLookupRefusal::ClassValueInsertion(class.to_cpp_name())),
+            (_, MutableValue::Plain) => Ok((key, value, InsertedValue::ByValue)),
+            (_, MutableValue::Pinned) => Ok((key, value, InsertedValue::ByReference)),
+        }
+    }
+}
+
+/// Why a bound `std::map` has no `get` or no `iter`. Displayed as the reason
+/// on the stub generated in its place.
 #[derive(Debug, Clone)]
 pub(crate) enum MapLookupRefusal {
     FloatKey(String),
@@ -166,9 +271,11 @@ pub(crate) enum MapLookupRefusal {
     ContainerValue(String),
     OtherValue(String),
     WrappedReferences,
+    ClassValueInsertion(String),
 }
 
-const MAP_KEYS: &str = "get is generated only for bool, built-in integer and std::string keys";
+const MAP_KEYS: &str =
+    "get and iter are generated only for bool, built-in integer and std::string keys";
 
 impl std::fmt::Display for MapLookupRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -179,7 +286,7 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::PointerKey(k) => write!(
                 f,
-                "the key type `{k}` is a pointer; lookup by pointer key is not supported yet"
+                "the key type `{k}` is a pointer; get and iter are not generated for pointer keys yet"
             ),
             Self::CharacterKey(k) => write!(f, "the key type `{k}` is a character type; {MAP_KEYS}"),
             Self::ContainerKey(k) => write!(f, "the key type `{k}` is a container; {MAP_KEYS}"),
@@ -204,23 +311,27 @@ impl std::fmt::Display for MapLookupRefusal {
             }
             Self::PointerValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a pointer; get is not generated for it yet"
+                "the mapped type `{v}` is a pointer; get and iter are not generated for it yet"
             ),
             Self::CharacterValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a character type; get is not generated for it yet"
+                "the mapped type `{v}` is a character type; get and iter are not generated for it yet"
             ),
             Self::ContainerValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a container; get is not generated for it yet"
+                "the mapped type `{v}` is a container; get and iter are not generated for it yet"
             ),
             Self::OtherValue(v) => write!(
                 f,
-                "the mapped type `{v}` is not supported; get is not generated for it yet"
+                "the mapped type `{v}` is not supported; get and iter are not generated for it yet"
             ),
             Self::WrappedReferences => write!(
                 f,
-                "the unsafe_references_wrapped safety policy hands C++ references to Rust as CppRef, and get would return a plain Rust reference"
+                "the unsafe_references_wrapped safety policy hands C++ references to Rust as CppRef, and get and iter would hand out plain Rust references"
+            ),
+            Self::ClassValueInsertion(v) => write!(
+                f,
+                "the mapped type `{v}` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be copied into the map"
             ),
         }
     }
@@ -237,6 +348,22 @@ pub(crate) enum MapShim {
     /// One `std::map::find`, answering the address of the mapped value or
     /// null.
     Get,
+    /// [`MapShim::Get`] with the key made from a `&str`'s bytes.
+    GetStr,
+    /// [`MapShim::Get`] on a mutable map, answering a mutable address.
+    IndexMut,
+    /// Inserts with `emplace_hint` after `lower_bound` unless the key is
+    /// present.
+    TryInsert,
+    /// [`MapShim::TryInsert`], assigning the value where the key is present.
+    InsertOrAssign,
+    /// `std::map::erase` by key.
+    Erase,
+    /// Makes the cursor `next` walks: the map's `begin` and `end`.
+    Iter,
+    /// Writes the addresses of the cursor's key and mapped value and
+    /// advances, or answers false at the end without advancing.
+    Next,
 }
 
 impl MapShim {
@@ -247,6 +374,13 @@ impl MapShim {
             Self::Len => "len",
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
+            Self::GetStr => "get_str",
+            Self::IndexMut => "index_mut",
+            Self::TryInsert => "try_insert",
+            Self::InsertOrAssign => "insert_or_assign",
+            Self::Erase => "erase",
+            Self::Iter => "iter",
+            Self::Next => "next",
         }
     }
 
@@ -255,7 +389,7 @@ impl MapShim {
     /// function alone, and two bridges binding one specialization both
     /// declare it.
     pub(crate) fn cpp_name(self, holder: &QualifiedName, config: &IncludeCppConfig) -> String {
-        config.uniquify_name_per_mod(&shim_cpp_name(holder, self.rust_name()))
+        generated_names::per_bridge(config, &holder_companion_name(holder, self.rust_name()))
     }
 }
 
@@ -280,7 +414,7 @@ impl HolderSurface {
             | Self::CustomPtr { deps, .. }
             | Self::ConstRef { deps, .. }
             | Self::Map {
-                lookup: MapLookup::Get { deps, .. },
+                lookup: MapLookup::Typed { deps, .. },
             } => Some(deps),
             Self::Map {
                 lookup: MapLookup::Withheld(_),
@@ -290,19 +424,28 @@ impl HolderSurface {
     }
 }
 
-/// The C++ function's name for one of a holder's shims, and the name the
-/// `cxx::bridge` declares it by.
+/// The name of a companion of `holder`: one of its shims (and the name the
+/// `cxx::bridge` declares it by), a map's cursor, or a Rust type generated
+/// beside it. See [`generated_names::holder_companion`].
 ///
-/// Built rather than allocated, so unlike every other bridge name it is not
-/// reserved against the user's own: `BridgeNameTracker` and
-/// `fixed_bridge_names` run during analysis, and the holder these belong to is
-/// manufactured after that. A header declaring a function called
-/// `<holder>_autocxx_get` would collide, where `<holder>` is the mangled
-/// spelling of the instantiation - so the name to collide with is one nobody
-/// writes by accident, and a collision is a Rust compile error in generated
-/// code rather than anything silent.
-fn shim_cpp_name(holder: &QualifiedName, rust_name: &str) -> String {
-    format!("{}_autocxx_{rust_name}", holder.get_final_item())
+/// Built rather than allocated: `BridgeNameTracker` and `fixed_bridge_names`
+/// run during analysis, and the holder these belong to is manufactured after
+/// that. A C++ item named where these are named is refused instead, by
+/// `check_names`.
+fn holder_companion_name(holder: &QualifiedName, role: &str) -> String {
+    generated_names::holder_companion(holder.get_final_item(), role)
+}
+
+/// The C++ struct `iter` and `next` walk a bound `std::map` with, named as
+/// [`MapShim::cpp_name`] names the functions.
+pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+    generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
+}
+
+/// The Rust type a bound `std::map`'s `iter` returns, beside the map in the
+/// output mod.
+pub(crate) fn map_iterator_name(holder: &QualifiedName) -> String {
+    holder_companion_name(holder, "iterator")
 }
 
 /// One of the C++ helper functions autocxx generates beside the opaque holder
@@ -344,7 +487,7 @@ impl SharedPtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -390,7 +533,7 @@ impl UniquePtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -434,7 +577,7 @@ impl CustomPtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -468,7 +611,7 @@ impl ConstRefShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -505,7 +648,7 @@ impl WeakPtrShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -543,7 +686,7 @@ impl VectorShim {
 
     /// The C++ function's name, and the name the `cxx::bridge` declares it by.
     pub(crate) fn cpp_name(self, holder: &QualifiedName) -> String {
-        shim_cpp_name(holder, self.rust_name())
+        holder_companion_name(holder, self.rust_name())
     }
 }
 
@@ -768,6 +911,10 @@ pub(crate) struct FuncToConvert {
     /// whose first parameter after bindgen's `this` is the object parameter.
     /// Always `false` for a function we synthesize ourselves.
     pub(crate) explicit_object: bool,
+    /// Whether C++ declared this member function `volatile`, which its `this`
+    /// argument does not say. Always `false` for a function we synthesize
+    /// ourselves.
+    pub(crate) is_volatile: bool,
 }
 
 /// Layers of analysis which may be applied to decorate each API.
@@ -935,10 +1082,6 @@ impl std::fmt::Debug for ApiName {
 #[derive(Clone, Hash, PartialEq, Eq, Debug)]
 pub(crate) struct SubclassName(pub(crate) ApiName);
 
-/// What we append to a method name to name the means of calling the
-/// superclass's own implementation of it.
-pub(crate) const SUPER_FN_SUFFIX: &str = "_super";
-
 impl SubclassName {
     pub(crate) fn new(id: Ident) -> Self {
         Self(ApiName::new_in_root_namespace(id))
@@ -965,15 +1108,17 @@ impl SubclassName {
         self.with_suffix("_remove_ownership")
     }
     fn with_suffix(&self, suffix: &str) -> Ident {
-        make_ident(format!("{}{}", self.0.name.get_final_item(), suffix))
+        make_ident(generated_names::subclass_item(
+            self.0.name.get_final_item(),
+            suffix,
+        ))
     }
     pub(crate) fn get_trait_api_name(sup: &QualifiedName, method_name: &str) -> QualifiedName {
         QualifiedName::new(
             sup.get_namespace(),
-            make_ident(format!(
-                "{}_{}_trait_item",
+            make_ident(generated_names::subclass_trait_item(
                 sup.get_final_item(),
-                method_name
+                method_name,
             )),
         )
     }
@@ -983,7 +1128,7 @@ impl SubclassName {
     /// Nothing else on the peer class can collide with it: the peer's C++
     /// overrides of the superclass's methods are called from C++ only.
     pub(crate) fn get_super_fn_name(superclass_namespace: &Namespace, id: &str) -> QualifiedName {
-        let id = make_ident(format!("{id}{SUPER_FN_SUFFIX}"));
+        let id = make_ident(generated_names::super_fn(id, ""));
         QualifiedName::new(superclass_namespace, id)
     }
     /// The C++ name of that same method, which has to differ: the peer class
@@ -1007,7 +1152,7 @@ impl SubclassName {
         let mut candidate;
         loop {
             marks.push_str("_autocxx");
-            candidate = format!("{id}{marks}{SUPER_FN_SUFFIX}");
+            candidate = generated_names::super_fn(id, &marks);
             if !is_taken(&candidate) {
                 break;
             }
@@ -1022,7 +1167,7 @@ impl SubclassName {
     }
 
     fn with_qualified_name_suffix(name: &QualifiedName, suffix: &str) -> QualifiedName {
-        let id = make_ident(format!("{}_{}", name.get_final_item(), suffix));
+        let id = make_ident(generated_names::member_item(name.get_final_item(), suffix));
         QualifiedName::new(name.get_namespace(), id)
     }
 }

@@ -6,8 +6,10 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::MethodKind as CppMethodKind;
 use autocxx_parser::IncludeCppConfig;
+use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use syn::{parse_quote, Field, Type};
 
@@ -20,7 +22,9 @@ use crate::{
         apivec::ApiVec,
         convert_error::{ErrorContext, UnrepresentableMember},
         parse::CppRefQualifier,
-        type_helpers::{is_pointer_like, strip_const_markers, strip_layout_markers},
+        type_helpers::{
+            is_pointer_like, nullptr_target, strip_const_markers, strip_layout_markers,
+        },
         ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
@@ -33,7 +37,7 @@ use crate::{
 use super::{
     fun::function_wrapper::{CppFunctionBody, CppFunctionKind},
     pod::{pod_safe_types, FieldInfo, PodAnalysis, PodPhase},
-    type_converter,
+    type_converter::{self, TypeConverter},
 };
 use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 
@@ -46,7 +50,7 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 /// name carries the suffix; the method the user calls is named from the field,
 /// and the overload machinery settles it if the class has a method of that name
 /// too.
-const ACCESSOR_SUFFIX: &str = "_autocxx_field";
+const ACCESSOR_ROLE: &str = "field";
 
 /// Give every public data member of a generated non-POD type a getter, so that
 /// Rust can read a field of a type it is not allowed to see the layout of.
@@ -107,6 +111,7 @@ pub(crate) fn add_field_accessors(
             .map(|api| api.name().clone())
             .collect(),
         nameable: nameable_types(&apis, &nested_cpp_names),
+        alias_targets: TypeConverter::find_alias_targets(&apis),
     };
     let mut names_taken: HashSet<QualifiedName> =
         apis.iter().map(|api| api.name().clone()).collect();
@@ -197,7 +202,7 @@ fn accessor_for(
                 api_name.clone(),
                 Some(CppOriginalName::from_data_member_name(cpp_name)),
             ),
-            fun: Box::new(getter(self_ty, &api_name, field, cpp_name, shape)),
+            fun: Box::new(getter(self_ty, &api_name, field, cpp_name, shape, types)),
             analysis: (),
         },
         // Refused where the accessor is built rather than left to the
@@ -255,6 +260,7 @@ fn getter(
     field: &Field,
     cpp_name: &str,
     shape: Shape,
+    types: &TypeFacts,
 ) -> FuncToConvert {
     let self_ty_path = self_ty.to_type_path();
     let this: FnArg = parse_quote! { this: *const #self_ty_path };
@@ -264,7 +270,11 @@ fn getter(
     // and leaving it on would make the wrapper return a `const` value - the
     // very thing google/autocxx#1191 works around elsewhere - while a
     // reference to it is `const` already, being taken from a `const` receiver.
-    let ty = strip_const_markers(&field.ty);
+    //
+    // A `std::nullptr_t` member is returned as the `const void*` it converts
+    // to, which is a pointer's bytes rather than a signature naming the type.
+    let ty = nullptr_target(&field.ty, |tn| types.alias_targets.get(tn))
+        .unwrap_or_else(|| strip_const_markers(&field.ty));
     let output: ReturnType = match shape {
         Shape::ByValue => parse_quote! { -> #ty },
         Shape::ByReference => parse_quote! { -> __bindgen_marker_Reference < *const #ty > },
@@ -298,6 +308,7 @@ fn getter(
         ref_qualifier: CppRefQualifier::None,
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
+        is_volatile: false,
     }
 }
 
@@ -310,6 +321,9 @@ struct TypeFacts {
     enums: HashSet<QualifiedName>,
     /// The types an accessor may name; see [`nameable_types`].
     nameable: HashSet<QualifiedName>,
+    /// Every alias's target as bindgen wrote it, to see a `std::nullptr_t`
+    /// through the standard library's alias for it.
+    alias_targets: HashMap<QualifiedName, Type>,
 }
 
 /// How a member of a given type comes back to Rust.
@@ -442,12 +456,15 @@ fn first_free_name(
     field_name: &str,
     names_taken: &HashSet<QualifiedName>,
 ) -> QualifiedName {
-    let stem = format!("{}_{field_name}{ACCESSOR_SUFFIX}", self_ty.get_final_item());
+    let stem = generated_names::companion(
+        &generated_names::member_item(self_ty.get_final_item(), field_name),
+        ACCESSOR_ROLE,
+    );
     let ns = self_ty.get_namespace();
     let mut candidate = QualifiedName::new(ns, make_ident(&stem));
     let mut n = 1;
     while names_taken.contains(&candidate) {
-        candidate = QualifiedName::new(ns, make_ident(format!("{stem}{n}")));
+        candidate = QualifiedName::new(ns, make_ident(generated_names::numbered(&stem, n)));
         n += 1;
     }
     candidate

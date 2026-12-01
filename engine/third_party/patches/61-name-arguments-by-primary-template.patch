@@ -1,0 +1,116 @@
+Subject: Name a marked argument decided by a partial specialization by its primary template
+
+An instantiation clang makes from a partial specialization - `std::less<int*>`
+from libstdc++'s `less<_Tp*>`, `std::vector<bool>` from
+`vector<bool, _Alloc>` - has the partial specialization as its template,
+which bindgen represents as a nameless opaque type. With
+`--use-specialization-newtype-wrapper` that left two holes in the marker,
+and both depend on whether the translation unit instantiates the
+specialization, since one not yet instantiated names the primary template:
+
+- its parameters were counted on the partial specialization, so one which
+  declares fewer than the primary template - `vector<bool, _Alloc>`
+  against `vector<_Tp, _Alloc>` - was declined, and with it every marker
+  holding it;
+- where marked as another instantiation's argument, it was named by the
+  opaque type's path, `root::_bindgen_ty_id_N`, rather than by the
+  template's, `root::std::less`.
+
+Both now go to the primary template, which libclang returns as the
+template the partial specialization specializes, and which is traced so
+that it is generated. The specialization is still named as written in
+the tuple's spellings, and an instantiation emitted in its own right
+keeps the layout of the partial specialization.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6255,7 +6255,7 @@
+     let unqualified: syn::Type = match *ty.kind() {
+         TypeKind::TemplateInstantiation(ref inst) => {
+             let def = inst
+-                .template_definition()
++                .named_template()
+                 .into_resolver()
+                 .through_type_refs()
+                 .resolve(ctx);
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -212,6 +212,8 @@
+     /// For each of `args`, whether it is not the specialization's type
+     /// argument at its position. See `written_arguments_differing`.
+     written_differs: Vec<bool>,
++    /// See `named_template`.
++    primary_template: Option<TypeId>,
+ }
+ 
+ impl TemplateInstantiation {
+@@ -226,6 +228,7 @@
+             canonical_args: None,
+             cpp_spellings: Vec::new(),
+             written_differs: Vec::new(),
++            primary_template: None,
+         }
+     }
+ 
+@@ -252,6 +255,17 @@
+             Self::canonical_spellings(ty, &canonical, ctx)
+         {
+             self.cpp_spellings = spellings;
++            // A partial specialization is a nameless opaque type to bindgen.
++            if let Some(partial) =
++                ty.canonical_type().declaration().specialized().filter(|t| {
++                    t.kind() ==
++                        clang_sys::CXCursor_ClassTemplatePartialSpecialization
++                })
++            {
++                self.primary_template = partial.specialized().map(|primary| {
++                    Item::from_ty_or_ref(primary.cur_type(), primary, None, ctx)
++                });
++            }
+             self.canonical_args = Some(
+                 canonical
+                     .into_iter()
+@@ -292,7 +306,7 @@
+         {
+             return None;
+         }
+-        let template = canonical.declaration().specialized()?;
++        let template = primary_template(&canonical.declaration())?;
+         let mut params = 0;
+         template.visit(|child| {
+             if matches!(
+@@ -329,6 +343,13 @@
+         self.definition
+     }
+ 
++    /// The template the specialization marker names this instantiation by:
++    /// the primary template where the definition is a partial specialization,
++    /// the definition otherwise.
++    pub(crate) fn named_template(&self) -> TypeId {
++        self.primary_template.unwrap_or(self.definition)
++    }
++
+     /// Get the concrete template arguments used in this instantiation.
+     pub(crate) fn template_arguments(&self) -> &[TypeId] {
+         &self.args[..]
+@@ -469,6 +490,21 @@
+         for arg in self.canonical_template_arguments().unwrap_or_default() {
+             tracer.visit_kind(arg.into(), EdgeKind::TemplateArgument);
+         }
++        if let Some(primary) = self.primary_template {
++            tracer.visit_kind(primary.into(), EdgeKind::TemplateDeclaration);
++        }
++    }
++}
++
++/// The template `declaration` specializes: for an instantiation of a partial
++/// specialization, the class template partially specialized.
++fn primary_template(declaration: &clang::Cursor) -> Option<clang::Cursor> {
++    let template = declaration.specialized()?;
++    if template.kind() == clang_sys::CXCursor_ClassTemplatePartialSpecialization
++    {
++        template.specialized()
++    } else {
++        Some(template)
+     }
+ }
+ 

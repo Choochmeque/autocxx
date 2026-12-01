@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::conversion::generated_names;
 use indexmap::set::IndexSet as HashSet;
 
 use crate::{
@@ -25,7 +26,7 @@ use crate::minisyn::Ident;
 
 /// What we append to a function's name to file the stub which records that a
 /// type took that name away from it.
-const DISPLACED_SUFFIX: &str = "_autocxx_hidden";
+const DISPLACED_ROLE: &str = "hidden";
 
 /// A type C++ can still name with an elaborated type specifier once something
 /// hides it, and which is therefore worth keeping in preference to whatever
@@ -184,7 +185,10 @@ impl<P: AnalysisPhase> ApiVec<P> {
         let lookup = hidden.get_final_ident();
         let filed_under = self.first_free_name(&QualifiedName::new(
             hidden.get_namespace(),
-            make_ident(format!("{lookup}{DISPLACED_SUFFIX}")),
+            make_ident(generated_names::companion(
+                &lookup.to_string(),
+                DISPLACED_ROLE,
+            )),
         ));
         log::info!(
             "Function {} is hidden by a type of the same name; recording it as {}",
@@ -228,7 +232,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         for counter in 1.. {
             let candidate = QualifiedName::new(
                 base.get_namespace(),
-                make_ident(format!("{}{counter}", base.get_final_item())),
+                make_ident(generated_names::numbered(base.get_final_item(), counter)),
             );
             if !self.already_contains(&candidate) {
                 return candidate;
@@ -376,6 +380,7 @@ mod tests {
                 ref_qualifier: CppRefQualifier::None,
                 exception_specification: ExceptionSpecification::None,
                 explicit_object: false,
+                is_volatile: false,
             }),
             analysis: (),
         }
