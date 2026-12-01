@@ -5689,8 +5689,8 @@ fn test_map_lookup_member_enum_value() {
 }
 
 /// A std::unordered_map with a member enum key and one with a std::string
-/// key over a class two classes deep: both bind; the enum key withholds
-/// `get` as one declared in a namespace does, and the class value is found.
+/// key over a class two classes deep: both bind; the enum key is looked up
+/// as one declared in a namespace is, and the class value is found.
 #[test]
 fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
     let hdr = indoc! {"
@@ -5721,26 +5721,32 @@ fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
     run_map_fixture_test_for(
         UMAP,
         hdr,
-        &["make_named", "named", "make_by_kind", "count_by_kind"],
+        &[
+            "make_named",
+            "named",
+            "make_by_kind",
+            "count_by_kind",
+            "ns::A_B_Kind",
+        ],
         &["ns::A_B_C"],
         quote! {
             let m = ffi::make_named();
             assert_eq!(ffi::named(&m), autocxx::c_int(6));
             cxx::let_cxx_string!(k = "k");
             assert_eq!(m.get(&k).unwrap().v, 6);
-            assert_eq!(ffi::count_by_kind(&ffi::make_by_kind()), 11);
+            let by_kind = ffi::make_by_kind();
+            assert_eq!(by_kind.get(&ffi::ns::A_B_Kind::Two), Some(&autocxx::c_int(2)));
+            assert_eq!(by_kind.get(&ffi::ns::A_B_Kind::One), None);
+            assert_eq!(ffi::count_by_kind(&by_kind), 11);
         },
         || {
-            let mut checks =
-                get_and_iter_withheld("the key type `ns::A::B::Kind` is a class or enum; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys");
-            checks.push(Box::new(CppMatcher::new(
+            vec![Box::new(CppMatcher::new(
                 &[
                     "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, ns::A::B::C,",
                     "typedef std::unordered_map<ns::A::B::Kind, int, std::hash<ns::A::B::Kind>, std::equal_to<ns::A::B::Kind>,",
                 ],
                 &[],
-            )));
-            checks
+            )) as autocxx_integration_tests::CodeChecker]
         },
     );
 }
@@ -8486,6 +8492,14 @@ fn test_map_lookup_enum_key() {
                     2,
                 )),
                 Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 2)),
+                Box::new(CppLineCount(
+                    &[
+                        "inline ::std::unique_ptr<",
+                        "_autocxx_new_0x",
+                        "() { return ::std::unique_ptr<",
+                    ],
+                    2,
+                )),
             ]
         },
     );
@@ -8683,6 +8697,771 @@ fn test_map_lookup_enum_key_with_user_ordering_is_withheld() {
             checks
         },
     );
+}
+
+/// A `std::map` keyed by an enum with a specialization of `std::less` the
+/// program declares, and one keyed by an enum with `std::hash` and
+/// `std::equal_to` specialized, which a `std::map` does not call.
+const MAP_ENUM_LESS_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    namespace ml {
+    enum class Ranked { A, B };
+    enum class Hashed { A, B };
+    struct Box { enum class Seeded { A, B }; };
+    }
+    namespace std {
+    template <> struct less<ml::Box::Seeded> {
+        less() = delete;
+        explicit less(int seed) : s(seed) {}
+        bool operator()(ml::Box::Seeded l, ml::Box::Seeded r) const {
+            return static_cast<int>(l) + s < static_cast<int>(r) + s;
+        }
+        int s;
+    };
+    template <> struct less<ml::Ranked> {
+        bool operator()(ml::Ranked l, ml::Ranked r) const { return static_cast<int>(l) > static_cast<int>(r); }
+    };
+    template <> struct hash<ml::Hashed> {
+        std::size_t operator()(ml::Hashed h) const { return static_cast<std::size_t>(h) + 1u; }
+    };
+    template <> struct equal_to<ml::Hashed> {
+        bool operator()(ml::Hashed, ml::Hashed) const { return true; }
+    };
+    }
+    inline std::unique_ptr<std::map<ml::Ranked, uint32_t>> make_ranked() {
+        auto m = std::make_unique<std::map<ml::Ranked, uint32_t>>();
+        (*m)[ml::Ranked::A] = 1;
+        return m;
+    }
+    inline uint32_t count_ranked(const std::map<ml::Ranked, uint32_t>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    inline std::unique_ptr<std::map<ml::Hashed, uint32_t>> make_hashed() {
+        auto m = std::make_unique<std::map<ml::Hashed, uint32_t>>();
+        (*m)[ml::Hashed::B] = 2;
+        return m;
+    }
+    inline std::unique_ptr<std::map<ml::Box::Seeded, uint32_t>> make_seeded() {
+        auto m = std::make_unique<std::map<ml::Box::Seeded, uint32_t>>(std::less<ml::Box::Seeded>(1));
+        (*m)[ml::Box::Seeded::B] = 3;
+        return m;
+    }
+"};
+
+/// A specialization of `std::less` the program declares for an enum key
+/// withholds every key-taking method of a `std::map` keyed by it, and `new`,
+/// saying why, naming a member enum as C++ does; `iter` stays, and a
+/// specialization without a default constructor builds. Specializations of
+/// `std::hash` and `std::equal_to` withhold nothing from a `std::map`.
+#[test]
+fn test_map_lookup_enum_key_with_less_specialization_is_withheld() {
+    run_map_fixture_test(
+        MAP_ENUM_LESS_FIXTURES,
+        &[
+            "make_ranked",
+            "count_ranked",
+            "make_hashed",
+            "make_seeded",
+            "ml::Box_Seeded",
+        ],
+        &[],
+        quote! {
+            let m = ffi::make_ranked();
+            assert_eq!(m.len(), 1);
+            let keys: Vec<ffi::ml::Ranked> = m.iter().map(|(k, _)| k).collect();
+            assert!(keys == vec![ffi::ml::Ranked::A]);
+            assert_eq!(ffi::count_ranked(&m), 101);
+            let mut h = ffi::make_hashed();
+            assert_eq!(h.get(&ffi::ml::Hashed::B), Some(&autocxx::c_uint(2)));
+            assert!(h.pin_mut().try_insert(&ffi::ml::Hashed::A, autocxx::c_uint(1)));
+            assert!(h.pin_mut().erase(&ffi::ml::Hashed::B));
+            assert_eq!(h.len(), 1);
+            let seeded = ffi::make_seeded();
+            let keys: Vec<ffi::ml::Box_Seeded> = seeded.iter().map(|(k, _)| k).collect();
+            assert!(keys == vec![ffi::ml::Box_Seeded::B]);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in [
+                "get",
+                "index_mut",
+                "try_insert",
+                "insert_or_assign",
+                "erase",
+            ] {
+                checks.push(Box::new(MapStubWithheld(
+                    method,
+                    "the key type `ml::Ranked` has a specialization of std::less the program declares, which replaces the standard library's std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so the methods taking a key are generated only where the standard library's std::less<Key> is used",
+                )));
+            }
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "static_assert(noexcept(::std::declval<const ",
+                    "::key_type&>() < ",
+                ],
+                1,
+            )));
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the comparator `std::less<ml::Ranked>` is a specialization the program declares; autocxx cannot establish that it is default-constructible, so new is generated only for the standard library's own",
+            )));
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the comparator `std::less<ml::Box::Seeded>` is a specialization the program declares",
+            )));
+            checks.push(Box::new(MapStubWithheld(
+                "get",
+                "the key type `ml::Box::Seeded` has a specialization of std::less the program declares",
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline ::std::unique_ptr<",
+                    "_autocxx_new_0x",
+                    "() { return ::std::unique_ptr<",
+                ],
+                1,
+            )));
+            checks
+        },
+    );
+}
+
+/// `std::unordered_map`s keyed by a scoped enum in a namespace, a global
+/// unscoped enum and a member enum mapped to an enum, and one `new` makes.
+/// Specializations of `std::hash` and `std::equal_to` for other types, and
+/// of `std::less` and an `operator<` and `operator!=` for the key, change
+/// nothing a `std::unordered_map` calls.
+const UMAP_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <unordered_map>
+    namespace uk {
+    enum class Colour { Red, Green, Blue };
+    inline bool operator<(Colour, Colour) { return false; }
+    inline bool operator!=(Colour, Colour) { return false; }
+    struct Outer { enum class Kind { Small, Large }; };
+    enum class Other { A, B };
+    struct Thing { int v; };
+    }
+    enum Shade { Light, Dark };
+    template <> struct std::hash<uk::Other> {
+        std::size_t operator()(uk::Other o) const { return static_cast<std::size_t>(o) * 7u; }
+    };
+    namespace std {
+    template <> struct hash<uk::Thing> {
+        std::size_t operator()(const uk::Thing& t) const { return static_cast<std::size_t>(t.v); }
+    };
+    template <> struct equal_to<uk::Other> {
+        bool operator()(uk::Other, uk::Other) const { return true; }
+    };
+    template <> struct less<uk::Colour> {
+        bool operator()(uk::Colour, uk::Colour) const { return false; }
+    };
+    }
+    typedef std::unordered_map<uk::Colour, uint32_t> ColourMap;
+    inline std::unique_ptr<ColourMap> make_colours() {
+        auto m = std::make_unique<ColourMap>();
+        (*m)[uk::Colour::Red] = 1;
+        (*m)[uk::Colour::Blue] = 3;
+        return m;
+    }
+    inline uint32_t colour_value(const ColourMap& m, uk::Colour c) {
+        const auto found = m.find(c);
+        return found == m.end() ? 0 : found->second;
+    }
+    inline std::unique_ptr<std::unordered_map<Shade, uint32_t>> make_shades() {
+        auto m = std::make_unique<std::unordered_map<Shade, uint32_t>>();
+        (*m)[Dark] = 7;
+        return m;
+    }
+    typedef std::unordered_map<uk::Outer::Kind, uk::Colour> KindColours;
+    inline std::unique_ptr<KindColours> make_kind_colours() {
+        auto m = std::make_unique<KindColours>();
+        (*m)[uk::Outer::Kind::Large] = uk::Colour::Green;
+        return m;
+    }
+    inline uint32_t count_colour_ints(const std::unordered_map<uk::Colour, int>& m) {
+        return static_cast<uint32_t>(m.size());
+    }
+    inline uint32_t other_hash(uk::Other o) { return static_cast<uint32_t>(std::hash<uk::Other>()(o)); }
+"};
+
+/// The std::unordered_map holder of `std::unordered_map<uk::Colour, int>`.
+const UMAP_COLOUR_INT: &str = "std_unordered_map_uk_Colour_int_std_hash_uk_Colour_std_equal_to_uk_Colour_std_allocator_std_pair_const_uk_Colour_int_AutocxxConcrete";
+
+/// An enum key of a std::unordered_map is taken by reference by every
+/// key-taking method, each shim asserts the key's `==` cannot throw and, on
+/// libc++ and libstdc++, that its hasher cannot, and `iter` yields each key
+/// copied out and checked, as for a `std::map`.
+#[test]
+fn test_unordered_map_lookup_enum_key() {
+    let holder = quote::format_ident!("{}", UMAP_COLOUR_INT);
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_ENUM_KEY_FIXTURES,
+        &[
+            "make_colours",
+            "colour_value",
+            "make_shades",
+            "make_kind_colours",
+            "count_colour_ints",
+            "other_hash",
+            "uk::Colour",
+            "uk::Outer_Kind",
+            "uk::Other",
+            "Shade",
+        ],
+        &[],
+        quote! {
+            let mut m = ffi::make_colours();
+            assert_eq!(m.get(&ffi::uk::Colour::Red), Some(&autocxx::c_uint(1)));
+            assert_eq!(m.get(&ffi::uk::Colour::Blue), Some(&autocxx::c_uint(3)));
+            assert_eq!(m.get(&ffi::uk::Colour::Green), None);
+            assert_eq!(m.len(), 2);
+            *m.pin_mut().index_mut(&ffi::uk::Colour::Red).unwrap() = autocxx::c_uint(10);
+            assert_eq!(ffi::colour_value(&m, ffi::uk::Colour::Red), 10);
+            assert!(m.pin_mut().index_mut(&ffi::uk::Colour::Green).is_none());
+            assert!(m.pin_mut().try_insert(&ffi::uk::Colour::Green, autocxx::c_uint(5)));
+            assert!(!m.pin_mut().try_insert(&ffi::uk::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(ffi::colour_value(&m, ffi::uk::Colour::Green), 5);
+            assert!(!m.pin_mut().insert_or_assign(&ffi::uk::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(m.get(&ffi::uk::Colour::Green), Some(&autocxx::c_uint(6)));
+            assert!(m.pin_mut().erase(&ffi::uk::Colour::Blue));
+            assert!(!m.pin_mut().erase(&ffi::uk::Colour::Blue));
+            assert_eq!(m.len(), 2);
+            let mut items: Vec<(u32, u32)> = m.iter().map(|(k, v)| (k as u32, v.0)).collect();
+            items.sort();
+            assert_eq!(items, vec![(ffi::uk::Colour::Red as u32, 10), (ffi::uk::Colour::Green as u32, 6)]);
+            let shades = ffi::make_shades();
+            assert_eq!(shades.get(&ffi::Shade::Dark), Some(&autocxx::c_uint(7)));
+            assert_eq!(shades.get(&ffi::Shade::Light), None);
+            let mut shades = shades.iter();
+            assert!(shades.next().map(|(k, v)| (k, v.0)) == Some((ffi::Shade::Dark, 7)));
+            assert!(shades.next().is_none());
+            let kinds = ffi::make_kind_colours();
+            assert!(kinds.get_copied(&ffi::uk::Outer_Kind::Large) == Some(ffi::uk::Colour::Green));
+            assert!(kinds.get_copied(&ffi::uk::Outer_Kind::Small).is_none());
+            let items: Vec<(ffi::uk::Outer_Kind, ffi::uk::Colour)> = kinds.iter().collect();
+            assert!(items == vec![(ffi::uk::Outer_Kind::Large, ffi::uk::Colour::Green)]);
+            let mut made = ffi::#holder::new();
+            assert!(made.is_empty());
+            assert!(made.pin_mut().try_insert(&ffi::uk::Colour::Blue, autocxx::c_int(4)));
+            assert_eq!(made.get(&ffi::uk::Colour::Blue), Some(&autocxx::c_int(4)));
+            assert_eq!(ffi::count_colour_ints(&made), 1);
+            assert_eq!(ffi::other_hash(ffi::uk::Other::B), 7);
+        },
+        || {
+            vec![
+                make_string_finder(vec![
+                    "type Item = (output :: uk :: Colour , & 'a autocxx :: c_uint)".to_string(),
+                    "type Item = (output :: Shade , & 'a autocxx :: c_uint)".to_string(),
+                ]),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::key_type&>() == ::std::declval<const ",
+                    ],
+                    4,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::hasher&>()(::std::declval<const ",
+                    ],
+                    4,
+                )),
+                Box::new(CppLineCount(
+                    &["#if defined(_LIBCPP_VERSION) || defined(__GLIBCXX__)"],
+                    4,
+                )),
+                Box::new(CppLineCount(&["::key_type&>() < "], 0)),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(sizeof(::std::underlying_type<",
+                        "::key_type>::type) == sizeof(",
+                    ],
+                    4,
+                )),
+                Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 4)),
+                Box::new(CppLineCount(
+                    &[
+                        "inline ::std::unique_ptr<",
+                        "_autocxx_new_0x",
+                        "() { return ::std::unique_ptr<",
+                    ],
+                    4,
+                )),
+            ]
+        },
+    );
+}
+
+/// A throwing `operator==` hidden from autocxx's parse fails the C++ build
+/// at the assertion rather than being called by `get`.
+#[test]
+fn test_unordered_map_lookup_enum_key_with_hidden_equality_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <unordered_map>
+        enum class Hidden { A, B };
+        #ifndef BINDGEN
+        inline bool operator==(Hidden l, Hidden r) {
+            return static_cast<int>(l) != static_cast<int>(r);
+        }
+        #endif
+        inline std::unique_ptr<std::unordered_map<Hidden, uint32_t>> make_hidden() {
+            return std::make_unique<std::unordered_map<Hidden, uint32_t>>();
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["make_hidden"],
+        &[],
+        "autocxx: the map's key type has an operator== which may throw",
+    );
+}
+
+/// A throwing specialization of `std::hash` hidden from autocxx's parse
+/// fails the C++ build at the assertion on libc++ and libstdc++, which MSVC's
+/// standard library does not get.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_unordered_map_lookup_enum_key_with_hidden_hash_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <functional>
+        #include <memory>
+        #include <unordered_map>
+        enum class Hidden { A, B };
+        #ifndef BINDGEN
+        template <> struct std::hash<Hidden> {
+            std::size_t operator()(Hidden h) const { return static_cast<std::size_t>(h); }
+        };
+        #endif
+        inline std::unique_ptr<std::unordered_map<Hidden, uint32_t>> make_hidden() {
+            return std::make_unique<std::unordered_map<Hidden, uint32_t>>();
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["make_hidden"],
+        &[],
+        "autocxx: the map's hasher may throw",
+    );
+}
+
+/// std::unordered_maps keyed by enums with a non-template `operator==` of
+/// their own: at namespace scope and declared only, taking `const`
+/// references, a friend of the enclosing class of a member enum, and declared
+/// after the functions using the map; and by enums with `std::hash`
+/// specialized in a `namespace std` block, as `std::hash<E>` at file scope,
+/// declared in a `namespace std` block before it is defined, and without a
+/// default constructor, or with `std::equal_to` specialized.
+const UMAP_ENUM_WITHHELD_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <unordered_map>
+    namespace ue {
+    enum class AtNamespace { A, B };
+    bool operator==(AtNamespace, AtNamespace);
+    enum class ByReference { A, B };
+    inline bool operator==(const ByReference& l, const ByReference& r) {
+        return static_cast<int>(l) != static_cast<int>(r);
+    }
+    struct Holder {
+        enum class Befriended { A, B };
+        friend bool operator==(Befriended l, Befriended r) {
+            return static_cast<int>(l) != static_cast<int>(r);
+        }
+    };
+    enum class Hashed { A, B };
+    enum class HashedQualified { A, B };
+    enum class HashDeclared { A, B };
+    enum class NoDefault { A, B };
+    enum class Compared { A, B };
+    }
+    enum class Late { A, B };
+    namespace std {
+    template <> struct hash<ue::Hashed> {
+        std::size_t operator()(ue::Hashed h) const { return static_cast<std::size_t>(h) + 1u; }
+    };
+    template <> struct hash<ue::HashDeclared>;
+    template <> struct hash<ue::NoDefault> {
+        hash() = delete;
+        explicit hash(int seed) : s(static_cast<std::size_t>(seed)) {}
+        std::size_t operator()(ue::NoDefault n) const { return static_cast<std::size_t>(n) + s; }
+        std::size_t s;
+    };
+    template <> struct equal_to<ue::Compared> {
+        bool operator()(ue::Compared l, ue::Compared r) const {
+            return static_cast<int>(l) / 2 == static_cast<int>(r) / 2;
+        }
+    };
+    }
+    template <> struct std::hash<ue::HashedQualified> {
+        std::size_t operator()(ue::HashedQualified h) const { return static_cast<std::size_t>(h) + 2u; }
+    };
+    #define UNORDERED(name, key, arguments) \\
+        inline std::unique_ptr<std::unordered_map<key, uint32_t>> make_##name() { \\
+            return std::make_unique<std::unordered_map<key, uint32_t>> arguments; \\
+        } \\
+        inline uint32_t count_##name(const std::unordered_map<key, uint32_t>& m) { \\
+            return static_cast<uint32_t>(m.size() + 100); \\
+        }
+    UNORDERED(at_namespace, ue::AtNamespace, ())
+    UNORDERED(by_reference, ue::ByReference, ())
+    UNORDERED(befriended, ue::Holder::Befriended, ())
+    UNORDERED(late, Late, ())
+    UNORDERED(hashed, ue::Hashed, ())
+    UNORDERED(hashed_qualified, ue::HashedQualified, ())
+    template <> struct std::hash<ue::HashDeclared> {
+        std::size_t operator()(ue::HashDeclared h) const { return static_cast<std::size_t>(h) + 3u; }
+    };
+    UNORDERED(hash_declared, ue::HashDeclared, ())
+    UNORDERED(no_default, ue::NoDefault, (1, std::hash<ue::NoDefault>(5)))
+    UNORDERED(compared, ue::Compared, ())
+    inline bool operator==(Late, Late) { return false; }
+"};
+
+/// Every map in [`UMAP_ENUM_WITHHELD_FIXTURES`], with the start of the reason
+/// its key-taking stubs give and of the reason its `new` stub gives, if it
+/// has one.
+const UMAP_ENUM_WITHHELD: &[(&str, &str, Option<&str>)] = &[
+    (
+        "at_namespace",
+        "the key type `ue::AtNamespace` has a user-declared operator==, which replaces the built-in operator== std::equal_to<Key> would call; autocxx cannot establish that it does not throw or that it agrees with std::hash<Key>, so the methods taking a key are generated only where the built-in comparison is used",
+        None,
+    ),
+    (
+        "by_reference",
+        "the key type `ue::ByReference` has a user-declared operator==",
+        None,
+    ),
+    (
+        "befriended",
+        "the key type `ue::Holder::Befriended` has a user-declared operator==",
+        None,
+    ),
+    (
+        "late",
+        "the key type `Late` has a user-declared operator==",
+        None,
+    ),
+    (
+        "hashed",
+        "the key type `ue::Hashed` has a specialization of std::hash the program declares, which replaces the standard library's std::hash<Key>; autocxx cannot establish that it does not throw or how it hashes keys, so the methods taking a key are generated only where the standard library's std::hash<Key> is used",
+        Some("the hasher `std::hash<ue::Hashed>` is a specialization the program declares; autocxx cannot establish that it is default-constructible, so new is generated only for the standard library's own"),
+    ),
+    (
+        "hashed_qualified",
+        "the key type `ue::HashedQualified` has a specialization of std::hash the program declares",
+        Some("the hasher `std::hash<ue::HashedQualified>` is a specialization the program declares"),
+    ),
+    (
+        "hash_declared",
+        "the key type `ue::HashDeclared` has a specialization of std::hash the program declares",
+        Some("the hasher `std::hash<ue::HashDeclared>` is a specialization the program declares"),
+    ),
+    (
+        "no_default",
+        "the key type `ue::NoDefault` has a specialization of std::hash the program declares",
+        Some("the hasher `std::hash<ue::NoDefault>` is a specialization the program declares"),
+    ),
+    (
+        "compared",
+        "the key type `ue::Compared` has a specialization of std::equal_to the program declares, which replaces the standard library's std::equal_to<Key>; autocxx cannot establish that it does not throw or how it compares keys",
+        Some("the key equality `std::equal_to<ue::Compared>` is a specialization the program declares"),
+    ),
+];
+
+/// A user-declared `operator==` over an enum key of a std::unordered_map, or
+/// a specialization of `std::hash` or `std::equal_to` the program declares
+/// for it, withholds every key-taking method, saying why, with no C++ behind
+/// them; a specialization withholds `new` too. The map keeps `len` and
+/// `iter`, which hashes and compares nothing, and still reaches the C++
+/// function taking it.
+#[test]
+fn test_unordered_map_lookup_enum_key_withheld() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _, _) in UMAP_ENUM_WITHHELD {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(m.len(), 0);
+            assert!(m.is_empty());
+            assert_eq!(m.iter().count(), 0);
+            assert_eq!(ffi::#count(&m), 100);
+        });
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_ENUM_WITHHELD_FIXTURES,
+        &generate,
+        &[],
+        quote! { #(#calls)* },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            let mut news = 0;
+            for (_, reason, new) in UMAP_ENUM_WITHHELD {
+                for method in [
+                    "get",
+                    "index_mut",
+                    "try_insert",
+                    "insert_or_assign",
+                    "erase",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+                match new {
+                    Some(new) => checks.push(Box::new(MapStubWithheld("new", new))),
+                    None => news += 1,
+                }
+            }
+            checks.push(Box::new(CppLineCountOf(
+                vec![
+                    "inline ::std::unique_ptr<".to_string(),
+                    "_autocxx_new_0x".to_string(),
+                    "() { return ::std::unique_ptr<".to_string(),
+                ],
+                news,
+            )));
+            checks.push(Box::new(CppLineCount(&["static_assert(noexcept("], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+            checks.push(Box::new(CppLineCount(
+                &["inline ", "_autocxx_iter_0x"],
+                UMAP_ENUM_WITHHELD.len(),
+            )));
+            checks
+        },
+    );
+}
+
+/// `std::map`s holding `std::unordered_map`s keyed by an enum, one with the
+/// standard library's `std::hash` and one with a specialization the program
+/// declares.
+const MAP_HELD_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    namespace hk {
+    enum class Plain { A, B };
+    enum class Hashed { A, B };
+    }
+    namespace std {
+    template <> struct hash<hk::Hashed> {
+        std::size_t operator()(hk::Hashed h) const { return static_cast<std::size_t>(h) + 1u; }
+    };
+    }
+    namespace hk {
+    typedef std::unordered_map<Plain, uint32_t> PlainInner;
+    typedef std::map<int, PlainInner> PlainOuter;
+    typedef std::unordered_map<Hashed, uint32_t> HashedInner;
+    typedef std::map<int, HashedInner> HashedOuter;
+    inline void add_plain(PlainOuter& m, int key, Plain inner, uint32_t value) { m[key][inner] = value; }
+    inline void add_hashed(HashedOuter& m, int key, Hashed inner, uint32_t value) { m[key][inner] = value; }
+    inline uint32_t plain_at(const PlainOuter& m, int key, Plain inner) {
+        const auto found = m.find(key);
+        if (found == m.end()) {
+            return 0u;
+        }
+        const auto value = found->second.find(inner);
+        return value == found->second.end() ? 0u : value->second;
+    }
+    inline uint32_t hashed_count(const HashedOuter& m) { return static_cast<uint32_t>(m.size()); }
+    inline uint32_t plain_inner_count(const PlainInner& m) { return static_cast<uint32_t>(m.size()); }
+    }
+"};
+
+/// An outer map gets `new` and `erase` whatever the program specializes for
+/// the key of the maps it holds: an empty outer map holds none, and
+/// destroying one destroys its hasher, which the standard requires to be
+/// destructible. The inner map keyed by a plain enum is fully usable, its own
+/// `new` and key-taking methods included; the one whose `std::hash` the
+/// program specializes withholds its key-taking methods and its own `new`,
+/// which would default-construct the hasher, and keeps `iter`.
+#[test]
+fn test_map_of_unordered_maps_keyed_by_enums() {
+    run_map_fixture_test(
+        MAP_HELD_ENUM_KEY_FIXTURES,
+        &[
+            "hk::add_plain",
+            "hk::add_hashed",
+            "hk::plain_at",
+            "hk::hashed_count",
+            "hk::plain_inner_count",
+            "hk::Plain",
+            "hk::Hashed",
+        ],
+        &[],
+        quote! {
+            use autocxx::{c_int, c_uint};
+            let mut m = ffi::hk::PlainOuter::new();
+            ffi::hk::add_plain(m.pin_mut(), c_int(1), ffi::hk::Plain::B, 5);
+            {
+                let inner = m.get(&c_int(1)).unwrap();
+                assert_eq!(inner.get(&ffi::hk::Plain::B), Some(&c_uint(5)));
+                assert_eq!(inner.get(&ffi::hk::Plain::A), None);
+                let items: Vec<(ffi::hk::Plain, u32)> = inner.iter().map(|(k, v)| (k, v.0)).collect();
+                assert!(items == vec![(ffi::hk::Plain::B, 5)]);
+            }
+            let inner = m.pin_mut().index_mut(&c_int(1)).unwrap();
+            assert!(inner.try_insert(&ffi::hk::Plain::A, c_uint(6)));
+            assert_eq!(ffi::hk::plain_at(&m, c_int(1), ffi::hk::Plain::A), 6);
+            assert!(m.pin_mut().erase(&c_int(1)));
+            assert!(!m.pin_mut().erase(&c_int(1)));
+            assert!(m.is_empty());
+            let mut own = ffi::hk::PlainInner::new();
+            assert!(own.pin_mut().try_insert(&ffi::hk::Plain::A, c_uint(1)));
+            assert!(own.pin_mut().erase(&ffi::hk::Plain::A));
+            assert_eq!(ffi::hk::plain_inner_count(&own), 0);
+            let mut h = ffi::hk::HashedOuter::new();
+            ffi::hk::add_hashed(h.pin_mut(), c_int(2), ffi::hk::Hashed::A, 3);
+            let items: Vec<(ffi::hk::Hashed, u32)> =
+                h.get(&c_int(2)).unwrap().iter().map(|(k, v)| (k, v.0)).collect();
+            assert!(items == vec![(ffi::hk::Hashed::A, 3)]);
+            assert!(h.pin_mut().erase(&c_int(2)));
+            assert_eq!(ffi::hk::hashed_count(&h), 0);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in [
+                "get",
+                "index_mut",
+                "try_insert",
+                "insert_or_assign",
+                "erase",
+            ] {
+                checks.push(Box::new(MapStubWithheld(
+                    method,
+                    "the key type `hk::Hashed` has a specialization of std::hash the program declares",
+                )));
+            }
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the hasher `std::hash<hk::Hashed>` is a specialization the program declares; autocxx cannot establish that it is default-constructible",
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline ::std::unique_ptr<",
+                    "_autocxx_new_0x",
+                    "() { return ::std::unique_ptr<",
+                ],
+                3,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &["inline bool ", "_autocxx_erase_0x"],
+                3,
+            )));
+            checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 4)));
+            checks
+        },
+    );
+}
+
+/// A class `movable!` names, keyed by an enum.
+const MAP_MOVABLE_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    namespace me {
+    enum class Slot { A, B };
+    struct Tag {
+        explicit Tag(uint32_t value) : v(value) {}
+        Tag(Tag&& other) noexcept : v(other.v) { other.v = 0; }
+        Tag& operator=(Tag&& other) noexcept {
+            v = other.v;
+            other.v = 0;
+            return *this;
+        }
+        Tag(const Tag&) = delete;
+        Tag& operator=(const Tag&) = delete;
+        uint32_t v;
+    };
+    inline std::unique_ptr<Tag> make_tag(uint32_t value) { return std::unique_ptr<Tag>(new Tag(value)); }
+    inline std::unique_ptr<CONTAINER<Slot, Tag>> make_tags() {
+        return std::unique_ptr<CONTAINER<Slot, Tag>>(new CONTAINER<Slot, Tag>());
+    }
+    inline uint32_t tag_at(const CONTAINER<Slot, Tag>& m, Slot slot) {
+        const auto found = m.find(slot);
+        return found == m.end() ? 0u : found->second.v;
+    }
+    }
+"};
+
+/// A class `movable!` names is moved into a map keyed by an enum, of either
+/// container, by `try_insert` and `insert_or_assign`.
+#[test]
+fn test_map_insert_movable_class_under_an_enum_key() {
+    for (container, prefix) in [("std::map", "std_map_"), ("std::unordered_map", UMAP)] {
+        run_test_ex(
+            "",
+            &MAP_MOVABLE_ENUM_KEY_FIXTURES.replace("CONTAINER", container),
+            quote! {
+                let mut m = ffi::me::make_tags();
+                assert!(m.pin_mut().try_insert(&ffi::me::Slot::B, ffi::me::make_tag(7)));
+                assert!(!m.pin_mut().try_insert(&ffi::me::Slot::B, ffi::me::make_tag(8)));
+                assert_eq!(ffi::me::tag_at(&m, ffi::me::Slot::B), 7);
+                assert!(!m.pin_mut().insert_or_assign(&ffi::me::Slot::B, ffi::me::make_tag(9)));
+                assert_eq!(ffi::me::tag_at(&m, ffi::me::Slot::B), 9);
+                assert!(m.pin_mut().insert_or_assign(&ffi::me::Slot::A, ffi::me::make_tag(1)));
+                assert!(m.get(&ffi::me::Slot::A).is_some());
+                assert_eq!(m.len(), 2);
+                assert!(m.pin_mut().erase(&ffi::me::Slot::B));
+                assert_eq!(ffi::me::tag_at(&m, ffi::me::Slot::B), 0);
+                assert_eq!(m.len(), 1);
+            },
+            directives_from_lists(
+                &[
+                    "me::make_tag",
+                    "me::make_tags",
+                    "me::tag_at",
+                    "me::Slot",
+                    "me::Tag",
+                ],
+                &[],
+                Some(quote! { movable!("me::Tag") }),
+            ),
+            None,
+            Some(make_checks({
+                let mut checks = map_checks_for(prefix, &[]);
+                checks.push(Box::new(CppLineCount(
+                    &["is_nothrow_move_constructible"],
+                    1,
+                )));
+                checks.push(Box::new(CppLineCount(
+                    &[
+                        "inline bool ",
+                        "_autocxx_try_insert_0x",
+                        "::std::unique_ptr<",
+                    ],
+                    1,
+                )));
+                checks
+            })),
+            None,
+        );
+    }
 }
 
 /// Maps of enums: a scoped enum in a namespace, a global unscoped enum with
@@ -11162,7 +11941,7 @@ fn test_map_string_key_movable_class() {
 /// Maps with a std::string mapped type under each key kind autocxx binds,
 /// beside a string-keyed enum map and int map, which take no string value;
 /// readers copying a stored value out, or null where the key is absent.
-/// `CONTAINER` is the container; an enum key is ordered only.
+/// `CONTAINER` is the container.
 const MAP_STRING_VALUE_FIXTURES: &str = indoc! {"
     #include <cstdint>
     #include <map>
@@ -11180,8 +11959,8 @@ const MAP_STRING_VALUE_FIXTURES: &str = indoc! {"
         (*autocxx_m)[\"k\"] = \"v\";
         return autocxx_m;
     }
-    inline std::unique_ptr<std::map<Shade, std::string>> make_by_shade() {
-        std::unique_ptr<std::map<Shade, std::string>> autocxx_m(new std::map<Shade, std::string>());
+    inline std::unique_ptr<CONTAINER<Shade, std::string>> make_by_shade() {
+        std::unique_ptr<CONTAINER<Shade, std::string>> autocxx_m(new CONTAINER<Shade, std::string>());
         (*autocxx_m)[Shade::Light] = \"pale\";
         return autocxx_m;
     }
@@ -11203,7 +11982,7 @@ const MAP_STRING_VALUE_FIXTURES: &str = indoc! {"
         const auto autocxx_found = m.find(key);
         return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
     }
-    inline std::unique_ptr<std::string> shade_value(const std::map<Shade, std::string>& m, Shade key) {
+    inline std::unique_ptr<std::string> shade_value(const CONTAINER<Shade, std::string>& m, Shade key) {
         const auto autocxx_found = m.find(key);
         return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
     }
@@ -11530,8 +12309,7 @@ fn test_map_string_value_every_form() {
     );
 }
 
-/// [`map_string_value_rust`] over `std::unordered_map`, but for the enum key,
-/// which only `std::map` binds.
+/// [`map_string_value_rust`] over `std::unordered_map`.
 #[test]
 fn test_unordered_map_string_value_every_form() {
     run_map_fixture_test_for(
@@ -13954,19 +14732,19 @@ const UMAP_WITHHELD: &[(&str, &str, bool)] = &[
     ),
     (
         "float_key",
-        "the key type `float` is floating-point; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys (NaN is not equal to itself)",
+        "the key type `float` is floating-point; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys (NaN is not equal to itself)",
         false,
     ),
     ("char_key", "the key type `char` is a character type", false),
     (
         "class_key",
-        "the key type `uw::Key` is a class or enum; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys",
+        "the key type `uw::Key` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys",
         false,
     ),
     (
         "enum_key",
-        "the key type `uw::Colour` is a class or enum; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys",
-        false,
+        "the hasher `uw::ColourHash` is not std::hash<Key>",
+        true,
     ),
     (
         "vector_value",
@@ -14025,7 +14803,7 @@ fn test_unordered_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
             }
         }
         checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
-        checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 3)));
+        checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 4)));
         run_test_ex(
             "",
             UMAP_WITHHELD_FIXTURES,
