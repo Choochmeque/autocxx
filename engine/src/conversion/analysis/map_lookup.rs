@@ -13,15 +13,18 @@
 //! mapped class once analysis is done ([`settle_map_lookups`],
 //! [`withhold_lookup_over_ignored`]).
 //! Either way only `get` and `iter` are withheld: the map itself stays bound.
-//! `new` is decided apart from them ([`construction`]), and settled with them.
+//! `new` is decided apart from them ([`construction`]), and settled with them,
+//! as is whether a class mapped value is moved in ([`class_insertion`]).
 
+use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
     api::{
-        Api, CopiedEnum, EnumRepr, HolderSurface, MapConstruction, MapConstructionChecks,
-        MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal, MutableValue, TypeKind,
+        Api, ClassInsertion, CopiedEnum, EnumRepr, HolderSurface, MapConstruction,
+        MapConstructionChecks, MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal,
+        MutableValue, TypeKind,
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
@@ -31,7 +34,7 @@ use crate::parse_callbacks::ParseCallbackResults;
 use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::ComparisonOperator;
 
-use super::fun::FnPhase;
+use super::fun::{FnPhase, PodAndDepAnalysis};
 
 /// `std::string` as a completed specialization's argument spells it.
 const STD_STRING: &str = "std::basic_string<char, std::char_traits<char>, std::allocator<char>>";
@@ -446,16 +449,10 @@ pub(crate) fn settle_construction(
 /// What `apis` say of `class`, for [`settle_construction`].
 fn class_facts(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> ClassFacts {
     match apis.iter().find(|api| api.name() == class) {
-        Some(Api::Struct { analysis, .. }) => {
-            let constructors = &analysis.constructors;
-            if analysis.pod.kind == TypeKind::Abstract {
-                ClassFacts::Other("it is abstract".to_string())
-            } else if !constructors.destructor || constructors.undestroyable_member.is_some() {
-                ClassFacts::Other("autocxx found no destructor it may call".to_string())
-            } else {
-                ClassFacts::Destructible
-            }
-        }
+        Some(Api::Struct { analysis, .. }) => match destructible(analysis) {
+            Ok(()) => ClassFacts::Destructible,
+            Err(why) => ClassFacts::Other(why),
+        },
         Some(Api::Enum { .. }) => ClassFacts::Enum,
         Some(Api::IgnoredItem { err, .. }) => ClassFacts::Other(err.to_string()),
         Some(Api::ForwardDeclaration { .. }) => {
@@ -463,6 +460,28 @@ fn class_facts(apis: &ApiVec<FnPhase>, class: &QualifiedName) -> ClassFacts {
         }
         Some(_) => ClassFacts::Other("it is not a class autocxx generates".to_string()),
         None => ClassFacts::Other("nothing declares it".to_string()),
+    }
+}
+
+/// Whether C++ lets anyone destroy the class `analysis` is of, or why not.
+fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
+    let constructors = &analysis.constructors;
+    if analysis.pod.kind == TypeKind::Abstract {
+        Err("it is abstract".to_string())
+    } else if !constructors.destructor || constructors.undestroyable_member.is_some() {
+        Err("autocxx found no destructor it may call".to_string())
+    } else {
+        Ok(())
+    }
+}
+
+/// How a class `movable!` names is inserted, given whether C++ lets anyone
+/// destroy it: the moved-from object is destroyed with its `UniquePtr`, and
+/// an abstract class has no object to move.
+pub(crate) fn class_insertion(destructible: Result<(), String>) -> ClassInsertion {
+    match destructible {
+        Ok(()) => ClassInsertion::Moved,
+        Err(why) => ClassInsertion::Refused(why),
     }
 }
 
@@ -566,8 +585,8 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
 }
 
 /// Withholds `get` and `iter` from every map whose mapped class did not come
-/// through analysis as a class autocxx generates, and settles every map's
-/// `new`.
+/// through analysis as a class autocxx generates, settles every map's `new`,
+/// and moves a mapped class `movable!` names into the map.
 ///
 /// Run before ignored items' dependents are removed, so that a mapped class
 /// which cannot be bound costs the map its `get` and `iter` and not the map
@@ -575,6 +594,7 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
 pub(crate) fn settle_map_lookups(
     apis: ApiVec<FnPhase>,
     parse_callback_results: &ParseCallbackResults,
+    config: &IncludeCppConfig,
 ) -> ApiVec<FnPhase> {
     let apis = settle_keys(apis, parse_callback_results);
     let constructions: HashMap<QualifiedName, MapConstruction> = apis
@@ -603,7 +623,7 @@ pub(crate) fn settle_map_lookups(
             _ => None,
         })
         .collect();
-    let mut apis = settle_lookups(apis);
+    let mut apis = settle_lookups(apis, config);
     if !constructions.is_empty() {
         apis = apis
             .into_iter()
@@ -765,6 +785,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             value_mut,
             enum_key: _,
             value_enum,
+            class_insertion,
         } => {
             let ordering = match operators {
                 None => Some(MapLookupRefusal::UnknownEnumOrdering(key_cpp.clone())),
@@ -791,6 +812,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
                 value_mut,
                 enum_key: Some(Box::new(spelled_as(copied, &key_cpp))),
                 value_enum,
+                class_insertion,
             }
         }
         lookup => lookup,
@@ -819,7 +841,7 @@ fn spelled_as(
     }
 }
 
-fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
+fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVec<FnPhase> {
     let classes: HashMap<(QualifiedName, String), Option<ValueSettlement>> = apis
         .iter()
         .filter_map(|api| match api {
@@ -839,7 +861,7 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
             _ => None,
         })
         .map(|(class, value_cpp)| {
-            let settlement = settle_value_class(&apis, &class, &value_cpp);
+            let settlement = settle_value_class(&apis, &class, &value_cpp, config);
             ((class, value_cpp), settlement)
         })
         .collect();
@@ -859,6 +881,14 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
                     match classes.get(&(class.clone(), value_cpp.clone())) {
                         Some(Some(ValueSettlement::Refused(refusal))) => {
                             *lookup = MapLookup::Withheld(refusal.clone());
+                        }
+                        Some(Some(ValueSettlement::Movable(insertion))) => {
+                            if let MapLookup::Typed {
+                                class_insertion, ..
+                            } = lookup
+                            {
+                                **class_insertion = insertion.clone();
+                            }
                         }
                         Some(Some(ValueSettlement::Enum(copied))) => {
                             if let MapLookup::Typed {
@@ -882,22 +912,38 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>) -> ApiVec<FnPhase> {
 }
 
 /// What a mapped class turned out to be, where not a class `get` and `iter`
-/// may name.
+/// may name as it stands.
 enum ValueSettlement {
     /// An enum, copied out rather than referenced.
     Enum(CopiedEnum),
     Refused(MapLookupRefusal),
+    /// A class `movable!` names.
+    Movable(ClassInsertion),
 }
 
 /// What `class`, a mapped class C++ spells `value`, settles to, where it
-/// cannot be named by `get` and `iter` as a class.
+/// cannot be named by `get` and `iter` as a class or `movable!` names it.
+///
+/// `movable!` is asked about every class here, not only those it can act on,
+/// so that one naming a class the map withholds its lookups over is not
+/// reported as naming nothing; the stubs say why instead. It is not asked
+/// about an enum, which it cannot be meant for.
 fn settle_value_class(
     apis: &ApiVec<FnPhase>,
     class: &QualifiedName,
     value: &str,
+    config: &IncludeCppConfig,
 ) -> Option<ValueSettlement> {
+    let found = apis.iter().find(|api| api.name() == class);
+    if !matches!(found, Some(Api::Enum { .. })) && config.is_movable(value) {
+        if let Some(Api::Struct { analysis, .. }) = found {
+            return Some(ValueSettlement::Movable(class_insertion(destructible(
+                analysis,
+            ))));
+        }
+    }
     let value = value.to_string();
-    let why = match apis.iter().find(|api| api.name() == class) {
+    let why = match found {
         Some(Api::Struct { .. }) => return None,
         Some(Api::Enum { item, .. }) => {
             return Some(match copied_enum(item, value, "mapped type") {
@@ -960,12 +1006,13 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{
-        construction, copied_enum, is_transparent, key_class, lookup_arguments,
+        class_insertion, construction, copied_enum, is_transparent, key_class, lookup_arguments,
         settle_construction, settle_key, ClassFacts, KeyFacts, LookupArgument,
     };
     use crate::conversion::api::{
-        CopiedEnum, EnumRepr, InsertedValue, MapConstruction, MapConstructionChecks, MapContainer,
-        MapLookup, MapLookupRefusal, MapNewRefusal, MutableValue,
+        ClassInsertion, CopiedEnum, EnumRepr, InsertedValue, MapConstruction,
+        MapConstructionChecks, MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal,
+        MutableValue,
     };
     use crate::types::QualifiedName;
     use crate::vendored_bindgen::callbacks::ComparisonOperator;
@@ -1203,6 +1250,7 @@ mod tests {
             value_mut: MutableValue::Pinned,
             enum_key: None,
             value_enum: None,
+            class_insertion: Box::new(ClassInsertion::Unstated),
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -1238,6 +1286,7 @@ mod tests {
             value_mut: MutableValue::Plain,
             enum_key: None,
             value_enum: None,
+            class_insertion: Box::new(ClassInsertion::Unstated),
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(lookup.get_str(&safe).is_none());
@@ -1268,6 +1317,7 @@ mod tests {
             value_mut: arguments.value_mut,
             enum_key: None,
             value_enum: None,
+            class_insertion: Box::new(ClassInsertion::Unstated),
         }
     }
 
@@ -1324,6 +1374,75 @@ mod tests {
             text.contains("try_insert, insert_or_assign and erase"),
             "{text}"
         );
+        assert!(text.ends_with(
+            "unless a movable!(\"ns::V\") directive states that it is nothrow move-constructible and nothrow move-assignable"
+        ), "{text}");
+    }
+
+    fn class_lookup(insertion: ClassInsertion) -> MapLookup {
+        let mut lookup = typed(
+            int(),
+            parse_quote! { __bindgen_marker_CppName<root::ns::Outer_V, "ns::Outer::V"> },
+            Some("ns::Outer_V"),
+        );
+        if let MapLookup::Typed {
+            class_insertion, ..
+        } = &mut lookup
+        {
+            **class_insertion = insertion;
+        }
+        lookup
+    }
+
+    /// A class `movable!` names is moved in from a `UniquePtr`; `get` and
+    /// `index_mut` are as for any class.
+    #[test]
+    fn a_movable_class_value_is_moved_in() {
+        let lookup = class_lookup(ClassInsertion::Moved);
+        assert_eq!(insertion(&lookup).unwrap(), InsertedValue::Moved);
+        assert!(matches!(
+            lookup.index_mut(&UnsafePolicy::AllFunctionsSafe),
+            Ok((_, _, MutableValue::Pinned))
+        ));
+        assert_eq!(lookup.value_cpp(), Some("ns::Outer::V"));
+        assert!(matches!(
+            lookup.insertion(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(MapLookupRefusal::WrappedReferences)
+        ));
+    }
+
+    /// A class `movable!` names which autocxx knows has no object to move, or
+    /// none C++ may destroy, keeps the stubs, saying why.
+    #[test]
+    fn an_unmovable_class_value_is_refused() {
+        for (destructible, why) in [
+            (Err("it is abstract".to_string()), "it is abstract"),
+            (
+                Err("autocxx found no destructor it may call".to_string()),
+                "autocxx found no destructor it may call",
+            ),
+        ] {
+            let refusal = insertion(&class_lookup(class_insertion(destructible))).unwrap_err();
+            let text = refusal.to_string();
+            assert_eq!(
+                text,
+                format!("the mapped type `ns::Outer::V` is named by movable!, but autocxx cannot move it into the map, so try_insert, insert_or_assign and erase are not generated: {why}")
+            );
+        }
+        assert_eq!(class_insertion(Ok(())), ClassInsertion::Moved);
+    }
+
+    /// `get`'s refusal comes before what `movable!` says.
+    #[test]
+    fn a_movable_class_value_follows_get() {
+        let mut lookup = class_lookup(ClassInsertion::Moved);
+        if let MapLookup::Typed { get_withheld, .. } = &mut lookup {
+            *get_withheld = Some(MapLookupRefusal::TransparentComparator);
+        }
+        assert!(matches!(
+            insertion(&lookup),
+            Err(MapLookupRefusal::TransparentComparator)
+        ));
     }
 
     #[test]
@@ -1342,6 +1461,7 @@ mod tests {
             value_mut: arguments.value_mut,
             enum_key: None,
             value_enum: None,
+            class_insertion: Box::new(ClassInsertion::Unstated),
         };
         assert!(matches!(
             insertion(&withheld),
@@ -1858,6 +1978,7 @@ mod tests {
                 value_mut: arguments.value_mut,
                 enum_key: None,
                 value_enum: None,
+                class_insertion: Box::new(ClassInsertion::Unstated),
             }),
         }
     }
@@ -2055,6 +2176,7 @@ mod tests {
             value_mut: arguments.value_mut,
             enum_key: None,
             value_enum: Some(Box::new(colour_enum())),
+            class_insertion: Box::new(ClassInsertion::Unstated),
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -2091,6 +2213,7 @@ mod tests {
                 value_mut: arguments.value_mut,
                 enum_key: None,
                 value_enum: Some(Box::new(colour_enum())),
+                class_insertion: Box::new(ClassInsertion::Unstated),
             }),
         };
         let settled = settle_key(unsettled, &enum_with(&[]));

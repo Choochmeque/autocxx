@@ -276,6 +276,8 @@ pub(crate) enum MapLookup {
         /// Where the mapped type is an enum: how it is copied out, as no
         /// reference to it is handed out.
         value_enum: Option<Box<CopiedEnum>>,
+        /// Where the mapped type is a class: what `movable!` says of it.
+        class_insertion: Box<ClassInsertion>,
     },
     Withheld(MapLookupRefusal),
     /// A `std::map` keyed by a class or enum, which `settle_map_lookups`
@@ -286,6 +288,18 @@ pub(crate) enum MapLookup {
         key_cpp: String,
         lookup: Box<MapLookup>,
     },
+}
+
+/// Whether `try_insert` and `insert_or_assign` move a class mapped value in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClassInsertion {
+    /// No `movable!` names the class.
+    Unstated,
+    /// A `movable!` names the class, which C++ moves out of a `UniquePtr`.
+    Moved,
+    /// A `movable!` names the class, and why autocxx knows it cannot be moved
+    /// in.
+    Refused(String),
 }
 
 /// An enum generated as a Rust enum, which a bound map hands out by value:
@@ -376,6 +390,8 @@ pub(crate) enum InsertedValue {
     ByValue,
     /// By reference, copied by C++: std::string.
     ByReference,
+    /// In a `UniquePtr`, moved out of by C++: a class `movable!` names.
+    Moved,
 }
 
 /// One operation's (key, mapped) bridge types, or why it is withheld.
@@ -486,6 +502,14 @@ impl MapLookup {
         )
     }
 
+    /// The mapped type's C++ spelling, where it was converted.
+    pub(crate) fn value_cpp(&self) -> Option<&str> {
+        match self {
+            Self::Typed { value_cpp, .. } => Some(value_cpp),
+            _ => None,
+        }
+    }
+
     /// Whether the methods taking a key are generated: `get`, or for an enum
     /// mapped type `get_copied`.
     pub(crate) fn takes_keys(&self, policy: &UnsafePolicy) -> bool {
@@ -522,8 +546,8 @@ impl MapLookup {
 
     /// The bridge types of `try_insert`, `insert_or_assign` and `erase`, and
     /// how the first two take the value: where the methods taking a key are
-    /// generated and the mapped type is not a class, otherwise their refusal
-    /// or the class's.
+    /// generated and the mapped type is not a class or is one `movable!`
+    /// names, otherwise their refusal or the class's.
     pub(crate) fn insertion(
         &self,
         policy: &UnsafePolicy,
@@ -533,8 +557,18 @@ impl MapLookup {
             Self::Typed {
                 value_class: Some(_),
                 value_cpp,
+                class_insertion,
                 ..
-            } => Err(MapLookupRefusal::ClassValueInsertion(value_cpp.clone())),
+            } => match class_insertion.as_ref() {
+                ClassInsertion::Unstated => {
+                    Err(MapLookupRefusal::ClassValueInsertion(value_cpp.clone()))
+                }
+                ClassInsertion::Moved => Ok((key, value, InsertedValue::Moved)),
+                ClassInsertion::Refused(why) => Err(MapLookupRefusal::UnmovableClass {
+                    value: value_cpp.clone(),
+                    why: why.clone(),
+                }),
+            },
             Self::Typed {
                 value_enum: Some(_),
                 ..
@@ -591,6 +625,11 @@ pub(crate) enum MapLookupRefusal {
     OtherValue(String),
     WrappedReferences,
     ClassValueInsertion(String),
+    /// A class `movable!` names, which autocxx knows cannot be moved in.
+    UnmovableClass {
+        value: String,
+        why: String,
+    },
 }
 
 const MAP_KEYS: &str =
@@ -678,7 +717,11 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::ClassValueInsertion(v) => write!(
                 f,
-                "the mapped type `{v}` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be copied into the map"
+                "the mapped type `{v}` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\"{v}\") directive states that it is nothrow move-constructible and nothrow move-assignable"
+            ),
+            Self::UnmovableClass { value, why } => write!(
+                f,
+                "the mapped type `{value}` is named by movable!, but autocxx cannot move it into the map, so try_insert, insert_or_assign and erase are not generated: {why}"
             ),
         }
     }

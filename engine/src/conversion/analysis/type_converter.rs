@@ -13,8 +13,8 @@ use crate::{
             construction, key_class, lookup_arguments, LookupArgument, MapArguments,
         },
         api::{
-            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapContainer,
-            MapLookup, MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind,
+            AnalysisPhase, Api, ApiName, ClassInsertion, ConcreteProvenance, HolderSurface,
+            MapContainer, MapLookup, MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind,
             UnanalyzedApi,
         },
         apivec::ApiVec,
@@ -2665,6 +2665,7 @@ impl<'a> TypeConverter<'a> {
             value_mut,
             enum_key: None,
             value_enum: None,
+            class_insertion: Box::new(ClassInsertion::Unstated),
         }
     }
 

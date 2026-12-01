@@ -2061,6 +2061,10 @@ impl<'a> RsCodeGenerator<'a> {
                     InsertedValue::ByReference => {
                         (parse_quote! { &#value }, parse_quote! { &#bridge_value })
                     }
+                    InsertedValue::Moved => (
+                        parse_quote! { ::cxx::UniquePtr<#value> },
+                        parse_quote! { UniquePtr<#bridge_value> },
+                    ),
                 };
                 for id in [&try_insert_id, &insert_or_assign_id] {
                     result.extern_c_mod_items.push(parse_quote! {
@@ -2070,19 +2074,42 @@ impl<'a> RsCodeGenerator<'a> {
                 result.extern_c_mod_items.push(parse_quote! {
                     fn #erase_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> bool;
                 });
-                let try_insert_doc = map_try_insert_doc();
-                let insert_or_assign_doc = map_insert_or_assign_doc();
+                let (try_insert_doc, insert_or_assign_doc) = match form {
+                    InsertedValue::Moved => {
+                        (map_try_insert_moved_doc(), map_insert_or_assign_moved_doc())
+                    }
+                    _ => (map_try_insert_doc(), map_insert_or_assign_doc()),
+                };
                 let erase_doc = map_erase_doc();
+                // The shim dereferences the pointer it moves from.
+                let null_check = |method: &str| match form {
+                    InsertedValue::Moved => {
+                        let message = format!(
+                            "{method} was handed a null UniquePtr<{}>, so there is no value to move into the map",
+                            lookup.value_cpp().unwrap_or_default()
+                        );
+                        Some(quote! {
+                            if value.is_null() {
+                                ::core::panic!("{}", #message);
+                            }
+                        })
+                    }
+                    _ => None,
+                };
+                let try_insert_null_check = null_check("try_insert");
+                let insert_or_assign_null_check = null_check("insert_or_assign");
                 [
                     parse_quote! {
                         #[doc = #try_insert_doc]
                         pub fn try_insert(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                            #try_insert_null_check
                             cxxbridge::#try_insert_id(self, key, value)
                         }
                     },
                     parse_quote! {
                         #[doc = #insert_or_assign_doc]
                         pub fn insert_or_assign(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                            #insert_or_assign_null_check
                             cxxbridge::#insert_or_assign_id(self, key, value)
                         }
                     },
@@ -3562,6 +3589,28 @@ fn map_insert_or_assign_doc() -> String {
      already there, and answers whether a new entry was inserted.\n\n\
      C++ copies `key` and `value`; if an allocation fails the process aborts. \
      Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
+        .to_string()
+}
+
+fn map_try_insert_moved_doc() -> String {
+    "Moves `value`'s pointee into a new entry under `key` if no entry has \
+     that key, and answers whether it did. An entry already there keeps its \
+     value: unlike Rust's `insert`, nothing is overwritten, and nothing is \
+     moved out of `value`.\n\n\
+     Either way C++ destroys `value` before this returns, moved-from or not. \
+     Panics if `value` is null. C++ copies `key`; if an allocation fails \
+     the process aborts. Needs the map pinned: \
+     `map.pin_mut().try_insert(&k, v)`."
+        .to_string()
+}
+
+fn map_insert_or_assign_moved_doc() -> String {
+    "Moves `value`'s pointee into the map under `key`, move-assigning it \
+     over the value of an entry already there, and answers whether a new \
+     entry was inserted.\n\n\
+     C++ destroys the moved-from `value` before this returns. Panics if \
+     `value` is null. C++ copies `key`; if an allocation fails the process \
+     aborts. Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
         .to_string()
 }
 

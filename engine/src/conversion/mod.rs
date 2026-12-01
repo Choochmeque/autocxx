@@ -29,7 +29,7 @@ pub(crate) use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::FnAnalyzer;
 use autocxx_parser::{
-    name_matches_directive, IncludeCppConfig, UnmatchedDirective, RETURNS_BORROW_FROM,
+    name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
 };
 pub(crate) use codegen_cpp::CppCodeGenerator;
 pub(crate) use convert_error::ConvertError;
@@ -249,6 +249,7 @@ impl<'a> BridgeConverter<'a> {
                 let analyzed_apis = analysis::map_lookup::settle_map_lookups(
                     analyzed_apis,
                     &parse_callback_results,
+                    self.config,
                 );
                 // During parsing or subsequent processing we might have encountered
                 // items which we couldn't process due to as-yet-unsupported features.
@@ -687,6 +688,9 @@ fn confirm_smart_pointer_directives_obeyed(
 /// real; that autocxx cannot honour it is a separate fact deserving a separate
 /// diagnostic, and saying "matched nothing" about it would be untrue.
 ///
+/// `movable!` gets its own wording too: it is asked only of a class some bound
+/// map has as its mapped type, which the shared message does not say.
+///
 /// `returns_borrow_from!` gets its own wording, because it is asked only of a
 /// function which really does return a reference: a directive naming one which
 /// returns anything else lands here, and the shared message's list of things
@@ -699,6 +703,9 @@ fn confirm_name_matching_directives_matched(
         Some(UnmatchedDirective { directive, request }) if directive == RETURNS_BORROW_FROM => Err(
             ConvertErrorFromCpp::BorrowSourceDirectiveMatchedNothing(request),
         ),
+        Some(UnmatchedDirective { directive, request }) if directive == MOVABLE => {
+            Err(ConvertErrorFromCpp::MovableDirectiveMatchedNothing(request))
+        }
         Some(UnmatchedDirective { directive, request }) => {
             Err(ConvertErrorFromCpp::DirectiveMatchedNothing { directive, request })
         }

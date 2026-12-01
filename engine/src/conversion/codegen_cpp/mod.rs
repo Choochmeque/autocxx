@@ -267,6 +267,9 @@ struct MapShims {
     /// `try_insert`, `insert_or_assign` and `erase`, and how the first two
     /// take the value.
     insertion: Option<InsertedValue>,
+    /// The mapped class's C++ spelling, for its assertions, where
+    /// [`InsertedValue::Moved`].
+    moved: Option<String>,
     /// Whether the key is an enum.
     enum_key: bool,
     /// Whether the methods taking a key are generated.
@@ -437,6 +440,13 @@ impl<'a> CppCodeGenerator<'a> {
                             let policy = &self.config.unsafe_policy;
                             let (get, iter) = lookup.operations(policy);
                             let (copied_key, copied_value) = lookup.copied();
+                            let insertion = lookup.insertion(policy).ok().map(|(_, _, form)| form);
+                            let moved = match insertion {
+                                Some(InsertedValue::Moved) => {
+                                    lookup.value_cpp().map(ToString::to_string)
+                                }
+                                _ => None,
+                            };
                             let shims = MapShims {
                                 container: *container,
                                 new: construction.new_fn().is_ok(),
@@ -444,7 +454,8 @@ impl<'a> CppCodeGenerator<'a> {
                                 get_str: lookup.get_str(policy).is_some(),
                                 index_mut: lookup.index_mut(policy).is_ok(),
                                 iter: iter.is_ok(),
-                                insertion: lookup.insertion(policy).ok().map(|(_, _, form)| form),
+                                insertion,
+                                moved,
                                 enum_key: lookup.enum_key(),
                                 keyed: lookup.takes_keys(policy),
                                 get_copied: lookup
@@ -1505,6 +1516,14 @@ impl<'a> CppCodeGenerator<'a> {
     /// across the call, which takes `Pin<&mut Self>`. A failed allocation
     /// aborts, as cxx's thunks are `noexcept`.
     ///
+    /// A class `movable!` names arrives in a `std::unique_ptr`, which Rust
+    /// checked is not null; the node is constructed, or the value assigned,
+    /// from `std::move` of the pointee, and the moved-from object is destroyed
+    /// with the `std::unique_ptr` as the shim returns. A present key moves
+    /// nothing in `try_insert`. A `static_assert` fails the build where the
+    /// move constructor, or for `insert_or_assign` the move assignment, may
+    /// throw, which would unwind into cxx's `noexcept` thunk.
+    ///
     /// `new` value-initializes a map on the heap: its comparator, hasher,
     /// key equality and allocator are the standard library's, so that runs no
     /// code of the header's, and the allocation failing aborts.
@@ -1541,18 +1560,32 @@ impl<'a> CppCodeGenerator<'a> {
         if which.insertion.is_some() {
             shims.extend([MapShim::TryInsert, MapShim::InsertOrAssign, MapShim::Erase]);
         }
-        let value_param = match which.insertion {
-            Some(InsertedValue::ByReference) => format!("const {holder}::mapped_type& value"),
-            _ => format!("{holder}::mapped_type value"),
+        let (value_param, value_arg) = match which.insertion {
+            Some(InsertedValue::ByReference) => {
+                (format!("const {holder}::mapped_type& value"), "value")
+            }
+            Some(InsertedValue::Moved) => (
+                format!("::std::unique_ptr<{holder}::mapped_type> value"),
+                "::std::move(*value)",
+            ),
+            _ => (format!("{holder}::mapped_type value"), "value"),
         };
+        if let (Some(cpp), Some(InsertedValue::Moved)) = (&which.moved, which.insertion) {
+            lines.push(format!(
+                "static_assert(::std::is_nothrow_move_constructible<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which try_insert and insert_or_assign move into the map, but its move constructor may throw or cannot be called\");"
+            ));
+            lines.push(format!(
+                "static_assert(::std::is_nothrow_move_assignable<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called\");"
+            ));
+        }
         let (find_hint, insert_new) = match which.container {
             MapContainer::Ordered => (
                 "const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first);",
-                "self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true;",
+                format!("self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple({value_arg})); return true;"),
             ),
             MapContainer::Unordered => (
                 "const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end();",
-                "self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true;",
+                format!("self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple({value_arg})); return true;"),
             ),
         };
         let (copied_key, copied_value) = if which.iter {
@@ -1626,7 +1659,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ return false; }} {insert_new} }}"
                     ),
                     MapShim::InsertOrAssign => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ autocxx_hint->second = value; return false; }} {insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {insert_new} }}"
                     ),
                     MapShim::Erase => format!(
                         "inline bool {name}({holder}& self, const {holder}::key_type& key) {{ return self.erase(key) != 0; }}"
@@ -1650,6 +1683,9 @@ impl<'a> CppCodeGenerator<'a> {
         }
         if which.insertion.is_some() {
             headers.extend([Header::System("tuple"), Header::System("utility")]);
+            if which.moved.is_some() {
+                headers.push(Header::System("type_traits"));
+            }
         } else if enum_key_shims {
             headers.push(Header::System("utility"));
         }

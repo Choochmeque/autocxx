@@ -171,6 +171,8 @@ pub enum ConvertErrorFromCpp {
     SmartPointerDirectiveMatchedNothing(String),
     #[error("The 'returns_borrow_from' directive for '{0}' reached no function which returns a reference, so it promised nothing about anything. Perhaps it was mis-spelled, or written without the namespace or the class which declares the function, or names something no 'generate' directive brings in - or names a function which returns something other than a reference, which has no lifetime for a directive to be about.")]
     BorrowSourceDirectiveMatchedNothing(String),
+    #[error("The 'movable' directive for '{0}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map whose key it can look up, so it permitted nothing. Name the class in full as C++ spells it, with any enclosing class: 'ns::Outer::Value'.")]
+    MovableDirectiveMatchedNothing(String),
     #[error("The '{directive}' directive for '{request}' matched nothing autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace which declares the item, or names something no 'generate' directive brings in?")]
     DirectiveMatchedNothing {
         /// The directive as written in `include_cpp!`, without its `!`.
