@@ -8209,25 +8209,35 @@ struct MapStubWithheld(&'static str, &'static str);
 
 impl CodeCheckerFns for MapStubWithheld {
     fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
-        let toks = rs.to_token_stream().to_string();
-        let reason = format!("autocxx bindings couldn't be generated: {}", self.1);
-        let stub = format!(
-            "fn {} (_uhoh : autocxx :: BindingGenerationFailure)",
-            self.0
-        );
-        let found = toks.match_indices(&reason).any(|(i, _)| {
-            toks[i..]
-                .find("fn ")
-                .is_some_and(|f| toks[i + f..].starts_with(&stub))
-        });
-        if found {
-            Ok(())
-        } else {
-            Err(TestError::RsCodeExaminationFail(format!(
-                "no {} stub giving the reason {:?}",
-                self.0, self.1
-            )))
-        }
+        check_map_stub(rs, self.0, self.1)
+    }
+}
+
+/// [`MapStubWithheld`] with a reason made at run time.
+struct MapStubWithheldOwned(&'static str, String);
+
+impl CodeCheckerFns for MapStubWithheldOwned {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        check_map_stub(rs, self.0, &self.1)
+    }
+}
+
+/// Wants a stub for `method` whose reason starts `reason`.
+fn check_map_stub(rs: syn::File, method: &str, reason: &str) -> Result<(), TestError> {
+    let toks = rs.to_token_stream().to_string();
+    let full = format!("autocxx bindings couldn't be generated: {reason}");
+    let stub = format!("fn {method} (_uhoh : autocxx :: BindingGenerationFailure)");
+    let found = toks.match_indices(&full).any(|(i, _)| {
+        toks[i..]
+            .find("fn ")
+            .is_some_and(|f| toks[i + f..].starts_with(&stub))
+    });
+    if found {
+        Ok(())
+    } else {
+        Err(TestError::RsCodeExaminationFail(format!(
+            "no {method} stub giving the reason {reason:?}"
+        )))
     }
 }
 
@@ -9070,6 +9080,58 @@ fn test_map_lookup_withheld_under_wrapped_references() {
         matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
         "expected no method `iter`, got {err:?}"
     );
+}
+
+/// Under `unsafe_references_wrapped` a map whose key and mapped type are both
+/// enums gets `iter`, which copies both out and hands out no reference; the
+/// methods taking a key stay stubs, and so does `iter` over a map whose key
+/// it would reference. autocxx accepts the policy only on nightly Rust.
+#[test]
+fn test_map_iter_copying_both_sides_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let mut checks = map_checks(&[]);
+    checks.push(Box::new(MapStubWithheld(
+        "get_copied",
+        "the unsafe_references_wrapped safety policy",
+    )));
+    checks.push(Box::new(MapStubWithheld(
+        "iter",
+        "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and iter hands out references into the map as plain Rust references",
+    )));
+    checks.push(make_string_finder(vec![
+        "type Item = (output :: ev :: Colour , output :: Small)".to_string(),
+    ]));
+    do_run_test(
+        "",
+        MAP_ENUM_VALUE_FIXTURES,
+        quote! {
+            let m = ffi::make_colour_smalls();
+            let entries: Vec<(ffi::ev::Colour, ffi::Small)> = m.iter().collect();
+            assert!(matches!(
+                entries.as_slice(),
+                [
+                    (ffi::ev::Colour::Red, ffi::Small::Zero),
+                    (ffi::ev::Colour::Blue, ffi::Small::Top),
+                ]
+            ));
+            let mut count = 0;
+            for (_, _) in &*m {
+                count += 1;
+            }
+            assert_eq!(count, m.len());
+        },
+        directives_from_lists(MAP_ENUM_VALUE_GENERATE, &[], None),
+        None,
+        Some(make_checks(checks)),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
 }
 
 /// Runs `rust` against `std::map<int, int>` from `make_ints` and `fill`, and
@@ -13112,9 +13174,96 @@ fn test_map_insert_unmatched_movable_is_refused() {
                 &[],
                 Some(quote! { movable!(#request) }),
             ),
-            &format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map"),
+            &format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, so it permitted nothing."),
         );
     }
+}
+
+/// A `movable!` naming the class mapped by a map whose methods taking a key
+/// are withheld, for its key or its functor, is matched: the map stays
+/// bound, and its insertion stubs give the reason the methods taking a key
+/// are withheld. Each map is the only one mapping the class.
+fn check_movable_class_of_a_map_withholding_its_keys(container: &str, header: &str) {
+    let ordered = container == "std::map";
+    let mut maps: Vec<(String, &'static str)> = vec![
+        (
+            format!("{container}<float, V>"),
+            "the key type `float` is floating-point",
+        ),
+        if ordered {
+            (
+                "std::map<int, V, ByDesc>".to_string(),
+                "the comparator `mk::ByDesc` is not std::less<Key>",
+            )
+        } else {
+            (
+                "std::unordered_map<int, V, ByTens>".to_string(),
+                "the hasher `mk::ByTens` is not std::hash<Key>",
+            )
+        },
+    ];
+    if ordered {
+        maps.push((
+            "std::map<Key, V>".to_string(),
+            "the key type `mk::Key` is a class, or an enum autocxx does not generate",
+        ));
+    }
+    for (map, reason) in maps {
+        let hdr = format!(
+            indoc! {"
+                #include <cstddef>
+                #include <cstdint>
+                #include <{header}>
+                namespace mk {{
+                struct V {{
+                    uint32_t v;
+                }};
+                struct Key {{
+                    int k;
+                    bool operator<(const Key& other) const {{ return k < other.k; }}
+                }};
+                struct ByDesc {{
+                    bool operator()(int a, int b) const {{ return a > b; }}
+                }};
+                struct ByTens {{
+                    std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a / 10); }}
+                }};
+                inline uint32_t count(const {map}& m) {{ return static_cast<uint32_t>(m.size()) + 1; }}
+                }}
+            "},
+            header = header,
+            map = map,
+        );
+        let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+        for method in ["try_insert", "insert_or_assign"] {
+            checks.push(Box::new(MapStubWithheld(method, reason)));
+        }
+        checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+        checks.push(Box::new(CppLineCount(&["is_nothrow_move"], 0)));
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives_from_lists(
+                &["mk::count", "mk::V"],
+                &[],
+                Some(quote! { movable!("mk::V") }),
+            ),
+            None,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+#[test]
+fn test_map_insert_movable_class_of_a_map_withholding_its_keys() {
+    check_movable_class_of_a_map_withholding_its_keys("std::map", "map");
+}
+
+#[test]
+fn test_unordered_map_insert_movable_class_of_a_map_withholding_its_keys() {
+    check_movable_class_of_a_map_withholding_its_keys("std::unordered_map", "unordered_map");
 }
 
 // std::unordered_map specializations, bound as std::map's are: by every
@@ -15665,6 +15814,503 @@ fn test_map_new_user_comparator_is_a_stub() {
 #[test]
 fn test_unordered_map_new_user_hasher_is_a_stub() {
     check_map_new_user_functor_is_a_stub(&UMAP_NEW);
+}
+
+/// A map of maps whose inner map has a user comparator or hasher, in one of
+/// the two containers.
+struct NestedFunctorCase {
+    container: &'static str,
+    header: &'static str,
+    prefix: &'static str,
+    /// The inner map's functor.
+    functor: &'static str,
+    /// An empty inner map, which C++ cannot default-construct.
+    make_inner: &'static str,
+    /// The start of the reason the inner map's own `new` stub gives.
+    inner_reason: &'static str,
+    /// The reason the outer map over inner maps of `nn::Sealed` gives on its
+    /// `erase` stub.
+    sealed_erase: &'static str,
+}
+
+const MAP_NESTED_FUNCTOR: NestedFunctorCase = NestedFunctorCase {
+    container: "std::map",
+    header: "map",
+    prefix: "std_map_",
+    functor: "ByDesc",
+    make_inner: "Inner(ByDesc(0))",
+    inner_reason: "the comparator `nn::ByDesc` is not the standard library's default",
+    sealed_erase: "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `std::map<int, nn::Sealed, nn::ByDesc, std::allocator<std::pair<const int, nn::Sealed>>>`, so erase is not generated: destroying one destroys its `nn::Sealed` entries: autocxx found no destructor it may call",
+};
+
+const UMAP_NESTED_FUNCTOR: NestedFunctorCase = NestedFunctorCase {
+    container: "std::unordered_map",
+    header: "unordered_map",
+    prefix: UMAP,
+    functor: "ByTens",
+    make_inner: "Inner(1, ByTens(0))",
+    inner_reason: "the hasher `nn::ByTens` is not the standard library's default",
+    sealed_erase: "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `std::unordered_map<int, nn::Sealed, nn::ByTens, std::equal_to<int>, std::allocator<std::pair<const int, nn::Sealed>>>`, so erase is not generated: destroying one destroys its `nn::Sealed` entries: autocxx found no destructor it may call",
+};
+
+/// Maps of maps whose inner maps have functors without default constructors:
+/// one over a class counting its live objects, and one over a class whose
+/// destructor is private where autocxx reads the header. A real compiler
+/// sees a public one: MSVC's /W4 reports `std::pair`'s implicitly deleted
+/// destructor as C4624.
+fn map_nested_functor_fixtures(case: &NestedFunctorCase) -> String {
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <{header}>
+            namespace nn {{
+            inline int& live() {{ static int n = 0; return n; }}
+            struct Counted {{
+                explicit Counted(int value) : v(value) {{ ++live(); }}
+                Counted(const Counted& other) : v(other.v) {{ ++live(); }}
+                Counted& operator=(const Counted& other) {{ v = other.v; return *this; }}
+                ~Counted() {{ --live(); }}
+                int v;
+            }};
+            class Sealed {{
+            #ifdef BINDGEN
+                ~Sealed() = default;
+            #endif
+            public:
+                uint32_t x;
+            }};
+            struct ByDesc {{
+                explicit ByDesc(int) {{}}
+                bool operator()(int a, int b) const {{ return a > b; }}
+            }};
+            struct ByTens {{
+                explicit ByTens(int) {{}}
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a / 10); }}
+            }};
+            using Inner = {container}<int, Counted, {functor}>;
+            using Outer = {container}<int, Inner>;
+            using SealedOuter = {container}<int, {container}<int, Sealed, {functor}>>;
+            inline uint32_t live_counted() {{ return static_cast<uint32_t>(live()); }}
+            inline void add_counted(Outer& m, int outer, int key, int value) {{
+                auto found = m.find(outer);
+                if (found == m.end()) {{
+                    found = m.emplace(outer, {make_inner}).first;
+                }}
+                found->second.emplace(key, Counted(value));
+            }}
+            inline uint32_t counted_at(const Outer& m, int outer, int key) {{
+                const auto found = m.find(outer);
+                if (found == m.end()) {{
+                    return 0u;
+                }}
+                const auto inner = found->second.find(key);
+                return inner == found->second.end() ? 0u : static_cast<uint32_t>(inner->second.v);
+            }}
+            inline uint32_t sealed_count(const SealedOuter& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        header = case.header,
+        container = case.container,
+        functor = case.functor,
+        make_inner = case.make_inner,
+    )
+}
+
+/// The outer map gets `new` and `erase`: an empty outer map holds no inner
+/// map, and destroying an inner map default-constructs none of its functors.
+/// Erasing an entry and dropping the map destroy every value of the inner
+/// maps. The inner map keeps its `new` stub, as its functor has no default
+/// constructor. Over a class C++ may not destroy, the outer `new` and
+/// `erase` stay stubs naming the class.
+fn check_map_of_maps_with_inner_functor(case: &'static NestedFunctorCase) {
+    let mut checks = map_checks_for(case.prefix, &[]);
+    checks.push(Box::new(MapStubWithheld("new", case.inner_reason)));
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "dropping the map destroys its `nn::Sealed` entries, and autocxx cannot establish that C++ can destroy one: autocxx found no destructor it may call",
+    )));
+    checks.push(Box::new(MapStubWithheld("erase", case.sealed_erase)));
+    checks.push(Box::new(CppLineCount(
+        &[
+            "inline ::std::unique_ptr<",
+            "_autocxx_new_0x",
+            "() { return ::std::unique_ptr<",
+        ],
+        1,
+    )));
+    checks.push(Box::new(CppLineCount(
+        &["inline bool ", "_autocxx_erase_0x"],
+        1,
+    )));
+    run_test_ex(
+        "",
+        &map_nested_functor_fixtures(case),
+        quote! {
+            assert_eq!(ffi::nn::live_counted(), 0);
+            {
+                let mut m = ffi::nn::Outer::new();
+                assert!(m.is_empty());
+                ffi::nn::add_counted(m.pin_mut(), autocxx::c_int(1), autocxx::c_int(5), autocxx::c_int(6));
+                ffi::nn::add_counted(m.pin_mut(), autocxx::c_int(1), autocxx::c_int(7), autocxx::c_int(8));
+                ffi::nn::add_counted(m.pin_mut(), autocxx::c_int(2), autocxx::c_int(9), autocxx::c_int(10));
+                assert_eq!(m.len(), 2);
+                assert_eq!(ffi::nn::live_counted(), 3);
+                assert_eq!(ffi::nn::counted_at(&m, autocxx::c_int(1), autocxx::c_int(7)), 8);
+                assert!(m.pin_mut().erase(&autocxx::c_int(1)));
+                assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+                assert_eq!(m.len(), 1);
+                assert_eq!(ffi::nn::live_counted(), 1);
+                assert_eq!(ffi::nn::counted_at(&m, autocxx::c_int(1), autocxx::c_int(7)), 0);
+                assert_eq!(ffi::nn::counted_at(&m, autocxx::c_int(2), autocxx::c_int(9)), 10);
+            }
+            assert_eq!(ffi::nn::live_counted(), 0);
+        },
+        directives_from_lists(
+            &[
+                "nn::Counted",
+                "nn::Sealed",
+                "nn::live_counted",
+                "nn::add_counted",
+                "nn::counted_at",
+                "nn::sealed_count",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_of_maps_with_inner_comparator_gets_new_and_erase() {
+    check_map_of_maps_with_inner_functor(&MAP_NESTED_FUNCTOR);
+}
+
+#[test]
+fn test_unordered_map_of_maps_with_inner_hasher_gets_new_and_erase() {
+    check_map_of_maps_with_inner_functor(&UMAP_NESTED_FUNCTOR);
+}
+
+/// Maps of maps in `container` whose inner maps' functors or hashed keys
+/// decide whether C++ can destroy an inner map.
+struct HeldMapCase {
+    container: &'static str,
+    prefix: &'static str,
+    /// A standard library functor specialization, not the default.
+    standard: &'static str,
+    /// The role the functor class plays in the inner map.
+    role: &'static str,
+    /// The inner map over `nf::SealedFunctor`, as C++ spells it.
+    sealed_inner: &'static str,
+    /// The inner map over `nf::Blocked`, as C++ spells it.
+    blocked_inner: &'static str,
+}
+
+const MAP_HELD: HeldMapCase = HeldMapCase {
+    container: "std::map",
+    prefix: "std_map_",
+    standard: "std::less<long>",
+    role: "comparator",
+    sealed_inner:
+        "std::map<int, int, nf::SealedFunctor, std::allocator<std::pair<const int, int>>>",
+    blocked_inner: "std::map<int, int, nf::Blocked, std::allocator<std::pair<const int, int>>>",
+};
+
+const UMAP_HELD: HeldMapCase = HeldMapCase {
+    container: "std::unordered_map",
+    prefix: UMAP,
+    standard: "std::hash<long>",
+    role: "hasher",
+    sealed_inner: "std::unordered_map<int, int, nf::SealedFunctor, std::equal_to<int>, std::allocator<std::pair<const int, int>>>",
+    blocked_inner: "std::unordered_map<int, int, nf::Blocked, std::equal_to<int>, std::allocator<std::pair<const int, int>>>",
+};
+
+/// A functor class whose destructor is private where autocxx reads the
+/// header and public where a compiler does (MSVC's /W4 reports `std::pair`'s
+/// implicitly deleted destructor as C4624), one `block!` blocks, a class key
+/// with an enabled `std::hash` autocxx cannot see is enabled, and an enum
+/// key, which the standard library hashes.
+fn map_held_fixtures(case: &HeldMapCase) -> String {
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <functional>
+            #include <map>
+            #include <unordered_map>
+            namespace nf {{
+            struct Cls {{
+                int v;
+                bool operator==(const Cls& other) const {{ return v == other.v; }}
+            }};
+            enum class Colour {{ Red, Green }};
+            class SealedFunctor {{
+            #ifdef BINDGEN
+                ~SealedFunctor() = default;
+            #endif
+            public:
+                bool operator()(int a, int b) const {{ return a < b; }}
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            struct Blocked {{
+                bool operator()(int a, int b) const {{ return a < b; }}
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            }}
+            namespace std {{
+            template <> struct hash<nf::Cls> {{
+                std::size_t operator()(const nf::Cls& c) const {{ return static_cast<std::size_t>(c.v); }}
+            }};
+            }}
+            namespace nf {{
+            using Standard = {container}<int, {container}<int, int, {standard}>>;
+            using Sealed = {container}<int, {container}<int, int, SealedFunctor>>;
+            using BlockedOuter = {container}<int, {container}<int, int, Blocked>>;
+            using ClassKeyed = {container}<int, std::unordered_map<Cls, int>>;
+            using ColourKeyed = {container}<int, std::unordered_map<Colour, int>>;
+            using IntKeyed = {container}<int, std::unordered_map<int, int>>;
+            using Greater = std::map<int, std::map<int, int, std::greater<int>>>;
+            inline uint32_t standard(const Standard& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t sealed(const Sealed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t blocked(const BlockedOuter& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t class_keyed(const ClassKeyed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t colour_keyed(const ColourKeyed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t int_keyed(const IntKeyed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t greater(const Greater& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        container = case.container,
+        standard = case.standard,
+    )
+}
+
+/// Destroying an inner map destroys its functors and needs its hasher
+/// enabled. The outer map gets `new` and `erase` over a standard library
+/// functor specialization other than the default, and over inner `std::unordered_map`s keyed by an
+/// enum or an int. Over a functor class C++ may not destroy, a blocked one
+/// and a class key whose `std::hash` autocxx cannot see is enabled, both are
+/// stubs saying why.
+fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
+    let role = case.role;
+    let mut checks = map_checks_for(case.prefix, &[]);
+    let sealed_why = format!(
+        "destroying a `{}` destroys its {role} `nf::SealedFunctor`, and autocxx cannot establish that C++ can destroy one: autocxx found no destructor it may call",
+        case.sealed_inner
+    );
+    let blocked_why = format!(
+        "destroying a `{}` destroys its {role} `nf::Blocked`, and autocxx cannot establish that C++ can destroy one: ",
+        case.blocked_inner
+    );
+    let hash_why = "the hasher `std::hash<nf::Cls>` hashes `nf::Cls`, which the standard library does not hash; autocxx cannot establish that it is enabled";
+    // Specialization completion does not model `std::greater`: the map over
+    // one is an opaque type, with no map surface.
+    checks.push(make_string_absence_finder(vec!["std_greater".to_string()]));
+    let class_keyed_inner =
+        "std::unordered_map<nf::Cls, int, std::hash<nf::Cls>, std::equal_to<nf::Cls>, std::allocator<std::pair<const nf::Cls, int>>>";
+    for (inner, why) in [
+        (case.sealed_inner, sealed_why),
+        (case.blocked_inner, blocked_why),
+        // The doc's closing quote: not the "and default-constructible" a
+        // map's own `new` adds.
+        (class_keyed_inner, format!("{hash_why}\"]")),
+    ] {
+        checks.push(Box::new(MapStubWithheldOwned(
+            "erase",
+            format!("erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `{inner}`, so erase is not generated: {why}"),
+        )));
+        checks.push(Box::new(MapStubWithheldOwned("new", why)));
+    }
+    run_test_ex(
+        "",
+        &map_held_fixtures(case),
+        quote! {
+            let mut m = ffi::nf::Standard::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::standard(&m), 0);
+            let mut m = ffi::nf::ColourKeyed::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::colour_keyed(&m), 0);
+            let mut m = ffi::nf::IntKeyed::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::int_keyed(&m), 0);
+        },
+        directives_from_lists(
+            &[
+                "nf::standard",
+                "nf::sealed",
+                "nf::blocked",
+                "nf::class_keyed",
+                "nf::colour_keyed",
+                "nf::int_keyed",
+                "nf::greater",
+                "nf::SealedFunctor",
+                "nf::Colour",
+            ],
+            &[],
+            Some(quote! { block!("nf::Blocked") }),
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_of_maps_destroying_inner_functors_and_hashers() {
+    check_map_of_maps_destroying_inner_functors(&MAP_HELD);
+}
+
+#[test]
+fn test_unordered_map_of_maps_destroying_inner_functors_and_hashers() {
+    check_map_of_maps_destroying_inner_functors(&UMAP_HELD);
+}
+
+/// Maps of `container` whose mapped type is a `std::pair` or `const int`, and
+/// for a `std::map` one keyed by a `std::pair`; one maps a pair over a class
+/// whose destructor is private where autocxx reads the header, and public
+/// where a compiler does, as in [`map_nested_functor_fixtures`].
+fn map_pair_and_const_fixtures(container: &str, header: &str) -> String {
+    let pair_keyed = if container == "std::map" {
+        indoc! {"
+            using PairKeyed = std::map<std::pair<int, int>, int>;
+            inline void put_pair_key(PairKeyed& m, int a, int b, int value) { m.emplace(std::make_pair(a, b), value); }
+            inline uint32_t pair_key_at(const PairKeyed& m, int a, int b) {
+                const auto found = m.find(std::make_pair(a, b));
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+            }
+        "}
+    } else {
+        ""
+    };
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <{header}>
+            #include <string>
+            #include <utility>
+            namespace np {{
+            class Sealed {{
+            #ifdef BINDGEN
+                ~Sealed() = default;
+            #endif
+            public:
+                uint32_t x;
+            }};
+            using PairValued = {container}<int, std::pair<int, std::string>>;
+            using ConstValued = {container}<int, const int>;
+            using SealedPairs = {container}<int, std::pair<int, Sealed>>;
+            inline void put_pair(PairValued& m, int key, int length) {{
+                m.emplace(key, std::make_pair(length, std::string(static_cast<std::size_t>(length), 'x')));
+            }}
+            inline uint32_t pair_length(const PairValued& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second.second.size());
+            }}
+            inline void put_const(ConstValued& m, int key, int value) {{ m.emplace(key, value); }}
+            inline uint32_t const_at(const ConstValued& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+            }}
+            inline uint32_t sealed_pairs(const SealedPairs& m) {{ return static_cast<uint32_t>(m.size()); }}
+            {pair_keyed}}}
+        "},
+        header = header,
+        container = container,
+        pair_keyed = pair_keyed,
+    )
+}
+
+/// `new` for a map whose key or mapped type is a `std::pair` or `const`:
+/// C++ destroys a pair by destroying its members and a `const int` as an
+/// `int`. The methods taking a key stay stubs over such types, `erase`
+/// among them. A pair over a class C++ may not destroy keeps the `new` stub.
+fn check_map_new_pair_and_const(container: &str, header: &str, prefix: &str) {
+    let ordered = container == "std::map";
+    let mut generate = vec![
+        "np::Sealed",
+        "np::put_pair",
+        "np::pair_length",
+        "np::put_const",
+        "np::const_at",
+        "np::sealed_pairs",
+    ];
+    let pair_keyed = if ordered {
+        generate.extend(["np::put_pair_key", "np::pair_key_at"]);
+        quote! {
+            let mut k = ffi::np::PairKeyed::new();
+            assert!(k.is_empty());
+            ffi::np::put_pair_key(k.pin_mut(), autocxx::c_int(1), autocxx::c_int(2), autocxx::c_int(3));
+            ffi::np::put_pair_key(k.pin_mut(), autocxx::c_int(2), autocxx::c_int(1), autocxx::c_int(4));
+            assert_eq!(k.len(), 2);
+            assert_eq!(ffi::np::pair_key_at(&k, autocxx::c_int(1), autocxx::c_int(2)), 3);
+            assert_eq!(ffi::np::pair_key_at(&k, autocxx::c_int(2), autocxx::c_int(1)), 4);
+        }
+    } else {
+        quote! {}
+    };
+    let mut checks = map_checks_for(prefix, &[]);
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "dropping the map destroys its `np::Sealed` entries, and autocxx cannot establish that C++ can destroy one: autocxx found no destructor it may call",
+    )));
+    checks.push(Box::new(MapStubWithheld(
+        "erase",
+        "the mapped type `const int` is not supported",
+    )));
+    checks.push(Box::new(MapStubWithheld(
+        "erase",
+        "the mapped type `std::pair<int, std::basic_string<",
+    )));
+    if ordered {
+        checks.push(Box::new(MapStubWithheld(
+            "erase",
+            "the key type `std::pair<int, int>` is not supported",
+        )));
+    }
+    checks.push(Box::new(CppLineCount(
+        &[
+            "inline ::std::unique_ptr<",
+            "_autocxx_new_0x",
+            "() { return ::std::unique_ptr<",
+        ],
+        if ordered { 3 } else { 2 },
+    )));
+    checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+    run_test_ex(
+        "",
+        &map_pair_and_const_fixtures(container, header),
+        quote! {
+            let mut p = ffi::np::PairValued::new();
+            assert!(p.is_empty());
+            ffi::np::put_pair(p.pin_mut(), autocxx::c_int(1), autocxx::c_int(40));
+            assert_eq!(p.len(), 1);
+            assert_eq!(ffi::np::pair_length(&p, autocxx::c_int(1)), 40);
+            let mut c = ffi::np::ConstValued::new();
+            ffi::np::put_const(c.pin_mut(), autocxx::c_int(2), autocxx::c_int(3));
+            ffi::np::put_const(c.pin_mut(), autocxx::c_int(2), autocxx::c_int(4));
+            assert_eq!(c.len(), 1);
+            assert_eq!(ffi::np::const_at(&c, autocxx::c_int(2)), 3);
+            #pair_keyed
+        },
+        directives_from_lists(&generate, &[], None),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_new_pair_and_const_types() {
+    check_map_new_pair_and_const("std::map", "map", "std_map_");
+}
+
+#[test]
+fn test_unordered_map_new_pair_and_const_types() {
+    check_map_new_pair_and_const("std::unordered_map", "unordered_map", UMAP);
 }
 
 /// Every map `get` is withheld from has `new` but those named here, whose
