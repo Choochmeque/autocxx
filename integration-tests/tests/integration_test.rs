@@ -6957,7 +6957,7 @@ impl CodeCheckerFns for DistinctCppNames {
 
 /// The C++ behind `get` is one `find` and an address taken in the node,
 /// behind `len` and `is_empty` the container's own `size` and `empty`, and
-/// none of them inserts, indexes or erases.
+/// none of those three inserts, indexes or erases.
 #[test]
 fn test_map_lookup_helpers_only_read() {
     run_map_lookup_test(
@@ -6980,12 +6980,24 @@ fn test_map_lookup_helpers_only_read() {
                 Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
             ];
             const FORBIDDEN: &[[&str; 2]] = &[
-                ["AutocxxConcrete_autocxx_", "insert"],
-                ["AutocxxConcrete_autocxx_", "emplace"],
-                ["AutocxxConcrete_autocxx_", "operator[]"],
-                ["AutocxxConcrete_autocxx_", ".at("],
-                ["AutocxxConcrete_autocxx_", "erase"],
-                ["AutocxxConcrete_autocxx_", "[key]"],
+                ["_autocxx_len_0x", "insert"],
+                ["_autocxx_len_0x", "emplace"],
+                ["_autocxx_len_0x", "operator[]"],
+                ["_autocxx_len_0x", ".at("],
+                ["_autocxx_len_0x", "erase"],
+                ["_autocxx_len_0x", "[key]"],
+                ["_autocxx_is_empty_0x", "insert"],
+                ["_autocxx_is_empty_0x", "emplace"],
+                ["_autocxx_is_empty_0x", "operator[]"],
+                ["_autocxx_is_empty_0x", ".at("],
+                ["_autocxx_is_empty_0x", "erase"],
+                ["_autocxx_is_empty_0x", "[key]"],
+                ["_autocxx_get_0x", "insert"],
+                ["_autocxx_get_0x", "emplace"],
+                ["_autocxx_get_0x", "operator[]"],
+                ["_autocxx_get_0x", ".at("],
+                ["_autocxx_get_0x", "erase"],
+                ["_autocxx_get_0x", "[key]"],
             ];
             for forbidden in FORBIDDEN {
                 checks.push(Box::new(CppLineCount(forbidden, 0)));
@@ -7018,6 +7030,10 @@ fn test_map_lookup_no_map_no_helpers() {
             Box::new(CppLineCount(&["_autocxx_get_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_get_str_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_index_mut_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)),
+            Box::new(CppLineCount(&["#include <tuple>"], 0)),
             Box::new(CppLineCount(&["_autocxx_cursor_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_iter_0x"], 0)),
             Box::new(CppLineCount(&["_autocxx_next_0x"], 0)),
@@ -7025,6 +7041,9 @@ fn test_map_lookup_no_map_no_helpers() {
                 "_autocxx_get_0x".to_string(),
                 "_autocxx_get_str_0x".to_string(),
                 "_autocxx_index_mut_0x".to_string(),
+                "_autocxx_try_insert_0x".to_string(),
+                "_autocxx_insert_or_assign_0x".to_string(),
+                "_autocxx_erase_0x".to_string(),
                 "_autocxx_cursor_0x".to_string(),
                 "_autocxx_iterator".to_string(),
             ]),
@@ -8607,6 +8626,572 @@ fn test_map_index_mut_two_bridges_link() {
             parts: &["_autocxx_index_mut_0x"],
             count: 2,
         })])),
+    )
+    .unwrap();
+}
+
+// `try_insert`, `insert_or_assign` and `erase` on bound std::map types.
+
+/// Maps and readers only the insertion tests below use, beside
+/// [`map_mut_fixtures`].
+const MAP_INSERT_FIXTURES: &str = indoc! {"
+    inline std::unique_ptr<std::map<std::string, std::string>> make_tags() {
+        auto m = std::make_unique<std::map<std::string, std::string>>();
+        (*m)[\"k\"] = \"v\";
+        return m;
+    }
+    inline bool tag_is(const std::map<std::string, std::string>& m, const std::string& key, const std::string& want) {
+        const auto found = m.find(key);
+        return found != m.end() && found->second == want;
+    }
+"};
+
+/// [`map_mut_fixtures`] and [`MAP_INSERT_FIXTURES`].
+fn map_insert_fixtures() -> String {
+    format!("{}{MAP_INSERT_FIXTURES}", map_mut_fixtures())
+}
+
+/// [`run_map_fixture_test`] over [`map_insert_fixtures`].
+fn run_map_insert_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test(&map_insert_fixtures(), generate, pods, rust, extra)
+}
+
+/// An int map: `try_insert` inserts an absent key and leaves a present one
+/// alone, `insert_or_assign` inserts or assigns, `erase` removes once; C++
+/// reads each result, and `iter` walks the keys in order.
+#[test]
+fn test_map_insert_int_int() {
+    run_map_insert_test(
+        &["make_ints", "int_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(5)), 6);
+            assert!(!m.pin_mut().try_insert(&autocxx::c_int(1), autocxx::c_int(9)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 2);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_int(3), autocxx::c_int(7)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(3)), 7);
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_int(-2), autocxx::c_int(8)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(-2)), 8);
+            assert_eq!(m.len(), 4);
+            let keys: Vec<i32> = m.iter().map(|(k, _)| k.0).collect();
+            assert_eq!(keys, [-2, 1, 3, 5]);
+            let values: Vec<i32> = m.iter().map(|(_, v)| v.0).collect();
+            assert_eq!(values, [8, 2, 7, 6]);
+            assert!(m.pin_mut().erase(&autocxx::c_int(1)));
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 0);
+            assert_eq!(m.get(&autocxx::c_int(1)), None);
+            assert_eq!(m.len(), 3);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string key, one longer than any small-string buffer, with an int
+/// value; keys come back from `iter` in `std::string` order.
+#[test]
+fn test_map_insert_string_int() {
+    run_map_insert_test(
+        &["make_by_name", "by_name_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_by_name();
+            cxx::let_cxx_string!(a = "a");
+            cxx::let_cxx_string!(long = "a key much longer than any small-string buffer holds");
+            cxx::let_cxx_string!(b = "b");
+            cxx::let_cxx_string!(empty = "");
+            assert!(m.pin_mut().try_insert(&b, autocxx::c_int(3)));
+            assert_eq!(ffi::by_name_at(&m, &b), 3);
+            assert!(!m.pin_mut().try_insert(&a, autocxx::c_int(9)));
+            assert_eq!(ffi::by_name_at(&m, &a), 1);
+            assert!(!m.pin_mut().insert_or_assign(&long, autocxx::c_int(5)));
+            assert_eq!(ffi::by_name_at(&m, &long), 5);
+            assert!(m.pin_mut().insert_or_assign(&empty, autocxx::c_int(4)));
+            assert_eq!(ffi::by_name_at(&m, &empty), 4);
+            let keys: Vec<String> = m.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+            assert_eq!(
+                keys,
+                ["", "a", "a key much longer than any small-string buffer holds", "b"]
+            );
+            assert!(m.pin_mut().erase(&long));
+            assert!(!m.pin_mut().erase(&long));
+            assert_eq!(m.get(&long), None);
+            assert_eq!(m.len(), 3);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string value is taken by reference and copied: the caller's
+/// string is left as it was, whether or not it was inserted.
+#[test]
+fn test_map_insert_int_string() {
+    run_map_insert_test(
+        &["make_names", "name_length"],
+        &[],
+        quote! {
+            let mut m = ffi::make_names();
+            cxx::let_cxx_string!(two = "two");
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(2), &two));
+            assert_eq!(ffi::name_length(&m, autocxx::c_int(2)), 3);
+            assert!(!m.pin_mut().try_insert(&autocxx::c_int(1), &two));
+            assert_eq!(m.get(&autocxx::c_int(1)).unwrap().to_str(), Ok("one"));
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_int(1), &two));
+            assert_eq!(m.get(&autocxx::c_int(1)).unwrap().to_str(), Ok("two"));
+            assert_eq!(two.to_str(), Ok("two"));
+            cxx::let_cxx_string!(long = "a value much longer than any small-string buffer holds");
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_int(0), &long));
+            assert_eq!(ffi::name_length(&m, autocxx::c_int(0)), 54);
+            assert_eq!(long.to_str(), Ok("a value much longer than any small-string buffer holds"));
+            assert!(m.pin_mut().erase(&autocxx::c_int(2)));
+            assert!(!m.pin_mut().erase(&autocxx::c_int(2)));
+            assert_eq!(ffi::name_length(&m, autocxx::c_int(2)), 0);
+            assert_eq!(m.len(), 2);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// std::string keys and values.
+#[test]
+fn test_map_insert_string_string() {
+    run_map_insert_test(
+        &["make_tags", "tag_is"],
+        &[],
+        quote! {
+            let mut m = ffi::make_tags();
+            cxx::let_cxx_string!(k = "k");
+            cxx::let_cxx_string!(j = "j");
+            cxx::let_cxx_string!(v = "v");
+            cxx::let_cxx_string!(w = "w");
+            assert!(m.pin_mut().try_insert(&j, &w));
+            assert!(ffi::tag_is(&m, &j, &w));
+            assert!(!m.pin_mut().try_insert(&k, &w));
+            assert!(ffi::tag_is(&m, &k, &v));
+            assert!(!m.pin_mut().insert_or_assign(&k, &w));
+            assert!(ffi::tag_is(&m, &k, &w));
+            let keys: Vec<&str> = m.iter().map(|(k, _)| k.to_str().unwrap()).collect();
+            assert_eq!(keys, ["j", "k"]);
+            assert!(m.pin_mut().erase(&j));
+            assert!(!m.pin_mut().erase(&j));
+            assert!(!ffi::tag_is(&m, &j, &w));
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A bool key and a double value.
+#[test]
+fn test_map_insert_bool_double() {
+    run_map_insert_test(
+        &["make_flags", "flag_tenths"],
+        &[],
+        quote! {
+            let mut m = ffi::make_flags();
+            assert!(m.pin_mut().try_insert(&false, 0.5));
+            assert_eq!(ffi::flag_tenths(&m, false), 5);
+            assert!(!m.pin_mut().try_insert(&true, 9.0));
+            assert_eq!(ffi::flag_tenths(&m, true), 15);
+            assert!(!m.pin_mut().insert_or_assign(&true, 2.5));
+            assert_eq!(ffi::flag_tenths(&m, true), 25);
+            let keys: Vec<bool> = m.iter().map(|(k, _)| *k).collect();
+            assert_eq!(keys, [false, true]);
+            assert!(m.pin_mut().erase(&false));
+            assert!(!m.pin_mut().erase(&false));
+            assert!(m.pin_mut().insert_or_assign(&false, 1.0));
+            assert_eq!(m.get(&false), Some(&1.0));
+            assert_eq!(m.len(), 2);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & bool , value : f64) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// The map cannot change while a reference `get` handed out is live.
+#[test]
+fn test_map_insert_blocked_while_get_result_live() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6));
+            let _ = *v;
+        },
+        "E0502",
+    );
+}
+
+/// The map cannot change while an iteration's items are live.
+#[test]
+fn test_map_erase_blocked_while_iter_live() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let mut entries = m.iter();
+            m.pin_mut().erase(&autocxx::c_int(1));
+            let _ = entries.next();
+        },
+        "E0502",
+    );
+}
+
+/// The map cannot change while a value `index_mut` handed out is live.
+#[test]
+fn test_map_insert_or_assign_blocked_while_index_mut_result_live() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+            m.pin_mut().insert_or_assign(&autocxx::c_int(1), autocxx::c_int(6));
+            *v = autocxx::c_int(5);
+        },
+        "E0499",
+    );
+}
+
+/// The three take the map pinned and mutable, not by shared reference.
+#[test]
+fn test_map_insert_through_shared_reference() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let _ = m.try_insert(&autocxx::c_int(5), autocxx::c_int(6));
+            let _ = m.insert_or_assign(&autocxx::c_int(5), autocxx::c_int(6));
+            let _ = m.erase(&autocxx::c_int(1));
+        },
+        "E0599",
+    );
+}
+
+/// Class values, POD or not, get stubs for all three with the reason and no
+/// C++ behind them; `get` and `index_mut` stay.
+#[test]
+fn test_map_insert_class_value_is_a_stub() {
+    run_map_insert_test(
+        &[
+            "make_tokens",
+            "lk::Token",
+            "lk::id_of",
+            "make_points",
+            "pt_sum",
+        ],
+        &["lk::Pt"],
+        quote! {
+            let mut m = ffi::make_tokens();
+            assert_eq!(ffi::lk::id_of(m.get(&autocxx::c_int(3)).unwrap()), 9);
+            assert!(m.pin_mut().index_mut(&autocxx::c_int(3)).is_some());
+            let p = ffi::make_points();
+            assert_eq!(ffi::pt_sum(&p, autocxx::c_int(7)), 3);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in ["try_insert", "insert_or_assign", "erase"] {
+                for reason in [
+                    "the mapped type `lk::Token` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types",
+                    "the mapped type `lk::Pt` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+            }
+            checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+            checks.push(Box::new(CppLineCount(&["#include <tuple>"], 0)));
+            checks
+        },
+    );
+}
+
+/// A stub is not callable as a method.
+#[test]
+fn test_map_insert_class_value_does_not_compile() {
+    assert_map_borrow_refused(
+        &["make_tokens", "lk::Token"],
+        quote! {
+            let mut m = ffi::make_tokens();
+            let _ = m.pin_mut().erase(&autocxx::c_int(3));
+        },
+        "E0599",
+    );
+}
+
+/// Each map `get` is withheld from has stubs for all three giving the same
+/// reason, no C++ behind them, and calling them does not compile.
+#[test]
+fn test_map_insert_withheld_is_a_stub() {
+    let mut generate: Vec<String> = Vec::new();
+    for (name, _, _) in MAP_WITHHELD {
+        generate.push(format!("make_{name}"));
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let mut checks = map_checks(&[]);
+    for method in ["try_insert", "insert_or_assign", "erase"] {
+        for (_, reason, _) in MAP_WITHHELD {
+            checks.push(Box::new(MapStubWithheld(method, reason)));
+        }
+    }
+    checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+    run_test_ex(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {},
+        directives_from_lists(&generate, &[], Some(quote! { block!("wh::Blocked") })),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+    for (name, _, _) in MAP_WITHHELD {
+        assert_withheld_method_does_not_compile(
+            name,
+            "erase",
+            quote! {
+                fn key<K>() -> &'static K {
+                    unimplemented!()
+                }
+                let mut m = m;
+                let _ = m.pin_mut().erase(key());
+            },
+        );
+    }
+}
+
+/// Under `unsafe_references_wrapped`, where `get` is withheld, the three are
+/// stubs giving the same reason, with no C++ behind them. autocxx accepts the
+/// policy only on nightly Rust.
+#[test]
+fn test_map_insert_withheld_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let mut checks = map_checks(&[]);
+    for method in ["try_insert", "insert_or_assign", "erase"] {
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the unsafe_references_wrapped safety policy",
+        )));
+    }
+    checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+    do_run_test(
+        "",
+        MAP_LOOKUP_FIXTURES,
+        quote! {},
+        directives_from_lists(&["make_ints"], &[], None),
+        None,
+        Some(make_checks_without_building(checks)),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+/// The C++ behind the three: `lower_bound` and `emplace_hint` from copies,
+/// assignment only in `insert_or_assign`, and `erase` by key; a scalar value
+/// by value and a std::string by const reference.
+#[test]
+fn test_map_insert_helper_text() {
+    run_map_insert_test(
+        &["make_ints", "make_names"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+            assert_eq!(ffi::make_names().len(), 1);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_try_insert_0x",
+                        "(std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::mapped_type value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_insert_or_assign_0x",
+                        "::mapped_type value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { autocxx_hint->second = value; return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_erase_0x",
+                        "(std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete& self, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete::key_type& key) { return self.erase(key) != 0; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &["_autocxx_try_insert_0x", "const std_map_int_std_basic_string", "::mapped_type& value) {"],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &["_autocxx_insert_or_assign_0x", "const std_map_int_std_basic_string", "::mapped_type& value) {"],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline bool ", "_autocxx_try_insert_0x"], 2)),
+                Box::new(CppLineCount(&["inline bool ", "_autocxx_insert_or_assign_0x"], 2)),
+                Box::new(CppLineCount(&["inline bool ", "_autocxx_erase_0x"], 2)),
+                Box::new(CppLineCount(&["#include <tuple>"], 1)),
+            ];
+            const FORBIDDEN: &[[&str; 3]] = &[
+                [
+                    "inline bool ",
+                    "_autocxx_try_insert_0x",
+                    "autocxx_hint->second =",
+                ],
+                ["inline bool ", "_autocxx_try_insert_0x", ".emplace("],
+                ["inline bool ", "_autocxx_try_insert_0x", ".insert("],
+                ["inline bool ", "_autocxx_try_insert_0x", "try_emplace"],
+                ["inline bool ", "_autocxx_try_insert_0x", "::std::move"],
+                ["inline bool ", "_autocxx_try_insert_0x", "operator[]"],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", ".emplace("],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", ".insert("],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    ".insert_or_assign(",
+                ],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "::std::move",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", "operator[]"],
+            ];
+            for forbidden in FORBIDDEN {
+                checks.push(Box::new(CppLineCount(forbidden, 0)));
+            }
+            checks
+        },
+    );
+}
+
+/// One std::map specialization in two `include_cpp!` blocks: each block's
+/// helpers have names of their own, so both link, and what one block inserts
+/// the other reads and erases. Each block binds a function of its own and is
+/// handed the map by pointer.
+#[test]
+fn test_map_insert_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <map>
+        inline std::map<int, int>* the_map() {
+            static std::map<int, int> m{{1, 2}};
+            return &m;
+        }
+        inline std::map<int, int>* the_map_one() { return the_map(); }
+        inline std::map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            {
+                // SAFETY: a function-local static, alive for the whole
+                // program, never moved, and referenced by nothing else in
+                // this block.
+                let mut one = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi::the_map_one()) };
+                assert!(one.as_mut().try_insert(&autocxx::c_int(3), autocxx::c_int(4)));
+                assert!(!one.as_mut().insert_or_assign(&autocxx::c_int(1), autocxx::c_int(5)));
+            }
+            {
+                // SAFETY: as above; the block before has ended.
+                let mut two = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi2::the_map_two()) };
+                assert_eq!(two.get(&autocxx::c_int(3)), Some(&autocxx::c_int(4)));
+                assert_eq!(two.get(&autocxx::c_int(1)), Some(&autocxx::c_int(5)));
+                assert!(!two.as_mut().try_insert(&autocxx::c_int(3), autocxx::c_int(9)));
+                assert!(two.as_mut().insert_or_assign(&autocxx::c_int(6), autocxx::c_int(7)));
+                assert!(two.as_mut().erase(&autocxx::c_int(1)));
+            }
+            {
+                // SAFETY: as above; no other reference is live.
+                let one = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi::the_map_one()) };
+                assert!(!one.erase(&autocxx::c_int(1)));
+            }
+            // SAFETY: as above; no mutable reference is live.
+            let one = unsafe { &*ffi::the_map_one() };
+            let entries: Vec<(i32, i32)> = one.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(entries, [(3, 4), (6, 7)]);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_try_insert_0x"],
+                count: 2,
+            }),
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_insert_or_assign_0x"],
+                count: 2,
+            }),
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_erase_0x"],
+                count: 2,
+            }),
+        ])),
     )
     .unwrap();
 }
