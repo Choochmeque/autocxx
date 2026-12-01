@@ -9463,19 +9463,87 @@ fn assert_unordered_map_refused(hdr: &str, generate: &[&str], refused: &str) {
     );
 }
 
-/// The transparent `std::equal_to<>` is not among the arguments autocxx
-/// names, so the map is refused as it always was.
+/// `std::unordered_map<int, int>` with the transparent key equality
+/// `std::equal_to<>` written as a typedef line.
+const UMAP_TRANSPARENT_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<void>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+
+/// The reason a map under the transparent key equality gives on its stubs.
+const UMAP_TRANSPARENT_EQUALITY: &str = "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>";
+
+/// The transparent key equality `std::equal_to<>`: the map binds, `len` and
+/// `iter` with it, and `get` is a stub saying why.
 #[test]
-fn test_unordered_map_identity_transparent_equality_is_refused() {
+fn test_unordered_map_identity_transparent_equality_binds() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <functional>
+        #include <memory>
         #include <unordered_map>
+        inline std::unique_ptr<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>>();
+            (*m)[1] = 10;
+            (*m)[2] = 20;
+            (*m)[3] = 30;
+            return m;
+        }
         inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<>>& m) {
+            return static_cast<uint32_t>(m.size() + 100);
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count"],
+        quote! {
+            let m = ffi::make();
+            let r = m.as_ref().unwrap();
+            assert_eq!(r.len(), 3);
+            assert!(!r.is_empty());
+            assert_eq!(ffi::count(r), 103);
+            let items: std::collections::HashSet<(i32, i32)> =
+                r.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 10), (2, 20), (3, 30)].into_iter().collect());
+        },
+        &[UMAP_TRANSPARENT_INT_INT_TYPEDEF],
+        || vec![Box::new(MapStubWithheld("get", UMAP_TRANSPARENT_EQUALITY))],
+    );
+}
+
+/// `std::equal_to<>` is allowed only as a std::unordered_map's key
+/// equality: as a std::map's comparator the map is refused as it always was.
+#[test]
+fn test_map_identity_transparent_equal_to_comparator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <map>
+        inline uint32_t count(const std::map<int, int, std::equal_to<>>& m) {
             return static_cast<uint32_t>(m.size());
         }
     "};
-    assert_unordered_map_refused(hdr, &["count"], "count");
+    assert_map_marker_declined(hdr, &["count"], "count");
+}
+
+/// `std::hash<void>` is not among the arguments autocxx names, beside
+/// `std::equal_to<>` or not, so the map is refused as it always was.
+#[test]
+fn test_unordered_map_identity_void_hash_is_refused() {
+    for hasher in [
+        "std::hash<void>",
+        "std::hash<void>, std::equal_to<>",
+        "std::hash<void>, std::equal_to<int>",
+    ] {
+        let hdr = format!(
+            indoc! {"
+                #include <cstdint>
+                #include <functional>
+                #include <unordered_map>
+                uint32_t count(const std::unordered_map<int, int, {}>&);
+            "},
+            hasher
+        );
+        assert_unordered_map_refused(&hdr, &["count"], "count");
+    }
 }
 
 /// An allocator template of the header's own is refused as for std::map.
@@ -10008,6 +10076,257 @@ fn test_unordered_map_lookup_withheld_user_equality() {
 #[test]
 fn test_unordered_map_lookup_withheld_float_key() {
     assert_unordered_withheld_get_does_not_compile("float_key");
+}
+
+/// std::unordered_map types under the transparent key equality
+/// `std::equal_to<>`, each with a factory `make_<name>` filling it and a
+/// consumer `count_<name>` answering its size plus 100. `ByTens` hashes 1
+/// and 3 alike; the key equality tells them apart.
+const UMAP_TRANSPARENT_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    namespace te {
+    struct ByTens {
+        std::size_t operator()(int k) const { return static_cast<std::size_t>(k / 10); }
+    };
+    }
+    inline std::unique_ptr<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>> make_ints() {
+        auto m = std::make_unique<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>>();
+        (*m)[1] = 10;
+        (*m)[2] = 20;
+        return m;
+    }
+    inline uint32_t count_ints(const std::unordered_map<int, int, std::hash<int>, std::equal_to<>>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::unordered_map<std::string, int, std::hash<std::string>, std::equal_to<>>> make_names() {
+        auto m = std::make_unique<std::unordered_map<std::string, int, std::hash<std::string>, std::equal_to<>>>();
+        (*m)[\"a\"] = 1;
+        return m;
+    }
+    inline uint32_t count_names(const std::unordered_map<std::string, int, std::hash<std::string>, std::equal_to<>>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::unordered_map<int, int, te::ByTens, std::equal_to<>>> make_by_tens() {
+        auto m = std::make_unique<std::unordered_map<int, int, te::ByTens, std::equal_to<>>>();
+        (*m)[1] = 2;
+        (*m)[3] = 4;
+        return m;
+    }
+    inline uint32_t count_by_tens(const std::unordered_map<int, int, te::ByTens, std::equal_to<>>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+"};
+
+/// The methods `get`'s refusal withholds, each a stub where the map has it.
+const MAP_GET_FOLLOWERS: &[&str] = &[
+    "get",
+    "index_mut",
+    "try_insert",
+    "insert_or_assign",
+    "erase",
+];
+
+/// Under `std::equal_to<>` every lookup and insertion method is a stub with
+/// no C++ behind it, `get_str` is absent and `len`, `is_empty` and `iter`
+/// are generated; under a hasher of the header's own besides, the stubs give
+/// the hasher's reason.
+#[test]
+fn test_unordered_map_lookup_withheld_transparent_equality_is_a_stub() {
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_TRANSPARENT_FIXTURES,
+        &[
+            "make_ints",
+            "count_ints",
+            "make_names",
+            "count_names",
+            "make_by_tens",
+            "count_by_tens",
+        ],
+        &[],
+        quote! {
+            let ints = ffi::make_ints();
+            assert_eq!(ints.len(), 2);
+            assert!(!ints.is_empty());
+            assert_eq!(ffi::count_ints(&ints), 102);
+            let items: std::collections::HashSet<(i32, i32)> =
+                ints.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 10), (2, 20)].into_iter().collect());
+            let names = ffi::make_names();
+            assert_eq!(names.len(), 1);
+            assert_eq!(ffi::count_names(&names), 101);
+            let entries: Vec<(String, i32)> = names
+                .iter()
+                .map(|(k, v): (&cxx::CxxString, &autocxx::c_int)| (k.to_str().unwrap().to_string(), v.0))
+                .collect();
+            assert_eq!(entries, [("a".to_string(), 1)]);
+            let by_tens = ffi::make_by_tens();
+            assert_eq!(by_tens.len(), 2);
+            assert_eq!(ffi::count_by_tens(&by_tens), 102);
+            let items: std::collections::HashSet<(i32, i32)> =
+                by_tens.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 2), (3, 4)].into_iter().collect());
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in MAP_GET_FOLLOWERS {
+                for reason in [
+                    UMAP_TRANSPARENT_EQUALITY,
+                    "the hasher `te::ByTens` is not std::hash<Key>",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+            }
+            checks.push(make_string_absence_finder(vec!["get_str".to_string()]));
+            for shim in [
+                "_autocxx_get_0x",
+                "_autocxx_get_str_0x",
+                "_autocxx_index_mut_0x",
+                "_autocxx_try_insert_0x",
+                "_autocxx_insert_or_assign_0x",
+                "_autocxx_erase_0x",
+            ] {
+                checks.push(Box::new(CppLineCountOf(vec![shim.to_string()], 0)));
+            }
+            checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 3)));
+            checks
+        },
+    );
+}
+
+/// `call` on the std::unordered_map `make` makes from
+/// [`UMAP_TRANSPARENT_FIXTURES`] does not compile: rustc finds no method.
+fn assert_transparent_equality_call_does_not_compile(make: &str, call: TokenStream) {
+    let make_id = quote::format_ident!("{}", make);
+    let err = do_run_test(
+        "",
+        UMAP_TRANSPARENT_FIXTURES,
+        quote! {
+            let m = ffi::#make_id();
+            #call
+        },
+        directives_from_lists(&[make], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a withheld method was callable");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0599"),
+            "expected no such method, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_unordered_map_lookup_withheld_transparent_equality() {
+    assert_transparent_equality_call_does_not_compile(
+        "make_ints",
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let _ = m.get(key());
+        },
+    );
+    assert_transparent_equality_call_does_not_compile(
+        "make_names",
+        quote! { let _ = m.get_str("a"); },
+    );
+}
+
+/// A class named `c_void` is no `void`: its `std::equal_to` is a key
+/// equality of the header's own, and the stubs say so.
+#[test]
+fn test_unordered_map_lookup_withheld_equality_over_a_class_named_c_void() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <memory>
+        #include <unordered_map>
+        namespace demo {
+        struct c_void {
+            int value;
+            c_void(int v) : value(v) {}
+        };
+        inline bool operator==(const c_void& a, const c_void& b) { return a.value == b.value; }
+        }
+        inline std::unique_ptr<std::unordered_map<int, int, std::hash<int>, std::equal_to<demo::c_void>>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int, std::hash<int>, std::equal_to<demo::c_void>>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<demo::c_void>>& m) {
+            return static_cast<uint32_t>(m.size() + 100);
+        }
+    "};
+    run_map_fixture_test_for(
+        UMAP,
+        hdr,
+        &["make", "count"],
+        &[],
+        quote! {
+            let m = ffi::make();
+            assert_eq!(ffi::count(&m), 101);
+            let items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 2)]);
+        },
+        || {
+            MAP_GET_FOLLOWERS
+                .iter()
+                .map(|method| -> autocxx_integration_tests::CodeChecker {
+                    Box::new(MapStubWithheld(
+                        method,
+                        "the key equality `std::equal_to<demo::c_void>` is not std::equal_to<Key>; autocxx cannot establish that it does not throw",
+                    ))
+                })
+                .chain(std::iter::once(make_string_absence_finder(vec![
+                    "transparent std::equal_to".to_string(),
+                ])))
+                .collect()
+        },
+    );
+}
+
+/// `new` on a map under `std::equal_to<>` makes an empty map C++ reads back;
+/// under a hasher of the header's own besides, `new` is a stub.
+#[test]
+fn test_unordered_map_new_transparent_equality() {
+    const HOLDER: &str = "std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete";
+    let holder = quote::format_ident!("{}", HOLDER);
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_TRANSPARENT_FIXTURES,
+        &["count_ints", "count_by_tens"],
+        &[],
+        quote! {
+            let m = ffi::#holder::new();
+            assert!(!m.is_null());
+            assert!(m.is_empty());
+            assert_eq!(m.len(), 0);
+            assert_eq!(m.iter().count(), 0);
+            assert_eq!(ffi::count_ints(&m), 100);
+            assert!(ffi::#holder::new().is_empty());
+        },
+        || {
+            let mut checks = map_new_checks(&UMAP_NEW, HOLDER);
+            checks.push(Box::new(MapStubWithheld("get", UMAP_TRANSPARENT_EQUALITY)));
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the hasher `te::ByTens` is not the standard library's default",
+            )));
+            checks
+        },
+    );
 }
 
 /// Runs `rust` against `std::unordered_map<int, int>` from `make_ints` and
