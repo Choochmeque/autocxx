@@ -42,8 +42,8 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface, MapShim, Provenance,
-        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface, InsertedValue, MapShim,
+        Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -182,6 +182,18 @@ struct SubclassFunction<'a> {
     fun: &'a CppFunction,
     /// See [`RustSubclassFnDetails::cpp_super_fn_name`].
     cpp_super_fn_name: Option<&'a Ident>,
+}
+
+/// Which of a bound `std::map`'s C++ helpers to write besides `len` and
+/// `is_empty`.
+struct MapShims {
+    get: bool,
+    get_str: bool,
+    index_mut: bool,
+    iter: bool,
+    /// `try_insert`, `insert_or_assign` and `erase`, and how the first two
+    /// take the value.
+    insertion: Option<InsertedValue>,
 }
 
 impl<'a> CppCodeGenerator<'a> {
@@ -336,15 +348,14 @@ impl<'a> CppCodeGenerator<'a> {
                         Some(HolderSurface::Map { lookup }) => {
                             let policy = &self.config.unsafe_policy;
                             let (get, iter) = lookup.operations(policy);
-                            let get_str = lookup.get_str(policy).is_some();
-                            let index_mut = lookup.index_mut(policy).is_ok();
-                            self.generate_map_shims(
-                                api.name(),
-                                get.is_ok(),
-                                get_str,
-                                index_mut,
-                                iter.is_ok(),
-                            )
+                            let shims = MapShims {
+                                get: get.is_ok(),
+                                get_str: lookup.get_str(policy).is_some(),
+                                index_mut: lookup.index_mut(policy).is_ok(),
+                                iter: iter.is_ok(),
+                                insertion: lookup.insertion(policy).ok().map(|(_, _, form)| form),
+                            };
+                            self.generate_map_shims(api.name(), &shims)
                         }
                         None => {}
                     }
@@ -1228,11 +1239,12 @@ impl<'a> CppCodeGenerator<'a> {
         })
     }
 
-    /// The C++ helpers behind `len`, `is_empty` and, with `get` and `iter`,
-    /// `get` and `iter` on a bound `std::map`.
+    /// The C++ helpers behind the methods of a bound `std::map`: `len` and
+    /// `is_empty` always, the others as `which` says.
     ///
     /// Written against the typedef's member types, so no argument is spelled
-    /// again. Nothing here mutates or copies: `get` is one `find`, answering
+    /// again. Nothing but `try_insert`, `insert_or_assign` and `erase`
+    /// mutates or copies: `get` is one `find`, answering
     /// the address of the mapped value in the map's own node, or null.
     /// `find` with `std::less` over the keys `get` is generated for cannot
     /// throw. `iter` allocates the cursor, which holds two `const_iterator`s
@@ -1244,28 +1256,36 @@ impl<'a> CppCodeGenerator<'a> {
     /// cxx's thunks are `noexcept`. `index_mut` is `get` on a mutable map,
     /// answering a `mapped_type*`: for a const `mapped_type` that is a
     /// pointer to const, which cxx's typed function pointer refuses.
-    fn generate_map_shims(
-        &mut self,
-        tn: &QualifiedName,
-        get: bool,
-        get_str: bool,
-        index_mut: bool,
-        iter: bool,
-    ) {
+    ///
+    /// `try_insert` and `insert_or_assign` find the place with `lower_bound`
+    /// and insert with `emplace_hint` from copies of the arguments, so a
+    /// present key consumes and allocates nothing on any standard library;
+    /// `emplace`, `insert` and C++17's `try_emplace` differ there or are not
+    /// C++14. A failed allocation aborts, as cxx's thunks are `noexcept`.
+    fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = vec![MapShim::Len, MapShim::IsEmpty];
-        if get {
+        if which.get {
             shims.push(MapShim::Get);
         }
-        if get_str {
+        if which.get_str {
             shims.push(MapShim::GetStr);
         }
-        if index_mut {
+        if which.index_mut {
             shims.push(MapShim::IndexMut);
         }
+        if which.insertion.is_some() {
+            shims.extend([MapShim::TryInsert, MapShim::InsertOrAssign, MapShim::Erase]);
+        }
+        let value_param = match which.insertion {
+            Some(InsertedValue::ByReference) => format!("const {holder}::mapped_type& value"),
+            _ => format!("{holder}::mapped_type value"),
+        };
+        let insert_new = "self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true;";
+        let find_hint = "const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first);";
         let mut lines = Vec::new();
-        if iter {
+        if which.iter {
             lines.push(format!(
                 "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
             ));
@@ -1289,6 +1309,15 @@ impl<'a> CppCodeGenerator<'a> {
                     MapShim::IndexMut => format!(
                         "inline {holder}::mapped_type* {name}({holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
+                    MapShim::TryInsert => format!(
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ return false; }} {insert_new} }}"
+                    ),
+                    MapShim::InsertOrAssign => format!(
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ autocxx_hint->second = value; return false; }} {insert_new} }}"
+                    ),
+                    MapShim::Erase => format!(
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key) {{ return self.erase(key) != 0; }}"
+                    ),
                     MapShim::Iter => format!(
                         "inline ::std::unique_ptr<{cursor}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{self.begin(), self.end()}}); }}"
                     ),
@@ -1303,8 +1332,11 @@ impl<'a> CppCodeGenerator<'a> {
             Header::System("memory"),
             Header::System("cstddef"),
         ];
-        if get_str {
+        if which.get_str {
             headers.extend([Header::System("string"), Header::CxxH]);
+        }
+        if which.insertion.is_some() {
+            headers.extend([Header::System("tuple"), Header::System("utility")]);
         }
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),

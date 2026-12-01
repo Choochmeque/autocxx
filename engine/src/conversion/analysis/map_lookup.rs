@@ -350,7 +350,8 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{lookup_arguments, LookupArgument};
-    use crate::conversion::api::{MapLookup, MapLookupRefusal, MutableValue};
+    use crate::conversion::api::{InsertedValue, MapLookup, MapLookupRefusal, MutableValue};
+    use crate::types::QualifiedName;
     use autocxx_parser::UnsafePolicy;
     use syn::{parse_quote, Type};
 
@@ -602,6 +603,106 @@ mod tests {
         assert!(matches!(
             MapLookup::Withheld(MapLookupRefusal::TransparentComparator).index_mut(&safe),
             Err(MapLookupRefusal::TransparentComparator)
+        ));
+    }
+
+    /// The lookup `lookup_arguments` and type conversion make of `key` and
+    /// `value`, with the mapped class `value_class`.
+    fn typed(key: Type, value: Type, value_class: Option<&str>) -> MapLookup {
+        let comparator = less(&key);
+        let arguments = lookup_arguments(&map(&key, &value, &comparator)).unwrap();
+        MapLookup::Typed {
+            key: Box::new(crate::minisyn::Type(arguments.key.ty)),
+            value: Box::new(crate::minisyn::Type(arguments.value.ty)),
+            value_class: value_class.map(QualifiedName::new_from_cpp_name),
+            deps: Default::default(),
+            get_withheld: arguments.comparator.err(),
+            string_key: arguments.string_key,
+            value_mut: arguments.value_mut,
+        }
+    }
+
+    fn insertion(lookup: &MapLookup) -> Result<InsertedValue, MapLookupRefusal> {
+        lookup
+            .insertion(&UnsafePolicy::AllFunctionsSafe)
+            .map(|(_, _, form)| form)
+    }
+
+    #[test]
+    fn scalar_values_are_inserted_by_value_and_strings_by_reference() {
+        for (key, value) in [
+            (int(), int()),
+            (
+                parse_quote! { __bindgen_marker_CppName<bool, "bool"> },
+                parse_quote! { __bindgen_marker_CppName<f64, "double"> },
+            ),
+            (
+                string(),
+                parse_quote! { __bindgen_marker_CppName<f32, "float"> },
+            ),
+        ] {
+            assert_eq!(
+                insertion(&typed(key, value, None)).unwrap(),
+                InsertedValue::ByValue
+            );
+        }
+        assert_eq!(
+            insertion(&typed(int(), string(), None)).unwrap(),
+            InsertedValue::ByReference
+        );
+        assert_eq!(
+            insertion(&typed(string(), string(), None)).unwrap(),
+            InsertedValue::ByReference
+        );
+    }
+
+    #[test]
+    fn a_class_value_is_not_inserted() {
+        let lookup = typed(
+            int(),
+            parse_quote! { __bindgen_marker_CppName<root::ns::V, "ns::V"> },
+            Some("ns::V"),
+        );
+        assert!(lookup.index_mut(&UnsafePolicy::AllFunctionsSafe).is_ok());
+        let refusal = insertion(&lookup).unwrap_err();
+        assert!(matches!(&refusal, MapLookupRefusal::ClassValueInsertion(v) if v == "ns::V"));
+        let text = refusal.to_string();
+        assert!(
+            text.contains("the mapped type `ns::V` is a class"),
+            "{text}"
+        );
+        assert!(
+            text.contains("try_insert, insert_or_assign and erase"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn insertion_follows_get() {
+        let comparator: Type = parse_quote! { __bindgen_marker_CppName<root::ByDesc, "ByDesc"> };
+        let arguments = lookup_arguments(&map(&int(), &int(), &comparator)).unwrap();
+        let withheld = MapLookup::Typed {
+            key: Box::new(crate::minisyn::Type(arguments.key.ty)),
+            value: Box::new(crate::minisyn::Type(arguments.value.ty)),
+            value_class: None,
+            deps: Default::default(),
+            get_withheld: arguments.comparator.err(),
+            string_key: false,
+            value_mut: arguments.value_mut,
+        };
+        assert!(matches!(
+            insertion(&withheld),
+            Err(MapLookupRefusal::UserComparator(_))
+        ));
+        assert!(matches!(
+            typed(int(), int(), None).insertion(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(MapLookupRefusal::WrappedReferences)
+        ));
+        assert!(matches!(
+            insertion(&MapLookup::Withheld(MapLookupRefusal::FloatKey(
+                "float".to_string()
+            ))),
+            Err(MapLookupRefusal::FloatKey(_))
         ));
     }
 }

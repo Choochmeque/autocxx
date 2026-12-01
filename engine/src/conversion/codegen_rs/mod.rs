@@ -57,8 +57,8 @@ use super::{
     },
     api::{
         map_cursor_name, map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CustomPtrShim, HolderSurface, MapLookup, MapShim, MutableValue, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        CustomPtrShim, HolderSurface, InsertedValue, MapLookup, MapShim, MutableValue,
+        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -1823,10 +1823,10 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     /// Declare a bound `std::map`'s C++ helpers in the bridge, and put `len`,
-    /// `is_empty`, `get`, `index_mut` and `iter` on the map itself. Where
-    /// `get`, `index_mut` or `iter` is withheld, an associated function of
-    /// that name carries the reason, so `map.get(..)`, `map.index_mut(..)` or
-    /// `map.iter()` does not compile.
+    /// `is_empty`, `get`, `index_mut`, `try_insert`, `insert_or_assign`,
+    /// `erase` and `iter` on the map itself. Where any but the first two is
+    /// withheld, an associated function of that name carries the reason, so
+    /// calling it as a method does not compile.
     fn generate_map_surface(
         &self,
         name: &QualifiedName,
@@ -1966,6 +1966,71 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             }
         };
+        let insertion: [ImplItem; 3] = match lookup.insertion(self.unsafe_policy) {
+            Ok((key, value, form)) => {
+                let (key, value): (&Type, &Type) = (key, value);
+                let try_insert_id = make_ident(MapShim::TryInsert.cpp_name(name, self.config));
+                let insert_or_assign_id =
+                    make_ident(MapShim::InsertOrAssign.cpp_name(name, self.config));
+                let erase_id = make_ident(MapShim::Erase.cpp_name(name, self.config));
+                let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+                let bridge_value = unqualify_type(value.clone(), self.bridge_type_names);
+                let (value_param, bridge_value_param): (Type, Type) = match form {
+                    InsertedValue::ByValue => (value.clone(), bridge_value),
+                    InsertedValue::ByReference => {
+                        (parse_quote! { &#value }, parse_quote! { &#bridge_value })
+                    }
+                };
+                for id in [&try_insert_id, &insert_or_assign_id] {
+                    result.extern_c_mod_items.push(parse_quote! {
+                        fn #id(self_: Pin<&mut #bridge_id>, key: &#bridge_key, value: #bridge_value_param) -> bool;
+                    });
+                }
+                result.extern_c_mod_items.push(parse_quote! {
+                    fn #erase_id(self_: Pin<&mut #bridge_id>, key: &#bridge_key) -> bool;
+                });
+                let try_insert_doc = map_try_insert_doc();
+                let insert_or_assign_doc = map_insert_or_assign_doc();
+                let erase_doc = map_erase_doc();
+                [
+                    parse_quote! {
+                        #[doc = #try_insert_doc]
+                        pub fn try_insert(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                            cxxbridge::#try_insert_id(self, key, value)
+                        }
+                    },
+                    parse_quote! {
+                        #[doc = #insert_or_assign_doc]
+                        pub fn insert_or_assign(self: ::core::pin::Pin<&mut Self>, key: &#key, value: #value_param) -> ::core::primitive::bool {
+                            cxxbridge::#insert_or_assign_id(self, key, value)
+                        }
+                    },
+                    parse_quote! {
+                        #[doc = #erase_doc]
+                        pub fn erase(self: ::core::pin::Pin<&mut Self>, key: &#key) -> ::core::primitive::bool {
+                            cxxbridge::#erase_id(self, key)
+                        }
+                    },
+                ]
+            }
+            Err(refusal) => {
+                let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
+                [
+                    parse_quote! {
+                        #[doc = #doc]
+                        fn try_insert(_uhoh: autocxx::BindingGenerationFailure) {}
+                    },
+                    parse_quote! {
+                        #[doc = #doc]
+                        fn insert_or_assign(_uhoh: autocxx::BindingGenerationFailure) {}
+                    },
+                    parse_quote! {
+                        #[doc = #doc]
+                        fn erase(_uhoh: autocxx::BindingGenerationFailure) {}
+                    },
+                ]
+            }
+        };
         let iter: ImplItem = match iter {
             Ok((key, value)) => {
                 let (key, value): (&Type, &Type) = (key, value);
@@ -2079,6 +2144,8 @@ impl<'a> RsCodeGenerator<'a> {
                 #get_str
 
                 #index_mut
+
+                #(#insertion)*
 
                 #iter
             }
@@ -3281,6 +3348,30 @@ fn map_index_mut_doc() -> String {
      Needs the map pinned: `map.pin_mut().index_mut(&k)`. Named like \
      `CxxVector::index_mut` because `Pin::get_mut` takes `get_mut`. While \
      the result lives C++ must not mutate or destroy the map."
+        .to_string()
+}
+
+fn map_try_insert_doc() -> String {
+    "Inserts `value` under `key` if no entry has that key, and answers \
+     whether it did. An entry already there keeps its value: unlike Rust's \
+     `insert`, nothing is overwritten.\n\n\
+     C++ copies `key` and `value` into a new node; if that allocation fails \
+     the process aborts. Needs the map pinned: \
+     `map.pin_mut().try_insert(&k, v)`."
+        .to_string()
+}
+
+fn map_insert_or_assign_doc() -> String {
+    "Stores `value` under `key`, assigning it over the value of an entry \
+     already there, and answers whether a new entry was inserted.\n\n\
+     C++ copies `key` and `value`; if an allocation fails the process aborts. \
+     Needs the map pinned: `map.pin_mut().insert_or_assign(&k, v)`."
+        .to_string()
+}
+
+fn map_erase_doc() -> String {
+    "Removes the entry under `key`, and answers whether there was one.\n\n\
+     Needs the map pinned: `map.pin_mut().erase(&k)`."
         .to_string()
 }
 

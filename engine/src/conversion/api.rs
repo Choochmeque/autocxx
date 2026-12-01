@@ -165,6 +165,15 @@ pub(crate) enum MutableValue {
     Pinned,
 }
 
+/// How `try_insert` and `insert_or_assign` take the mapped value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InsertedValue {
+    /// By value: bool, a built-in integer, f32 or f64.
+    ByValue,
+    /// By reference, copied by C++: std::string.
+    ByReference,
+}
+
 /// One operation's (key, mapped) bridge types, or why it is withheld.
 pub(crate) type MapOperation<'a> = Result<(&'a Type, &'a Type), MapLookupRefusal>;
 
@@ -220,6 +229,27 @@ impl MapLookup {
             Self::Withheld(refusal) => Err(refusal.clone()),
         }
     }
+
+    /// The bridge types of `try_insert`, `insert_or_assign` and `erase`, and
+    /// how the first two take the value: where `get` is generated and the
+    /// mapped type is not a class, otherwise `get`'s refusal or the class's.
+    pub(crate) fn insertion(
+        &self,
+        policy: &UnsafePolicy,
+    ) -> Result<(&Type, &Type, InsertedValue), MapLookupRefusal> {
+        let (key, value, form) = self.index_mut(policy)?;
+        match (self, form) {
+            (
+                Self::Typed {
+                    value_class: Some(class),
+                    ..
+                },
+                _,
+            ) => Err(MapLookupRefusal::ClassValueInsertion(class.to_cpp_name())),
+            (_, MutableValue::Plain) => Ok((key, value, InsertedValue::ByValue)),
+            (_, MutableValue::Pinned) => Ok((key, value, InsertedValue::ByReference)),
+        }
+    }
 }
 
 /// Why a bound `std::map` has no `get` or no `iter`. Displayed as the reason
@@ -241,6 +271,7 @@ pub(crate) enum MapLookupRefusal {
     ContainerValue(String),
     OtherValue(String),
     WrappedReferences,
+    ClassValueInsertion(String),
 }
 
 const MAP_KEYS: &str =
@@ -298,6 +329,10 @@ impl std::fmt::Display for MapLookupRefusal {
                 f,
                 "the unsafe_references_wrapped safety policy hands C++ references to Rust as CppRef, and get and iter would hand out plain Rust references"
             ),
+            Self::ClassValueInsertion(v) => write!(
+                f,
+                "the mapped type `{v}` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be copied into the map"
+            ),
         }
     }
 }
@@ -317,6 +352,13 @@ pub(crate) enum MapShim {
     GetStr,
     /// [`MapShim::Get`] on a mutable map, answering a mutable address.
     IndexMut,
+    /// Inserts with `emplace_hint` after `lower_bound` unless the key is
+    /// present.
+    TryInsert,
+    /// [`MapShim::TryInsert`], assigning the value where the key is present.
+    InsertOrAssign,
+    /// `std::map::erase` by key.
+    Erase,
     /// Makes the cursor `next` walks: the map's `begin` and `end`.
     Iter,
     /// Writes the addresses of the cursor's key and mapped value and
@@ -334,6 +376,9 @@ impl MapShim {
             Self::Get => "get",
             Self::GetStr => "get_str",
             Self::IndexMut => "index_mut",
+            Self::TryInsert => "try_insert",
+            Self::InsertOrAssign => "insert_or_assign",
+            Self::Erase => "erase",
             Self::Iter => "iter",
             Self::Next => "next",
         }
