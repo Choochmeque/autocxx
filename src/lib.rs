@@ -715,6 +715,54 @@ macro_rules! throws {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
+/// States that a C++ class is nothrow move-constructible and nothrow
+/// move-assignable, so that a bound `std::map` or `std::unordered_map` whose
+/// mapped type it is gets `try_insert`, `insert_or_assign` and `erase`.
+///
+/// The syntax is:
+/// `movable!("ns::Widget")`
+///
+/// Name the class in full as C++ spells it, a member class with the class
+/// which declares it: `movable!("ns::Outer::Value")`.
+///
+/// Without the directive those three methods are stubs for a class mapped
+/// type, because autocxx cannot tell whether C++ can move the class into the
+/// map. With it, the value is passed in a [`cxx::UniquePtr`]:
+///
+/// ```rust,ignore
+/// let w = ffi::make_widget(); // a UniquePtr<Widget>
+/// map.pin_mut().try_insert(&key, w);
+/// ```
+///
+/// C++ moves the value out of the pointee into the map's new node, or for
+/// `insert_or_assign` over an existing entry move-assigns it, and destroys
+/// the moved-from object with the [`cxx::UniquePtr`]. `try_insert` on a key
+/// already present moves nothing: the value is destroyed untouched. A null
+/// [`cxx::UniquePtr`] panics before anything reaches C++.
+///
+/// # What is claimed, and what checks it
+///
+/// The claim is `std::is_nothrow_move_constructible` and
+/// `std::is_nothrow_move_assignable` of the class, and each generated helper
+/// `static_assert`s the trait it needs, so a false claim fails the C++ build
+/// with a message naming the class and this directive. `noexcept` is required,
+/// not merely movable: the helpers are called through cxx's `noexcept`
+/// boundary, and an exception thrown by a move would terminate the process. A
+/// class whose moves the compiler declares - one holding `std::string`,
+/// `std::vector` or plain data, say - is nothrow-movable; a class declaring its
+/// own move constructor or move assignment without `noexcept` is not.
+///
+/// A class autocxx knows to be abstract, or to have no destructor it may call,
+/// keeps the stubs, which say why. A directive which names no class mapped by
+/// a bound map is a build error, since it permitted nothing.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! movable {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
 /// Promise that the reference a C++ function returns points into one named
 /// parameter, so that the Rust binding can give the returned reference that
 /// parameter's lifetime.

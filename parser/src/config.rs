@@ -30,7 +30,7 @@ use crate::derives::DeriveMap;
 use crate::enum_style::{EnumStyle, EnumStyleMap};
 use crate::stable_hash::stable_hash;
 use crate::{
-    directives::{get_directives, BLOCK_FUNCTIONS, RETURNS_BORROW_FROM},
+    directives::{get_directives, BLOCK_FUNCTIONS, MOVABLE, RETURNS_BORROW_FROM},
     RustPath,
 };
 
@@ -290,6 +290,20 @@ impl DirectiveList {
     }
 }
 
+/// A [`DirectiveList`] for a directive added after [`ConfigHash`] keyed
+/// archives: it feeds the hasher nothing while empty, so a block which does not
+/// use the directive keeps the hash it had before the directive existed.
+#[derive(Debug, Default)]
+pub(crate) struct AddedDirectiveList(pub(crate) DirectiveList);
+
+impl Hash for AddedDirectiveList {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if !self.0.is_empty() {
+            self.0.hash(state);
+        }
+    }
+}
+
 /// The `returns_borrow_from!` requests, as function name and borrowed-from
 /// parameter.
 ///
@@ -545,6 +559,9 @@ pub struct IncludeCppConfig {
     pub(crate) returns_borrow_from: BorrowSourceList,
     pub(crate) enum_styles: EnumStyleMap,
     pub(crate) derives: DeriveMap,
+    /// The classes a `movable!` directive states are nothrow move-constructible
+    /// and nothrow move-assignable, named as C++ spells them.
+    pub(crate) movable: AddedDirectiveList,
 }
 
 impl Parse for IncludeCppConfig {
@@ -773,6 +790,17 @@ impl IncludeCppConfig {
             .matches(|entry| function_name_matches_directive(cpp_name, entry))
     }
 
+    /// Whether a `movable!` directive names this class, which is the user
+    /// stating that its move constructor and move assignment exist and do not
+    /// throw.
+    ///
+    /// `cpp_name` is the class as C++ spells it, a member class with its
+    /// enclosing class: `ns::Outer::Value`. The directive is written the same
+    /// way, in full.
+    pub fn is_movable(&self, cpp_name: &str) -> bool {
+        self.movable.0.matches(|request| request == cpp_name)
+    }
+
     /// Note the directives which name a C++ type autocxx met, whatever it
     /// goes on to do with the type.
     ///
@@ -920,7 +948,7 @@ impl IncludeCppConfig {
     /// to be confirmed, and six of them reached this codebase unconfirmed,
     /// among them `throws!`, whose silence costs a `std::terminate` rather
     /// than a missing binding.
-    fn name_matching_directives(&self) -> [(&'static str, &DirectiveList); 6] {
+    fn name_matching_directives(&self) -> [(&'static str, &DirectiveList); 7] {
         let IncludeCppConfig {
             // Confirmed here, each against the query the conversion itself
             // asked. Three of these remove what they match, so this is the only
@@ -931,6 +959,7 @@ impl IncludeCppConfig {
             function_blocklist,
             instantiable,
             returns_borrow_from,
+            movable,
 
             // Confirmed elsewhere, and left alone here so that one directive
             // cannot draw two different complaints:
@@ -979,6 +1008,7 @@ impl IncludeCppConfig {
             (BLOCK_FUNCTIONS, function_blocklist),
             ("instantiable", instantiable),
             (RETURNS_BORROW_FROM, &returns_borrow_from.functions),
+            (MOVABLE, &movable.0),
         ]
     }
 
@@ -1573,6 +1603,59 @@ mod parse_tests {
             returns_borrow_from!("Foo::set", "self")
         };
         assert_eq!(directive_lists.get_hash(), ConfigHash(0x390ede57956b7071));
+    }
+
+    /// `movable!` moves the hash where it is written and nowhere else: the
+    /// literals above are those of blocks from before it existed.
+    #[test]
+    fn test_config_hash_moves_only_with_movable() {
+        let hexathorpe = syn::token::Pound(proc_macro2::Span::call_site());
+        let with: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            movable!("ns::V")
+        };
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        let other: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            movable!("ns::W")
+        };
+        assert_ne!(with.get_hash(), other.get_hash());
+    }
+
+    /// `movable!` names a class exactly as C++ spells it, enclosing classes
+    /// included, and one nothing asked about is reported.
+    #[test]
+    fn test_movable_matching() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            movable!("ns::Outer::Value")
+            movable!("ns::Mispelt")
+        };
+        assert!(config.is_movable("ns::Outer::Value"));
+        assert!(!config.is_movable("Outer::Value"));
+        assert!(!config.is_movable("ns::Outer_Value"));
+        assert!(!config.is_movable("Value"));
+        let unmatched = config.unmatched_directives();
+        assert_eq!(unmatched.len(), 1);
+        assert_eq!(unmatched[0].directive, "movable");
+        assert_eq!(unmatched[0].request, "ns::Mispelt");
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_movable_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            movable!("ns::Outer::Value")
+            movable!("Pt")
+        };
+        let reparsed: IncludeCppConfig =
+            syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
+        assert!(reparsed.is_movable("ns::Outer::Value"));
+        assert!(reparsed.is_movable("Pt"));
+        assert_eq!(reparsed.get_hash(), config.get_hash());
     }
 
     /// The hash is an archive key for the block as written. What a conversion
