@@ -1,0 +1,448 @@
+Subject: Report namespace-scope overload set members through `ParseCallbacks`
+
+bindgen parses a function at namespace scope and nothing else that shares its
+name. A function template reaches `Item::parse` as a `CXCursor_FunctionTemplate`
+and is passed over among the cursor kinds deliberately left unhandled, and a
+`using other::f;` is passed over in the same list. Neither is generated, which
+is right for bindgen's own output: a template has no monomorphization to emit,
+and a using-declaration is a second name for declarations that already exist.
+
+But both change what the name means to C++. A consumer which names a function
+back to C++ by itself - `&ns::f`, or `decltype(&ns::f)` to read the function's
+type off the compiler - is relying on `ns::f` being one function, and C++
+rejects the expression outright once the name is an overload set: overloaded
+functions, a function beside a function template of the same name, or a
+function beside a using-declaration which brings more of them in. Nothing in
+bindgen's output tells those apart. Counting the functions bindgen generated
+does not either, because that count depends on what was allowlisted and
+blocklisted and on which declarations bindgen could parse at all.
+
+`--report-namespace-scope-overload-set-members` walks the translation unit
+after parsing and reports, through `denote_namespace_scope_overload_set_member`,
+every namespace-scope function, function template and using-declaration: its
+name, what kind of declaration it is, and the namespaces it is a member of,
+each with whether it is inline or unnamed, since qualified lookup in a
+namespace finds the members of its inline namespaces as its own. The walk enters
+namespaces and linkage specifications only, which is where qualified lookup of
+a namespace member looks: a class's members are not namespace members, a
+declaration in a function body is not found by qualified lookup, and neither is
+a function declared only as a friend. Each declaration is reported under its
+semantic scope, so the out-of-line definition of `ns::f` written at file scope
+is a member of `ns`, and an out-of-line definition of a member function
+template is not reported at all. A function or function template declared more
+than once in a namespace is one member of it and is reported once; one declared
+in several namespaces - an `extern "C"` function, which is the same function
+however many namespaces declare it - is a member of each and is reported in
+each. A using-declaration has no entity of its own and is reported each time it
+is written.
+
+Each function also comes with the names of the attributes written on it and on
+its parameters. A name can be one function and still not be one whose address
+may be taken: clang refuses `&f` for a function with a `pass_object_size`
+parameter or a non-tautological `enable_if`, and both are among the many
+attributes libclang exposes only as `CXCursor_UnexposedAttr`. The name an
+attribute is spelled with is read off its tokens, which is all there is to tell
+one such attribute from another. An attribute a macro wrote is left unnamed:
+the extent libclang gives it is then not its own text, and reading tokens from
+it names whatever happens to be there. The attributes libclang does expose are
+named by their cursor kind however they are written, so a `visibility` or
+`dllimport` behind an export macro is still named. `Cursor::is_from_macro_expansion`
+is made `pub(crate)` for this.
+
+This is the namespace-scope counterpart of the reports a class's member
+function templates and using-declarations already have through
+`denote_member_function_template` and `denote_using_declaration`.
+
+Opt-in because a header which includes the standard library declares a great
+many functions, and because a report made unconditionally would be a new one
+for every consumer which already implements `ParseCallbacks`. With the option
+off nothing changes at all, and with it on nothing generated changes either.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -603,6 +603,36 @@
+     /// would name, or call, a different one.
+     fn denote_volatile_member(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report one declaration that qualified name lookup at namespace scope
++    /// finds under a function's name: a function, a function template or a
++    /// using-declaration.
++    ///
++    /// bindgen parses neither a function template nor a using-declaration and
++    /// generates nothing for either, so nothing in its output says that a
++    /// function shares its name with one. A consumer which names a function
++    /// back to C++ by itself - `&ns::f`, `decltype(&ns::f)` - has to know
++    /// whether that name is one function or an overload set, because C++
++    /// rejects the expression outright for a set. Functions are reported as
++    /// well, every one C++ declares rather than every one bindgen generates,
++    /// so that how many members a name has does not depend on what was
++    /// allowlisted, blocklisted or could not be parsed.
++    ///
++    /// Called after parsing for every namespace-scope declaration of the three
++    /// kinds in the translation unit, whether or not anything is generated
++    /// under its name. A function or function template is reported once per
++    /// namespace however often it is declared there, and once in each
++    /// namespace it is declared in: an `extern "C"` function declared in two
++    /// namespaces is one function, and a member of both namespaces' overload
++    /// sets. A using-declaration is reported once per declaration written. A
++    /// declaration whose semantic parent is a class is not reported, nor is a
++    /// function declared only as a friend, which qualified lookup does not
++    /// find.
++    fn denote_namespace_scope_overload_set_member(
++        &self,
++        _member: NamespaceScopeOverloadSetMemberInfo<'_>,
++    ) {
++    }
++
+     // TODO add callback for ResolvedTypeRef
+ }
+ 
+@@ -1097,8 +1127,72 @@
+     /// no enumeration, or one codegen writes nothing for. The enumeration the
+     /// report is made for is among them.
+     pub parameters: &'a [Option<DiscoveredItemId>],
++}
++
++/// What [`ParseCallbacks::denote_namespace_scope_overload_set_member`]
++/// reports about one declaration.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct NamespaceScopeOverloadSetMemberInfo<'a> {
++    /// The namespaces the declaration is a member of, outermost first, and
++    /// none for the global namespace. These are its semantic scope rather
++    /// than where it is written: `void ns::f() {}` at file scope is a member
++    /// of `ns`.
++    pub namespaces: &'a [EnclosingNamespace],
++
++    /// The name, as C++ spells it.
++    pub name: &'a str,
++
++    /// What kind of declaration it is.
++    pub kind: OverloadSetMemberKind,
++
++    /// The names of the attributes written on the declaration and on its
++    /// parameters, across every declaration of it in this namespace: the
++    /// identifier the attribute is spelled with, without a scope - `nodiscard`
++    /// for `[[nodiscard]]`, `cold` for `[[gnu::cold]]`, `pass_object_size` for
++    /// `__attribute__((pass_object_size(0)))`. Some attributes decide what may
++    /// be done with a function's name - clang will not take the address of
++    /// one with a `pass_object_size` parameter or a non-tautological
++    /// `enable_if` - and libclang exposes most attributes as
++    /// `CXCursor_UnexposedAttr` and nothing more, so the spelling is what
++    /// there is to go on. An attribute libclang does expose is named by its
++    /// cursor kind - `visibility`, `dllimport`, `dllexport`,
++    /// `warn_unused_result`, `warn_unused`, `pure`, `const` - however it is
++    /// written. Any other is named by its spelling, and has an empty name
++    /// where it has none in the source to read: an implicit attribute, or one
++    /// a macro wrote, whose extent libclang does not give as its own text.
++    /// Always empty for a using-declaration.
++    pub attributes: &'a [String],
+ }
+ 
++/// One of the namespaces a
++/// [`NamespaceScopeOverloadSetMemberInfo`] says a declaration is a member of.
++#[derive(Debug, Clone, PartialEq, Eq, Hash)]
++#[non_exhaustive]
++pub struct EnclosingNamespace {
++    /// The namespace's name, or `None` for an unnamed namespace.
++    pub name: Option<String>,
++
++    /// Whether the namespace is inline, which makes its members ones that
++    /// qualified lookup in the enclosing namespace finds too.
++    pub is_inline: bool,
++}
++
++/// What kind of declaration a [`NamespaceScopeOverloadSetMemberInfo`]
++/// reports.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum OverloadSetMemberKind {
++    /// A function.
++    Function,
++    /// A function template.
++    FunctionTemplate,
++    /// A using-declaration, `using other::f;`, which brings every declaration
++    /// of the name it names into this namespace. Reported whatever it names:
++    /// libclang reports only part of what such a declaration introduces.
++    UsingDeclaration,
++}
++
+ /// Whether a method is virtual or pure virtual.
+ #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+ pub enum Virtualness {
+--- a/clang.rs
++++ b/clang.rs
+@@ -973,7 +973,7 @@
+ 
+     /// Whether this cursor's location was produced by expanding a macro, as
+     /// opposed to being written where it is used.
+-    fn is_from_macro_expansion(&self) -> bool {
++    pub(crate) fn is_from_macro_expansion(&self) -> bool {
+         unsafe {
+             let location = clang_getCursorLocation(self.x);
+             let (spelling_file, spelling_offset) = spelling_location(location);
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -7068,6 +7068,10 @@
+                 ),
+                 Err(e) => warn!("{e}"),
+             }
++        }
++
++        if context.options().report_namespace_scope_overload_set_members {
++            utils::report_namespace_scope_overload_set_members(context);
+         }
+ 
+         context.resolve_item(context.root_module()).codegen(
+@@ -7098,9 +7102,11 @@
+     use super::{error, CodegenError, CodegenResult, ToRustTyOrOpaque};
+     use crate::callbacks::{
+         CallOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
+-        DiscoveredItemId, Explicitness, MemberFunctionTemplateInfo,
+-        UsingDeclarationInfo, Visibility,
++        DiscoveredItemId, EnclosingNamespace, Explicitness,
++        MemberFunctionTemplateInfo, NamespaceScopeOverloadSetMemberInfo,
++        OverloadSetMemberKind, UsingDeclarationInfo, Visibility,
+     };
++    use crate::clang::Cursor;
+     use crate::ir::comp::{CompInfo, Field, FieldMethods, Method, MethodKind};
+     use crate::ir::context::BindgenContext;
+     use crate::ir::context::{ItemId, TypeId};
+@@ -7947,10 +7953,174 @@
+                         is_const: member.is_const(),
+                         visibility: member.visibility(),
+                         template_parameters: member.template_parameters(),
++                    },
++                );
++            });
++        }
++    }
++
++    /// Report every namespace-scope function, function template and
++    /// using-declaration in the translation unit through
++    /// [`crate::callbacks::ParseCallbacks::denote_namespace_scope_overload_set_member`].
++    ///
++    /// Read off the translation unit rather than the IR, which holds neither
++    /// function templates nor using-declarations, and holds only the functions
++    /// bindgen could parse. The walk enters namespaces and linkage
++    /// specifications, and nothing else: a class's members are not members of
++    /// a namespace, a declaration inside a function body is not found by
++    /// qualified lookup, and neither is a function declared only as a friend.
++    /// Out-of-line definitions are reached where they are written and
++    /// reported under their semantic scope, which is the scope lookup finds
++    /// them in.
++    pub(super) fn report_namespace_scope_overload_set_members(
++        ctx: &BindgenContext,
++    ) {
++        use clang_sys::*;
++
++        let tu = ctx.translation_unit().cursor();
++        let mut seen = crate::HashMap::default();
++        let mut members: Vec<(_, _, _, Vec<String>)> = Vec::new();
++        tu.visit(|cursor| {
++            let kind = match cursor.kind() {
++                CXCursor_FunctionDecl => OverloadSetMemberKind::Function,
++                CXCursor_FunctionTemplate => {
++                    OverloadSetMemberKind::FunctionTemplate
++                }
++                CXCursor_UsingDeclaration => {
++                    OverloadSetMemberKind::UsingDeclaration
++                }
++                // libclang older than 18 reports `extern "C"` as an
++                // unexposed declaration.
++                CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_UnexposedDecl => return CXChildVisit_Recurse,
++                _ => return CXChildVisit_Continue,
++            };
++            let Some(namespaces) =
++                enclosing_namespaces(cursor.semantic_parent(), tu)
++            else {
++                return CXChildVisit_Continue;
++            };
++            if kind == OverloadSetMemberKind::UsingDeclaration {
++                members.push((namespaces, cursor.spelling(), kind, vec![]));
++                return CXChildVisit_Continue;
++            }
++            let attributes = attribute_names(&cursor);
++            // A redeclaration or an out-of-line definition is the same member
++            // of the same namespace again, and any attribute it adds is one
++            // the function has. The same entity declared in another namespace
++            // - an `extern "C"` function, whose name is the same in each - is
++            // a member of that namespace too.
++            let usr = cursor.usr();
++            if let Some(usr) = &usr {
++                if let Some(&index) = seen.get(&(namespaces.clone(), usr.clone())) {
++                    let member: &mut (_, _, _, Vec<String>) = &mut members[index];
++                    member.3.extend(attributes);
++                    return CXChildVisit_Continue;
++                }
++            }
++            if let Some(usr) = usr {
++                seen.insert((namespaces.clone(), usr), members.len());
++            }
++            members.push((namespaces, cursor.spelling(), kind, attributes));
++            CXChildVisit_Continue
++        });
++        for (namespaces, name, kind, attributes) in &members {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_namespace_scope_overload_set_member(
++                    NamespaceScopeOverloadSetMemberInfo {
++                        namespaces,
++                        name,
++                        kind: *kind,
++                        attributes,
+                     },
+                 );
+             });
++        }
++    }
++
++    /// The names of the attributes on `function` and on its parameters. See
++    /// `NamespaceScopeOverloadSetMemberInfo::attributes`.
++    fn attribute_names(function: &Cursor) -> Vec<String> {
++        use clang_sys::*;
++
++        let mut names = Vec::new();
++        function.visit(|child| {
++            if unsafe { clang_isAttribute(child.kind()) } != 0 {
++                names.push(attribute_name(&child));
++            } else if child.kind() == CXCursor_ParmDecl {
++                child.visit(|attribute| {
++                    if unsafe { clang_isAttribute(attribute.kind()) } != 0 {
++                        names.push(attribute_name(&attribute));
++                    }
++                    CXChildVisit_Continue
++                });
++            }
++            CXChildVisit_Continue
++        });
++        names
++    }
++
++    /// The name of an attribute: the one its cursor kind stands for, where
++    /// libclang exposes the kind, and otherwise the identifier it is spelled
++    /// with, the last one before its arguments, which drops a scope such as
++    /// `gnu::`. Empty where nothing is written, and where a macro wrote it:
++    /// the extent libclang gives such an attribute is not its own text.
++    fn attribute_name(attribute: &Cursor) -> String {
++        use clang_sys::*;
++
++        let exposed = match attribute.kind() {
++            CXCursor_VisibilityAttr => "visibility",
++            CXCursor_DLLImport => "dllimport",
++            CXCursor_DLLExport => "dllexport",
++            CXCursor_WarnUnusedResultAttr => "warn_unused_result",
++            CXCursor_WarnUnusedAttr => "warn_unused",
++            CXCursor_PureAttr => "pure",
++            CXCursor_ConstAttr => "const",
++            _ => "",
++        };
++        if !exposed.is_empty() {
++            return exposed.to_string();
++        }
++        if attribute.is_from_macro_expansion() {
++            return String::new();
++        }
++        let tokens = attribute.tokens();
++        let mut name = String::new();
++        for token in tokens.iter() {
++            if token.spelling() == b"(" {
++                break;
++            }
++            if matches!(token.kind, CXToken_Identifier | CXToken_Keyword) {
++                name = String::from_utf8_lossy(token.spelling()).into_owned();
++            }
++        }
++        name
++    }
++
++    /// The namespaces `scope` is, outermost first, or `None` where it is not
++    /// a namespace. A linkage specification is a scope to libclang and none
++    /// to name lookup, so it is passed through.
++    fn enclosing_namespaces(
++        mut scope: Cursor,
++        tu: Cursor,
++    ) -> Option<Vec<EnclosingNamespace>> {
++        use clang_sys::*;
++
++        let mut namespaces = Vec::new();
++        while scope != tu {
++            match scope.kind() {
++                CXCursor_Namespace => namespaces.push(EnclosingNamespace {
++                    name: (!scope.is_anonymous()).then(|| scope.spelling()),
++                    is_inline: scope.is_inline_namespace(),
++                }),
++                CXCursor_LinkageSpec | CXCursor_UnexposedDecl => {}
++                _ => return None,
++            }
++            scope = scope.fallible_semantic_parent()?;
+         }
++        namespaces.reverse();
++        Some(namespaces)
+     }
+ 
+     /// Report the conversion functions of a struct or class through
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -491,6 +491,10 @@
+     /// through `ParseCallbacks`.
+     #[arg(long)]
+     report_comparison_operators: bool,
++    /// Report every namespace-scope function, function template and
++    /// using-declaration through `ParseCallbacks`.
++    #[arg(long)]
++    report_namespace_scope_overload_set_members: bool,
+     /// Always be specific about the 'receiver' of a virtual function.
+     #[arg(long)]
+     use_specific_virtual_function_receiver: bool,
+@@ -747,6 +751,7 @@
+         report_conversion_functions,
+         report_call_operators,
+         report_comparison_operators,
++        report_namespace_scope_overload_set_members,
+         use_specific_virtual_function_receiver,
+         use_distinct_char16_t,
+         use_distinct_wchar_t,
+@@ -1071,6 +1076,7 @@
+             report_conversion_functions,
+             report_call_operators,
+             report_comparison_operators,
++            report_namespace_scope_overload_set_members,
+             use_specific_virtual_function_receiver,
+             use_distinct_char16_t,
+             use_distinct_wchar_t,
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -326,6 +326,31 @@
+         as_args: "--report-comparison-operators",
+     },
+ 
++    /// Report every namespace-scope function, function template and
++    /// using-declaration through
++    /// [`ParseCallbacks::denote_namespace_scope_overload_set_member`].
++    /// bindgen parses neither of the last two, so nothing in its output says
++    /// that a function shares its name with one, and a consumer which names a
++    /// function back to C++ cannot tell one function from an overload set.
++    ///
++    /// Nothing generated changes with the option on. What a consumer gets is
++    /// every declaration qualified lookup finds under a namespace-scope name.
++    ///
++    /// [`ParseCallbacks::denote_namespace_scope_overload_set_member`]:
++    ///     callbacks::ParseCallbacks::denote_namespace_scope_overload_set_member
++    report_namespace_scope_overload_set_members: bool {
++        methods: {
++            /// If this is true, report every namespace-scope function,
++            /// function template and using-declaration through
++            /// `ParseCallbacks`.
++            pub fn report_namespace_scope_overload_set_members(mut self, doit: bool) -> Builder {
++                self.options.report_namespace_scope_overload_set_members = doit;
++                self
++            }
++        },
++        as_args: "--report-namespace-scope-overload-set-members",
++    },
++
+     /// Use a newtype wrapper to denote types which are `const` in their own
+     /// right, as opposed to pointing at something `const`. Rust has no
+     /// spelling for that - `const int` and `int` are both `c_int`, and
