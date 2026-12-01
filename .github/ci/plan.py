@@ -76,16 +76,47 @@ UNITS = [
     {"id": "fmt", "job": "fmt"},
     {"id": "patch-series", "job": "patch-series"},
     {"id": "doc", "job": "doc"},
+    # Not a check: fails on purpose, so that a pull request reduced by
+    # ci:minimal cannot look ready to merge.
+    {"id": "minimal-notice", "job": "minimal-notice", "notice": True},
 ]
 
 UNIT_IDS = [u["id"] for u in UNITS]
 JOBS = list(dict.fromkeys(u["job"] for u in UNITS))
 MATRIX_JOBS = [j for j in JOBS if any("matrix" in u for u in UNITS if u["job"] == j)]
 
-ALL = frozenset(UNIT_IDS)
+ALL = frozenset(u["id"] for u in UNITS if not u.get("notice"))
+
+# What a pull request runs unless its labels say otherwise.
+CORE = frozenset({
+    "test:stable", "test:windows-msvc", "force-wrapper-generation",
+    "examples:stable", "examples:windows-msvc",
+    "clippy", "fmt", "patch-series", "msrv", "doc", "outdated",
+})
+
+# The checks that build nothing or build without running tests.
+MINIMAL = frozenset({"clippy", "fmt", "patch-series", "msrv", "doc", "outdated"})
 
 # What a pull request touching nothing but documentation runs.
 DOCS = frozenset({"fmt", "doc"})
+
+# Pull request labels, each adding units to whatever else is selected. The
+# colour and description are what the label is created with; the book's
+# contributing page documents each one.
+LABELS = {
+    "ci:full": ("0052cc", "CI: run every job and leg", ALL),
+    "ci:toolchains": ("1d76db", "CI: also test and build the examples on beta and nightly",
+                      {"test:beta", "test:nightly", "examples:beta", "examples:nightly"}),
+    "ci:libclang": ("1d76db", "CI: also run the integration suite against each pinned libclang",
+                    {u["id"] for u in UNITS if u["job"] == "test-libclang"}),
+    "ci:windows-gnu": ("1d76db", "CI: also test and build the examples on Windows with GNU",
+                       {"test:windows-gnu", "examples:windows-gnu"}),
+    "ci:macos": ("1d76db", "CI: also test and build the examples on macOS",
+                 {"test:macos", "examples:macos"}),
+    "ci:sanitizer": ("1d76db", "CI: also run the tests under AddressSanitizer", {"sanitizer"}),
+    "ci:minimal": ("c5def5", "CI: only the checks that run no tests; fails until removed",
+                   frozenset()),
+}
 
 # Paths no job in ci.yml builds or reads. fnmatch's `*` crosses `/`.
 DOCS_PATHS = [
@@ -96,6 +127,9 @@ DOCS_PATHS = [
     ".github/dependabot.yml",
     ".github/release.yml",
 ]
+# A change to how CI runs exercises every job it could break.
+CI_PATHS = [".github/workflows/ci.yml", ".github/ci/*"]
+
 # Matched by DOCS_PATHS, but code all the same: src/lib.rs includes it as the
 # crate's documentation, so its examples are doctests.
 NOT_DOCS_PATHS = ["README.md"]
@@ -110,16 +144,19 @@ def is_docs_path(path):
 class Facts:
     """Everything the decision depends on. None means "could not be found out"."""
 
-    def __init__(self, event, changed_files=None, changed_files_error=None):
+    def __init__(self, event, changed_files=None, changed_files_error=None, labels=()):
         self.event = event
         self.changed_files = changed_files
         self.changed_files_error = changed_files_error
+        # A pull request's labels, or the labels a manual run's inputs stand for.
+        self.labels = list(labels)
 
 
 class Plan:
     def __init__(self):
         self.selected = set()
         self.reasons = []
+        self.warnings = []
 
     def select(self, units, reason):
         self.selected |= set(units)
@@ -128,27 +165,63 @@ class Plan:
     def note(self, reason):
         self.reasons.append(reason)
 
+    def warn(self, reason):
+        self.warnings.append(reason)
+        self.reasons.append("Warning: " + reason)
+
 
 def decide(facts):
     plan = Plan()
+    if facts.event == "workflow_dispatch":
+        return decide_labels(plan, facts.labels, "the run's inputs", base=CORE)
     if facts.event != "pull_request":
         plan.select(ALL, "`{}` runs everything.".format(facts.event))
         return plan
 
     if facts.changed_files is None:
-        plan.select(ALL, "Changed files unknown ({}), so everything runs.".format(
+        plan.note("Changed files unknown ({}), so this is treated as a code change.".format(
             facts.changed_files_error or "no reason given"))
+        base = CORE
+    else:
+        code = [f for f in facts.changed_files if not is_docs_path(f)]
+        if facts.changed_files and not code:
+            plan.note("Only documentation changed ({} changed files).".format(
+                len(facts.changed_files)))
+            base = DOCS
+        elif not code:
+            plan.note("No changed files listed, so this is treated as a code change.")
+            base = CORE
+        elif any(fnmatch.fnmatchcase(f, p) for f in code for p in CI_PATHS):
+            plan.select(ALL, "The CI definition changed, so everything runs.")
+            return plan
+        else:
+            plan.note("Code changed ({} of {} changed files, first `{}`).".format(
+                len(code), len(facts.changed_files), code[0]))
+            base = CORE
+    return decide_labels(plan, facts.labels, "labels", base)
+
+
+def decide_labels(plan, labels, source, base):
+    """Applies ci: labels on top of `base`."""
+    ci_labels = sorted(set(label for label in labels if label.startswith("ci:")))
+    for label in ci_labels:
+        if label not in LABELS:
+            plan.warn("Unknown label `{}` ignored; the CI labels are {}.".format(
+                label, ", ".join("`{}`".format(name) for name in LABELS)))
+    if "ci:full" in ci_labels:
+        plan.select(ALL, "`ci:full` from {}: everything runs.".format(source))
         return plan
-    code = [f for f in facts.changed_files if not is_docs_path(f)]
-    if facts.changed_files and not code:
-        plan.select(DOCS, "Only documentation changed ({} changed files), so only the "
-                    "documentation checks run.".format(len(facts.changed_files)))
-        return plan
-    if not code:
-        plan.select(ALL, "No changed files listed, so everything runs.")
-        return plan
-    plan.select(ALL, "Code changed ({} of {} files, first `{}`), so everything runs.".format(
-        len(code), len(facts.changed_files), code[0]))
+    if "ci:minimal" in ci_labels and base == CORE:
+        plan.select(MINIMAL | {"minimal-notice"},
+                    "`ci:minimal` from {}: only the checks that run no tests, plus a job "
+                    "that fails until the label is removed.".format(source))
+    else:
+        plan.select(base, "The {} set runs.".format(
+            "documentation" if base == DOCS else "default"))
+    for label in ci_labels:
+        if label in LABELS and label != "ci:minimal":
+            plan.select(LABELS[label][2], "`{}` from {} adds {}.".format(
+                label, source, ", ".join(sorted(LABELS[label][2]))))
     return plan
 
 
@@ -203,16 +276,23 @@ def pr_changed_files(repo, pr):
 
 def gather_facts(env):
     event = env["GITHUB_EVENT_NAME"]
-    if event != "pull_request":
-        return Facts(event)
     with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
         payload = json.load(f)
+    if event == "workflow_dispatch":
+        # Each boolean input is named after the label it stands for. Values
+        # arrive as booleans or as the strings "true" and "false".
+        inputs = payload.get("inputs") or {}
+        return Facts(event, labels=["ci:" + name for name, value in inputs.items()
+                                    if value is True or value == "true"])
+    if event != "pull_request":
+        return Facts(event)
     pr = payload["pull_request"]
+    labels = [label["name"] for label in pr.get("labels", [])]
     try:
         changed = pr_changed_files(env["GITHUB_REPOSITORY"], pr)
-        return Facts(event, changed_files=changed)
+        return Facts(event, changed_files=changed, labels=labels)
     except RuntimeError as err:
-        return Facts(event, changed_files_error=str(err))
+        return Facts(event, changed_files_error=str(err), labels=labels)
 
 
 def write_outputs(out, path):
@@ -227,6 +307,8 @@ def run_on_runner():
     out = outputs(plan)
     text = summary(plan)
     print(text)
+    for warning in plan.warnings:
+        print("::warning title=CI plan::" + warning)
     for key, value in out.items():
         print("{}={}".format(key, value))
     write_outputs(out, env["GITHUB_OUTPUT"])
@@ -240,28 +322,77 @@ def run_on_runner():
 def facts_from_args(args):
     changed = None if args.changed_unknown else list(args.changed)
     return Facts(args.event, changed_files=changed,
-                 changed_files_error="--changed-unknown" if args.changed_unknown else None)
+                 changed_files_error="--changed-unknown" if args.changed_unknown else None,
+                 labels=args.label)
 
+
+def pr(files=("engine/src/lib.rs",), labels=()):
+    return Facts("pull_request", list(files), labels=labels)
+
+
+DOCS_FILES = ["book/src/tutorial.md", "engine/README.md", "LICENSE-MIT"]
+NOTICE = {"minimal-notice"}
 
 CASES = [
     # (description, Facts, expected selection)
     ("push to main", Facts("push"), ALL),
     ("schedule", Facts("schedule"), ALL),
-    ("manual dispatch", Facts("workflow_dispatch"), ALL),
-    ("docs-only pull request",
-     Facts("pull_request", ["book/src/tutorial.md", "engine/README.md", "LICENSE-MIT"]), DOCS),
-    ("book assets only", Facts("pull_request", ["book/book.toml", "book/mermaid.min.js"]), DOCS),
-    ("root README is the crate docs",
-     Facts("pull_request", ["README.md", "book/src/index.md"]), ALL),
-    ("docs plus code", Facts("pull_request", ["book/src/index.md", "engine/src/lib.rs"]), ALL),
+    ("manual run, every input off", Facts("workflow_dispatch"), CORE),
+    ("manual run, full", Facts("workflow_dispatch", labels=["ci:full", "ci:macos"]), ALL),
+    ("manual run, one group", Facts("workflow_dispatch", labels=["ci:libclang"]),
+     CORE | LABELS["ci:libclang"][2]),
+    ("manual run, minimal", Facts("workflow_dispatch", labels=["ci:minimal"]), MINIMAL | NOTICE),
+    ("docs-only pull request", pr(DOCS_FILES), DOCS),
+    ("book assets only", pr(["book/book.toml", "book/mermaid.min.js"]), DOCS),
+    ("docs-only plus a group", pr(DOCS_FILES, ["ci:macos"]), DOCS | LABELS["ci:macos"][2]),
+    ("docs-only plus ci:minimal", pr(DOCS_FILES, ["ci:minimal"]), DOCS),
+    ("docs-only plus ci:full", pr(DOCS_FILES, ["ci:full"]), ALL),
+    ("root README is the crate docs", pr(["README.md", "book/src/index.md"]), CORE),
+    ("docs plus code", pr(["book/src/index.md", "engine/src/lib.rs"]), CORE),
     ("a rename out of code lists the old name",
-     Facts("pull_request", ["engine/src/notes.md", "engine/src/notes.rs"]), ALL),
-    ("workflow change", Facts("pull_request", [".github/workflows/ci.yml"]), ALL),
-    ("plan change", Facts("pull_request", [".github/ci/plan.py"]), ALL),
-    ("submodule bump", Facts("pull_request", ["engine/third_party/rust-bindgen"]), ALL),
-    ("changed files unknown", Facts("pull_request", None, "API error"), ALL),
-    ("no changed files", Facts("pull_request", []), ALL),
+     pr(["engine/src/notes.md", "engine/src/notes.rs"]), CORE),
+    ("submodule bump", pr(["engine/third_party/rust-bindgen"]), CORE),
+    ("CI definition change", pr([".github/workflows/ci.yml"]), ALL),
+    ("plan change", pr([".github/ci/plan.py", "book/src/contributing.md"]), ALL),
+    ("changed files unknown", Facts("pull_request", None, "API error"), CORE),
+    ("no changed files", pr([]), CORE),
+    ("plain pull request", pr(), CORE),
+    ("ci:libclang", pr(labels=["ci:libclang"]), CORE | LABELS["ci:libclang"][2]),
+    ("ci:libclang and ci:full", pr(labels=["ci:libclang", "ci:full"]), ALL),
+    ("two groups", pr(labels=["ci:toolchains", "ci:windows-gnu"]),
+     CORE | LABELS["ci:toolchains"][2] | LABELS["ci:windows-gnu"][2]),
+    ("ci:minimal", pr(labels=["ci:minimal"]), MINIMAL | NOTICE),
+    ("ci:minimal plus a group", pr(labels=["ci:minimal", "ci:sanitizer"]),
+     MINIMAL | NOTICE | {"sanitizer"}),
+    ("ci:minimal and ci:full", pr(labels=["ci:minimal", "ci:full"]), ALL),
+    ("misspelt ci: label", pr(labels=["ci:libclng"]), CORE),
+    ("labels CI ignores", pr(labels=["bug", "dependencies"]), CORE),
+    ("every group", pr(labels=[name for name in LABELS if name not in ("ci:full", "ci:minimal")]),
+     ALL),
 ]
+
+
+def check_sets():
+    """Invariants of the sets themselves."""
+    problems = []
+    groups = set().union(*(units for _, _, units in LABELS.values()))
+    if not CORE <= ALL or not MINIMAL <= CORE or not DOCS <= CORE:
+        problems.append("expected DOCS and MINIMAL within CORE within ALL")
+    if CORE | groups != ALL:
+        problems.append("no label reaches {}".format(sorted(ALL - CORE - groups)))
+    if not groups <= ALL:
+        problems.append("labels name unknown units {}".format(sorted(groups - ALL)))
+    if decide(pr(labels=["ci:libclng"])).warnings == []:
+        problems.append("a misspelt ci: label gives no warning")
+    return problems
+
+
+def check_book(path):
+    """The contributing page documents every label."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    return ["label `{}` is not documented in {}".format(name, os.path.basename(path))
+            for name in LABELS if "`{}`".format(name) not in text]
 
 
 def check_workflow(path):
@@ -293,6 +424,11 @@ def check_workflow(path):
         gate = "if: needs.plan.outputs.run_{} == 'true'".format(job.replace("-", "_"))
         if "needs: plan" not in block or gate not in block:
             problems.append("job `{}` lacks `needs: plan` or `{}`".format(job, gate))
+    inputs = re.search(r"^  workflow_dispatch:\n    inputs:\n((?:      .*\n|\s*\n)+)", text, re.M)
+    names = set(re.findall(r"^      ([\w-]+):", inputs.group(1), re.M)) if inputs else set()
+    if names != {name[len("ci:"):] for name in LABELS}:
+        problems.append("workflow_dispatch inputs {} do not match the labels {}".format(
+            sorted(names), sorted(LABELS)))
     found = {b.split(":", 1)[0] for b in blocks}
     for job in JOBS:
         if job not in found:
@@ -311,15 +447,23 @@ def self_test():
         if got != set(expected):
             print("     missing: {}".format(sorted(set(expected) - got)))
             print("     extra:   {}".format(sorted(got - set(expected))))
-    workflow = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "workflows", "ci.yml")
-    problems = check_workflow(workflow)
-    for problem in problems:
-        print("FAIL ci.yml: " + problem)
-    if not problems:
-        print("ok   ci.yml consumes exactly the plan's outputs")
-    failures += len(problems)
-    print("{} of {} checks failed".format(failures, len(CASES) + 1) if failures
-          else "all {} cases passed".format(len(CASES)))
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+    checks = [
+        ("the label sets are consistent", check_sets()),
+        ("ci.yml consumes exactly the plan's outputs",
+         check_workflow(os.path.join(root, ".github", "workflows", "ci.yml"))),
+        ("the book documents every label",
+         check_book(os.path.join(root, "book", "src", "contributing.md"))),
+    ]
+    for description, problems in checks:
+        for problem in problems:
+            print("FAIL {}: {}".format(description, problem))
+        if not problems:
+            print("ok   " + description)
+        failures += 1 if problems else 0
+    total = len(CASES) + len(checks)
+    print("{} of {} checks failed".format(failures, total) if failures
+          else "all {} checks passed".format(total))
     return 1 if failures else 0
 
 
@@ -332,6 +476,8 @@ def main():
     what_if.add_argument("--event", default="pull_request")
     what_if.add_argument("--changed", action="append", default=[], metavar="PATH")
     what_if.add_argument("--changed-unknown", action="store_true")
+    what_if.add_argument("--label", action="append", default=[], metavar="NAME",
+                         help="a pull request label, or for a manual run ci:<input>")
     args = parser.parse_args()
     if args.command == "self-test":
         return self_test()

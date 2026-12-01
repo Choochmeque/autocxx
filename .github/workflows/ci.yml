@@ -3,13 +3,47 @@ name: CI
 on:
   push:
     branches: [main]
+  # Labels choose which jobs a pull request runs (see .github/ci/plan.py), so
+  # adding or removing one starts a new run.
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   schedule: [cron: "40 1 * * *"]
+  # Each input stands for the ci: label of the same name.
   workflow_dispatch:
+    inputs:
+      full:
+        description: Every job and leg (ignores the rest)
+        type: boolean
+        default: true
+      toolchains:
+        description: Beta and nightly test and examples legs
+        type: boolean
+        default: false
+      libclang:
+        description: The libclang version matrix
+        type: boolean
+        default: false
+      windows-gnu:
+        description: Windows (gnu) test and examples legs
+        type: boolean
+        default: false
+      macos:
+        description: macOS test and examples legs
+        type: boolean
+        default: false
+      sanitizer:
+        description: Address Sanitizer
+        type: boolean
+        default: false
+      minimal:
+        description: Only the checks that run no tests
+        type: boolean
+        default: false
 
-# A new push to a pull request supersedes the run already going for it. Every
-# other event gets a group of its own, so a run on main, a scheduled run or a
-# manual one is never cancelled and never cancels anything.
+# A new push to a pull request, or a change to its labels, supersedes the run
+# already going for it. Every other event gets a group of its own, so a run on
+# main, a scheduled run or a manual one is never cancelled and never cancels
+# anything.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -58,6 +92,7 @@ jobs:
       run_fmt: ${{ steps.plan.outputs.run_fmt }}
       run_patch_series: ${{ steps.plan.outputs.run_patch_series }}
       run_doc: ${{ steps.plan.outputs.run_doc }}
+      run_minimal_notice: ${{ steps.plan.outputs.run_minimal_notice }}
     steps:
       - uses: actions/checkout@v7
       - id: plan
@@ -430,3 +465,15 @@ jobs:
             cargo rustdoc --color always -p "$package" -- -D warnings
           done
         env: { RUSTDOCFLAGS: -Dwarnings }
+
+  # Fails on purpose: a pull request labelled ci:minimal has run no tests, so
+  # it must not look ready to merge.
+  minimal-notice:
+    name: Reduced by ci:minimal
+    needs: plan
+    if: needs.plan.outputs.run_minimal_notice == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error title=ci:minimal::This pull request ran only the checks that run no tests. Remove the ci:minimal label to run the rest."
+          exit 1

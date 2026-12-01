@@ -22,6 +22,32 @@ A bug fix comes with a test that fails without it; a new feature comes with
 tests covering it. Documentation, comments and pure refactors don't need new
 tests.
 
+## What CI runs on a pull request
+
+A pull request runs a default set of checks: the test suite with stable Rust on
+Linux and with MSVC on Windows, the suite again with wrapper generation forced,
+the examples on the same two platforms, Clippy, rustfmt, rustdoc, the MSRV
+build, the bindgen patch series and the outdated-dependency report. One which
+changes only documentation runs rustfmt and rustdoc. One which changes the CI
+definition itself runs everything.
+
+Labels add to that:
+
+| Label | Adds |
+| --- | --- |
+| `ci:toolchains` | the tests and examples on beta and nightly Rust |
+| `ci:libclang` | the integration suite against each pinned libclang version |
+| `ci:windows-gnu` | the tests and examples on Windows with the GNU toolchain |
+| `ci:macos` | the tests and examples on macOS |
+| `ci:sanitizer` | the tests under AddressSanitizer |
+| `ci:full` | every job |
+| `ci:minimal` | nothing: for work in progress, it cuts the default set down to the checks that run no tests, plus a check that fails until the label is removed |
+
+Adding or removing a label runs the pull request's checks again with the new
+set. The "Plan" job's summary lists what ran and why. Pushes to main and the
+nightly run start every job; Actions → CI → Run workflow starts any combination
+of the groups above on any branch.
+
 ## Use of AI
 
 Use whatever tooling you like, AI assistance included; contributions are judged
