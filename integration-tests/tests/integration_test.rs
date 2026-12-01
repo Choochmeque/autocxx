@@ -4552,7 +4552,7 @@ fn test_map_lookup_member_class_keys_are_withheld_and_enum_values_copied() {
         },
         || {
             let mut checks =
-                get_and_iter_withheld("the key type `mb::Outer::Key` is a class or enumeration");
+                get_and_iter_withheld("the key type `mb::Outer::Key` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys");
             checks.push(Box::new(MapStubWithheld(
                 "get",
                 "the mapped type `mb::Outer::Kind` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it",
@@ -4654,7 +4654,7 @@ fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
         },
         || {
             let mut checks =
-                get_and_iter_withheld("the key type `ns::A::B::Kind` is a class or enumeration");
+                get_and_iter_withheld("the key type `ns::A::B::Kind` is a class or enum; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys");
             checks.push(Box::new(CppMatcher::new(
                 &[
                     "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, ns::A::B::C,",
@@ -7090,7 +7090,7 @@ const MAP_WITHHELD: &[(&str, &str, bool)] = &[
     ),
     (
         "class_key",
-        "the key type `wh::Key` is a class or enumeration",
+        "the key type `wh::Key` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys",
         false,
     ),
     (
@@ -7715,6 +7715,8 @@ fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
             "pub fn get_copied (& self , key : & autocxx :: c_uint) -> :: core :: option :: Option < output :: ev :: Colour >".to_string(),
             "type Item = (& 'a autocxx :: c_uint , output :: ev :: Colour)".to_string(),
             "type Item = (output :: ev :: Colour , output :: Small)".to_string(),
+            "with the enum key and mapped value copied out of the map and checked.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items are copies, so they may outlive the iterator and the map.".to_string(),
+            "with the enum mapped value copied out of the map and checked, and the other as a reference into the map itself.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items borrow the map, not the iterator, so they may outlive it;".to_string(),
         ]),
         Box::new(CppLineCount(&["inline bool ", "_autocxx_get_copied_0x"], 8)),
         Box::new(CppLineCount(&["is_signed"], 0)),
@@ -10121,8 +10123,9 @@ fn test_map_insert_through_shared_reference() {
     );
 }
 
-/// Class values, POD or not, get stubs for all three with the reason and no
-/// C++ behind them; `get` and `index_mut` stay.
+/// Class values, POD or not, get insertion stubs with the reason and no C++
+/// behind them; `get`, `index_mut` and `erase` stay, and `erase` destroys
+/// the entry.
 #[test]
 fn test_map_insert_class_value_is_a_stub() {
     run_map_insert_test(
@@ -10138,23 +10141,41 @@ fn test_map_insert_class_value_is_a_stub() {
             let mut m = ffi::make_tokens();
             assert_eq!(ffi::lk::id_of(m.get(&autocxx::c_int(3)).unwrap()), 9);
             assert!(m.pin_mut().index_mut(&autocxx::c_int(3)).is_some());
-            let p = ffi::make_points();
+            assert!(m.pin_mut().erase(&autocxx::c_int(3)));
+            assert!(!m.pin_mut().erase(&autocxx::c_int(3)));
+            assert!(m.get(&autocxx::c_int(3)).is_none());
+            assert!(m.is_empty());
+            let mut p = ffi::make_points();
             assert_eq!(ffi::pt_sum(&p, autocxx::c_int(7)), 3);
+            assert!(!p.pin_mut().erase(&autocxx::c_int(8)));
+            assert!(p.pin_mut().erase(&autocxx::c_int(7)));
+            assert_eq!(p.len(), 0);
         },
         || {
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
-            for method in ["try_insert", "insert_or_assign", "erase"] {
+            for method in ["try_insert", "insert_or_assign"] {
                 for reason in [
-                    "the mapped type `lk::Token` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Token\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
-                    "the mapped type `lk::Pt` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Pt\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
+                    "the mapped type `lk::Token` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Token\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
+                    "the mapped type `lk::Pt` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Pt\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
                 ] {
                     checks.push(Box::new(MapStubWithheld(method, reason)));
                 }
             }
             checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
             checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
-            checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool ",
+                    "_autocxx_erase_0x",
+                    "{ return self.erase(key) != 0; }",
+                ],
+                2,
+            )));
             checks.push(Box::new(CppLineCount(&["#include <tuple>"], 0)));
+            checks.push(make_string_finder(vec![
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: primitive :: bool".to_string(),
+                "# [doc = \"A C++ `std::map`: its size, a lookup by key and iteration. Values (not keys) may be changed in place with `index_mut`. Entries may be removed with `erase`. Neither Send nor Sync".to_string(),
+            ]));
             checks
         },
     );
@@ -10167,7 +10188,7 @@ fn test_map_insert_class_value_does_not_compile() {
         &["make_tokens", "lk::Token"],
         quote! {
             let mut m = ffi::make_tokens();
-            let _ = m.pin_mut().erase(&autocxx::c_int(3));
+            let _ = m.pin_mut().try_insert(&autocxx::c_int(3), ());
         },
         "E0599",
     );
@@ -10846,8 +10867,8 @@ fn test_map_insert_movable_class_with_throwing_moves_fails_the_build() {
 }
 
 /// A class `movable!` names which autocxx knows C++ may not destroy keeps
-/// the stubs, saying why, with no C++ behind them; one it does not name keeps
-/// the stubs naming the directive.
+/// the stubs, `erase`'s included, saying why, with no C++ behind them; one it
+/// does not name keeps the insertion stubs naming the directive, and `erase`.
 ///
 /// The destructor is private only where autocxx reads the header: a map over
 /// a class C++ really may not destroy instantiates `std::pair`, whose
@@ -10874,14 +10895,22 @@ fn test_map_insert_movable_class_without_a_destructor_is_a_stub() {
         }
     "};
     let mut checks = map_checks(&[]);
-    for method in ["try_insert", "insert_or_assign", "erase"] {
+    checks.push(Box::new(MapStubWithheld(
+        "erase",
+        "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `mv::Private`, so erase is not generated: autocxx found no destructor it may call",
+    )));
+    checks.push(Box::new(CppLineCount(
+        &["inline bool ", "_autocxx_erase_0x"],
+        1,
+    )));
+    for method in ["try_insert", "insert_or_assign"] {
         checks.push(Box::new(MapStubWithheld(
             method,
-            "the mapped type `mv::Private` is named by movable!, but autocxx cannot move it into the map, so try_insert, insert_or_assign and erase are not generated: autocxx found no destructor it may call",
+            "the mapped type `mv::Private` is named by movable!, but autocxx cannot move it into the map, so try_insert and insert_or_assign are not generated: autocxx found no destructor it may call",
         )));
         checks.push(Box::new(MapStubWithheld(
             method,
-            "the mapped type `mv::Plain` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"mv::Plain\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
+            "the mapped type `mv::Plain` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"mv::Plain\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
         )));
     }
     checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
@@ -11163,7 +11192,7 @@ fn assert_unordered_map_refused(hdr: &str, generate: &[&str], refused: &str) {
 const UMAP_TRANSPARENT_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<void>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
 /// The reason a map under the transparent key equality gives on its stubs.
-const UMAP_TRANSPARENT_EQUALITY: &str = "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>";
+const UMAP_TRANSPARENT_EQUALITY: &str = "the key equality is the transparent std::equal_to<void>; the methods taking a key are generated only for the default std::equal_to<Key>";
 
 /// The transparent key equality `std::equal_to<>`: the map binds, `len` and
 /// `iter` with it, and `get` is a stub saying why.
@@ -11637,18 +11666,18 @@ const UMAP_WITHHELD: &[(&str, &str, bool)] = &[
     ),
     (
         "float_key",
-        "the key type `float` is floating-point; get and iter are generated only for bool, built-in integer and std::string keys (NaN is not equal to itself)",
+        "the key type `float` is floating-point; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys (NaN is not equal to itself)",
         false,
     ),
     ("char_key", "the key type `char` is a character type", false),
     (
         "class_key",
-        "the key type `uw::Key` is a class or enumeration",
+        "the key type `uw::Key` is a class or enum; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys",
         false,
     ),
     (
         "enum_key",
-        "the key type `uw::Colour` is a class or enumeration",
+        "the key type `uw::Colour` is a class or enum; iter and the methods taking a key are generated only for bool, built-in integer and std::string keys",
         false,
     ),
     (
@@ -12959,30 +12988,43 @@ fn test_unordered_map_erase_blocked_while_iter_live() {
     );
 }
 
-/// A class value and a hasher of the header's own leave all three stubs
-/// with no C++ behind them.
+/// A class value leaves the insertion stubs and keeps `erase`, which
+/// destroys the entry; a hasher of the header's own leaves all three stubs.
+/// No C++ is behind a stub.
 #[test]
 fn test_unordered_map_insert_withheld_is_a_stub() {
     run_unordered_map_insert_test(
         &["make_points", "make_by_tens"],
         &["ul::Pt"],
         quote! {
-            assert_eq!(ffi::make_points().len(), 1);
+            let mut p = ffi::make_points();
+            assert_eq!(p.len(), 1);
+            assert!(!p.pin_mut().erase(&autocxx::c_int(8)));
+            assert!(p.pin_mut().erase(&autocxx::c_int(7)));
+            assert!(p.get(&autocxx::c_int(7)).is_none());
+            assert!(p.is_empty());
             assert_eq!(ffi::make_by_tens().len(), 1);
         },
         || {
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in ["try_insert", "insert_or_assign"] {
+                checks.push(Box::new(MapStubWithheld(
+                    method,
+                    "the mapped type `ul::Pt` is a class; try_insert and insert_or_assign are generated only for",
+                )));
+            }
             for method in ["try_insert", "insert_or_assign", "erase"] {
-                for reason in [
-                    "the mapped type `ul::Pt` is a class; try_insert, insert_or_assign and erase are generated only for",
+                checks.push(Box::new(MapStubWithheld(
+                    method,
                     "the hasher `ul::ByTens` is not std::hash<Key>",
-                ] {
-                    checks.push(Box::new(MapStubWithheld(method, reason)));
-                }
+                )));
             }
             checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
             checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
-            checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+            checks.push(Box::new(CppLineCount(
+                &["inline bool ", "_autocxx_erase_0x"],
+                1,
+            )));
             checks
         },
     );
@@ -13873,22 +13915,17 @@ fn test_unordered_map_new_under_wrapped_references() {
 }
 
 /// The holder doc says a map with `new` is created with it, and keeps its
-/// old wording where `new` is a stub.
+/// old wording where `new` is a stub. It names only the methods the map has:
+/// every one for an int map, and only iteration beside the size where a user
+/// comparator or hasher withholds the methods taking a key.
 fn check_map_new_holder_doc(case: &'static MapNewCase) {
     let container = case.container;
-    let doc = |owned: &str| {
-        format!(
-            "A C++ `{container}`: its size, a lookup by key and iteration; values (not keys) may be changed in place with `index_mut`. Neither Send nor Sync, and {owned}."
-        )
-    };
     let with_new = format!(
-        "# [doc = \"{}\"] impl {} {{",
-        doc("created empty with `new()` or owned through a smart pointer C++ hands over"),
+        "# [doc = \"A C++ `{container}`: its size, a lookup by key and iteration. Values (not keys) may be changed in place with `index_mut`. Entries may be added with `try_insert` and `insert_or_assign` and removed with `erase`. Neither Send nor Sync, and created empty with `new()` or owned through a smart pointer C++ hands over.\"] impl {} {{",
         case.int_int
     );
     let with_stub = format!(
-        "# [doc = \"{}\"] impl {} {{",
-        doc("owned only through a smart pointer C++ hands over"),
+        "# [doc = \"A C++ `{container}`: its size and iteration. Neither Send nor Sync, and owned only through a smart pointer C++ hands over.\"] impl {} {{",
         case.user
     );
     run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
