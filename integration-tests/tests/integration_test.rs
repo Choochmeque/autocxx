@@ -13957,6 +13957,50 @@ fn test_map_insert_unmatched_movable_is_refused() {
     }
 }
 
+/// A `movable!` naming a `block!`ed enum a bound map maps is refused as one
+/// naming a bound enum is.
+fn check_movable_blocked_enum_is_refused(container: &str, header: &str) {
+    let hdr = format!(
+        indoc! {"
+            #include <cstdint>
+            #include <memory>
+            #include <{header}>
+            namespace mv {{
+            enum class Shade {{ Light, Dark }};
+            inline std::unique_ptr<{container}<uint32_t, Shade>> make_shades() {{
+                return std::unique_ptr<{container}<uint32_t, Shade>>(new {container}<uint32_t, Shade>());
+            }}
+            }}
+        "},
+        header = header,
+        container = container,
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        &hdr,
+        quote! {},
+        directives_from_lists(
+            &["mv::make_shades"],
+            &[],
+            Some(quote! {
+                block!("mv::Shade")
+                movable!("mv::Shade")
+            }),
+        ),
+        "The 'movable' directive for 'mv::Shade' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, so it permitted nothing.",
+    );
+}
+
+#[test]
+fn test_map_insert_movable_blocked_enum_is_refused() {
+    check_movable_blocked_enum_is_refused("std::map", "map");
+}
+
+#[test]
+fn test_unordered_map_insert_movable_blocked_enum_is_refused() {
+    check_movable_blocked_enum_is_refused("std::unordered_map", "unordered_map");
+}
+
 /// A `movable!` naming the class mapped by a map whose methods taking a key
 /// are withheld, for its key or its functor, is matched: the map stays
 /// bound, and its insertion stubs give the reason the methods taking a key
