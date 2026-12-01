@@ -29,8 +29,8 @@ use crate::{
             },
         },
         api::{
-            ApiName, CastMutability, FuncToConvert, NestedCppNames, NullPhase, Provenance,
-            SubclassName, TraitImplSignature, TraitSynthesis, UnsafetyNeeded,
+            ApiName, CastMutability, FuncToConvert, MapContainer, NestedCppNames, NullPhase,
+            Provenance, SubclassName, TraitImplSignature, TraitSynthesis, UnsafetyNeeded,
         },
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
@@ -174,14 +174,15 @@ pub(crate) enum RustRenameStrategy {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FnAnalysis {
-    /// Whether a parameter or the return is a std::map specialization by
-    /// value, whatever else refused the function. Nothing generated from the
-    /// function - an override, a `_super` helper - may take or return one;
-    /// only the function's own wrapper returns one, as a `std::unique_ptr`.
-    pub(crate) passes_specialization_by_value: bool,
-    /// Whether a parameter or the return is a std::map specialization by
-    /// rvalue reference, which a subclass override would take by value.
-    pub(crate) passes_specialization_by_rvalue_reference: bool,
+    /// The template, if a parameter or the return is a map specialization
+    /// by value, whatever else refused the function. Nothing generated from
+    /// the function - an override, a `_super` helper - may take or return
+    /// one; only the function's own wrapper returns one, as a
+    /// `std::unique_ptr`.
+    pub(crate) passes_specialization_by_value: Option<MapContainer>,
+    /// The template, if a parameter or the return is a map specialization
+    /// by rvalue reference, which a subclass override would take by value.
+    pub(crate) passes_specialization_by_rvalue_reference: Option<MapContainer>,
     /// Each entry in the cxx::bridge needs to have a unique name, even if
     /// (from the perspective of Rust and C++) things are in different
     /// namespaces/mods.
@@ -508,11 +509,11 @@ pub(crate) struct FnAnalyzer<'a> {
     /// By superclass, a virtual method whose `_super` helper C++ cannot
     /// resolve.
     ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
-    /// Whether a type converted since this was last cleared is a std::map
-    /// specialization by value. See [`Self::convert_boxed_type`].
-    specialization_by_value: bool,
-    /// The same for a std::map specialization by rvalue reference.
-    specialization_by_rvalue_reference: bool,
+    /// The template, if a type converted since this was last cleared is a
+    /// map specialization by value. See [`Self::convert_boxed_type`].
+    specialization_by_value: Option<MapContainer>,
+    /// The same for a map specialization by rvalue reference.
+    specialization_by_rvalue_reference: Option<MapContainer>,
     /// The `_super` helpers made for each virtual method.
     super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
     /// For each subclass, the overrides it was given of pure virtual methods.
@@ -643,8 +644,8 @@ impl<'a> FnAnalyzer<'a> {
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
             ambiguous_super_calls: HashMap::new(),
-            specialization_by_value: false,
-            specialization_by_rvalue_reference: false,
+            specialization_by_value: None,
+            specialization_by_rvalue_reference: None,
             super_helpers: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
@@ -1020,14 +1021,15 @@ impl<'a> FnAnalyzer<'a> {
         // complete for telling its overloads apart, and refused as a
         // parameter: see `analyze_foreign_fn`. A return is bound as a
         // `UniquePtr`: see `convert_return_type`.
-        if self.type_converter.is_specialization_by_value(&annotated) {
-            self.specialization_by_value = true;
+        if let Some(container) = self.type_converter.specialization_by_value(&annotated) {
+            self.specialization_by_value.get_or_insert(container);
         }
-        if self
+        if let Some(container) = self
             .type_converter
-            .is_specialization_by_rvalue_reference(&annotated)
+            .specialization_by_rvalue_reference(&annotated)
         {
-            self.specialization_by_rvalue_reference = true;
+            self.specialization_by_rvalue_reference
+                .get_or_insert(container);
         }
         self.extra_apis.append(&mut annotated.extra_apis);
         Ok(annotated)
@@ -1443,9 +1445,12 @@ impl<'a> FnAnalyzer<'a> {
         // qualifier would not override.
         let override_refusal = reference_refusal
             .or_else(|| {
-                (analysis.passes_specialization_by_value
-                    || analysis.passes_specialization_by_rvalue_reference)
-                    .then_some(ConvertErrorFromCpp::SpecializationByValue)
+                analysis
+                    .passes_specialization_by_value
+                    .or(analysis.passes_specialization_by_rvalue_reference)
+                    .map(|container| {
+                        ConvertErrorFromCpp::SpecializationByValue(container.cpp_name())
+                    })
             })
             .or_else(|| {
                 fun.is_volatile
@@ -2835,8 +2840,8 @@ impl<'a> FnAnalyzer<'a> {
 
         // Now let's analyze all the parameters.
         // See if any have annotations which our fork of bindgen has craftily inserted...
-        self.specialization_by_value = false;
-        self.specialization_by_rvalue_reference = false;
+        self.specialization_by_value = None;
+        self.specialization_by_rvalue_reference = None;
         let (param_details, bads): (Vec<_>, Vec<_>) = fun
             .inputs
             .iter()
@@ -3318,9 +3323,11 @@ impl<'a> FnAnalyzer<'a> {
                 Ok(_) => panic!("No error in the error"),
                 Err(problem) => set_ignore_reason(problem),
             }
-        } else if self.specialization_by_value {
+        } else if let Some(container) = self.specialization_by_value {
             // Parameters only: the return is converted further down.
-            set_ignore_reason(ConvertErrorFromCpp::SpecializationByValue)
+            set_ignore_reason(ConvertErrorFromCpp::SpecializationByValue(
+                container.cpp_name(),
+            ))
         } else if is_assignment_operator {
             // Be careful with the order of this if-else tree. Anything above here means we won't
             // treat it as an assignment operator, but anything below we still consider when
@@ -4782,12 +4789,13 @@ impl<'a> FnAnalyzer<'a> {
                 let pointee_was_volatile_rvalue_reference =
                     pointee_was_volatile && returns_rvalue_reference;
                 let was_const = annotated_type.is_const;
-                let is_map_by_value = self
-                    .type_converter
-                    .is_specialization_by_value(&annotated_type);
-                if is_map_by_value && was_const {
-                    return Err(ConvertErrorFromCpp::SpecializationByConstValue);
+                let map_by_value = self.type_converter.specialization_by_value(&annotated_type);
+                if let (Some(container), true) = (map_by_value, was_const) {
+                    return Err(ConvertErrorFromCpp::SpecializationByConstValue(
+                        container.cpp_name(),
+                    ));
                 }
+                let is_map_by_value = map_by_value.is_some();
                 let boxed_type = annotated_type.ty;
                 let ty: &Type = boxed_type.as_ref();
                 // The wrapper `was_volatile` asks for has `return f();` for a

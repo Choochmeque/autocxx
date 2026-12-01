@@ -126,12 +126,128 @@ pub(crate) enum HolderSurface {
         payload: Box<Type>,
         deps: HashSet<QualifiedName>,
     },
-    /// A `std::map` specialization: `len` and `is_empty` always, and `get`
-    /// and `iter` where [`MapLookup`] allows them.
-    Map { lookup: MapLookup },
+    /// A `std::map` or `std::unordered_map` specialization: `len` and
+    /// `is_empty` always, and `get` and `iter` where [`MapLookup`] allows
+    /// them.
+    Map {
+        lookup: MapLookup,
+        container: MapContainer,
+        /// Whether it gets `new`.
+        construction: MapConstruction,
+    },
 }
 
-/// Whether a bound `std::map` hands out references to its keys and mapped
+/// Whether a bound map gets `new`, which default-constructs one on the C++
+/// heap. Decided apart from [`MapLookup`]: an empty map holds no key or value.
+#[derive(Debug, Clone)]
+pub(crate) enum MapConstruction {
+    /// The comparator, hasher, key equality and allocator are the standard
+    /// library's; what is left needs the analysed classes, and
+    /// `settle_map_lookups` decides it.
+    Unsettled(MapConstructionChecks),
+    Generated,
+    Refused(MapNewRefusal),
+}
+
+/// The classes [`MapConstruction::Unsettled`] waits on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MapConstructionChecks {
+    /// Classes in the key or mapped type, which dropping the map destroys.
+    pub(crate) destroyed: Vec<QualifiedName>,
+    /// The key of a `std::unordered_map` hashed by `std::hash`, where it is a
+    /// class or enum: the standard library hashes only an enum.
+    pub(crate) hashed: Option<QualifiedName>,
+}
+
+impl MapConstruction {
+    /// Whether `new` is generated, or why not.
+    pub(crate) fn new_fn(&self) -> Result<(), MapNewRefusal> {
+        match self {
+            Self::Generated => Ok(()),
+            Self::Refused(refusal) => Err(refusal.clone()),
+            Self::Unsettled(_) => unreachable!("settle_map_lookups settles every map"),
+        }
+    }
+}
+
+/// Why a bound map has no `new`. Displayed as the reason on the stub
+/// generated in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MapNewRefusal {
+    /// A comparator, hasher, key equality or allocator other than the
+    /// standard library's: its `role` and C++ spelling.
+    Functor {
+        role: &'static str,
+        spelling: String,
+    },
+    /// `std::hash` of a key the standard library does not hash.
+    KeyHash { hasher: String, key: String },
+    /// A key or mapped type C++ may not be able to destroy.
+    Undestroyable { ty: String, why: String },
+    /// Template arguments autocxx cannot read.
+    Unreadable(String),
+}
+
+impl std::fmt::Display for MapNewRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Functor { role, spelling } => write!(
+                f,
+                "the {role} `{spelling}` is not the standard library's default; autocxx cannot establish that it is default-constructible, so new is generated only for std::less, std::hash, std::equal_to and std::allocator"
+            ),
+            Self::KeyHash { hasher, key } => write!(
+                f,
+                "the hasher `{hasher}` hashes `{key}`, which the standard library does not hash; autocxx cannot establish that it is enabled and default-constructible"
+            ),
+            Self::Undestroyable { ty, why } => write!(
+                f,
+                "dropping the map destroys its `{ty}` entries, and autocxx cannot establish that C++ can destroy one: {why}"
+            ),
+            Self::Unreadable(map) => write!(
+                f,
+                "autocxx cannot read the template arguments of `{map}`"
+            ),
+        }
+    }
+}
+
+/// Which of the map templates a bound map specializes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MapContainer {
+    /// `std::map`.
+    Ordered,
+    /// `std::unordered_map`.
+    Unordered,
+}
+
+impl MapContainer {
+    /// The container `template`, an identity template, names.
+    pub(crate) fn of(template: &QualifiedName) -> Option<Self> {
+        match template.to_cpp_name().as_str() {
+            "std::map" => Some(Self::Ordered),
+            "std::unordered_map" => Some(Self::Unordered),
+            _ => None,
+        }
+    }
+
+    /// The template's C++ name.
+    pub(crate) fn cpp_name(self) -> &'static str {
+        match self {
+            Self::Ordered => "std::map",
+            Self::Unordered => "std::unordered_map",
+        }
+    }
+
+    /// The standard header declaring it.
+    pub(crate) fn header(self) -> &'static str {
+        match self {
+            Self::Ordered => "map",
+            Self::Unordered => "unordered_map",
+        }
+    }
+}
+
+/// Whether a bound map hands out references to its keys and mapped
 /// values, and with what types.
 #[derive(Debug)]
 pub(crate) enum MapLookup {
@@ -145,8 +261,8 @@ pub(crate) enum MapLookup {
         value_class: Option<QualifiedName>,
         /// Every name converting the key and the mapped type met.
         deps: HashSet<QualifiedName>,
-        /// Why `get` alone is withheld: the comparator. `iter` never compares
-        /// keys.
+        /// Why `get` alone is withheld: the comparator, or the hasher or key
+        /// equality. `iter` calls none of them.
         get_withheld: Option<MapLookupRefusal>,
         /// Whether the key is `std::string`, so `get` has a `&str` sibling.
         string_key: bool,
@@ -252,11 +368,11 @@ impl MapLookup {
     }
 }
 
-/// Why a bound `std::map` has no `get` or no `iter`. Displayed as the reason
-/// on the stub generated in its place.
+/// Why a bound map has no `get` or no `iter`. Displayed as the reason on the
+/// stub generated in its place.
 #[derive(Debug, Clone)]
 pub(crate) enum MapLookupRefusal {
-    FloatKey(String),
+    FloatKey(String, MapContainer),
     PointerKey(String),
     CharacterKey(String),
     ContainerKey(String),
@@ -264,6 +380,9 @@ pub(crate) enum MapLookupRefusal {
     OtherKey(String),
     TransparentComparator,
     UserComparator(String),
+    UserHasher(String),
+    UserKeyEquality(String),
+    TransparentKeyEquality,
     EnumValue(String),
     ValueNotGenerated { value: String, why: String },
     PointerValue(String),
@@ -280,9 +399,13 @@ const MAP_KEYS: &str =
 impl std::fmt::Display for MapLookupRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::FloatKey(k) => write!(
+            Self::FloatKey(k, MapContainer::Ordered) => write!(
                 f,
                 "the key type `{k}` is floating-point; {MAP_KEYS} (NaN does not order under std::less)"
+            ),
+            Self::FloatKey(k, MapContainer::Unordered) => write!(
+                f,
+                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN is not equal to itself)"
             ),
             Self::PointerKey(k) => write!(
                 f,
@@ -301,6 +424,18 @@ impl std::fmt::Display for MapLookupRefusal {
             Self::UserComparator(c) => write!(
                 f,
                 "the comparator `{c}` is not std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so get is generated only for the default comparator"
+            ),
+            Self::UserHasher(h) => write!(
+                f,
+                "the hasher `{h}` is not std::hash<Key>; autocxx cannot establish that it does not throw or that it agrees with the key equality, so get is generated only for the default hasher"
+            ),
+            Self::UserKeyEquality(e) => write!(
+                f,
+                "the key equality `{e}` is not std::equal_to<Key>; autocxx cannot establish that it does not throw, so get is generated only for the default key equality"
+            ),
+            Self::TransparentKeyEquality => write!(
+                f,
+                "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>"
             ),
             Self::EnumValue(v) => write!(
                 f,
@@ -337,27 +472,29 @@ impl std::fmt::Display for MapLookupRefusal {
     }
 }
 
-/// One of the C++ helper functions autocxx generates beside a bound
-/// `std::map`.
+/// One of the C++ helper functions autocxx generates beside a bound map.
 #[derive(Copy, Clone)]
 pub(crate) enum MapShim {
-    /// `std::map::size`.
+    /// `new` of an empty map, answering a `std::unique_ptr`.
+    New,
+    /// `size`.
     Len,
-    /// `std::map::empty`.
+    /// `empty`.
     IsEmpty,
-    /// One `std::map::find`, answering the address of the mapped value or
+    /// One `find`, answering the address of the mapped value or
     /// null.
     Get,
     /// [`MapShim::Get`] with the key made from a `&str`'s bytes.
     GetStr,
     /// [`MapShim::Get`] on a mutable map, answering a mutable address.
     IndexMut,
-    /// Inserts with `emplace_hint` after `lower_bound` unless the key is
-    /// present.
+    /// Inserts unless the key is present: with `emplace_hint` after
+    /// `lower_bound` in a `std::map`, with `emplace` after `find` in a
+    /// `std::unordered_map`.
     TryInsert,
     /// [`MapShim::TryInsert`], assigning the value where the key is present.
     InsertOrAssign,
-    /// `std::map::erase` by key.
+    /// `erase` by key.
     Erase,
     /// Makes the cursor `next` walks: the map's `begin` and `end`.
     Iter,
@@ -371,6 +508,7 @@ impl MapShim {
     /// C++ function is called.
     pub(crate) fn rust_name(self) -> &'static str {
         match self {
+            Self::New => "new",
             Self::Len => "len",
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
@@ -415,9 +553,11 @@ impl HolderSurface {
             | Self::ConstRef { deps, .. }
             | Self::Map {
                 lookup: MapLookup::Typed { deps, .. },
+                ..
             } => Some(deps),
             Self::Map {
                 lookup: MapLookup::Withheld(_),
+                ..
             } => None,
         };
         deps.into_iter().flatten()
@@ -436,13 +576,20 @@ fn holder_companion_name(holder: &QualifiedName, role: &str) -> String {
     generated_names::holder_companion(holder.get_final_item(), role)
 }
 
-/// The C++ struct `iter` and `next` walk a bound `std::map` with, named as
+/// The C++ struct `iter` and `next` walk a bound map with, named as
 /// [`MapShim::cpp_name`] names the functions.
 pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
 }
 
-/// The Rust type a bound `std::map`'s `iter` returns, beside the map in the
+/// The C++ typedef of a bound map with `new` which its `cxx::bridge` names
+/// it by: cxx names the `std::unique_ptr` support it defines for `new` after
+/// the C++ name, so each bridge needs one of its own.
+pub(crate) fn map_bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+    generated_names::per_bridge(config, &holder_companion_name(holder, "bridged"))
+}
+
+/// The Rust type a bound map's `iter` returns, beside the map in the
 /// output mod.
 pub(crate) fn map_iterator_name(holder: &QualifiedName) -> String {
     holder_companion_name(holder, "iterator")

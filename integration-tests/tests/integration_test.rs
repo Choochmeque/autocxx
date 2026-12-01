@@ -3103,6 +3103,15 @@ fn with_factory_names<'a>(generate: &[&'a str]) -> Vec<&'a str> {
 /// one by value - no allocator, no constructor, no layout assertion - and
 /// each of `typedefs` written exactly once.
 fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_tests::CodeChecker> {
+    map_checks_for("std_map_", typedefs)
+}
+
+/// [`map_checks`] for the maps whose names start `prefix`: `std_map_` or
+/// `std_unordered_map_`. No map of either kind may be laid out.
+fn map_checks_for(
+    prefix: &str,
+    typedefs: &'static [&'static str],
+) -> Vec<autocxx_integration_tests::CodeChecker> {
     let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
         make_string_absence_finder(vec![
             "__bindgen_marker_Specialization".to_string(),
@@ -3110,10 +3119,15 @@ fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_test
             "AutocxxConcrete_autocxx_free".to_string(),
         ]),
         Box::new(NoMapStructOrTraitImpl),
-        make_string_finder(vec!["type std_map_".to_string()]),
+        make_string_finder(vec![format!("type {prefix}")]),
         Box::new(CppMatcher::new(
             &[],
-            &["sizeof(std_map_", "sizeof(::std_map_"],
+            &[
+                "sizeof(std_map_",
+                "sizeof(::std_map_",
+                "sizeof(std_unordered_map_",
+                "sizeof(::std_unordered_map_",
+            ],
         )),
     ];
     for typedef in typedefs {
@@ -3122,18 +3136,25 @@ fn map_checks(typedefs: &'static [&'static str]) -> Vec<autocxx_integration_test
     checks
 }
 
-/// Wants no struct named, and no trait implemented for, a std::map in the
-/// generated Rust: a map is an opaque extern type only. A map's name ends in
-/// `AutocxxConcrete`, optionally numbered; what autocxx generates beside a
-/// map, and stubs for C++ items named after one, continue past it.
+/// Wants no struct named, and no trait implemented for, a std::map or
+/// std::unordered_map in the generated Rust: a map is an opaque extern type
+/// only. A map's name ends in `AutocxxConcrete`, optionally numbered; what
+/// autocxx generates beside a map, and stubs for C++ items named after one,
+/// continue past it.
 struct NoMapStructOrTraitImpl;
 
 impl CodeCheckerFns for NoMapStructOrTraitImpl {
     fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
         let toks = rs.to_token_stream().to_string();
-        for prefix in ["struct std_map_", "for std_map_", "for super :: std_map_"] {
-            for (i, _) in toks.match_indices(prefix) {
-                let start = i + prefix.len() - "std_map_".len();
+        for (prefix, map) in ["std_map_", "std_unordered_map_"]
+            .into_iter()
+            .flat_map(|map| {
+                ["struct ", "for ", "for super :: "]
+                    .map(move |before| (format!("{before}{map}"), map))
+            })
+        {
+            for (i, _) in toks.match_indices(&prefix) {
+                let start = i + prefix.len() - map.len();
                 let name: String = toks[start..]
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -3171,6 +3192,13 @@ fn test_map_checks_refuse_a_struct_or_trait_impl_for_a_map() {
     })
     .is_ok());
     assert!(check(quote! { impl Clone for std_map_int_int_AutocxxConcrete1 {} }).is_err());
+    assert!(
+        check(quote! { pub struct std_unordered_map_int_int_AutocxxConcrete { a: i32 } }).is_err()
+    );
+    assert!(
+        check(quote! { impl Clone for super::std_unordered_map_int_int_AutocxxConcrete {} })
+            .is_err()
+    );
 }
 
 /// Runs `rust` over `hdr` directly and through generated C++ wrappers, with
@@ -3194,11 +3222,24 @@ fn run_map_test_with_cxx(
     typedefs: &'static [&'static str],
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
+    run_map_test_with_cxx_for("std_map_", cxx, hdr, generate, rust, typedefs, extra)
+}
+
+/// [`run_map_test_with_cxx`] with [`map_checks_for`] `prefix`.
+fn run_map_test_with_cxx_for(
+    prefix: &str,
+    cxx: &str,
+    hdr: &str,
+    generate: &[&str],
+    rust: TokenStream,
+    typedefs: &'static [&'static str],
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
     for builder_modifier in [
         None,
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
     ] {
-        let mut checks = map_checks(typedefs);
+        let mut checks = map_checks_for(prefix, typedefs);
         checks.extend(extra());
         run_test_ex(
             cxx,
@@ -6258,11 +6299,23 @@ fn run_map_fixture_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
+    run_map_fixture_test_for("std_map_", hdr, generate, pods, rust, extra)
+}
+
+/// [`run_map_fixture_test`] with [`map_checks_for`] `prefix`.
+fn run_map_fixture_test_for(
+    prefix: &str,
+    hdr: &str,
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
     for builder_modifier in [
         None,
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
     ] {
-        let mut checks = map_checks(&[]);
+        let mut checks = map_checks_for(prefix, &[]);
         checks.extend(extra());
         run_test_ex(
             "",
@@ -7593,8 +7646,8 @@ const MAP_NEXT_FORBIDDEN: &[[&str; 2]] = &[
 ];
 
 /// The C++ behind `iter` is one cursor struct, a factory which is the only
-/// allocation, and a `next` which only compares, takes two addresses and
-/// increments.
+/// allocation beside `new`'s, and a `next` which only compares, takes two
+/// addresses and increments.
 #[test]
 fn test_map_iter_helpers_only_read() {
     run_map_lookup_test(
@@ -7604,9 +7657,14 @@ fn test_map_iter_helpers_only_read() {
             assert_eq!(ffi::make_ints().iter().count(), 2);
         },
         || {
-            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![Box::new(
-                CppLineCount(&["inline ", "AutocxxConcrete_autocxx_", "new "], 1),
-            )];
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &["inline ", "AutocxxConcrete_autocxx_", "new "],
+                    2,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x", "new "], 1)),
+                Box::new(CppLineCount(&["inline ", "_autocxx_new_0x", "new "], 1)),
+            ];
             for line in MAP_ITER_LINES {
                 checks.push(Box::new(CppLineCount(line, 1)));
             }
@@ -9194,6 +9252,2912 @@ fn test_map_insert_two_bridges_link() {
         ])),
     )
     .unwrap();
+}
+
+// std::unordered_map specializations, bound as std::map's are: by every
+// template argument, where the hasher and key equality are `std::hash` or
+// `std::equal_to` over an allowed argument or a class of the header's own.
+
+/// The prefix of every bound std::unordered_map's name.
+const UMAP: &str = "std_unordered_map_";
+
+/// `std::unordered_map<int, int>` written as a typedef line.
+const UMAP_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+
+/// `std::unordered_map<std::string, int>` written as a typedef line.
+const UMAP_STRING_INT_TYPEDEF: &str = "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::equal_to<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>> std_unordered_map_std_basic_string_char_std_char_traits_char_std_allocator_char_int_std_hash_std_basic_string_char_std_char_traits_char_std_allocator_char_std_equal_to_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_int_AutocxxConcrete;";
+
+/// [`run_map_test_with_cxx`] for std::unordered_map.
+fn run_unordered_map_test(
+    cxx: &str,
+    hdr: &str,
+    generate: &[&str],
+    rust: TokenStream,
+    typedefs: &'static [&'static str],
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_test_with_cxx_for(UMAP, cxx, hdr, generate, rust, typedefs, extra)
+}
+
+/// A `const std::unordered_map<int, int>&` parameter and a factory.
+#[test]
+fn test_unordered_map_identity_const_reference_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <unordered_map>
+        inline std::unique_ptr<std::unordered_map<int, int>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int>& m) {
+            return static_cast<uint32_t>(m.size() + 10);
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count"],
+        quote! {
+            let m = ffi::make();
+            assert_eq!(m.len(), 1);
+            assert_eq!(ffi::count(&m), 11);
+        },
+        &[UMAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A std::string key, the map instantiated by the header, which makes
+/// `std::hash<std::string>` from a partial specialization.
+#[test]
+fn test_unordered_map_identity_string_key_binds_when_instantiated() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <unordered_map>
+        inline std::unique_ptr<std::unordered_map<std::string, int>> make_names() {
+            auto m = std::make_unique<std::unordered_map<std::string, int>>();
+            (*m)[\"a\"] = 1;
+            return m;
+        }
+        inline uint32_t count_names(const std::unordered_map<std::string, int>& m) {
+            return static_cast<uint32_t>(m.size() + 20);
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make_names", "count_names"],
+        quote! {
+            let m = ffi::make_names();
+            assert_eq!(ffi::count_names(&m), 21);
+            assert_eq!(m.get_str("a"), Some(&autocxx::c_int(1)));
+        },
+        &[UMAP_STRING_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// The same map, only declared by the header: it binds as the same type.
+#[test]
+fn test_unordered_map_identity_string_key_binds_when_only_declared() {
+    let cxx = indoc! {"
+        std::unique_ptr<std::unordered_map<std::string, int>> make_names() {
+            auto m = std::make_unique<std::unordered_map<std::string, int>>();
+            (*m)[\"a\"] = 1;
+            return m;
+        }
+        uint32_t count_names(const std::unordered_map<std::string, int>& m) {
+            return static_cast<uint32_t>(m.size() + 20);
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <unordered_map>
+        std::unique_ptr<std::unordered_map<std::string, int>> make_names();
+        uint32_t count_names(const std::unordered_map<std::string, int>& m);
+    "};
+    run_unordered_map_test(
+        cxx,
+        hdr,
+        &["make_names", "count_names"],
+        quote! {
+            let m = ffi::make_names();
+            assert_eq!(ffi::count_names(&m), 21);
+            assert_eq!(m.get_str("a"), Some(&autocxx::c_int(1)));
+        },
+        &[UMAP_STRING_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// Every default argument written out names the default specialization.
+#[test]
+fn test_unordered_map_identity_explicit_default_arguments_bind_as_the_default_specialization() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <memory>
+        #include <unordered_map>
+        #include <utility>
+        inline std::unique_ptr<std::unordered_map<int, int>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<int>,
+                                                       std::allocator<std::pair<const int, int>>>& m) {
+            return static_cast<uint32_t>(m.size() + 30);
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 31);
+        },
+        &[UMAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A hasher of the header's own: the map binds, `iter` with it, and `get`
+/// is a stub saying why.
+#[test]
+fn test_unordered_map_identity_user_hasher_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <memory>
+        #include <unordered_map>
+        struct ByTens {
+            std::size_t operator()(int k) const { return static_cast<std::size_t>(k) * 31u; }
+        };
+        inline std::unique_ptr<std::unordered_map<int, int, ByTens>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int, ByTens>>();
+            (*m)[1] = 2;
+            (*m)[3] = 4;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int, ByTens>& m) {
+            return static_cast<uint32_t>(m.size() + 40);
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count"],
+        quote! {
+            let m = ffi::make();
+            assert_eq!(ffi::count(&m), 42);
+            let mut items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            items.sort();
+            assert_eq!(items, vec![(1, 2), (3, 4)]);
+        },
+        &["typedef std::unordered_map<int, int, ByTens, std::equal_to<int>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_ByTens_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;"],
+        || vec![Box::new(MapStubWithheld("get", "the hasher `ByTens` is not std::hash<Key>"))],
+    );
+}
+
+/// What a refused std::unordered_map reports: the refusal there has always
+/// been.
+const UMAP_REFUSAL_REASON: &str = "std::unordered_map could not be generated because: bindgen did not write all of the template parameters";
+
+/// Asserts that `generate` fails on `refused` as a std::unordered_map
+/// nothing names.
+fn assert_unordered_map_refused(hdr: &str, generate: &[&str], refused: &str) {
+    let directive = format!("directive for '{refused}' did not result in any usable code");
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        generate,
+        &[],
+        &[&directive, UMAP_REFUSAL_REASON],
+    );
+}
+
+/// `std::unordered_map<int, int>` with the transparent key equality
+/// `std::equal_to<>` written as a typedef line.
+const UMAP_TRANSPARENT_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<void>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+
+/// The reason a map under the transparent key equality gives on its stubs.
+const UMAP_TRANSPARENT_EQUALITY: &str = "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>";
+
+/// The transparent key equality `std::equal_to<>`: the map binds, `len` and
+/// `iter` with it, and `get` is a stub saying why.
+#[test]
+fn test_unordered_map_identity_transparent_equality_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <memory>
+        #include <unordered_map>
+        inline std::unique_ptr<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>>();
+            (*m)[1] = 10;
+            (*m)[2] = 20;
+            (*m)[3] = 30;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<>>& m) {
+            return static_cast<uint32_t>(m.size() + 100);
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count"],
+        quote! {
+            let m = ffi::make();
+            let r = m.as_ref().unwrap();
+            assert_eq!(r.len(), 3);
+            assert!(!r.is_empty());
+            assert_eq!(ffi::count(r), 103);
+            let items: std::collections::HashSet<(i32, i32)> =
+                r.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 10), (2, 20), (3, 30)].into_iter().collect());
+        },
+        &[UMAP_TRANSPARENT_INT_INT_TYPEDEF],
+        || vec![Box::new(MapStubWithheld("get", UMAP_TRANSPARENT_EQUALITY))],
+    );
+}
+
+/// `std::equal_to<>` is allowed only as a std::unordered_map's key
+/// equality: as a std::map's comparator the map is refused as it always was.
+#[test]
+fn test_map_identity_transparent_equal_to_comparator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <map>
+        inline uint32_t count(const std::map<int, int, std::equal_to<>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_map_marker_declined(hdr, &["count"], "count");
+}
+
+/// `std::hash<void>` is not among the arguments autocxx names, beside
+/// `std::equal_to<>` or not, so the map is refused as it always was.
+#[test]
+fn test_unordered_map_identity_void_hash_is_refused() {
+    for hasher in [
+        "std::hash<void>",
+        "std::hash<void>, std::equal_to<>",
+        "std::hash<void>, std::equal_to<int>",
+    ] {
+        let hdr = format!(
+            indoc! {"
+                #include <cstdint>
+                #include <functional>
+                #include <unordered_map>
+                uint32_t count(const std::unordered_map<int, int, {}>&);
+            "},
+            hasher
+        );
+        assert_unordered_map_refused(&hdr, &["count"], "count");
+    }
+}
+
+/// An allocator template of the header's own is refused as for std::map.
+#[test]
+fn test_unordered_map_identity_custom_allocator_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <functional>
+        #include <memory>
+        #include <unordered_map>
+        #include <utility>
+        template <class T> struct CountingAlloc {
+            using value_type = T;
+            CountingAlloc() = default;
+            template <class U> CountingAlloc(const CountingAlloc<U>&) {}
+            T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+            void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
+            template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
+            template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
+        };
+        inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<int>,
+                                                       CountingAlloc<std::pair<const int, int>>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    assert_unordered_map_refused(hdr, &["count"], "count");
+}
+
+/// `std::map<int, int>` and `std::unordered_map<int, int>` are two types:
+/// overloads on each reach their own.
+#[test]
+fn test_map_and_unordered_map_of_same_arguments_are_two_types() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <unordered_map>
+        inline std::unique_ptr<std::map<int, int>> make_ordered() {
+            return std::make_unique<std::map<int, int>>();
+        }
+        inline std::unique_ptr<std::unordered_map<int, int>> make_unordered() {
+            return std::make_unique<std::unordered_map<int, int>>();
+        }
+        inline uint32_t which(const std::map<int, int>&) { return 1; }
+        inline uint32_t which(const std::unordered_map<int, int>&) { return 2; }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make_ordered", "make_unordered", "which"],
+        quote! {
+            assert_eq!(ffi::which(&ffi::make_ordered()), 1);
+            assert_eq!(ffi::which1(&ffi::make_unordered()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF, UMAP_INT_INT_TYPEDEF],
+        Vec::new,
+    );
+}
+
+/// A pointer key, named by `std::hash<int*>`, a partial specialization on
+/// libc++ and libstdc++: the map binds with `get` and `iter` withheld.
+#[test]
+fn test_unordered_map_identity_pointer_key_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <unordered_map>
+        inline std::unique_ptr<std::unordered_map<int*, int>> make() {
+            auto m = std::make_unique<std::unordered_map<int*, int>>();
+            (*m)[nullptr] = 5;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int*, int>& m) {
+            return static_cast<uint32_t>(m.size()) + static_cast<uint32_t>(m.begin()->second);
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 6);
+        },
+        &["typedef std::unordered_map<int*, int, std::hash<int*>, std::equal_to<int*>, std::allocator<std::pair<int* const, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_int_const_int_AutocxxConcrete;"],
+        || get_and_iter_withheld("the key type `int*` is a pointer"),
+    );
+}
+
+/// A `concrete!` directive naming a std::unordered_map specialization is
+/// refused, naming the template.
+#[test]
+fn test_unordered_map_identity_concrete_directive_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <unordered_map>
+        inline uint32_t count(const std::unordered_map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("count")
+            concrete!("std::unordered_map<int, int>", MapIntInt)
+        },
+        None,
+        &["concrete!(\"std::unordered_map<int, int>\") names a std::unordered_map specialization. autocxx names each std::unordered_map specialization"],
+    );
+}
+
+/// A by-value parameter is refused, naming the template.
+#[test]
+fn test_unordered_map_identity_by_value_parameter_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <unordered_map>
+        inline uint32_t size_of(std::unordered_map<int, int> m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["size_of"],
+        &[],
+        &[
+            "directive for 'size_of' did not result in any usable code",
+            "A std::unordered_map is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported",
+        ],
+    );
+}
+
+// `len`, `is_empty`, `get`, `get_str` and `iter` on bound std::unordered_map
+// types. Nothing below assumes an iteration order.
+
+/// Maps the std::unordered_map lookup tests below make and read.
+const UMAP_LOOKUP_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    namespace ul {
+    struct Pt { int x; int y; };
+    }
+    inline std::unique_ptr<std::unordered_map<int, int>> make_ints() {
+        auto m = std::make_unique<std::unordered_map<int, int>>();
+        (*m)[1] = 2;
+        (*m)[3] = 4;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<int, int>> make_no_ints() {
+        return std::make_unique<std::unordered_map<int, int>>();
+    }
+    inline void fill(std::unordered_map<int, int>& m) { m[5] = 6; }
+    inline std::unique_ptr<std::unordered_map<std::string, int>> make_by_name() {
+        auto m = std::make_unique<std::unordered_map<std::string, int>>();
+        (*m)[\"a\"] = 1;
+        (*m)[\"a key much longer than any small-string buffer holds\"] = 2;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<unsigned long, double>> make_wide() {
+        auto m = std::make_unique<std::unordered_map<unsigned long, double>>();
+        (*m)[4000000000ul] = 0.5;
+        (*m)[7ul] = 2.25;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<bool, std::string>> make_flags() {
+        auto m = std::make_unique<std::unordered_map<bool, std::string>>();
+        (*m)[true] = \"yes\";
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<int, ul::Pt>> make_points() {
+        auto m = std::make_unique<std::unordered_map<int, ul::Pt>>();
+        (*m)[7] = ul::Pt{1, 2};
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<int, int>> make_many(uint32_t n) {
+        auto m = std::make_unique<std::unordered_map<int, int>>();
+        for (uint32_t i = 0; i < n; ++i) {
+            (*m)[static_cast<int>(n - i)] = static_cast<int>(i * 3u);
+        }
+        return m;
+    }
+    inline uint32_t checksum(const std::unordered_map<int, int>& m) {
+        uint32_t sum = 0;
+        for (const auto& kv : m) {
+            sum += static_cast<uint32_t>(kv.first) * 7u + static_cast<uint32_t>(kv.second);
+        }
+        return sum;
+    }
+"};
+
+/// [`run_map_fixture_test_for`] over [`UMAP_LOOKUP_FIXTURES`].
+fn run_unordered_map_lookup_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test_for(UMAP, UMAP_LOOKUP_FIXTURES, generate, pods, rust, extra)
+}
+
+/// An int key found, missed and looked up in an empty map; `len` and
+/// `is_empty`; a lookup after C++ wrote through the map.
+#[test]
+fn test_unordered_map_lookup_int_key_hit_and_miss() {
+    run_unordered_map_lookup_test(
+        &["make_ints", "make_no_ints", "fill"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            assert_eq!(m.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(m.get(&autocxx::c_int(3)), Some(&autocxx::c_int(4)));
+            assert_eq!(m.get(&autocxx::c_int(9)), None);
+            assert_eq!(m.len(), 2);
+            assert!(!m.is_empty());
+            ffi::fill(m.pin_mut());
+            assert_eq!(m.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            assert_eq!(m.len(), 3);
+            let empty = ffi::make_no_ints();
+            assert_eq!(empty.len(), 0);
+            assert!(empty.is_empty());
+            assert_eq!(empty.get(&autocxx::c_int(1)), None);
+        },
+        || {
+            vec![
+                make_string_finder(vec![
+                    "pub fn get (& self , key : & autocxx :: c_int) -> :: core :: option :: Option < & autocxx :: c_int >"
+                        .to_string(),
+                    "pub fn len (& self) -> :: core :: primitive :: usize".to_string(),
+                    "pub fn is_empty (& self) -> :: core :: primitive :: bool".to_string(),
+                    "std::unordered_map::find".to_string(),
+                ]),
+                Box::new(CppLineCount(&["#include <unordered_map>"], 1)),
+            ]
+        },
+    );
+}
+
+/// A std::string key, dropped before the value found under it is read; and
+/// the same through `get_str`.
+#[test]
+fn test_unordered_map_lookup_string_key_dropped_before_the_value_is_used() {
+    run_unordered_map_lookup_test(
+        &["make_by_name"],
+        &[],
+        quote! {
+            let m = ffi::make_by_name();
+            let short = {
+                cxx::let_cxx_string!(key = "a");
+                m.get(&key).unwrap()
+            };
+            let long = {
+                cxx::let_cxx_string!(key = "a key much longer than any small-string buffer holds");
+                m.get(&key).unwrap()
+            };
+            assert_eq!(*short, autocxx::c_int(1));
+            assert_eq!(*long, autocxx::c_int(2));
+            cxx::let_cxx_string!(missing = "b");
+            assert!(m.get(&missing).is_none());
+            let by_str = {
+                let key = String::from("a key much longer than any small-string buffer holds");
+                m.get_str(&key).unwrap()
+            };
+            assert!(std::ptr::eq(by_str, long));
+            assert_eq!(m.get_str("a"), Some(&autocxx::c_int(1)));
+            assert_eq!(m.get_str("b"), None);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
+                    .to_string(),
+                "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// An `unsigned long` key and a double value.
+#[test]
+fn test_unordered_map_lookup_unsigned_long_key_double_value() {
+    run_unordered_map_lookup_test(
+        &["make_wide"],
+        &[],
+        quote! {
+            let m = ffi::make_wide();
+            assert_eq!(m.get(&autocxx::c_ulong(4000000000)), Some(&0.5));
+            assert_eq!(m.get(&autocxx::c_ulong(7)), Some(&2.25));
+            assert_eq!(m.get(&autocxx::c_ulong(8)), None);
+        },
+        Vec::new,
+    );
+}
+
+/// A bool key and a std::string value.
+#[test]
+fn test_unordered_map_lookup_bool_key_string_value() {
+    run_unordered_map_lookup_test(
+        &["make_flags"],
+        &[],
+        quote! {
+            let m = ffi::make_flags();
+            assert_eq!(m.get(&true).unwrap().to_str().unwrap(), "yes");
+            assert!(m.get(&false).is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// A POD class value, read in place.
+#[test]
+fn test_unordered_map_lookup_pod_value() {
+    run_unordered_map_lookup_test(
+        &["make_points"],
+        &["ul::Pt"],
+        quote! {
+            let m = ffi::make_points();
+            let p: &ffi::ul::Pt = m.get(&autocxx::c_int(7)).unwrap();
+            assert_eq!((p.x, p.y), (1, 2));
+        },
+        Vec::new,
+    );
+}
+
+/// std::unordered_map types `get` is withheld from, each with a factory
+/// `make_<name>` and a consumer `count_<name>` answering its size plus 100.
+const UMAP_WITHHELD_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <unordered_map>
+    #include <vector>
+    namespace uw {
+    enum class Colour { Red, Green };
+    struct Key {
+        int v;
+        bool operator==(const Key& other) const { return v == other.v; }
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const { return static_cast<std::size_t>(k.v) * 31u; }
+    };
+    struct ColourHash {
+        std::size_t operator()(Colour c) const { return static_cast<std::size_t>(c); }
+    };
+    struct ByTens {
+        std::size_t operator()(int k) const { return static_cast<std::size_t>(k / 10); }
+    };
+    struct SameTens {
+        bool operator()(int a, int b) const { return a / 10 == b / 10; }
+    };
+    struct Blocked { int v; };
+    }
+    #define UWITHHELD(name, ...) \\
+        inline std::unique_ptr<std::unordered_map<__VA_ARGS__>> make_##name() { \\
+            return std::make_unique<std::unordered_map<__VA_ARGS__>>(); \\
+        } \\
+        inline uint32_t count_##name(const std::unordered_map<__VA_ARGS__>& m) { \\
+            return static_cast<uint32_t>(m.size() + 100); \\
+        }
+    UWITHHELD(user_hasher, int, int, uw::ByTens)
+    UWITHHELD(user_equality, int, int, std::hash<int>, uw::SameTens)
+    UWITHHELD(other_hash, int, int, std::hash<long>)
+    UWITHHELD(float_key, float, int)
+    UWITHHELD(char_key, char, int)
+    UWITHHELD(class_key, uw::Key, int, uw::KeyHash)
+    UWITHHELD(enum_key, uw::Colour, int, uw::ColourHash)
+    UWITHHELD(enum_value, int, uw::Colour)
+    UWITHHELD(vector_value, int, std::vector<int>)
+    UWITHHELD(pointer_value, int, int*)
+    UWITHHELD(char_value, int, char)
+    UWITHHELD(blocked_value, int, uw::Blocked)
+"};
+
+/// Every map in [`UMAP_WITHHELD_FIXTURES`], with the start of the reason its
+/// `get` stub gives, and whether it iterates; where it does not, its `iter`
+/// stub gives the same reason.
+const UMAP_WITHHELD: &[(&str, &str, bool)] = &[
+    (
+        "user_hasher",
+        "the hasher `uw::ByTens` is not std::hash<Key>",
+        true,
+    ),
+    (
+        "user_equality",
+        "the key equality `uw::SameTens` is not std::equal_to<Key>",
+        true,
+    ),
+    (
+        "other_hash",
+        "the hasher `std::hash<long>` is not std::hash<Key>",
+        true,
+    ),
+    (
+        "float_key",
+        "the key type `float` is floating-point; get and iter are generated only for bool, built-in integer and std::string keys (NaN is not equal to itself)",
+        false,
+    ),
+    ("char_key", "the key type `char` is a character type", false),
+    (
+        "class_key",
+        "the key type `uw::Key` is a class or enumeration",
+        false,
+    ),
+    (
+        "enum_key",
+        "the key type `uw::Colour` is a class or enumeration",
+        false,
+    ),
+    (
+        "enum_value",
+        "the mapped type `uw::Colour` is an enum",
+        false,
+    ),
+    (
+        "vector_value",
+        "the mapped type `std::vector<int, std::allocator<int>>` is a container",
+        false,
+    ),
+    (
+        "pointer_value",
+        "the mapped type `int*` is a pointer",
+        false,
+    ),
+    (
+        "char_value",
+        "the mapped type `char` is a character type",
+        false,
+    ),
+    (
+        "blocked_value",
+        "the mapped type `uw::Blocked` has no autocxx binding",
+        false,
+    ),
+];
+
+/// Each std::unordered_map `get` is withheld from has a stub saying why,
+/// keeps `len` and `is_empty`, iterates where the table says, and still
+/// reaches the C++ function taking it.
+#[test]
+fn test_unordered_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _, iterates) in UMAP_WITHHELD {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        let iterate = iterates.then(|| quote! { assert_eq!(m.iter().count(), 0); });
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(m.len(), 0);
+            assert!(m.is_empty());
+            #iterate
+            assert_eq!(ffi::#count(&m), 100);
+        });
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let directives = directives_from_lists(&generate, &[], Some(quote! { block!("uw::Blocked") }));
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks_for(UMAP, &[]);
+        for (_, reason, iterates) in UMAP_WITHHELD {
+            checks.push(Box::new(MapStubWithheld("get", reason)));
+            if !iterates {
+                checks.push(Box::new(MapStubWithheld("iter", reason)));
+            }
+        }
+        checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+        checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 3)));
+        run_test_ex(
+            "",
+            UMAP_WITHHELD_FIXTURES,
+            quote! { #(#calls)* },
+            directives.clone(),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+/// Calling `get` on the std::unordered_map `make_<name>` makes does not
+/// compile.
+fn assert_unordered_withheld_get_does_not_compile(name: &str) {
+    let make = quote::format_ident!("make_{}", name);
+    let make_name = format!("make_{name}");
+    let err = do_run_test(
+        "",
+        UMAP_WITHHELD_FIXTURES,
+        quote! {
+            let m = ffi::#make();
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let _ = m.get(key());
+        },
+        directives_from_lists(&[&make_name], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a withheld get was callable");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0599"),
+            "expected no method `get`, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_unordered_map_lookup_withheld_user_hasher() {
+    assert_unordered_withheld_get_does_not_compile("user_hasher");
+}
+
+#[test]
+fn test_unordered_map_lookup_withheld_user_equality() {
+    assert_unordered_withheld_get_does_not_compile("user_equality");
+}
+
+#[test]
+fn test_unordered_map_lookup_withheld_float_key() {
+    assert_unordered_withheld_get_does_not_compile("float_key");
+}
+
+/// std::unordered_map types under the transparent key equality
+/// `std::equal_to<>`, each with a factory `make_<name>` filling it and a
+/// consumer `count_<name>` answering its size plus 100. `ByTens` hashes 1
+/// and 3 alike; the key equality tells them apart.
+const UMAP_TRANSPARENT_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    namespace te {
+    struct ByTens {
+        std::size_t operator()(int k) const { return static_cast<std::size_t>(k / 10); }
+    };
+    }
+    inline std::unique_ptr<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>> make_ints() {
+        auto m = std::make_unique<std::unordered_map<int, int, std::hash<int>, std::equal_to<>>>();
+        (*m)[1] = 10;
+        (*m)[2] = 20;
+        return m;
+    }
+    inline uint32_t count_ints(const std::unordered_map<int, int, std::hash<int>, std::equal_to<>>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::unordered_map<std::string, int, std::hash<std::string>, std::equal_to<>>> make_names() {
+        auto m = std::make_unique<std::unordered_map<std::string, int, std::hash<std::string>, std::equal_to<>>>();
+        (*m)[\"a\"] = 1;
+        return m;
+    }
+    inline uint32_t count_names(const std::unordered_map<std::string, int, std::hash<std::string>, std::equal_to<>>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::unordered_map<int, int, te::ByTens, std::equal_to<>>> make_by_tens() {
+        auto m = std::make_unique<std::unordered_map<int, int, te::ByTens, std::equal_to<>>>();
+        (*m)[1] = 2;
+        (*m)[3] = 4;
+        return m;
+    }
+    inline uint32_t count_by_tens(const std::unordered_map<int, int, te::ByTens, std::equal_to<>>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+"};
+
+/// The methods `get`'s refusal withholds, each a stub where the map has it.
+const MAP_GET_FOLLOWERS: &[&str] = &[
+    "get",
+    "index_mut",
+    "try_insert",
+    "insert_or_assign",
+    "erase",
+];
+
+/// Under `std::equal_to<>` every lookup and insertion method is a stub with
+/// no C++ behind it, `get_str` is absent and `len`, `is_empty` and `iter`
+/// are generated; under a hasher of the header's own besides, the stubs give
+/// the hasher's reason.
+#[test]
+fn test_unordered_map_lookup_withheld_transparent_equality_is_a_stub() {
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_TRANSPARENT_FIXTURES,
+        &[
+            "make_ints",
+            "count_ints",
+            "make_names",
+            "count_names",
+            "make_by_tens",
+            "count_by_tens",
+        ],
+        &[],
+        quote! {
+            let ints = ffi::make_ints();
+            assert_eq!(ints.len(), 2);
+            assert!(!ints.is_empty());
+            assert_eq!(ffi::count_ints(&ints), 102);
+            let items: std::collections::HashSet<(i32, i32)> =
+                ints.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 10), (2, 20)].into_iter().collect());
+            let names = ffi::make_names();
+            assert_eq!(names.len(), 1);
+            assert_eq!(ffi::count_names(&names), 101);
+            let entries: Vec<(String, i32)> = names
+                .iter()
+                .map(|(k, v): (&cxx::CxxString, &autocxx::c_int)| (k.to_str().unwrap().to_string(), v.0))
+                .collect();
+            assert_eq!(entries, [("a".to_string(), 1)]);
+            let by_tens = ffi::make_by_tens();
+            assert_eq!(by_tens.len(), 2);
+            assert_eq!(ffi::count_by_tens(&by_tens), 102);
+            let items: std::collections::HashSet<(i32, i32)> =
+                by_tens.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 2), (3, 4)].into_iter().collect());
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in MAP_GET_FOLLOWERS {
+                for reason in [
+                    UMAP_TRANSPARENT_EQUALITY,
+                    "the hasher `te::ByTens` is not std::hash<Key>",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+            }
+            checks.push(make_string_absence_finder(vec!["get_str".to_string()]));
+            for shim in [
+                "_autocxx_get_0x",
+                "_autocxx_get_str_0x",
+                "_autocxx_index_mut_0x",
+                "_autocxx_try_insert_0x",
+                "_autocxx_insert_or_assign_0x",
+                "_autocxx_erase_0x",
+            ] {
+                checks.push(Box::new(CppLineCountOf(vec![shim.to_string()], 0)));
+            }
+            checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 3)));
+            checks
+        },
+    );
+}
+
+/// `call` on the std::unordered_map `make` makes from
+/// [`UMAP_TRANSPARENT_FIXTURES`] does not compile: rustc finds no method.
+fn assert_transparent_equality_call_does_not_compile(make: &str, call: TokenStream) {
+    let make_id = quote::format_ident!("{}", make);
+    let err = do_run_test(
+        "",
+        UMAP_TRANSPARENT_FIXTURES,
+        quote! {
+            let m = ffi::#make_id();
+            #call
+        },
+        directives_from_lists(&[make], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a withheld method was callable");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0599"),
+            "expected no such method, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_unordered_map_lookup_withheld_transparent_equality() {
+    assert_transparent_equality_call_does_not_compile(
+        "make_ints",
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let _ = m.get(key());
+        },
+    );
+    assert_transparent_equality_call_does_not_compile(
+        "make_names",
+        quote! { let _ = m.get_str("a"); },
+    );
+}
+
+/// A class named `c_void` is no `void`: its `std::equal_to` is a key
+/// equality of the header's own, and the stubs say so.
+#[test]
+fn test_unordered_map_lookup_withheld_equality_over_a_class_named_c_void() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <memory>
+        #include <unordered_map>
+        namespace demo {
+        struct c_void {
+            int value;
+            c_void(int v) : value(v) {}
+        };
+        inline bool operator==(const c_void& a, const c_void& b) { return a.value == b.value; }
+        }
+        inline std::unique_ptr<std::unordered_map<int, int, std::hash<int>, std::equal_to<demo::c_void>>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int, std::hash<int>, std::equal_to<demo::c_void>>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<demo::c_void>>& m) {
+            return static_cast<uint32_t>(m.size() + 100);
+        }
+    "};
+    run_map_fixture_test_for(
+        UMAP,
+        hdr,
+        &["make", "count"],
+        &[],
+        quote! {
+            let m = ffi::make();
+            assert_eq!(ffi::count(&m), 101);
+            let items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(items, [(1, 2)]);
+        },
+        || {
+            MAP_GET_FOLLOWERS
+                .iter()
+                .map(|method| -> autocxx_integration_tests::CodeChecker {
+                    Box::new(MapStubWithheld(
+                        method,
+                        "the key equality `std::equal_to<demo::c_void>` is not std::equal_to<Key>; autocxx cannot establish that it does not throw",
+                    ))
+                })
+                .chain(std::iter::once(make_string_absence_finder(vec![
+                    "transparent std::equal_to".to_string(),
+                ])))
+                .collect()
+        },
+    );
+}
+
+/// `new` on a map under `std::equal_to<>` makes an empty map C++ reads back;
+/// under a hasher of the header's own besides, `new` is a stub.
+#[test]
+fn test_unordered_map_new_transparent_equality() {
+    const HOLDER: &str = "std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete";
+    let holder = quote::format_ident!("{}", HOLDER);
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_TRANSPARENT_FIXTURES,
+        &["count_ints", "count_by_tens"],
+        &[],
+        quote! {
+            let m = ffi::#holder::new();
+            assert!(!m.is_null());
+            assert!(m.is_empty());
+            assert_eq!(m.len(), 0);
+            assert_eq!(m.iter().count(), 0);
+            assert_eq!(ffi::count_ints(&m), 100);
+            assert!(ffi::#holder::new().is_empty());
+        },
+        || {
+            let mut checks = map_new_checks(&UMAP_NEW, HOLDER);
+            checks.push(Box::new(MapStubWithheld("get", UMAP_TRANSPARENT_EQUALITY)));
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the hasher `te::ByTens` is not the standard library's default",
+            )));
+            checks
+        },
+    );
+}
+
+/// Runs `rust` against `std::unordered_map<int, int>` from `make_ints` and
+/// `fill`, and wants rustc to refuse it with `code`.
+fn assert_unordered_map_borrow_refused(rust: TokenStream, code: &str) {
+    let err = do_run_test(
+        "",
+        UMAP_LOOKUP_FIXTURES,
+        rust,
+        directives_from_lists(&["make_ints", "fill"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("safe code misused a reference get handed out");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains(code),
+            "expected rustc's {code}, but it said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+/// What `get` hands out is read-only.
+#[test]
+fn test_unordered_map_lookup_result_is_read_only() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            *m.get(&autocxx::c_int(1)).unwrap() = autocxx::c_int(3);
+        },
+        "E0594",
+    );
+}
+
+/// What `get` hands out does not outlive the `UniquePtr` owning the map.
+#[test]
+fn test_unordered_map_lookup_result_does_not_outlive_the_owner() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            drop(m);
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0505",
+    );
+}
+
+/// While what `get` handed out is live, the map cannot be passed to C++ to
+/// be written through, which could rehash it.
+#[test]
+fn test_unordered_map_lookup_result_blocks_pin_mut() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            ffi::fill(m.pin_mut());
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0502",
+    );
+}
+
+/// The C++ behind `get` is one `find` and an address taken in the node,
+/// behind `len` and `is_empty` the container's own `size` and `empty`, and
+/// none of those three inserts, indexes or erases.
+#[test]
+fn test_unordered_map_lookup_helpers_only_read() {
+    run_unordered_map_lookup_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "_autocxx_get_0x",
+                        "const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second);",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
+                Box::new(CppLineCount(&["_autocxx_len_0x", "{ return self.size(); }"], 1)),
+                Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
+            ];
+            const FORBIDDEN: &[[&str; 2]] = &[
+                ["_autocxx_len_0x", "insert"],
+                ["_autocxx_len_0x", "emplace"],
+                ["_autocxx_len_0x", "operator[]"],
+                ["_autocxx_len_0x", ".at("],
+                ["_autocxx_len_0x", "erase"],
+                ["_autocxx_len_0x", "[key]"],
+                ["_autocxx_len_0x", "rehash"],
+                ["_autocxx_len_0x", "reserve"],
+                ["_autocxx_is_empty_0x", "insert"],
+                ["_autocxx_is_empty_0x", "emplace"],
+                ["_autocxx_is_empty_0x", "operator[]"],
+                ["_autocxx_is_empty_0x", ".at("],
+                ["_autocxx_is_empty_0x", "erase"],
+                ["_autocxx_is_empty_0x", "[key]"],
+                ["_autocxx_is_empty_0x", "rehash"],
+                ["_autocxx_is_empty_0x", "reserve"],
+                ["_autocxx_get_0x", "insert"],
+                ["_autocxx_get_0x", "emplace"],
+                ["_autocxx_get_0x", "operator[]"],
+                ["_autocxx_get_0x", ".at("],
+                ["_autocxx_get_0x", "erase"],
+                ["_autocxx_get_0x", "[key]"],
+                ["_autocxx_get_0x", "rehash"],
+                ["_autocxx_get_0x", "reserve"],
+                ["_autocxx_next_0x", "insert"],
+                ["_autocxx_next_0x", "emplace"],
+                ["_autocxx_next_0x", "operator[]"],
+                ["_autocxx_next_0x", ".at("],
+                ["_autocxx_next_0x", "erase"],
+                ["_autocxx_next_0x", "[key]"],
+                ["_autocxx_next_0x", "rehash"],
+                ["_autocxx_next_0x", "reserve"],
+            ];
+            for forbidden in FORBIDDEN {
+                checks.push(Box::new(CppLineCount(forbidden, 0)));
+            }
+            checks
+        },
+    );
+}
+
+/// One std::unordered_map specialization in two `include_cpp!` blocks, each
+/// binding a function of its own and handed the map by pointer: each
+/// block's helpers have names of their own, so both link.
+#[test]
+fn test_unordered_map_lookup_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <unordered_map>
+        inline const std::unordered_map<int, int>* the_map() {
+            static const std::unordered_map<int, int> m{{1, 2}};
+            return &m;
+        }
+        inline const std::unordered_map<int, int>* the_map_one() { return the_map(); }
+        inline const std::unordered_map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one: &ffi::std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi::the_map_one() };
+            let two: &ffi2::std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi2::the_map_two() };
+            assert_eq!(one.len(), 1);
+            assert!(!two.is_empty());
+            assert_eq!(one.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(two.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert_eq!(two.get(&autocxx::c_int(2)), None);
+            assert_eq!(one.iter().count(), 1);
+            assert_eq!(two.iter().count(), 1);
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_get_0x"],
+                count: 2,
+            }),
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_next_0x"],
+                count: 2,
+            }),
+        ])),
+    )
+    .unwrap();
+}
+
+/// Every entry once, compared as a set, before and after C++ wrote through
+/// the map; `size_hint` and `len` count down as items are taken.
+#[test]
+fn test_unordered_map_iter_items_as_a_set() {
+    run_unordered_map_lookup_test(
+        &["make_ints", "fill"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            let mut items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            items.sort();
+            assert_eq!(items, vec![(1, 2), (3, 4)]);
+            ffi::fill(m.pin_mut());
+            let mut it = m.iter();
+            assert_eq!(it.size_hint(), (3, Some(3)));
+            let mut seen = Vec::new();
+            for remaining in [2usize, 1, 0] {
+                let (k, v) = it.next().unwrap();
+                assert!(std::ptr::eq(v, m.get(k).unwrap()));
+                seen.push((k.0, v.0));
+                assert_eq!(it.len(), remaining);
+            }
+            assert!(it.next().is_none());
+            seen.sort();
+            assert_eq!(seen, vec![(1, 2), (3, 4), (5, 6)]);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn iter (& self) -> std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator < '_ >"
+                    .to_string(),
+                "type Item = (& 'a autocxx :: c_int , & 'a autocxx :: c_int) ;".to_string(),
+                "in an unspecified order".to_string(),
+            ])]
+        },
+    );
+}
+
+/// An empty map's iterator answers `None` and keeps answering it, as does a
+/// full one's once exhausted.
+#[test]
+fn test_unordered_map_iter_empty_is_fused() {
+    run_unordered_map_lookup_test(
+        &["make_no_ints", "make_ints"],
+        &[],
+        quote! {
+            fn fused<I: ::core::iter::FusedIterator>(_: &I) {}
+            let m = ffi::make_no_ints();
+            let mut it = m.iter();
+            fused(&it);
+            assert_eq!(it.len(), 0);
+            assert!(it.next().is_none());
+            assert!(it.next().is_none());
+            let full = ffi::make_ints();
+            let mut it = full.iter();
+            assert_eq!(it.by_ref().count(), 2);
+            assert!(it.next().is_none());
+            assert!(it.next().is_none());
+        },
+        Vec::new,
+    );
+}
+
+/// An iterator nothing reads any more may still be in scope when its map is
+/// destroyed; its cursor is destroyed after the map.
+#[test]
+fn test_unordered_map_iter_unused_iterator_may_outlive_the_map() {
+    run_unordered_map_lookup_test(
+        &["make_ints"],
+        &[],
+        quote! {
+            let _it;
+            {
+                let m = ffi::make_ints();
+                _it = m.iter();
+                drop(m);
+            }
+        },
+        Vec::new,
+    );
+}
+
+/// An order-independent sum over every entry agrees with C++'s, for an
+/// empty map, one entry and enough entries to have rehashed.
+#[test]
+fn test_unordered_map_iter_checksum_matches_cpp() {
+    run_unordered_map_lookup_test(
+        &["make_many", "checksum"],
+        &[],
+        quote! {
+            for n in [0u32, 1, 1000] {
+                let m = ffi::make_many(n);
+                assert_eq!(m.iter().len(), n as usize);
+                assert_eq!(m.iter().count(), n as usize);
+                let sum = m.iter().fold(0u32, |sum, (k, v)| {
+                    sum.wrapping_add((k.0 as u32).wrapping_mul(7))
+                        .wrapping_add(v.0 as u32)
+                });
+                assert_eq!(sum, ffi::checksum(&m));
+                let mut keys: Vec<i32> = m.iter().map(|(k, _)| k.0).collect();
+                keys.sort();
+                assert_eq!(keys, (1..=n as i32).collect::<Vec<_>>());
+            }
+        },
+        Vec::new,
+    );
+}
+
+/// An iterator item does not outlive the `UniquePtr` owning the map.
+#[test]
+fn test_unordered_map_iter_item_does_not_outlive_the_owner() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let (_, v) = m.iter().next().unwrap();
+            drop(m);
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0505",
+    );
+}
+
+// `index_mut` on bound std::unordered_map types, and std::unordered_map
+// returned by value.
+
+/// C++ readers of the maps [`UMAP_LOOKUP_FIXTURES`] makes, and a map whose
+/// hasher withholds `get` and `index_mut`.
+const UMAP_MUT_FIXTURES: &str = indoc! {"
+    inline uint32_t int_at(const std::unordered_map<int, int>& m, int key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+    }
+    inline uint32_t wide_tenths(const std::unordered_map<unsigned long, double>& m, unsigned long key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second * 10.0);
+    }
+    inline uint32_t flag_length(const std::unordered_map<bool, std::string>& m, bool key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second.size());
+    }
+    inline uint32_t by_name_at(const std::unordered_map<std::string, int>& m, const std::string& key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+    }
+    inline uint32_t pt_sum(const std::unordered_map<int, ul::Pt>& m, int key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0u : static_cast<uint32_t>(found->second.x + found->second.y);
+    }
+    namespace ul {
+    struct ByTens {
+        std::size_t operator()(int k) const { return static_cast<std::size_t>(k / 10); }
+    };
+    }
+    inline std::unique_ptr<std::unordered_map<int, int, ul::ByTens>> make_by_tens() {
+        auto m = std::make_unique<std::unordered_map<int, int, ul::ByTens>>();
+        (*m)[1] = 2;
+        return m;
+    }
+"};
+
+/// [`run_map_fixture_test_for`] over [`UMAP_LOOKUP_FIXTURES`] and
+/// [`UMAP_MUT_FIXTURES`].
+fn run_unordered_map_mut_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test_for(
+        UMAP,
+        &format!("{UMAP_LOOKUP_FIXTURES}{UMAP_MUT_FIXTURES}"),
+        generate,
+        pods,
+        rust,
+        extra,
+    )
+}
+
+/// An int value changed through `m.pin_mut().index_mut(&k)` is what C++
+/// then reads; a miss answers `None` and inserts nothing.
+#[test]
+fn test_unordered_map_index_mut_int_value_seen_by_cpp() {
+    run_unordered_map_mut_test(
+        &["make_ints", "int_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            *m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(20);
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 20);
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(3)), 4);
+            let v: &mut autocxx::c_int = m.pin_mut().index_mut(&autocxx::c_int(3)).unwrap();
+            v.0 += 1;
+            assert_eq!(m.get(&autocxx::c_int(3)), Some(&autocxx::c_int(5)));
+            assert!(m.pin_mut().index_mut(&autocxx::c_int(2)).is_none());
+            assert_eq!(m.len(), 2);
+            assert_eq!(m.get(&autocxx::c_int(2)), None);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "# [doc (alias = \"get_mut\")] pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < & 'a mut autocxx :: c_int >"
+                    .to_string(),
+                "One `std::unordered_map::find`.".to_string(),
+            ])]
+        },
+    );
+}
+
+/// An `unsigned long` key and a double value.
+#[test]
+fn test_unordered_map_index_mut_unsigned_long_key_double_value() {
+    run_unordered_map_mut_test(
+        &["make_wide", "wide_tenths"],
+        &[],
+        quote! {
+            let mut m = ffi::make_wide();
+            *m.pin_mut().index_mut(&autocxx::c_ulong(7)).unwrap() += 1.0;
+            assert_eq!(m.get(&autocxx::c_ulong(7)), Some(&3.25));
+            assert_eq!(ffi::wide_tenths(&m, autocxx::c_ulong(7)), 32);
+            assert!(m.pin_mut().index_mut(&autocxx::c_ulong(8)).is_none());
+            assert_eq!(m.len(), 2);
+        },
+        Vec::new,
+    );
+}
+
+/// A std::string value is handed out pinned and changed through cxx's own
+/// mutators.
+#[test]
+fn test_unordered_map_index_mut_string_value() {
+    run_unordered_map_mut_test(
+        &["make_flags", "flag_length"],
+        &[],
+        quote! {
+            let mut m = ffi::make_flags();
+            m.pin_mut().index_mut(&true).unwrap().push_str("!");
+            assert_eq!(ffi::flag_length(&m, true), 4);
+            assert_eq!(m.get(&true).unwrap().to_str(), Ok("yes!"));
+            assert!(m.pin_mut().index_mut(&false).is_none());
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & bool) -> :: core :: option :: Option < :: core :: pin :: Pin < & 'a mut cxx :: CxxString > >"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// A std::string key, longer than any small-string buffer.
+#[test]
+fn test_unordered_map_index_mut_string_key() {
+    run_unordered_map_mut_test(
+        &["make_by_name", "by_name_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_by_name();
+            cxx::let_cxx_string!(key = "a key much longer than any small-string buffer holds");
+            *m.pin_mut().index_mut(&key).unwrap() = autocxx::c_int(7);
+            assert_eq!(m.get(&key), Some(&autocxx::c_int(7)));
+            assert_eq!(ffi::by_name_at(&m, &key), 7);
+            cxx::let_cxx_string!(missing = "b");
+            assert!(m.pin_mut().index_mut(&missing).is_none());
+            assert_eq!(m.len(), 2);
+        },
+        Vec::new,
+    );
+}
+
+/// A POD class value is changed in place.
+#[test]
+fn test_unordered_map_index_mut_pod_value() {
+    run_unordered_map_mut_test(
+        &["make_points", "pt_sum"],
+        &["ul::Pt"],
+        quote! {
+            let mut m = ffi::make_points();
+            m.pin_mut().index_mut(&autocxx::c_int(7)).unwrap().x = 10;
+            assert_eq!(ffi::pt_sum(&m, autocxx::c_int(7)), 12);
+        },
+        Vec::new,
+    );
+}
+
+/// Under a hasher of the header's own, `index_mut` is a stub giving `get`'s
+/// reason.
+#[test]
+fn test_unordered_map_index_mut_withheld_is_a_stub() {
+    run_unordered_map_mut_test(
+        &["make_by_tens"],
+        &[],
+        quote! {
+            let m = ffi::make_by_tens();
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the hasher `ul::ByTens` is not std::hash<Key>",
+                )),
+                Box::new(MapStubWithheld(
+                    "index_mut",
+                    "the hasher `ul::ByTens` is not std::hash<Key>",
+                )),
+                Box::new(CppLineCount(&["_autocxx_index_mut_0x"], 0)),
+            ]
+        },
+    );
+}
+
+/// While what `index_mut` handed out is live, `get` cannot borrow the map.
+#[test]
+fn test_unordered_map_index_mut_blocks_get() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+            assert_eq!(m.get(&autocxx::c_int(3)), Some(&autocxx::c_int(4)));
+            v.0 = 3;
+        },
+        "E0502",
+    );
+}
+
+/// A std::unordered_map returned by value comes back as a `UniquePtr`.
+#[test]
+fn test_unordered_map_identity_by_value_return_binds() {
+    let hdr = indoc! {"
+        #include <string>
+        #include <unordered_map>
+        inline std::unordered_map<std::string, std::string> settings() {
+            std::unordered_map<std::string, std::string> m;
+            m[\"a\"] = \"b\";
+            return m;
+        }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["settings"],
+        quote! {
+            let m = ffi::settings();
+            assert_eq!(m.len(), 1);
+            assert_eq!(m.get_str("a").unwrap().to_str().unwrap(), "b");
+        },
+        &["typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char, std::char_traits<char>, std::allocator<char>>,"],
+        || {
+            vec![
+                make_string_finder(vec![
+                    "() -> UniquePtr < std_unordered_map_std_basic_string_char".to_string(),
+                ]),
+                Box::new(CppLineCount(&["std::unique_ptr<std_unordered_map_", ">(new std_unordered_map_", "(settings()))"], 1)),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<std_unordered_map_"])),
+            ]
+        },
+    );
+}
+
+/// A free function and two methods returning a std::unordered_map by value,
+/// read through `len`, `get` and `iter` and handed back to C++.
+#[test]
+fn test_unordered_map_identity_by_value_return_from_function_and_method_is_usable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <unordered_map>
+        inline std::unordered_map<int, int> make_pairs() {
+            std::unordered_map<int, int> m;
+            m[1] = 2;
+            m[3] = 4;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        class Holder {
+        public:
+            Holder() : m_{{5, 6}} {}
+            std::unordered_map<int, int> snapshot() const { return m_; }
+            std::unordered_map<int, int> take() {
+                std::unordered_map<int, int> out;
+                out.swap(m_);
+                return out;
+            }
+        private:
+            std::unordered_map<int, int> m_;
+        };
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make_pairs", "count", "Holder"],
+        quote! {
+            use autocxx::c_int;
+            let m = ffi::make_pairs();
+            assert_eq!(m.len(), 2);
+            assert_eq!(m.get(&c_int(3)), Some(&c_int(4)));
+            assert_eq!(m.get(&c_int(9)), None);
+            let mut items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            items.sort();
+            assert_eq!(items, vec![(1, 2), (3, 4)]);
+            assert_eq!(ffi::count(&m), 2);
+            let mut h = ffi::Holder::new().within_unique_ptr();
+            let s = h.snapshot();
+            assert_eq!(s.get(&c_int(5)), Some(&c_int(6)));
+            let t = h.pin_mut().take();
+            assert_eq!(t.len(), 1);
+            assert_eq!(h.snapshot().len(), 0);
+            assert_eq!(s.len(), 1);
+        },
+        &[UMAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                Box::new(CppLineCount(
+                    &[">(new std_unordered_map_", "(make_pairs()))"],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[">(new std_unordered_map_", "snapshot()))"],
+                    1,
+                )),
+                Box::new(CppLineCount(&[">(new std_unordered_map_", "take()))"], 1)),
+                Box::new(CppMatcher::new(
+                    &[],
+                    &["std::make_unique<std_unordered_map_"],
+                )),
+            ]
+        },
+    );
+}
+
+/// A map of a class value returned by value and dropped by Rust: each element
+/// is destroyed once when the `UniquePtr` drops; none is copied or moved.
+#[test]
+fn test_unordered_map_identity_by_value_return_destroys_each_value_once() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <tuple>
+        #include <unordered_map>
+        #include <utility>
+        inline uint32_t& destroyed() {
+            static uint32_t n = 0;
+            return n;
+        }
+        inline uint32_t& copied() {
+            static uint32_t n = 0;
+            return n;
+        }
+        inline uint32_t& moved() {
+            static uint32_t n = 0;
+            return n;
+        }
+        struct Counted {
+            Counted() = default;
+            Counted(const Counted&) { ++copied(); }
+            Counted(Counted&&) noexcept { ++moved(); }
+            Counted& operator=(const Counted&) = delete;
+            Counted& operator=(Counted&&) = delete;
+            ~Counted() { ++destroyed(); }
+        };
+        inline std::unordered_map<int, Counted> make_counted() {
+            std::unordered_map<int, Counted> m;
+            for (int k = 0; k < 3; ++k) {
+                m.emplace(std::piecewise_construct, std::forward_as_tuple(k), std::forward_as_tuple());
+            }
+            return m;
+        }
+        inline uint32_t destroyed_count() { return destroyed(); }
+        inline uint32_t copied_count() { return copied(); }
+        inline uint32_t moved_count() { return moved(); }
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make_counted", "destroyed_count", "copied_count", "moved_count"],
+        quote! {
+            let before = ffi::destroyed_count();
+            {
+                let m = ffi::make_counted();
+                assert_eq!(m.len(), 3);
+                assert_eq!(ffi::destroyed_count(), before);
+            }
+            assert_eq!(ffi::destroyed_count(), before + 3);
+            assert_eq!(ffi::copied_count(), 0);
+            assert_eq!(ffi::moved_count(), 0);
+        },
+        &["typedef std::unordered_map<int, Counted, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, Counted>>>"],
+        Vec::new,
+    );
+}
+
+/// A std::unordered_map returned by `const` value is refused, naming the
+/// template.
+#[test]
+fn test_unordered_map_identity_by_const_value_return_is_refused() {
+    let hdr = indoc! {"
+        #include <unordered_map>
+        inline const std::unordered_map<int, int> frozen() { return std::unordered_map<int, int>(); }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["frozen"],
+        &[],
+        &[
+            "directive for 'frozen' did not result in any usable code",
+            "A std::unordered_map returned by const value is not supported",
+        ],
+    );
+}
+
+// `try_insert`, `insert_or_assign` and `erase` on bound std::unordered_map
+// types.
+
+/// More maps and readers for the std::unordered_map insertion tests.
+const UMAP_INSERT_FIXTURES: &str = indoc! {"
+    inline std::unique_ptr<std::unordered_map<std::string, std::string>> make_tags() {
+        auto m = std::make_unique<std::unordered_map<std::string, std::string>>();
+        (*m)[\"k\"] = \"v\";
+        return m;
+    }
+    inline bool tag_is(const std::unordered_map<std::string, std::string>& m, const std::string& key, const std::string& want) {
+        const auto found = m.find(key);
+        return found != m.end() && found->second == want;
+    }
+    inline uint32_t bucket_total(const std::unordered_map<int, int>& m) {
+        return static_cast<uint32_t>(m.bucket_count());
+    }
+"};
+
+/// [`run_map_fixture_test_for`] over [`UMAP_LOOKUP_FIXTURES`],
+/// [`UMAP_MUT_FIXTURES`] and [`UMAP_INSERT_FIXTURES`].
+fn run_unordered_map_insert_test(
+    generate: &[&str],
+    pods: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test_for(
+        UMAP,
+        &format!("{UMAP_LOOKUP_FIXTURES}{UMAP_MUT_FIXTURES}{UMAP_INSERT_FIXTURES}"),
+        generate,
+        pods,
+        rust,
+        extra,
+    )
+}
+
+/// An int map: `try_insert` inserts an absent key and leaves a present one
+/// alone, `insert_or_assign` inserts or assigns, `erase` removes once; C++
+/// reads each result, and `iter` sees every entry.
+#[test]
+fn test_unordered_map_insert_int_int() {
+    run_unordered_map_insert_test(
+        &["make_ints", "int_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_ints();
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(5)), 6);
+            assert!(!m.pin_mut().try_insert(&autocxx::c_int(1), autocxx::c_int(9)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 2);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_int(3), autocxx::c_int(7)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(3)), 7);
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_int(-2), autocxx::c_int(8)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(-2)), 8);
+            assert_eq!(m.len(), 4);
+            let mut items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            items.sort();
+            assert_eq!(items, [(-2, 8), (1, 2), (3, 7), (5, 6)]);
+            assert!(m.pin_mut().erase(&autocxx::c_int(1)));
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::int_at(&m, autocxx::c_int(1)), 0);
+            assert_eq!(m.get(&autocxx::c_int(1)), None);
+            assert_eq!(m.len(), 3);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// Enough insertions to rehash several times: every entry stays reachable,
+/// through `get` and from C++.
+#[test]
+fn test_unordered_map_insert_through_rehashes() {
+    run_unordered_map_insert_test(
+        &["make_no_ints", "int_at", "bucket_total", "checksum"],
+        &[],
+        quote! {
+            let mut m = ffi::make_no_ints();
+            let buckets = ffi::bucket_total(&m);
+            for k in 0..2000 {
+                assert!(m.pin_mut().try_insert(&autocxx::c_int(k), autocxx::c_int(k * 2)));
+            }
+            assert!(ffi::bucket_total(&m) > buckets);
+            assert_eq!(m.len(), 2000);
+            for k in 0..2000 {
+                assert_eq!(m.get(&autocxx::c_int(k)), Some(&autocxx::c_int(k * 2)));
+                assert_eq!(ffi::int_at(&m, autocxx::c_int(k)), (k * 2) as u32);
+            }
+            let sum = m.iter().fold(0u32, |sum, (k, v)| {
+                sum.wrapping_add((k.0 as u32).wrapping_mul(7)).wrapping_add(v.0 as u32)
+            });
+            assert_eq!(sum, ffi::checksum(&m));
+            for k in (0..2000).step_by(2) {
+                assert!(m.pin_mut().erase(&autocxx::c_int(k)));
+            }
+            assert_eq!(m.len(), 1000);
+            assert_eq!(m.get(&autocxx::c_int(1999)), Some(&autocxx::c_int(3998)));
+            assert_eq!(m.get(&autocxx::c_int(1998)), None);
+        },
+        Vec::new,
+    );
+}
+
+/// A std::string key, one longer than any small-string buffer, with an int
+/// value.
+#[test]
+fn test_unordered_map_insert_string_int() {
+    run_unordered_map_insert_test(
+        &["make_by_name", "by_name_at"],
+        &[],
+        quote! {
+            let mut m = ffi::make_by_name();
+            cxx::let_cxx_string!(a = "a");
+            cxx::let_cxx_string!(long = "a key much longer than any small-string buffer holds");
+            cxx::let_cxx_string!(b = "b");
+            assert!(m.pin_mut().try_insert(&b, autocxx::c_int(3)));
+            assert_eq!(ffi::by_name_at(&m, &b), 3);
+            assert!(!m.pin_mut().try_insert(&long, autocxx::c_int(9)));
+            assert_eq!(ffi::by_name_at(&m, &long), 2);
+            assert!(!m.pin_mut().insert_or_assign(&a, autocxx::c_int(10)));
+            assert_eq!(m.get_str("a"), Some(&autocxx::c_int(10)));
+            assert_eq!(b.to_str(), Ok("b"));
+            assert!(m.pin_mut().erase(&long));
+            assert_eq!(m.len(), 2);
+        },
+        Vec::new,
+    );
+}
+
+/// A std::string value, copied by C++ from a reference.
+#[test]
+fn test_unordered_map_insert_bool_string() {
+    run_unordered_map_insert_test(
+        &["make_flags", "flag_length"],
+        &[],
+        quote! {
+            let mut m = ffi::make_flags();
+            cxx::let_cxx_string!(no = "no");
+            assert!(m.pin_mut().try_insert(&false, &no));
+            assert_eq!(ffi::flag_length(&m, false), 2);
+            cxx::let_cxx_string!(sure = "sure");
+            assert!(!m.pin_mut().try_insert(&true, &sure));
+            assert_eq!(m.get(&true).unwrap().to_str(), Ok("yes"));
+            assert!(!m.pin_mut().insert_or_assign(&true, &sure));
+            assert_eq!(m.get(&true).unwrap().to_str(), Ok("sure"));
+            assert_eq!(sure.to_str(), Ok("sure"));
+            assert!(m.pin_mut().erase(&false));
+            assert_eq!(m.len(), 1);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & bool , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                    .to_string(),
+            ])]
+        },
+    );
+}
+
+/// std::string keys and values.
+#[test]
+fn test_unordered_map_insert_string_string() {
+    run_unordered_map_insert_test(
+        &["make_tags", "tag_is"],
+        &[],
+        quote! {
+            let mut m = ffi::make_tags();
+            cxx::let_cxx_string!(k = "k");
+            cxx::let_cxx_string!(v = "v");
+            cxx::let_cxx_string!(w = "w");
+            assert!(!m.pin_mut().try_insert(&k, &w));
+            assert!(ffi::tag_is(&m, &k, &v));
+            assert!(!m.pin_mut().insert_or_assign(&k, &w));
+            assert!(ffi::tag_is(&m, &k, &w));
+            assert!(m.pin_mut().try_insert(&w, &v));
+            assert!(ffi::tag_is(&m, &w, &v));
+            assert_eq!(m.len(), 2);
+        },
+        Vec::new,
+    );
+}
+
+/// An unsigned long key and a double value.
+#[test]
+fn test_unordered_map_insert_unsigned_long_double() {
+    run_unordered_map_insert_test(
+        &["make_wide", "wide_tenths"],
+        &[],
+        quote! {
+            let mut m = ffi::make_wide();
+            assert!(m.pin_mut().try_insert(&autocxx::c_ulong(9), 1.5));
+            assert_eq!(ffi::wide_tenths(&m, autocxx::c_ulong(9)), 15);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_ulong(7), 0.25));
+            assert_eq!(m.get(&autocxx::c_ulong(7)), Some(&0.25));
+            assert_eq!(m.len(), 3);
+        },
+        Vec::new,
+    );
+}
+
+/// While what `get` handed out is live, `try_insert` cannot pin the map,
+/// so no reference survives a rehash.
+#[test]
+fn test_unordered_map_insert_blocked_while_get_result_live() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let v = m.get(&autocxx::c_int(1)).unwrap();
+            m.pin_mut().try_insert(&autocxx::c_int(9), autocxx::c_int(9));
+            assert_eq!(*v, autocxx::c_int(2));
+        },
+        "E0502",
+    );
+}
+
+/// While an iterator is live, `erase` cannot pin the map.
+#[test]
+fn test_unordered_map_erase_blocked_while_iter_live() {
+    assert_unordered_map_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            let mut it = m.iter();
+            m.pin_mut().erase(&autocxx::c_int(1));
+            let _ = it.next();
+        },
+        "E0502",
+    );
+}
+
+/// A class value and a hasher of the header's own leave all three stubs
+/// with no C++ behind them.
+#[test]
+fn test_unordered_map_insert_withheld_is_a_stub() {
+    run_unordered_map_insert_test(
+        &["make_points", "make_by_tens"],
+        &["ul::Pt"],
+        quote! {
+            assert_eq!(ffi::make_points().len(), 1);
+            assert_eq!(ffi::make_by_tens().len(), 1);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in ["try_insert", "insert_or_assign", "erase"] {
+                for reason in [
+                    "the mapped type `ul::Pt` is a class; try_insert, insert_or_assign and erase are generated only for",
+                    "the hasher `ul::ByTens` is not std::hash<Key>",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+            }
+            checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+            checks
+        },
+    );
+}
+
+/// The C++ behind the three: `find`, then `emplace` from copies only for an
+/// absent key, assignment only in `insert_or_assign`, and `erase` by key.
+#[test]
+fn test_unordered_map_insert_helper_text() {
+    run_unordered_map_insert_test(
+        &["make_ints", "make_flags"],
+        &[],
+        quote! {
+            assert_eq!(ffi::make_ints().len(), 2);
+            assert_eq!(ffi::make_flags().len(), 1);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_try_insert_0x",
+                        "::mapped_type value) { const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_insert_or_assign_0x",
+                        "::mapped_type value) { const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { autocxx_hint->second = value; return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "inline bool std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_erase_0x",
+                        "::key_type& key) { return self.erase(key) != 0; }",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &["_autocxx_try_insert_0x", "std_unordered_map_bool_std_basic_string", "::mapped_type& value) {"],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline bool ", "_autocxx_try_insert_0x"], 2)),
+                Box::new(CppLineCount(&["inline bool ", "_autocxx_erase_0x"], 2)),
+                Box::new(CppLineCount(&["#include <tuple>"], 1)),
+                Box::new(CppLineCount(&["#include <map>"], 0)),
+            ];
+            const FORBIDDEN: &[[&str; 3]] = &[
+                [
+                    "inline bool ",
+                    "_autocxx_try_insert_0x",
+                    "autocxx_hint->second =",
+                ],
+                ["inline bool ", "_autocxx_try_insert_0x", "lower_bound"],
+                ["inline bool ", "_autocxx_try_insert_0x", "emplace_hint"],
+                ["inline bool ", "_autocxx_try_insert_0x", ".insert("],
+                ["inline bool ", "_autocxx_try_insert_0x", "try_emplace"],
+                ["inline bool ", "_autocxx_try_insert_0x", "::std::move"],
+                ["inline bool ", "_autocxx_try_insert_0x", "operator[]"],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "lower_bound",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", ".insert("],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    ".insert_or_assign(",
+                ],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "::std::move",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", "operator[]"],
+            ];
+            for forbidden in FORBIDDEN {
+                checks.push(Box::new(CppLineCount(forbidden, 0)));
+            }
+            checks
+        },
+    );
+}
+
+/// One std::unordered_map specialization in two `include_cpp!` blocks: what
+/// one block inserts the other reads and erases. Each block binds a function
+/// of its own and is handed the map by pointer.
+#[test]
+fn test_unordered_map_insert_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <unordered_map>
+        inline std::unordered_map<int, int>* the_map() {
+            static std::unordered_map<int, int> m;
+            return &m;
+        }
+        inline std::unordered_map<int, int>* the_map_one() { return the_map(); }
+        inline std::unordered_map<int, int>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi::the_map_one()) };
+            assert!(one.try_insert(&autocxx::c_int(1), autocxx::c_int(2)));
+            let two = unsafe { ::core::pin::Pin::new_unchecked(&mut *ffi2::the_map_two()) };
+            assert_eq!(two.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            assert!(two.erase(&autocxx::c_int(1)));
+            let one: &ffi::std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
+                unsafe { &*ffi::the_map_one() };
+            assert!(one.is_empty());
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![Box::new(DistinctCppNames {
+            prefix: "inline ",
+            parts: &["_autocxx_try_insert_0x"],
+            count: 2,
+        })])),
+    )
+    .unwrap();
+}
+
+// `new` on bound std::map and std::unordered_map types.
+
+/// One container's names for the `new` tests below.
+struct MapNewCase {
+    container: &'static str,
+    header: &'static str,
+    prefix: &'static str,
+    /// The template arguments of the map with a user comparator or hasher.
+    user_arguments: &'static str,
+    /// The start of the reason that map's `new` stub gives.
+    user_reason: &'static str,
+    int_int: &'static str,
+    string_string: &'static str,
+    counted: &'static str,
+    colour: &'static str,
+    user: &'static str,
+}
+
+const MAP_NEW: MapNewCase = MapNewCase {
+    container: "std::map",
+    header: "map",
+    prefix: "std_map_",
+    user_arguments: "int, int, ByDesc",
+    user_reason: "the comparator `nw::ByDesc` is not the standard library's default; autocxx cannot establish that it is default-constructible",
+    int_int: "std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+    string_string: "std_map_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_std_less_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_AutocxxConcrete",
+    counted: "std_map_int_nw_Counted_std_less_int_std_allocator_std_pair_const_int_nw_Counted_AutocxxConcrete",
+    colour: "std_map_int_nw_Colour_std_less_int_std_allocator_std_pair_const_int_nw_Colour_AutocxxConcrete",
+    user: "std_map_int_int_nw_ByDesc_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+};
+
+const UMAP_NEW: MapNewCase = MapNewCase {
+    container: "std::unordered_map",
+    header: "unordered_map",
+    prefix: UMAP,
+    user_arguments: "int, int, Hasher",
+    user_reason: "the hasher `nw::Hasher` is not the standard library's default; autocxx cannot establish that it is default-constructible",
+    int_int: "std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+    string_string: "std_unordered_map_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_std_hash_std_basic_string_char_std_char_traits_char_std_allocator_char_std_equal_to_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_std_basic_string_char_std_char_traits_char_std_allocator_char_AutocxxConcrete",
+    counted: "std_unordered_map_int_nw_Counted_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_nw_Counted_AutocxxConcrete",
+    colour: "std_unordered_map_int_nw_Colour_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_nw_Colour_AutocxxConcrete",
+    user: "std_unordered_map_int_int_nw_Hasher_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete",
+};
+
+/// Readers C++ answers through for maps of `case`'s container, a class with
+/// no default constructor counting its live instances, and the maps with a
+/// user comparator or hasher and with an enum value.
+fn map_new_fixtures(case: &MapNewCase) -> String {
+    let container = case.container;
+    let header = case.header;
+    let user = case.user_arguments;
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <functional>
+            #include <{header}>
+            #include <string>
+            namespace nw {{
+            inline int& live() {{ static int n = 0; return n; }}
+            struct Counted {{
+                explicit Counted(int value) : v(value) {{ ++live(); }}
+                Counted(const Counted& other) : v(other.v) {{ ++live(); }}
+                Counted& operator=(const Counted& other) {{ v = other.v; return *this; }}
+                ~Counted() {{ --live(); }}
+                int v;
+            }};
+            enum class Colour {{ Red, Green }};
+            struct ByDesc {{
+                bool operator()(int a, int b) const {{ return a > b; }}
+            }};
+            struct Hasher {{
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            inline uint32_t live_counted() {{ return static_cast<uint32_t>(live()); }}
+            inline void add_counted({container}<int, Counted>& m, int key, int value) {{ m.emplace(key, Counted(value)); }}
+            inline uint32_t counted_at(const {container}<int, Counted>& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second.v);
+            }}
+            inline uint32_t int_at(const {container}<int, int>& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+            }}
+            inline uint32_t tag_length(const {container}<std::string, std::string>& m, const std::string& key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second.size());
+            }}
+            inline uint32_t colour_count(const {container}<int, Colour>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t user_count(const {container}<{user}>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        header = header,
+        container = container,
+        user = user
+    )
+}
+
+/// Counts the generated C++ lines containing every one of `.0`, and wants
+/// exactly `.1`: [`CppLineCount`] for parts built at run time.
+struct CppLineCountOf(Vec<String>, usize);
+
+impl CodeCheckerFns for CppLineCountOf {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let found: usize = cpp
+            .iter()
+            .map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap()
+                    .lines()
+                    .filter(|l| self.0.iter().all(|part| l.contains(part.as_str())))
+                    .count()
+            })
+            .sum();
+        if found == self.1 {
+            Ok(())
+        } else {
+            eprintln!(
+                "found {found} C++ lines containing {:?}, wanted {}",
+                self.0, self.1
+            );
+            Err(TestError::CppCodeExaminationFail)
+        }
+    }
+}
+
+/// What `new` on `holder`, a map of `case`'s container, is generated as: the
+/// associated function, the bridge naming the map by its own typedef, the
+/// typedef and the one C++ line making the map.
+fn map_new_checks(case: &MapNewCase, holder: &str) -> Vec<autocxx_integration_tests::CodeChecker> {
+    let container = case.container;
+    vec![
+        make_string_finder(vec![
+            format!(
+                "impl {holder} {{ # [doc = \"An empty `{container}`, made on the C++ heap; if that allocation fails the process aborts.\"] pub fn new () -> :: cxx :: UniquePtr < Self > {{ cxxbridge :: {holder}_autocxx_new_0x"
+            ),
+            format!("# [cxx_name = \"{holder}_autocxx_bridged_0x"),
+        ]),
+        Box::new(CppLineCountOf(
+            vec![
+                format!("inline ::std::unique_ptr<{holder}> {holder}_autocxx_new_0x"),
+                format!("() {{ return ::std::unique_ptr<{holder}>(new {holder}()); }}"),
+            ],
+            1,
+        )),
+        Box::new(CppLineCountOf(
+            vec![format!("typedef {holder} {holder}_autocxx_bridged_0x")],
+            1,
+        )),
+    ]
+}
+
+/// [`run_map_fixture_test_for`] over [`map_new_fixtures`], every name in
+/// `generate` in namespace `nw`.
+fn run_map_new_test(
+    case: &MapNewCase,
+    generate: &[&str],
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    let generate: Vec<String> = generate.iter().map(|name| format!("nw::{name}")).collect();
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    run_map_fixture_test_for(
+        case.prefix,
+        &map_new_fixtures(case),
+        &generate,
+        &[],
+        rust,
+        extra,
+    )
+}
+
+/// `new` makes an empty map, distinct each call, which Rust fills and reads
+/// and C++ reads through a `const&`.
+fn check_map_new_int_int(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.int_int);
+    run_map_new_test(
+        case,
+        &["int_at"],
+        quote! {
+            let mut m = ffi::#holder::new();
+            assert!(!m.is_null());
+            assert!(m.is_empty());
+            assert_eq!(m.len(), 0);
+            assert_eq!(m.iter().count(), 0);
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(5)), 0);
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6)));
+            assert!(!m.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(7)));
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_int(-1), autocxx::c_int(2)));
+            assert_eq!(m.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            assert_eq!(m.len(), 2);
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(5)), 6);
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(-1)), 2);
+            let mut entries: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+            entries.sort();
+            assert_eq!(entries, [(-1, 2), (5, 6)]);
+            assert!(m.pin_mut().erase(&autocxx::c_int(5)));
+            assert_eq!(ffi::nw::int_at(&m, autocxx::c_int(5)), 0);
+            let other = ffi::#holder::new();
+            assert!(other.is_empty());
+            assert_eq!(m.len(), 1);
+        },
+        || map_new_checks(case, case.int_int),
+    );
+}
+
+#[test]
+fn test_map_new_int_int() {
+    check_map_new_int_int(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_int_int() {
+    check_map_new_int_int(&UMAP_NEW);
+}
+
+/// std::string keys and values in a map `new` made.
+fn check_map_new_string_string(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.string_string);
+    run_map_new_test(
+        case,
+        &["tag_length"],
+        quote! {
+            let mut m = ffi::#holder::new();
+            assert!(m.is_empty());
+            cxx::let_cxx_string!(k = "k");
+            cxx::let_cxx_string!(long = "a value much longer than any small-string buffer holds");
+            assert_eq!(ffi::nw::tag_length(&m, &k), 0);
+            assert!(m.pin_mut().try_insert(&k, &long));
+            assert_eq!(ffi::nw::tag_length(&m, &k), 54);
+            assert_eq!(m.get_str("k").unwrap().to_str(), Ok("a value much longer than any small-string buffer holds"));
+            assert_eq!(m.len(), 1);
+        },
+        || map_new_checks(case, case.string_string),
+    );
+}
+
+#[test]
+fn test_map_new_string_string() {
+    check_map_new_string_string(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_string_string() {
+    check_map_new_string_string(&UMAP_NEW);
+}
+
+/// A mapped class with no default constructor: an empty map needs none.
+/// C++ fills the map; dropping the `UniquePtr` destroys every entry.
+fn check_map_new_class_value(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.counted);
+    run_map_new_test(
+        case,
+        &["Counted", "live_counted", "add_counted", "counted_at"],
+        quote! {
+            assert_eq!(ffi::nw::live_counted(), 0);
+            {
+                let mut m = ffi::#holder::new();
+                assert!(m.is_empty());
+                ffi::nw::add_counted(m.pin_mut(), autocxx::c_int(1), autocxx::c_int(5));
+                ffi::nw::add_counted(m.pin_mut(), autocxx::c_int(2), autocxx::c_int(6));
+                assert_eq!(m.len(), 2);
+                assert_eq!(ffi::nw::live_counted(), 2);
+                assert_eq!(ffi::nw::counted_at(&m, autocxx::c_int(2)), 6);
+                assert!(m.get(&autocxx::c_int(1)).is_some());
+            }
+            assert_eq!(ffi::nw::live_counted(), 0);
+        },
+        || map_new_checks(case, case.counted),
+    );
+}
+
+#[test]
+fn test_map_new_class_value_without_default_constructor() {
+    check_map_new_class_value(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_class_value_without_default_constructor() {
+    check_map_new_class_value(&UMAP_NEW);
+}
+
+/// `get` is withheld from an enum value; `new` is not.
+fn check_map_new_withheld_get(case: &'static MapNewCase) {
+    let holder = quote::format_ident!("{}", case.colour);
+    run_map_new_test(
+        case,
+        &["colour_count"],
+        quote! {
+            let m = ffi::#holder::new();
+            assert!(m.is_empty());
+            assert_eq!(ffi::nw::colour_count(&m), 0);
+        },
+        || {
+            let mut checks = map_new_checks(case, case.colour);
+            checks.push(Box::new(MapStubWithheld(
+                "get",
+                "the mapped type `nw::Colour` is an enum",
+            )));
+            checks
+        },
+    );
+}
+
+#[test]
+fn test_map_new_withheld_get() {
+    check_map_new_withheld_get(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_withheld_get() {
+    check_map_new_withheld_get(&UMAP_NEW);
+}
+
+/// A user comparator or hasher gets a stub with the reason, no C++ behind
+/// it and no typedef for the bridge; calling it does not compile.
+fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
+    let user = case.user;
+    run_map_new_test(case, &["user_count"], quote! {}, || {
+        vec![
+            Box::new(MapStubWithheld("new", case.user_reason)),
+            Box::new(CppLineCountOf(vec![format!("{user}_autocxx_new_0x")], 0)),
+            Box::new(CppLineCountOf(
+                vec![format!("{user}_autocxx_bridged_0x")],
+                0,
+            )),
+            make_string_absence_finder(vec![format!("{user}_autocxx_bridged_0x")]),
+        ]
+    });
+    let holder = quote::format_ident!("{}", user);
+    let err = do_run_test(
+        "",
+        &map_new_fixtures(case),
+        quote! {
+            let _ = ffi::#holder::new();
+        },
+        directives_from_lists(&["nw::user_count"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a withheld new was callable");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0061"),
+            "expected the stub's argument count refused, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_map_new_user_comparator_is_a_stub() {
+    check_map_new_user_functor_is_a_stub(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_user_hasher_is_a_stub() {
+    check_map_new_user_functor_is_a_stub(&UMAP_NEW);
+}
+
+/// Every map `get` is withheld from has `new` but those named here, whose
+/// stubs give the reason starting as given.
+fn check_map_new_beside_withheld_get(
+    prefix: &str,
+    fixtures: &str,
+    withheld: &[(&str, &str, bool)],
+    blocked: TokenStream,
+    stubs: &'static [&'static str],
+) {
+    let mut generate: Vec<String> = Vec::new();
+    for (name, _, _) in withheld {
+        generate.push(format!("make_{name}"));
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    let mut checks = map_checks_for(prefix, &[]);
+    for reason in stubs {
+        checks.push(Box::new(MapStubWithheld("new", reason)));
+    }
+    checks.push(Box::new(CppLineCount(
+        &[
+            "inline ::std::unique_ptr<",
+            "_autocxx_new_0x",
+            "() { return ::std::unique_ptr<",
+        ],
+        withheld.len() - stubs.len(),
+    )));
+    run_test_ex(
+        "",
+        fixtures,
+        quote! {},
+        directives_from_lists(&generate, &[], Some(blocked)),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_new_beside_withheld_get() {
+    check_map_new_beside_withheld_get(
+        "std_map_",
+        MAP_WITHHELD_FIXTURES,
+        MAP_WITHHELD,
+        quote! { block!("wh::Blocked") },
+        &[
+            "the comparator `wh::ByDesc` is not the standard library's default",
+            "dropping the map destroys its `wh::Blocked` entries, and autocxx cannot establish that C++ can destroy one",
+        ],
+    );
+}
+
+#[test]
+fn test_unordered_map_new_beside_withheld_get() {
+    check_map_new_beside_withheld_get(
+        UMAP,
+        UMAP_WITHHELD_FIXTURES,
+        UMAP_WITHHELD,
+        quote! { block!("uw::Blocked") },
+        &[
+            "the hasher `uw::ByTens` is not the standard library's default",
+            "the key equality `uw::SameTens` is not the standard library's default",
+            "the hasher `std::hash<long>` is not the standard library's default",
+            "the hasher `uw::KeyHash` is not the standard library's default",
+            "the hasher `uw::ColourHash` is not the standard library's default",
+            "dropping the map destroys its `uw::Blocked` entries, and autocxx cannot establish that C++ can destroy one",
+        ],
+    );
+}
+
+/// A header with no map gets no `new` helper and no bridge typedef.
+#[test]
+fn test_map_new_nothing_without_a_map() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <vector>
+        class Widget {
+        public:
+            Widget() : n(1) {}
+            uint32_t get() const { return n; }
+        private:
+            uint32_t n;
+        };
+        inline uint32_t vector_count(const std::vector<int>& v) { return static_cast<uint32_t>(v.size()); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let w = ffi::Widget::new().within_unique_ptr();
+            assert_eq!(w.get(), 1);
+        },
+        directives_from_lists(&["Widget", "vector_count"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_absence_finder(vec![
+                "_autocxx_new_0x".to_string(),
+                "_autocxx_bridged_0x".to_string(),
+            ]),
+            Box::new(CppLineCount(&["_autocxx_new_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_bridged_0x"], 0)),
+        ])),
+        None,
+    );
+}
+
+/// A class's own `new`, a method and a free function named after `new`
+/// beside a map's `new`: each is what it was, and the map's is its own.
+fn check_map_new_beside_new_named_items(case: &'static MapNewCase) {
+    let container = case.container;
+    let header = case.header;
+    let hdr = format!(
+        indoc! {"
+            #include <cstdint>
+            #include <{header}>
+            namespace nw {{
+            class Factory {{
+            public:
+                Factory() : made(0) {{}}
+                uint32_t make_new() {{ return ++made; }}
+            private:
+                uint32_t made;
+            }};
+            inline uint32_t new_count(const {container}<int, int>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        header = header,
+        container = container
+    );
+    let holder = quote::format_ident!("{}", case.int_int);
+    run_map_fixture_test_for(
+        case.prefix,
+        &hdr,
+        &["nw::Factory", "nw::new_count"],
+        &[],
+        quote! {
+            let mut f = ffi::nw::Factory::new().within_unique_ptr();
+            assert_eq!(f.pin_mut().make_new(), 1);
+            assert_eq!(f.pin_mut().make_new(), 2);
+            let mut m = ffi::#holder::new();
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(1), autocxx::c_int(2)));
+            assert_eq!(ffi::nw::new_count(&m), 1);
+        },
+        || map_new_checks(case, case.int_int),
+    );
+}
+
+#[test]
+fn test_map_new_beside_new_named_items() {
+    check_map_new_beside_new_named_items(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_beside_new_named_items() {
+    check_map_new_beside_new_named_items(&UMAP_NEW);
+}
+
+/// One map specialization in two `include_cpp!` blocks, each making maps
+/// with `new`: each block names the map by its own typedef, so the
+/// `UniquePtr` support cxx defines for it, named after that typedef, is
+/// distinct, and both link. Each block binds a function of its own.
+fn check_map_new_two_bridges_link(case: &'static MapNewCase) {
+    let container = case.container;
+    let header = case.header;
+    let hdr = format!(
+        indoc! {"
+            #include <cstdint>
+            #include <{header}>
+            inline uint32_t count_one(const {container}<int, int>& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t count_two(const {container}<int, int>& m) {{ return static_cast<uint32_t>(m.size() + 10); }}
+        "},
+        header = header,
+        container = container
+    );
+    let holder = quote::format_ident!("{}", case.int_int);
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("count_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("count_two")
+        }
+        fn main() {
+            let mut one = ffi::#holder::new();
+            assert!(one.pin_mut().try_insert(&autocxx::c_int(1), autocxx::c_int(2)));
+            assert_eq!(ffi::count_one(&one), 1);
+            let mut two = ffi2::#holder::new();
+            assert!(two.pin_mut().try_insert(&autocxx::c_int(3), autocxx::c_int(4)));
+            assert!(two.pin_mut().try_insert(&autocxx::c_int(5), autocxx::c_int(6)));
+            assert_eq!(ffi2::count_two(&two), 12);
+            assert_eq!(one.len(), 1);
+        }
+    };
+    do_run_test_manual(
+        "",
+        &hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_new_0x"],
+                count: 2,
+            }),
+            Box::new(DistinctCppNames {
+                prefix: "typedef ",
+                parts: &["_autocxx_bridged_0x"],
+                count: 2,
+            }),
+        ])),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_map_new_two_bridges_link() {
+    check_map_new_two_bridges_link(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_two_bridges_link() {
+    check_map_new_two_bridges_link(&UMAP_NEW);
+}
+
+/// Under `unsafe_references_wrapped`, which withholds `get`, `new` is
+/// generated: it hands out an owner, not a reference. autocxx accepts the
+/// policy only on nightly Rust.
+fn check_map_new_under_wrapped_references(case: &'static MapNewCase) {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let mut checks = map_checks_for(case.prefix, &[]);
+    checks.extend(map_new_checks(case, case.int_int));
+    checks.push(Box::new(MapStubWithheld(
+        "get",
+        "the unsafe_references_wrapped safety policy",
+    )));
+    do_run_test(
+        "",
+        &map_new_fixtures(case),
+        quote! {},
+        directives_from_lists(&["nw::int_at"], &[], None),
+        None,
+        Some(make_checks_without_building(checks)),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_map_new_under_wrapped_references() {
+    check_map_new_under_wrapped_references(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_under_wrapped_references() {
+    check_map_new_under_wrapped_references(&UMAP_NEW);
+}
+
+/// The holder doc says a map with `new` is created with it, and keeps its
+/// old wording where `new` is a stub.
+fn check_map_new_holder_doc(case: &'static MapNewCase) {
+    let container = case.container;
+    let doc = |owned: &str| {
+        format!(
+            "A C++ `{container}`: its size, a lookup by key and iteration; values (not keys) may be changed in place with `index_mut`. Neither Send nor Sync, and {owned}."
+        )
+    };
+    let with_new = format!(
+        "# [doc = \"{}\"] impl {} {{",
+        doc("created empty with `new()` or owned through a smart pointer C++ hands over"),
+        case.int_int
+    );
+    let with_stub = format!(
+        "# [doc = \"{}\"] impl {} {{",
+        doc("owned only through a smart pointer C++ hands over"),
+        case.user
+    );
+    run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
+        vec![make_string_finder(vec![
+            with_new.clone(),
+            with_stub.clone(),
+        ])]
+    });
+}
+
+#[test]
+fn test_map_new_holder_doc() {
+    check_map_new_holder_doc(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_holder_doc() {
+    check_map_new_holder_doc(&UMAP_NEW);
+}
+
+/// Wants the bridge's declaration of the map `.0` to carry a `cxx_name` of
+/// `<.0>_autocxx_bridged_0x<hash>` if `.1`, and no `cxx_name` otherwise.
+struct BridgeTypeCxxName(&'static str, bool);
+
+impl CodeCheckerFns for BridgeTypeCxxName {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let declaration = format!("type {} ;", self.0);
+        let Some(at) = toks.find(&declaration) else {
+            return Err(TestError::RsCodeExaminationFail(format!(
+                "no bridge declaration {declaration:?}"
+            )));
+        };
+        let before = &toks[..at];
+        let named = before
+            .rfind("# [cxx_name = \"")
+            .filter(|attribute| before[*attribute..].ends_with("\"] "))
+            .map(|attribute| &before[attribute + "# [cxx_name = \"".len()..at - "\"] ".len()]);
+        let wanted = format!("{}_autocxx_bridged_0x", self.0);
+        let ok = match named {
+            Some(name) => {
+                self.1
+                    && name.starts_with(&wanted)
+                    && name[wanted.len()..].chars().all(|c| c.is_ascii_hexdigit())
+            }
+            None => !self.1,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "{declaration:?} is named {named:?} in the bridge"
+            )))
+        }
+    }
+}
+
+/// A map with `new` is named in its bridge by its per-bridge typedef; a map
+/// whose `new` is a stub keeps its own name.
+fn check_map_new_bridge_name(case: &'static MapNewCase) {
+    run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
+        vec![
+            Box::new(BridgeTypeCxxName(case.int_int, true)),
+            Box::new(BridgeTypeCxxName(case.user, false)),
+        ]
+    });
+}
+
+#[test]
+fn test_map_new_bridge_name() {
+    check_map_new_bridge_name(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_new_bridge_name() {
+    check_map_new_bridge_name(&UMAP_NEW);
 }
 
 /// A member returning an instantiation of a *member* template of the same class

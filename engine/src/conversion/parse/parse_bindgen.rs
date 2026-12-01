@@ -94,21 +94,31 @@ impl<'a> ParseBindgen<'a> {
     ) -> Result<ApiVec<NullPhase>, ConvertError> {
         let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
         // A `concrete!` directive is keyed on the text the user wrote, so one
-        // naming a std::map specialization would be a second type for the
-        // one autocxx names by its arguments, and an instantiable one.
-        if let Some((cpp_definition, _)) =
-            self.config.concretes.0.iter().find(|(cpp_definition, _)| {
-                let template = cpp_definition
-                    .split('<')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_start_matches("::");
-                known_types().is_identity_template(&QualifiedName::new_from_cpp_name(template))
-            })
+        // naming a map specialization would be a second type for the one
+        // autocxx names by its arguments, and an instantiable one.
+        if let Some((cpp_definition, template)) =
+            self.config
+                .concretes
+                .0
+                .iter()
+                .find_map(|(cpp_definition, _)| {
+                    let template = cpp_definition
+                        .split('<')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .trim_start_matches("::");
+                    let template = QualifiedName::new_from_cpp_name(template);
+                    known_types()
+                        .is_identity_template(&template)
+                        .then_some((cpp_definition, template))
+                })
         {
             return Err(ConvertError::Cpp(
-                ConvertErrorFromCpp::ConcreteDirectiveForIdentityTemplate(cpp_definition.clone()),
+                ConvertErrorFromCpp::ConcreteDirectiveForIdentityTemplate(
+                    cpp_definition.clone(),
+                    template.to_cpp_name(),
+                ),
             ));
         }
         if !self.config.exclude_utilities() {

@@ -14,7 +14,7 @@ use syn::{parse_quote, TypePath};
 
 /// The class templates autocxx names by every argument of a specialization.
 /// See [`TypeDatabase::is_identity_template`].
-const IDENTITY_TEMPLATES: &[&str] = &["std::map"];
+const IDENTITY_TEMPLATES: &[&str] = &["std::map", "std::unordered_map"];
 
 /// The C++ character types which no Rust primitive is, listed as
 /// `(C++ spelling, the name bindgen invents for it, our newtype's path)`.

@@ -36,6 +36,7 @@
 //! in a use for the type converter to refuse, unless the use is an identity
 //! template's instantiation which is completed from its canonical arguments.
 
+use crate::conversion::api::MapContainer;
 use crate::conversion::type_helpers::unwrap_written_arguments_differ;
 use crate::known_types::{known_types, CxxGenericType};
 use crate::types::QualifiedName;
@@ -176,9 +177,8 @@ fn resolve(ty: &mut Type) {
                 // Completing from the canonical arguments does not read the
                 // written ones.
                 let completed = match inner {
-                    Type::Path(inner) => marker_parts(inner).filter(|(written, arguments)| {
-                        names_an_identity_template(written) && allowed_arguments(arguments, None)
-                    }),
+                    Type::Path(inner) => marker_parts(inner)
+                        .filter(|(written, arguments)| completable(written, arguments)),
                     _ => None,
                 };
                 match completed {
@@ -188,7 +188,7 @@ fn resolve(ty: &mut Type) {
                 return;
             }
             if let Some((written, arguments)) = marker_parts(typ) {
-                if names_an_identity_template(written) && allowed_arguments(arguments, None) {
+                if completable(written, arguments) {
                     *ty = complete(written, arguments);
                 } else {
                     *ty = written.clone();
@@ -245,18 +245,27 @@ fn holds_a_use(typ: &TypePath) -> bool {
         )
 }
 
-/// Whether `written` instantiates a template autocxx names by all of its
-/// arguments.
-fn names_an_identity_template(written: &Type) -> bool {
+/// Whether the marker `written`, `arguments` instantiates a template
+/// autocxx names by all of its arguments, with every argument [`allowed`].
+fn completable(written: &Type, arguments: &Type) -> bool {
     let Type::Path(written) = written else {
         return false;
     };
-    written
+    if !written
         .path
         .segments
         .first()
         .is_some_and(|segment| segment.ident == "root")
-        && known_types().is_identity_template(&QualifiedName::from_type_path(written))
+    {
+        return false;
+    }
+    let template = QualifiedName::from_type_path(written);
+    known_types().is_identity_template(&template)
+        && allowed_arguments(
+            arguments,
+            None,
+            MapContainer::of(&template) == Some(MapContainer::Unordered),
+        )
 }
 
 /// The standard library class templates an argument may instantiate, each
@@ -269,6 +278,10 @@ const STD_TEMPLATES: &[(&str, usize)] = &[
     ("pair", 2),
     ("vector", 2),
 ];
+
+/// [`STD_TEMPLATES`] allowed only within a `std::unordered_map`'s
+/// arguments: its default hasher and key equality.
+const UNORDERED_STD_TEMPLATES: &[(&str, usize)] = &[("hash", 1), ("equal_to", 1)];
 
 /// The builtins an argument may be, by bindgen's rendering and C++ spelling.
 const BUILTINS: &[(&str, &str)] = &[
@@ -305,8 +318,9 @@ const RESERVED_NAMES: &[&str] = &[
 ];
 
 /// Whether every element of the marker's tuple `arguments` is [`allowed`],
-/// as arguments of the standard library template `within`, if any.
-fn allowed_arguments(arguments: &Type, within: Option<&str>) -> bool {
+/// as arguments of the standard library template `within`, if any, within
+/// a `std::unordered_map`'s arguments if `unordered`.
+fn allowed_arguments(arguments: &Type, within: Option<&str>, unordered: bool) -> bool {
     let Type::Tuple(arguments) = arguments else {
         return false;
     };
@@ -314,11 +328,11 @@ fn allowed_arguments(arguments: &Type, within: Option<&str>) -> bool {
         && arguments
             .elems
             .iter()
-            .all(|argument| allowed(argument, within))
+            .all(|argument| allowed(argument, within, unordered))
 }
 
 /// Whether the tuple element `argument`, `__bindgen_marker_CppName<T,
-/// "spelling">`, names a type autocxx binds a std::map over, and `spelling`
+/// "spelling">`, names a type autocxx binds a map over, and `spelling`
 /// is what the C++ name of that type is.
 ///
 /// `T` is bindgen's flattened path, and the spelling built from clang's
@@ -327,11 +341,12 @@ fn allowed_arguments(arguments: &Type, within: Option<&str>) -> bool {
 /// a namespace, a nested `Outer::Inner` flattened to `Outer_Inner` failing
 /// to match - which is not a template's specialization and does not share a
 /// name in [`RESERVED_NAMES`] or with a type autocxx knows; one of
-/// [`STD_TEMPLATES`]' specializations with arguments allowed in turn; `void`
-/// as `std::less`'s argument; or a pointer to any but `void` and pointers,
-/// with `const` at either level. bindgen marks only classes and enums it
+/// [`STD_TEMPLATES`]' specializations with arguments allowed in turn, or of
+/// [`UNORDERED_STD_TEMPLATES`]' if `unordered`; `void`
+/// as `std::less`'s argument, or as `std::equal_to`'s if `unordered`; or a
+/// pointer to any but `void` and pointers, with `const` at either level. bindgen marks only classes and enums it
 /// found complete, declared in a named or global namespace and not hidden.
-fn allowed(argument: &Type, within: Option<&str>) -> bool {
+fn allowed(argument: &Type, within: Option<&str>, unordered: bool) -> bool {
     let Type::Path(argument) = argument else {
         return false;
     };
@@ -351,19 +366,19 @@ fn allowed(argument: &Type, within: Option<&str>) -> bool {
     else {
         return false;
     };
-    expected_spelling(ty, within).is_some_and(|expected| expected == spelling.value())
+    expected_spelling(ty, within, unordered).is_some_and(|expected| expected == spelling.value())
 }
 
 /// The C++ spelling of `ty`, a tuple element's type, if it is one
 /// [`allowed`] lets through.
-fn expected_spelling(ty: &Type, within: Option<&str>) -> Option<String> {
+fn expected_spelling(ty: &Type, within: Option<&str>, unordered: bool) -> Option<String> {
     match ty {
         Type::Ptr(TypePtr {
             mutability, elem, ..
         }) => {
             let pointee = match &**elem {
                 Type::Ptr(_) => return None,
-                pointee => expected_spelling(pointee, None)?,
+                pointee => expected_spelling(pointee, None, unordered)?,
             };
             if pointee == "void" {
                 return None;
@@ -379,14 +394,14 @@ fn expected_spelling(ty: &Type, within: Option<&str>) -> Option<String> {
                 let (Some(GenericArgument::Type(inner)), None) = (args.next(), args.next()) else {
                     return None;
                 };
-                let inner_spelling = expected_spelling(inner, within)?;
+                let inner_spelling = expected_spelling(inner, within, unordered)?;
                 return Some(match inner {
                     Type::Ptr(_) => format!("{inner_spelling} const"),
                     _ => format!("const {inner_spelling}"),
                 });
             }
             if let Some((written, arguments)) = marker_parts(typ) {
-                return std_specialization_spelling(written, arguments);
+                return std_specialization_spelling(written, arguments, unordered);
             }
             if typ.qself.is_some() {
                 return None;
@@ -399,7 +414,12 @@ fn expected_spelling(ty: &Type, within: Option<&str>) -> Option<String> {
             match idents.as_slice() {
                 [std, os, raw, builtin] if std == "std" && os == "os" && raw == "raw" => {
                     if builtin == "c_void" {
-                        return (within == Some("less")).then(|| "void".to_string());
+                        let transparent = match within {
+                            Some("less") => true,
+                            Some("equal_to") => unordered,
+                            _ => false,
+                        };
+                        return transparent.then(|| "void".to_string());
                     }
                     builtin_spelling(builtin)
                 }
@@ -450,8 +470,13 @@ fn builtin_spelling(rendered: &str) -> Option<String> {
 }
 
 /// The spelling of the nested marker `written`, `arguments`, if it is one of
-/// [`STD_TEMPLATES`]' specializations with allowed arguments.
-fn std_specialization_spelling(written: &Type, arguments: &Type) -> Option<String> {
+/// [`STD_TEMPLATES`]' specializations with allowed arguments, or of
+/// [`UNORDERED_STD_TEMPLATES`]' if `unordered`.
+fn std_specialization_spelling(
+    written: &Type,
+    arguments: &Type,
+    unordered: bool,
+) -> Option<String> {
     let Type::Path(written) = written else {
         return None;
     };
@@ -474,11 +499,19 @@ fn std_specialization_spelling(written: &Type, arguments: &Type) -> Option<Strin
         return None;
     }
     let name = idents.last().expect("checked above");
-    let &(_, count) = STD_TEMPLATES.iter().find(|(n, _)| n == name)?;
+    let unordered_templates: &[(&str, usize)] = if unordered {
+        UNORDERED_STD_TEMPLATES
+    } else {
+        &[]
+    };
+    let &(_, count) = STD_TEMPLATES
+        .iter()
+        .chain(unordered_templates)
+        .find(|(n, _)| n == name)?;
     let Type::Tuple(tuple) = arguments else {
         return None;
     };
-    if tuple.elems.len() != count || !allowed_arguments(arguments, Some(name)) {
+    if tuple.elems.len() != count || !allowed_arguments(arguments, Some(name), unordered) {
         return None;
     }
     let spellings = tuple
@@ -785,5 +818,93 @@ mod tests {
                 __bindgen_marker_CppName<::std::os::raw::c_int, "int">,)> }
         });
         assert!(text.contains("pub m : root :: std :: map }"), "{text}");
+    }
+
+    /// A one-argument `std::<template><int>` tuple element.
+    fn std_int_functor(template: &str, argument: &str) -> String {
+        let (ty, spelling) = match argument {
+            "int" => ("::std::os::raw::c_int", "int"),
+            _ => ("::std::os::raw::c_void", "void"),
+        };
+        format!(
+            "__bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::{template}, \
+             (__bindgen_marker_CppName<{ty}, \"{spelling}\">,)>, \"std::{template}<{spelling}>\">"
+        )
+    }
+
+    /// `template<int, int, ...>` with `functors` between the value and the
+    /// allocator.
+    fn int_map(template: &str, functors: &[String]) -> syn::Type {
+        let allocator = "__bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator, \
+            (__bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::pair, ( \
+                __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, \"const int\">, \
+                __bindgen_marker_CppName<::std::os::raw::c_int, \"int\">,)>, \"std::pair<const int, int>\">,)>, \
+            \"std::allocator<std::pair<const int, int>>\">";
+        syn::parse_str(&format!(
+            "__bindgen_marker_Specialization<root::std::{template}, ({INT}, {INT}, {}, {allocator},)>",
+            functors.join(", ")
+        ))
+        .unwrap()
+    }
+
+    fn completed_map(template: &str, functors: &[String]) -> bool {
+        let map = int_map(template, functors);
+        let text = analysed(taker(parse_quote! { *const #map }));
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        text.contains(&format!("root :: std :: {template} <"))
+    }
+
+    #[test]
+    fn unordered_map_with_hash_and_equal_to_is_completed() {
+        assert!(completed_map(
+            "unordered_map",
+            &[
+                std_int_functor("hash", "int"),
+                std_int_functor("equal_to", "int")
+            ]
+        ));
+    }
+
+    #[test]
+    fn transparent_equal_to_is_completed() {
+        assert!(completed_map(
+            "unordered_map",
+            &[
+                std_int_functor("hash", "int"),
+                std_int_functor("equal_to", "void")
+            ]
+        ));
+    }
+
+    /// `void` is allowed as `std::equal_to`'s argument in a
+    /// `std::unordered_map`'s arguments alone, and never as `std::hash`'s.
+    #[test]
+    fn transparent_hash_and_equal_to_elsewhere_are_written_back() {
+        for functors in [
+            [
+                std_int_functor("hash", "void"),
+                std_int_functor("equal_to", "int"),
+            ],
+            [
+                std_int_functor("hash", "void"),
+                std_int_functor("equal_to", "void"),
+            ],
+        ] {
+            assert!(!completed_map("unordered_map", &functors));
+        }
+        assert!(!completed_map(
+            "map",
+            &[std_int_functor("equal_to", "void")]
+        ));
+        assert!(completed_map("map", &[std_int_functor("less", "void")]));
+    }
+
+    /// `std::hash` and `std::equal_to` are allowed in a `std::unordered_map`'s
+    /// arguments alone.
+    #[test]
+    fn hash_and_equal_to_outside_an_unordered_map_are_written_back() {
+        assert!(!completed_map("map", &[std_int_functor("equal_to", "int")]));
+        assert!(!completed_map("map", &[std_int_functor("hash", "int")]));
+        assert!(completed_map("map", &[std_int_functor("less", "int")]));
     }
 }
