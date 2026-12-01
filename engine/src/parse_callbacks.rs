@@ -1284,7 +1284,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 .entry(id)
                 .or_default()
                 .push(specialization.functor),
-            SpecializedArgument::NotAnEnumeration => {}
+            // A specialization for `const E` is not the `std::less<E>`,
+            // `std::hash<E>` or `std::equal_to<E>` a map keyed by `E` uses.
+            SpecializedArgument::NotAnEnumeration
+            | SpecializedArgument::QualifiedEnumeration(_) => {}
             _ => results
                 .unruled_out_functor_specializations
                 .push(specialization.functor),
