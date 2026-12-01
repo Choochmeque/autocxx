@@ -8023,7 +8023,7 @@ fn test_map_lookup_string_key_dropped_before_the_value_is_used() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -10404,7 +10404,7 @@ fn run_map_get_str_test(
 }
 
 /// A key found and missed by `&str`, one key longer than any small-string
-/// buffer and the empty one among them; `get` takes a `StringKeyParam`.
+/// buffer and the empty one among them; `get` takes a `StringParam`.
 #[test]
 fn test_map_get_str_hit_and_miss() {
     run_map_get_str_test(
@@ -10426,7 +10426,7 @@ fn test_map_get_str_hit_and_miss() {
             vec![make_string_finder(vec![
                 "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
-                "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -10925,8 +10925,8 @@ impl CodeCheckerFns for StringKeyDispatch {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect()
         };
-        let cxx_arm = "autocxx :: StringKey :: Cxx (key) => cxxbridge :: ";
-        let str_arm = "autocxx :: StringKey :: Str (key) => cxxbridge :: ";
+        let cxx_arm = "autocxx :: StringForm :: Cxx (key) => cxxbridge :: ";
+        let str_arm = "autocxx :: StringForm :: Str (key) => cxxbridge :: ";
         let cxx_targets: Vec<String> = toks
             .match_indices(cxx_arm)
             .map(|(i, _)| ident_after(i + cxx_arm.len()))
@@ -10993,11 +10993,11 @@ fn map_string_key_checks(inner: usize) -> Vec<autocxx_integration_tests::CodeChe
         )),
         Box::new(CppLineCount(&["inline ", "_autocxx_erase_str_0x", "::rust::Str key)"], 3 + inner)),
         make_string_finder(vec![
-            "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
+            "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                 .to_string(),
             "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int > { self . get (key) }"
                 .to_string(),
-            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
                 .to_string(),
         ]),
     ]
@@ -11025,15 +11025,15 @@ fn test_map_string_key_wrong_type_does_not_compile() {
     for (rust, shown) in [
         (
             quote! { let _ = m.get(5); },
-            "`{integer}` is not a `StringKeyParam`",
+            "`{integer}` is not a `StringParam`",
         ),
         (
             quote! { let _ = m.get(&5); },
-            "`&{integer}` is not a `StringKeyParam`",
+            "`&{integer}` is not a `StringParam`",
         ),
         (
             quote! { let _ = m.pin_mut().erase(String::from("a")); },
-            "String` is not a `StringKeyParam`",
+            "String` is not a `StringParam`",
         ),
     ] {
         let err = do_run_test(
@@ -11094,6 +11094,431 @@ fn test_map_string_key_movable_class() {
             None,
             None,
         );
+    }
+}
+
+/// Maps with a std::string mapped type under each key kind autocxx binds,
+/// beside a string-keyed enum map and int map, which take no string value;
+/// readers copying a stored value out, or null where the key is absent.
+/// `CONTAINER` is the container; an enum key is ordered only.
+const MAP_STRING_VALUE_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    enum class Shade : uint32_t { Light = 1, Dark = 2 };
+    inline std::unique_ptr<CONTAINER<int, std::string>> make_by_int() {
+        std::unique_ptr<CONTAINER<int, std::string>> autocxx_m(new CONTAINER<int, std::string>());
+        (*autocxx_m)[1] = \"one\";
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, std::string>> make_by_name() {
+        std::unique_ptr<CONTAINER<std::string, std::string>> autocxx_m(new CONTAINER<std::string, std::string>());
+        (*autocxx_m)[\"k\"] = \"v\";
+        return autocxx_m;
+    }
+    inline std::unique_ptr<std::map<Shade, std::string>> make_by_shade() {
+        std::unique_ptr<std::map<Shade, std::string>> autocxx_m(new std::map<Shade, std::string>());
+        (*autocxx_m)[Shade::Light] = \"pale\";
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, Shade>> make_shades() {
+        std::unique_ptr<CONTAINER<std::string, Shade>> autocxx_m(new CONTAINER<std::string, Shade>());
+        (*autocxx_m)[\"sky\"] = Shade::Light;
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, int>> make_counts() {
+        std::unique_ptr<CONTAINER<std::string, int>> autocxx_m(new CONTAINER<std::string, int>());
+        (*autocxx_m)[\"a\"] = 1;
+        return autocxx_m;
+    }
+    inline std::unique_ptr<std::string> int_value(const CONTAINER<int, std::string>& m, int key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
+    }
+    inline std::unique_ptr<std::string> name_value(const CONTAINER<std::string, std::string>& m, const std::string& key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
+    }
+    inline std::unique_ptr<std::string> shade_value(const std::map<Shade, std::string>& m, Shade key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
+    }
+    inline uint32_t count_at(const CONTAINER<std::string, int>& m, const std::string& key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? 0u : static_cast<uint32_t>(autocxx_found->second);
+    }
+    inline std::unique_ptr<std::string> make_text(const std::string& text) {
+        return std::unique_ptr<std::string>(new std::string(text));
+    }
+    inline std::shared_ptr<std::string> make_shared_text(const std::string& text) {
+        return std::make_shared<std::string>(text);
+    }
+"};
+
+/// Every function in [`MAP_STRING_VALUE_FIXTURES`], and its enum.
+const MAP_STRING_VALUE_GENERATE: &[&str] = &[
+    "make_by_int",
+    "make_by_name",
+    "make_by_shade",
+    "make_shades",
+    "make_counts",
+    "int_value",
+    "name_value",
+    "shade_value",
+    "count_at",
+    "make_text",
+    "make_shared_text",
+    "Shade",
+];
+
+/// Every value form through `try_insert` and `insert_or_assign` under an int,
+/// a std::string (as a C++ and as a Rust string) and an enum key: `&str`,
+/// `&String`, `&mut String`, `&CxxString`, `&` what `let_cxx_string!` makes,
+/// `&UniquePtr<CxxString>` and `&SharedPtr<CxxString>`. NUL bytes and values
+/// beyond the small-string buffer through `&str`, also assigned over a longer
+/// or shorter value; a present key's value untouched by `try_insert`; C++
+/// reads each value back, and the C++ strings passed are unchanged.
+fn map_string_value_rust() -> TokenStream {
+    quote! {
+        use autocxx::c_int;
+        fn bytes(s: cxx::UniquePtr<cxx::CxxString>) -> Option<Vec<u8>> {
+            s.as_ref().map(|s| s.as_bytes().to_vec())
+        }
+        fn some(s: &str) -> Option<Vec<u8>> {
+            Some(s.as_bytes().to_vec())
+        }
+        cxx::let_cxx_string!(pinned = "pinned");
+        cxx::let_cxx_string!(plain = "plain");
+        cxx::let_cxx_string!(boxed_text = "boxed");
+        cxx::let_cxx_string!(shared_text = "shared");
+        let boxed = ffi::make_text(&boxed_text);
+        let shared = ffi::make_shared_text(&shared_text);
+        let mut owned = String::from("owned");
+        let long = "a value much longer than any small-string buffer holds";
+        let long_key = "a key much longer than any small-string buffer holds";
+
+        let mut m = ffi::make_by_int();
+        let at = |m: &_, k: i32| bytes(ffi::int_value(m, c_int(k)));
+        assert!(m.pin_mut().try_insert(&c_int(10), &pinned));
+        assert!(m.pin_mut().try_insert(&c_int(11), &*plain));
+        assert!(m.pin_mut().try_insert(&c_int(12), &boxed));
+        assert!(m.pin_mut().try_insert(&c_int(13), &shared));
+        assert!(m.pin_mut().try_insert(&c_int(14), "str"));
+        assert!(m.pin_mut().try_insert(&c_int(15), &owned));
+        assert!(m.pin_mut().try_insert(&c_int(16), &mut owned));
+        assert!(m.pin_mut().try_insert(&c_int(17), "a\0b"));
+        assert!(m.pin_mut().try_insert(&c_int(18), long));
+        assert!(m.pin_mut().try_insert(&c_int(19), ""));
+        assert_eq!(at(&m, 10), some("pinned"));
+        assert_eq!(at(&m, 11), some("plain"));
+        assert_eq!(at(&m, 12), some("boxed"));
+        assert_eq!(at(&m, 13), some("shared"));
+        assert_eq!(at(&m, 14), some("str"));
+        assert_eq!(at(&m, 15), some("owned"));
+        assert_eq!(at(&m, 16), some("owned"));
+        assert_eq!(at(&m, 17), Some(b"a\0b".to_vec()));
+        assert_eq!(at(&m, 18), some(long));
+        assert_eq!(at(&m, 19), some(""));
+        assert!(!m.pin_mut().try_insert(&c_int(1), "uno"));
+        assert!(!m.pin_mut().try_insert(&c_int(1), &pinned));
+        assert!(!m.pin_mut().try_insert(&c_int(1), long));
+        assert_eq!(at(&m, 1), some("one"));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), "uno"));
+        assert_eq!(at(&m, 1), some("uno"));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), long));
+        assert_eq!(at(&m, 1), some(long));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), "x\0"));
+        assert_eq!(at(&m, 1), Some(b"x\0".to_vec()));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), &boxed));
+        assert_eq!(at(&m, 1), some("boxed"));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), &String::from("eins")));
+        assert_eq!(at(&m, 1), some("eins"));
+        assert!(m.pin_mut().insert_or_assign(&c_int(30), &shared));
+        assert!(m.pin_mut().insert_or_assign(&c_int(31), "a\0long\0value beyond any small-string buffer"));
+        assert_eq!(at(&m, 30), some("shared"));
+        assert_eq!(at(&m, 31), some("a\0long\0value beyond any small-string buffer"));
+        assert_eq!(m.get(&c_int(14)).unwrap().as_bytes(), b"str");
+        assert_eq!(m.len(), 13);
+
+        let mut n = ffi::make_by_name();
+        cxx::let_cxx_string!(k = "k");
+        cxx::let_cxx_string!(cxx_a = "a");
+        cxx::let_cxx_string!(cxx_c = "c");
+        let name_at = |n: &_, key: &str| {
+            cxx::let_cxx_string!(key = key);
+            bytes(ffi::name_value(n, &key))
+        };
+        assert!(n.pin_mut().try_insert(&cxx_a, &pinned));
+        assert!(n.pin_mut().try_insert("b", &*plain));
+        assert!(n.pin_mut().try_insert(&cxx_c, "str"));
+        assert!(n.pin_mut().try_insert("d", "a\0b"));
+        assert!(n.pin_mut().try_insert(&String::from("e"), long));
+        assert!(n.pin_mut().try_insert(long_key, &boxed));
+        assert!(n.pin_mut().try_insert("g", &shared));
+        assert!(n.pin_mut().try_insert("h\0i", &owned));
+        assert_eq!(name_at(&n, "a"), some("pinned"));
+        assert_eq!(name_at(&n, "b"), some("plain"));
+        assert_eq!(name_at(&n, "c"), some("str"));
+        assert_eq!(name_at(&n, "d"), Some(b"a\0b".to_vec()));
+        assert_eq!(name_at(&n, "e"), some(long));
+        assert_eq!(name_at(&n, long_key), some("boxed"));
+        assert_eq!(name_at(&n, "g"), some("shared"));
+        assert_eq!(name_at(&n, "h\0i"), some("owned"));
+        assert!(!n.pin_mut().try_insert("k", "w"));
+        assert!(!n.pin_mut().try_insert(&k, "w"));
+        assert!(!n.pin_mut().try_insert("k", &pinned));
+        assert!(!n.pin_mut().try_insert(&k, &pinned));
+        assert_eq!(name_at(&n, "k"), some("v"));
+        assert!(!n.pin_mut().insert_or_assign("k", "w"));
+        assert_eq!(name_at(&n, "k"), some("w"));
+        assert!(!n.pin_mut().insert_or_assign(&k, &pinned));
+        assert_eq!(name_at(&n, "k"), some("pinned"));
+        assert!(!n.pin_mut().insert_or_assign(&k, "x\0y"));
+        assert_eq!(name_at(&n, "k"), Some(b"x\0y".to_vec()));
+        assert!(!n.pin_mut().insert_or_assign("k", &shared));
+        assert_eq!(name_at(&n, "k"), some("shared"));
+        assert!(n.pin_mut().insert_or_assign("another key much longer than any small-string buffer", long));
+        assert_eq!(name_at(&n, "another key much longer than any small-string buffer"), some(long));
+        assert!(!n.pin_mut().insert_or_assign(&cxx_c.as_ref(), "replaced"));
+        assert_eq!(n.get("c").unwrap().as_bytes(), b"replaced");
+        assert_eq!(n.len(), 10);
+
+        let mut s = ffi::make_by_shade();
+        assert!(s.pin_mut().try_insert(&ffi::Shade::Dark, "dusk"));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Dark)), some("dusk"));
+        assert!(!s.pin_mut().try_insert(&ffi::Shade::Light, &pinned));
+        assert!(!s.pin_mut().try_insert(&ffi::Shade::Light, "bright"));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Light)), some("pale"));
+        assert!(!s.pin_mut().insert_or_assign(&ffi::Shade::Light, &String::from("bright")));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Light)), some("bright"));
+        assert!(!s.pin_mut().insert_or_assign(&ffi::Shade::Light, &boxed));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Light)), some("boxed"));
+        assert!(!s.pin_mut().insert_or_assign(&ffi::Shade::Dark, "a\0b"));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Dark)), Some(b"a\0b".to_vec()));
+        assert_eq!(s.len(), 2);
+
+        let mut shades = ffi::make_shades();
+        assert!(shades.pin_mut().try_insert("sea", ffi::Shade::Dark));
+        assert!(shades.pin_mut().insert_or_assign(&k, ffi::Shade::Dark));
+        assert!(!shades.pin_mut().try_insert("sky", ffi::Shade::Light));
+        assert!(shades.get_copied("sea") == Some(ffi::Shade::Dark));
+        let mut counts = ffi::make_counts();
+        assert!(counts.pin_mut().try_insert("b", c_int(2)));
+        assert!(!counts.pin_mut().insert_or_assign(&cxx_a, c_int(3)));
+        assert_eq!(ffi::count_at(&counts, &cxx_a), 3);
+
+        assert_eq!(pinned.as_bytes(), b"pinned");
+        assert_eq!(plain.as_bytes(), b"plain");
+        assert_eq!(boxed.as_bytes(), b"boxed");
+        assert_eq!(shared.as_bytes(), b"shared");
+        assert_eq!(k.as_bytes(), b"k");
+        assert_eq!(owned, "owned");
+    }
+}
+
+/// Wants `try_insert` and `insert_or_assign` on each map with a std::string
+/// mapped type to hand a C++ string value to the shim taking `mapped_type`,
+/// the one they called before they took Rust strings, and a Rust string to
+/// its `_str_value` twin; under a std::string key, each of those split by the
+/// key's form as [`StringKeyDispatch`] wants. `.0` is how many methods
+/// dispatch on the value, `.1` how many of them also on the key.
+struct StringValueDispatch(usize, usize);
+
+impl CodeCheckerFns for StringValueDispatch {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let cxx_arm = "autocxx :: StringForm :: Cxx (value) => ";
+        let str_arm = "autocxx :: StringForm :: Str (value) => ";
+        let targets = |segment: &str| -> Vec<String> {
+            segment
+                .match_indices("cxxbridge :: ")
+                .map(|(i, m)| {
+                    segment[i + m.len()..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect()
+                })
+                .collect()
+        };
+        let fail = |what: String| Err(TestError::RsCodeExaminationFail(what));
+        let (mut dispatches, mut keyed) = (0, 0);
+        for (at, _) in toks.match_indices(cxx_arm) {
+            let Some(split) = toks[at..].find(str_arm).map(|i| at + i) else {
+                return fail(format!("no Rust string arm after {}", &toks[at..]));
+            };
+            let end = toks[split..]
+                .find("# [doc")
+                .map_or(toks.len(), |i| split + i);
+            let (cxx, rust) = (targets(&toks[at..split]), targets(&toks[split..end]));
+            let Some(role) = ["try_insert", "insert_or_assign"].into_iter().find(|role| {
+                cxx.first()
+                    .is_some_and(|t| t.contains(&format!("_autocxx_{role}_0x")))
+            }) else {
+                return fail(format!("a C++ string value goes to {cxx:?}"));
+            };
+            let base = format!("_autocxx_{role}_0x");
+            let twin = |suffix: &str| cxx[0].replace(&base, &format!("_autocxx_{role}{suffix}_0x"));
+            let wanted: (Vec<String>, Vec<String>) = match cxx.len() {
+                1 => (vec![cxx[0].clone()], vec![twin("_str_value")]),
+                2 => {
+                    keyed += 1;
+                    (
+                        vec![cxx[0].clone(), twin("_str")],
+                        vec![twin("_str_value"), twin("_str_str_value")],
+                    )
+                }
+                _ => return fail(format!("unexpected dispatch {cxx:?} {rust:?}")),
+            };
+            if (cxx.clone(), rust.clone()) != wanted {
+                return fail(format!(
+                    "{role} dispatches to {cxx:?} {rust:?}, wanted {wanted:?}"
+                ));
+            }
+            dispatches += 1;
+        }
+        if (dispatches, keyed) != (self.0, self.1) {
+            return fail(format!(
+                "{dispatches} value dispatches, {keyed} also on the key; wanted {} and {}",
+                self.0, self.1
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// [`StringValueDispatch`] and the shims behind it for
+/// [`MAP_STRING_VALUE_FIXTURES`]'s three maps with a std::string mapped type,
+/// one of them keyed by std::string: a Rust string value is constructed in
+/// the node or assigned from its bytes, with no `std::string` of its own;
+/// the other maps have no `_str_value` shim, and their signatures and the
+/// existing value shims are as before.
+fn map_string_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
+    vec![
+        Box::new(StringValueDispatch(6, 2)),
+        Box::new(CppLineCount(
+            &["inline bool ", "_autocxx_try_insert_0x", "::key_type& key, const ", "::mapped_type& value) {"],
+            3,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_str_value_0x",
+                "::key_type& key, ::rust::Str value) {",
+                "if (autocxx_present) { return false; }",
+                "::std::forward_as_tuple(key), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            3,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_insert_or_assign_str_value_0x",
+                "::key_type& key, ::rust::Str value) {",
+                "if (autocxx_present) { autocxx_hint->second.assign(value.data(), value.size()); return false; }",
+                "::std::forward_as_tuple(key), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            3,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_str_str_value_0x",
+                "& self, ::rust::Str key, ::rust::Str value) {",
+                "::key_type autocxx_key(key.data(), key.size());",
+                "::std::forward_as_tuple(::std::move(autocxx_key)), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            1,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_insert_or_assign_str_str_value_0x",
+                "& self, ::rust::Str key, ::rust::Str value) {",
+                "if (autocxx_present) { autocxx_hint->second.assign(value.data(), value.size()); return false; }",
+                "::std::forward_as_tuple(::std::move(autocxx_key)), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            1,
+        )),
+        Box::new(CppLineCount(&["inline bool ", "_str_value_0x"], 8)),
+        Box::new(CppLineCount(&["inline bool ", "_str_value_0x", "mapped_type"], 0)),
+        Box::new(CppLineCount(&["inline bool ", "_str_value_0x", "autocxx_hint->second ="], 0)),
+        make_string_finder(vec![
+            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
+                .to_string(),
+            "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
+                .to_string(),
+            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                .to_string(),
+        ]),
+    ]
+}
+
+/// [`map_string_value_rust`] over `std::map`.
+#[test]
+fn test_map_string_value_every_form() {
+    run_map_fixture_test_for(
+        "std_map_",
+        &MAP_STRING_VALUE_FIXTURES.replace("CONTAINER", "std::map"),
+        MAP_STRING_VALUE_GENERATE,
+        &[],
+        map_string_value_rust(),
+        map_string_value_checks,
+    );
+}
+
+/// [`map_string_value_rust`] over `std::unordered_map`, but for the enum key,
+/// which only `std::map` binds.
+#[test]
+fn test_unordered_map_string_value_every_form() {
+    run_map_fixture_test_for(
+        UMAP,
+        &MAP_STRING_VALUE_FIXTURES.replace("CONTAINER", "std::unordered_map"),
+        MAP_STRING_VALUE_GENERATE,
+        &[],
+        map_string_value_rust(),
+        map_string_value_checks,
+    );
+}
+
+/// A value of another type does not compile under either key, and rustc
+/// names the trait.
+#[test]
+fn test_map_string_value_wrong_type_does_not_compile() {
+    for (rust, shown) in [
+        (
+            quote! { let _ = ffi::make_by_int().pin_mut().try_insert(&autocxx::c_int(1), 5); },
+            "`{integer}` is not a `StringParam`",
+        ),
+        (
+            quote! { let _ = ffi::make_by_name().pin_mut().insert_or_assign("k", &5); },
+            "`&{integer}` is not a `StringParam`",
+        ),
+        (
+            quote! { let _ = ffi::make_by_name().pin_mut().try_insert("k", String::from("v")); },
+            "String` is not a `StringParam`",
+        ),
+    ] {
+        let err = do_run_test(
+            "",
+            &MAP_STRING_VALUE_FIXTURES.replace("CONTAINER", "std::map"),
+            rust,
+            directives_from_lists(&["make_by_int", "make_by_name"], &[], None),
+            None,
+            None,
+            None,
+            "unsafe_ffi",
+            None,
+        )
+        .expect_err("a value of another type compiled");
+        match err {
+            TestError::RsBuild(diagnostics) => assert!(
+                diagnostics.contains(shown),
+                "expected rustc to say {shown}, but it said:\n{diagnostics}"
+            ),
+            other => panic!("expected a generated-Rust build failure, got {other:?}"),
+        }
     }
 }
 
@@ -11670,9 +12095,9 @@ fn test_map_insert_string_int() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
                     .to_string(),
-                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam) -> :: core :: primitive :: bool"
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -11707,9 +12132,9 @@ fn test_map_insert_int_string() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
-                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -11743,7 +12168,7 @@ fn test_map_insert_string_string() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringKeyParam , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -12344,7 +12769,7 @@ fn map_movable_signature_checks() -> Vec<autocxx_integration_tests::CodeChecker>
     let mut signatures = Vec::new();
     for (key, value) in [
         ("& autocxx :: c_uint", "output :: mv :: Label"),
-        ("impl autocxx :: StringKeyParam", "output :: mv :: Witness"),
+        ("impl autocxx :: StringParam", "output :: mv :: Witness"),
         ("& autocxx :: c_uint", "output :: mv :: Pt"),
         ("& autocxx :: c_uint", "output :: mv :: Outer_Value"),
     ] {
@@ -13254,7 +13679,7 @@ fn test_unordered_map_lookup_string_key_dropped_before_the_value_is_used() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : impl autocxx :: StringKeyParam) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
                 "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
@@ -14625,7 +15050,7 @@ fn test_unordered_map_insert_bool_string() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & bool , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & bool , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
