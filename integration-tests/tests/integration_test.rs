@@ -4667,6 +4667,82 @@ fn test_map_identity_by_value_return_destroys_each_value_once() {
     );
 }
 
+/// A `throws!` function returning a std::map by value: `Ok` holds the map,
+/// `Err` carries the C++ message and every value built before the throw is
+/// destroyed.
+#[test]
+fn test_map_identity_by_value_return_under_throws() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <stdexcept>
+        inline uint32_t& live() {
+            static uint32_t n = 0;
+            return n;
+        }
+        struct Tracked {
+            Tracked() { ++live(); }
+            Tracked(const Tracked&) { ++live(); }
+            Tracked& operator=(const Tracked&) = default;
+            ~Tracked() { --live(); }
+            uint32_t v = 7;
+        };
+        inline std::map<int, Tracked> build(uint32_t n) {
+            std::map<int, Tracked> m;
+            m[1];
+            m[2];
+            if (n == 0) {
+                throw std::runtime_error(\"no entries wanted\");
+            }
+            m[3];
+            return m;
+        }
+        inline uint32_t live_count() { return live(); }
+        inline uint32_t value_of(const Tracked& t) { return t.v; }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        let before = ffi::live_count();
+        {
+            let m = ffi::build(1).unwrap();
+            assert_eq!(m.len(), 3);
+            assert_eq!(ffi::value_of(m.get(&c_int(2)).unwrap()), 7);
+            assert_eq!(ffi::live_count(), before + 3);
+        }
+        assert_eq!(ffi::live_count(), before);
+        let err = ffi::build(0).err().unwrap();
+        assert_eq!(err.what(), "no entries wanted");
+        assert_eq!(ffi::live_count(), before);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&["typedef std::map<int, Tracked, std::less<int>, std::allocator<std::pair<const int, Tracked>>>"]);
+        checks.push(make_string_finder(vec![
+            "-> Result < UniquePtr < std_map_int_Tracked".to_string(),
+        ]));
+        checks.push(Box::new(CppLineCount(
+            &[">(new std_map_int_Tracked", "(build(arg0)))"],
+            1,
+        )));
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! {
+                generate!("build")
+                generate!("live_count")
+                generate!("value_of")
+                throws!("build")
+            },
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
 /// A std::map returned by `const` value: the wrapper could only copy it.
 #[test]
 fn test_map_identity_by_const_value_return_is_refused() {
