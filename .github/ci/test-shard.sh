@@ -69,6 +69,12 @@ problem() {
 
 if [ "$shard" -eq 1 ]; then
     echo "Workspace tests outside the integration suite (shard 1 only)"
+    # Everything an unsharded `--workspace` run builds. Tests elsewhere in the
+    # workspace (autocxx-gen's cmd_test) run fixtures through $package's
+    # autocxx-trybuild-child binary, which cargo builds only when $package
+    # itself is selected; without it they fall back to building in-process.
+    "${cmd[@]}" --workspace --no-run "${workspace_args[@]}" ||
+        problem "Building the workspace's tests failed; see the output above."
     "${cmd[@]}" --workspace --exclude "$package" "${workspace_args[@]}" ||
         problem "Workspace tests outside $package failed; see their output above."
     "${cmd[@]}" -p "$package" --lib --test builder_e2e_test ||

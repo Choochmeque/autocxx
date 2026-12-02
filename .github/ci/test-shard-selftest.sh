@@ -73,6 +73,8 @@ check "every test runs" "$(sort -u "$work/ran" | grep -c .)" 1870
 check "no test runs twice" "$(sort "$work/ran" | uniq -d | grep -c .)" 0
 check "shard 1 runs the rest of the workspace" \
     "$(grep -c -e '--workspace --exclude autocxx-integration-tests --exclude extra' "$work/log.1")" 1
+check "shard 1 first builds the whole workspace, helper binary included" \
+    "$(head -n 1 "$work/log.1")" "test --workspace --no-run --exclude extra"
 check "shard 2 does not" "$(grep -c -e '--workspace\|--lib\|--doc' "$work/log.2")" 0
 check "batches fit a Windows command line" \
     "$(awk 'length > 30000' "$work"/log.* | grep -c .)" 0
