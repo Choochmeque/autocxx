@@ -86,6 +86,16 @@ the code paths related to generating both C++ and Rust side shims, you can set
 we also want to test the normal code paths. (In the future we might want to
 parameterize the test suite to do both.)
 
+In CI the macOS, Windows and Address Sanitizer test jobs are each split into
+numbered shards, named like "Test Windows (msvc) (2/3)" or "Address Sanitizer
+(4/4)". Each shard runs its share of the integration suite, every third or
+fourth test in name order. Shard 1 also runs the rest of the workspace's tests
+and the doctests. A shard's log says how many of the suite's tests it took, in
+a line such as "shard 2/3: N of the M tests in --test integration_tests", and
+prints a line per test, so searching each shard's log for a test's name finds
+the shard that ran it. A failing shard lists its failed tests again at the end
+of its log, as error annotations and in the job summary.
+
 ## Reporting bugs
 
 Moved to [its own document](reporting_bugs.md).
