@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-22a93c58.js";
+            window.path_to_searchindex_js = "searchindex-d9689468.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a71b79bf.js"></script>
@@ -2347,6 +2347,15 @@ a using-declaration;</li>
 <li>a function with an attribute which may stop C++ taking its address;</li>
 <li>a method sharing its name with another member, or inherited from a base.</li>
 </ul>
+<h3 id="msvc-and-mapped-classes-it-cannot-destroy"><a class="header" href="#msvc-and-mapped-classes-it-cannot-destroy">MSVC and mapped classes it cannot destroy</a></h3>
+<p>A map whose mapped class has a private or deleted destructor still binds, with
+the methods the <a href="#withheld-methods">table above</a> leaves it. MSVC warns about
+such a map wherever C++ uses it, in your own code as in the code autocxx
+generates: warning C4624 says the destructor of the map’s
+<code>std::pair&lt;const Key, V&gt;</code> was implicitly defined as deleted. autocxx cannot
+avoid it, since any call on the map makes the compiler look at that pair. If
+your build treats warnings as errors, disable C4624 for the file which compiles
+the generated C++.</p>
 <h3 id="two-include_cpp-blocks"><a class="header" href="#two-include_cpp-blocks">Two <code>include_cpp!</code> blocks</a></h3>
 <p>Two <code>include_cpp!</code> blocks may bind the same map specialization, each owning
 it in a <code>UniquePtr</code> if it likes. Each block declares its own Rust type for it,
