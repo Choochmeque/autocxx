@@ -3,11 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
-  # Labels choose which jobs a pull request runs (see .github/ci/plan.py), so
-  # adding or removing one starts a new run. That run starts only what has not
-  # already passed on the same commit.
+  # Labels and draft status choose which jobs a pull request runs (see
+  # .github/ci/plan.py), so changing either starts a new run. That run starts
+  # only what has not already passed on the same commit.
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review,
+            converted_to_draft]
   schedule: [cron: "40 1 * * *"]
   # Each input stands for the ci: label of the same name.
   workflow_dispatch:
@@ -41,10 +42,10 @@ on:
         type: boolean
         default: false
 
-# A new push to a pull request, or a change to its labels, supersedes the run
-# already going for it. Every other event gets a group of its own, so a run on
-# main, a scheduled run or a manual one is never cancelled and never cancels
-# anything.
+# A new push to a pull request, or a change to its labels or draft status,
+# supersedes the run already going for it. Every other event gets a group of
+# its own, so a run on main, a scheduled run or a manual one is never cancelled
+# and never cancels anything.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

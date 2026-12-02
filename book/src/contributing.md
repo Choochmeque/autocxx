@@ -24,18 +24,27 @@ tests.
 
 ## What CI runs on a pull request
 
-A pull request runs a default set of checks: the test suite with stable Rust on
-Linux and with MSVC on Windows, the suite again with wrapper generation forced,
-the examples on the same two platforms, Clippy, rustfmt, rustdoc, the MSRV
-build, the bindgen patch series and the outdated-dependency report. One which
-changes only documentation runs rustfmt and rustdoc. One which changes the CI
-definition itself runs everything.
+A draft pull request runs a default set of checks: the test suite with stable
+Rust on Linux and with MSVC on Windows, the suite again with wrapper generation
+forced, the examples on the same two platforms, Clippy, rustfmt, rustdoc, the
+MSRV build, the bindgen patch series and the outdated-dependency report. A pull
+request that is ready for review runs everything once no other pull request is
+based on it. Iterating as a draft is the cheap way to work: marking the pull
+request ready then runs only what has not already passed on the same commit.
+Converting it back to a draft stops a run of everything that is still going.
+
+One which changes only documentation runs rustfmt and rustdoc, draft or not.
+One which changes the CI definition itself runs everything.
 
 In a stack of pull requests, each based on the branch of the one below it, the
-top one runs everything, since its branch holds the whole stack. That is the
-pull request based on a branch other than main which nothing is based on yet.
-The others run the default set. Labels work on any of them as usual;
-`ci:minimal` stops the top one running everything.
+ones below run the default set. The top one runs everything once it is ready,
+since its branch holds the whole stack, even when it changes only
+documentation. Labels work on any of them as usual; `ci:minimal` stops a ready
+pull request running everything.
+
+A stack opened as ready pull requests runs everything on each one until the
+next is opened on it, since each is the top for a while. Opening them as
+drafts then marking the top one ready runs everything once.
 
 Labels add to that:
 
@@ -54,9 +63,9 @@ already passed on the same commit: adding `ci:macos` to a pull request whose
 default set is green runs only the macOS jobs. The rest show as skipped in that
 run. A label changed while a run is still going stops that run, so whatever it
 had not finished runs again. The "Plan" job's summary lists what ran, what
-passed in an earlier run and why. Pushes to main and the
-nightly run start every job; Actions → CI → Run workflow starts any combination
-of the groups above on any branch.
+passed in an earlier run and why. Pushes to main and the nightly run start
+every job; Actions → CI → Run workflow starts any combination of the groups
+above on any branch.
 
 ## Use of AI
 

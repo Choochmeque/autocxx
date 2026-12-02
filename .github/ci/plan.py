@@ -149,7 +149,7 @@ def is_docs_path(path):
 
 # Pull request activity that leaves the head commit as it was, so whatever
 # already passed on it need not run again.
-CARRY_ACTIONS = ("labeled", "unlabeled")
+CARRY_ACTIONS = ("labeled", "unlabeled", "ready_for_review", "converted_to_draft")
 
 
 class Facts:
@@ -158,8 +158,9 @@ class Facts:
     def __init__(self, event, changed_files=None, changed_files_error=None, labels=(),
                  base_ref="main", default_branch="main", same_repo=True,
                  children=(), children_error=None, action=None,
-                 passed=None, passed_error=None):
+                 passed=None, passed_error=None, draft=False):
         self.event = event
+        self.draft = draft
         # The pull_request event's activity type.
         self.action = action
         # Units that passed on this head commit in earlier runs, as
@@ -227,8 +228,8 @@ def decide(facts):
             plan.note("Code changed ({} of {} changed files, first `{}`).".format(
                 len(code), len(facts.changed_files), code[0]))
             base = CORE
-    return carry_over(decide_labels(plan, facts.labels, "labels", base, stack_top(plan, facts)),
-                      facts)
+    everything = runs_everything(plan, facts, docs_only=base == DOCS)
+    return carry_over(decide_labels(plan, facts.labels, "labels", base, everything), facts)
 
 
 def carry_over(plan, facts):
@@ -255,30 +256,32 @@ def carry_over(plan, facts):
     return plan
 
 
-def stack_top(plan, facts):
-    """Whether this pull request tops a stack: based on another pull request's
-    branch, with none based on its own. Its head holds the whole stack, so
-    its run is the one that tests all of it."""
-    if not facts.same_repo:
-        plan.note("The head branch is in a fork, so this is not treated as part of a stack.")
+def runs_everything(plan, facts, docs_only):
+    """Whether this pull request runs everything: ready for review with no
+    pull request based on it. Its head then holds all the work stacked so
+    far. Documentation alone runs the documentation set, unless it tops a
+    stack, whose branch also holds the code of the pull requests below."""
+    if facts.draft:
+        plan.note("A draft, so it does not run everything.")
         return False
-    if facts.children is None:
-        plan.note("Could not list pull requests based on this one ({}), so this is not "
-                  "treated as the top of a stack.".format(facts.children_error or "no reason given"))
-        return False
-    children = ", ".join("#{}".format(n) for n in facts.children)
-    if facts.base_ref == facts.default_branch:
-        if children:
-            plan.note("Bottom of a stack: {} based on this one.".format(children))
-        return False
-    if children:
-        plan.note("Inside a stack: based on `{}`, with {} based on this one.".format(
-            facts.base_ref, children))
-        return False
-    return True
+    # Nothing can be based on a fork's branch.
+    if facts.same_repo:
+        if facts.children is None:
+            plan.note("Could not list pull requests based on this one ({}), so it does not "
+                      "run everything.".format(facts.children_error or "no reason given"))
+            return False
+        if facts.children:
+            plan.note("{} based on this one, so it does not run everything.".format(
+                ", ".join("#{}".format(n) for n in facts.children)))
+            return False
+    if facts.base_ref != facts.default_branch:
+        plan.note("Top of a stack: based on `{}`, with nothing based on this one.".format(
+            facts.base_ref))
+        return True
+    return not docs_only
 
 
-def decide_labels(plan, labels, source, base, top_of_stack=False):
+def decide_labels(plan, labels, source, base, everything=False):
     """Applies ci: labels on top of `base`."""
     ci_labels = sorted(set(label for label in labels if label.startswith("ci:")))
     for label in ci_labels:
@@ -288,9 +291,9 @@ def decide_labels(plan, labels, source, base, top_of_stack=False):
     if "ci:full" in ci_labels:
         plan.select(ALL, "`ci:full` from {}: everything runs.".format(source))
         return plan
-    if top_of_stack and "ci:minimal" not in ci_labels:
-        plan.select(ALL, "Top of a stack (based on another pull request's branch, with "
-                    "nothing based on this one), so everything runs.")
+    if everything and "ci:minimal" not in ci_labels:
+        plan.select(ALL, "Ready for review with no pull request based on it, so everything "
+                    "runs.")
         return plan
     if "ci:minimal" in ci_labels and base == CORE:
         plan.select(MINIMAL | {"minimal-notice"},
@@ -520,6 +523,7 @@ def gather_facts(env):
     pr = payload["pull_request"]
     head_repo = (pr["head"].get("repo") or {}).get("full_name")
     facts = Facts(event,
+                  draft=bool(pr.get("draft")),
                   labels=[label["name"] for label in pr.get("labels", [])],
                   base_ref=pr["base"]["ref"],
                   default_branch=payload["repository"]["default_branch"],
@@ -652,7 +656,7 @@ def facts_from_args(args):
                  children=None if args.children == "unknown" else
                  [int(n) for n in args.children.split(",") if n],
                  children_error="--children unknown" if args.children == "unknown" else None,
-                 action=args.action,
+                 action=args.action, draft=args.draft,
                  passed=None if args.passed == "unknown" else unit_list(args.passed),
                  passed_error="--passed unknown" if args.passed == "unknown" else None)
 
@@ -673,8 +677,14 @@ def unit_list(text):
     return units
 
 
-def pr(files=("engine/src/lib.rs",), labels=(), **stack):
-    return Facts("pull_request", list(files), labels=labels, **stack)
+def pr(files=("engine/src/lib.rs",), labels=(), draft=True, **stack):
+    """A pull request; a draft unless said otherwise, so that it runs the
+    default set."""
+    return Facts("pull_request", list(files), labels=labels, draft=draft, **stack)
+
+
+def ready(files=("engine/src/lib.rs",), labels=(), **stack):
+    return pr(files, labels, draft=False, **stack)
 
 
 DOCS_FILES = ["book/src/tutorial.md", "engine/README.md", "LICENSE-MIT"]
@@ -701,7 +711,8 @@ CASES = [
     ("submodule bump", pr(["engine/third_party/rust-bindgen"]), CORE),
     ("CI definition change", pr([".github/workflows/ci.yml"]), ALL),
     ("plan change", pr([".github/ci/plan.py", "book/src/contributing.md"]), ALL),
-    ("changed files unknown", Facts("pull_request", None, "API error"), CORE),
+    ("changed files unknown", Facts("pull_request", None, "API error", draft=True), CORE),
+    ("changed files unknown, ready", Facts("pull_request", None, "API error"), ALL),
     ("no changed files", pr([]), CORE),
     ("plain pull request", pr(), CORE),
     ("ci:libclang", pr(labels=["ci:libclang"]), CORE | LABELS["ci:libclang"][2]),
@@ -716,19 +727,45 @@ CASES = [
     ("labels CI ignores", pr(labels=["bug", "dependencies"]), CORE),
     ("every group", pr(labels=[name for name in LABELS if name not in ("ci:full", "ci:minimal")]),
      ALL),
-    ("ordinary pull request", pr(base_ref="main", children=[]), CORE),
-    ("bottom of a stack", pr(base_ref="main", children=[302]), CORE),
-    ("middle of a stack", pr(base_ref="map-a", children=[303]), CORE),
-    ("middle of a stack plus a group", pr(base_ref="map-a", children=[303], labels=["ci:macos"]),
+    ("draft standalone", pr(base_ref="main", children=[]), CORE),
+    ("ready standalone", ready(base_ref="main", children=[]), ALL),
+    ("ready standalone plus a group", ready(children=[], labels=["ci:macos"]), ALL),
+    ("draft bottom of a stack", pr(base_ref="main", children=[302]), CORE),
+    ("ready bottom of a stack", ready(base_ref="main", children=[302]), CORE),
+    ("ready lower in a stack", ready(base_ref="map-a", children=[303]), CORE),
+    ("ready lower plus a group", ready(base_ref="map-a", children=[303], labels=["ci:macos"]),
      CORE | LABELS["ci:macos"][2]),
-    ("top of a stack", pr(base_ref="map-b", children=[]), ALL),
-    ("top of a stack, docs only", pr(DOCS_FILES, base_ref="map-b", children=[]), ALL),
-    ("top of a stack with ci:minimal", pr(base_ref="map-b", children=[], labels=["ci:minimal"]),
+    ("ready lower with a draft based on it", ready(base_ref="map-a", children=[304]), CORE),
+    ("draft top", pr(base_ref="map-b", children=[]), CORE),
+    ("ready top", ready(base_ref="map-b", children=[]), ALL),
+    ("docs-only ready", ready(DOCS_FILES, base_ref="main", children=[]), DOCS),
+    ("docs-only ready plus a group", ready(DOCS_FILES, ["ci:macos"], children=[]),
+     DOCS | LABELS["ci:macos"][2]),
+    ("docs-only ready top: its branch holds the code below",
+     ready(DOCS_FILES, base_ref="map-b", children=[]), ALL),
+    ("docs-only draft top", pr(DOCS_FILES, base_ref="map-b", children=[]), DOCS),
+    ("ready with ci:minimal", ready(children=[], labels=["ci:minimal"]), MINIMAL | NOTICE),
+    ("ready top with ci:minimal", ready(base_ref="map-b", children=[], labels=["ci:minimal"]),
      MINIMAL | NOTICE),
-    ("stack lookup failed", pr(base_ref="map-b", children=None, children_error="HTTP 502"), CORE),
-    ("fork based on another branch", pr(base_ref="map-b", same_repo=False), CORE),
-    ("repository whose default branch is not main",
-     pr(base_ref="trunk", default_branch="trunk", children=[]), CORE),
+    ("ready, stack lookup failed",
+     ready(base_ref="map-b", children=None, children_error="HTTP 502"), CORE),
+    ("ready from a fork", ready(same_repo=False), ALL),
+    ("draft from a fork", pr(base_ref="map-b", same_repo=False), CORE),
+    ("docs-only ready in a repository whose default branch is not main",
+     ready(DOCS_FILES, base_ref="trunk", default_branch="trunk", children=[]), DOCS),
+    ("marked ready after a green default run",
+     ready(children=[], action="ready_for_review", passed=CORE), ALL - CORE),
+    ("marked ready while the draft's run was cancelled with nothing passed",
+     ready(children=[], action="ready_for_review", passed=set()), ALL),
+    ("marked ready with a pull request based on it",
+     ready(children=[303], action="ready_for_review", passed=CORE), set()),
+    ("marked ready, earlier results unreadable",
+     ready(children=[], action="ready_for_review", passed=None, passed_error="HTTP 403"), ALL),
+    ("converted to draft after its default set passed",
+     pr(children=[], action="converted_to_draft", passed=CORE | {"sanitizer"}), set()),
+    ("converted to draft while its full run was going",
+     pr(children=[], action="converted_to_draft", passed={"clippy", "fmt"}),
+     CORE - {"clippy", "fmt"}),
     ("label added after a green default run",
      pr(labels=["ci:macos"], action="labeled", passed=CORE), LABELS["ci:macos"][2]),
     ("label added after a partly green run",
@@ -747,8 +784,8 @@ CASES = [
      pr(labels=["ci:minimal"], action="labeled", passed=MINIMAL | NOTICE), NOTICE),
     ("ci:minimal removed after a reduced run",
      pr(action="unlabeled", passed=MINIMAL), CORE - MINIMAL),
-    ("ci:full added on a stack top that already ran everything",
-     pr(labels=["ci:full"], action="labeled", base_ref="map-b", children=[], passed=ALL), set()),
+    ("ci:full added on a ready pull request that already ran everything",
+     ready(labels=["ci:full"], action="labeled", children=[], passed=ALL), set()),
     ("label added on a CI change",
      pr([".github/ci/plan.py"], ["ci:macos"], action="labeled", passed=CORE), ALL - CORE),
     ("a push never carries anything over",
@@ -974,6 +1011,7 @@ def main():
     what_if.add_argument("--fork", action="store_true", help="the head branch is in a fork")
     what_if.add_argument("--children", default="", metavar="N,N|unknown",
                          help="open pull requests based on this one's head branch")
+    what_if.add_argument("--draft", action="store_true", help="the pull request is a draft")
     what_if.add_argument("--action", help="the pull_request activity type, e.g. labeled")
     what_if.add_argument("--passed", default="", metavar="UNIT,UNIT|unknown",
                          help="units already passed on the head commit (@core, @all, ...)")
