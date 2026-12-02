@@ -31,21 +31,31 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The workflow's own scripts, against stand-ins.
+  ci-self-test:
+    name: CI self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash .github/ci/test-shard-selftest.sh
+
   test:
-    name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}
+    name: Test ${{matrix.name || format('Rust {0}', matrix.rust)}}${{matrix.shards && format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}
     runs-on: ${{matrix.os || 'ubuntu'}}-latest
 
     strategy:
       fail-fast: false
 
+      # The macOS and Windows legs are the slowest, so each is split into
+      # `shards` jobs by .github/ci/test-shard.sh.
       matrix:
         include:
           - rust: nightly
           - rust: beta
           - rust: stable
-          - name: macOS
-            rust: nightly
-            os: macos
+          - { name: macOS, rust: nightly, os: macos, shard: 1, shards: 3 }
+          - { name: macOS, rust: nightly, os: macos, shard: 2, shards: 3 }
+          - { name: macOS, rust: nightly, os: macos, shard: 3, shards: 3 }
           # Disabled upstream in 2022 for never-diagnosed failures
           # (google/autocxx#1134). Turned back on advisorily in 2026, which
           # revealed the cause of eight of its ten failures: nothing told
@@ -54,13 +64,12 @@ jobs:
           # against libstdc++. With that fixed (engine/src/clang_target.rs)
           # the leg ran fully green and the job is blocking like its msvc
           # sibling.
-          - name: Windows (gnu)
-            rust: nightly-x86_64-pc-windows-gnu
-            os: windows
-          - name: Windows (msvc)
-            rust: nightly-x86_64-pc-windows-msvc
-            os: windows
-            flags: /EHsc
+          - { name: Windows (gnu), rust: nightly-x86_64-pc-windows-gnu, os: windows, shard: 1, shards: 3 }
+          - { name: Windows (gnu), rust: nightly-x86_64-pc-windows-gnu, os: windows, shard: 2, shards: 3 }
+          - { name: Windows (gnu), rust: nightly-x86_64-pc-windows-gnu, os: windows, shard: 3, shards: 3 }
+          - { name: Windows (msvc), rust: nightly-x86_64-pc-windows-msvc, os: windows, flags: /EHsc, shard: 1, shards: 3 }
+          - { name: Windows (msvc), rust: nightly-x86_64-pc-windows-msvc, os: windows, flags: /EHsc, shard: 2, shards: 3 }
+          - { name: Windows (msvc), rust: nightly-x86_64-pc-windows-msvc, os: windows, flags: /EHsc, shard: 3, shards: 3 }
     env:
       CXXFLAGS: ${{matrix.flags}}
       # Replaced wholesale before the first step that compiles any of the
@@ -87,14 +96,15 @@ jobs:
       # reductions run at all: they take minutes to hours, so they are opt-in
       # rather than part of everyone's `cargo test --workspace`. Setting it
       # here, in the step that installs creduce, keeps the two together - the
-      # legs which have creduce run the reductions, and no others.
+      # legs which have creduce run the reductions, and no others. Of a sharded
+      # leg, only shard 1 runs tests outside the integration suite.
       - name: Install creduce (Linux)
         if: matrix.os == ''
         run: |
           sudo apt-get install creduce
           echo AUTOCXX_RUN_REDUCTION_TESTS=1 >> "$GITHUB_ENV"
       - name: Install creduce (MacOS)
-        if: matrix.os == 'macOS'
+        if: matrix.os == 'macOS' && (!matrix.shards || matrix.shard == 1)
         run: |
           brew install creduce
           echo AUTOCXX_RUN_REDUCTION_TESTS=1 >> "$GITHUB_ENV"
@@ -122,7 +132,16 @@ jobs:
           RUSTFLAGS: "-Cdebuginfo=1"
         id: testsuite
         shell: bash
-      - run: cargo test --workspace ${{steps.testsuite.outputs.exclude}}
+      - if: ${{ !matrix.shards }}
+        run: cargo test --workspace ${{steps.testsuite.outputs.exclude}}
+      - name: Run shard ${{matrix.shard}} of ${{matrix.shards}} of the tests
+        if: ${{ matrix.shards }}
+        shell: bash
+        # Git Bash rewrites a variable that looks like a POSIX path when it
+        # starts a Windows program, which turns /EHsc into a file name.
+        env:
+          MSYS2_ENV_CONV_EXCL: CXXFLAGS
+        run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo test -- ${{steps.testsuite.outputs.exclude}}
 
   # Every other job runs on nightly, beta or stable, so nothing checks that we
   # still build on the version `rust-version` in Cargo.toml promises. Compile
@@ -279,8 +298,15 @@ jobs:
         run: cargo build
 
   sanitizer:
-    name: Address Sanitizer
+    name: Address Sanitizer (${{matrix.shard}}/${{matrix.shards}})
     runs-on: ubuntu-latest
+    # The slowest job by far, so its tests are split four ways by
+    # .github/ci/test-shard.sh.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        shards: [4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -307,7 +333,7 @@ jobs:
           # reading as a leak - fixed years ago when std moved to gimli.
           ASAN_OPTIONS: "detect_stack_use_after_return=1:detect_leaks=1"
           RUST_BACKTRACE: "1"
-        run: cargo -Z build-std test --workspace --target x86_64-unknown-linux-gnu --exclude autocxx-macro
+        run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo -Z build-std test --target x86_64-unknown-linux-gnu -- --exclude autocxx-macro
 
   force-wrapper-generation:
     name: Test forcing wrapper generation
