@@ -1,0 +1,184 @@
+Subject: Mark specialization arguments which are public member classes
+
+`--use-specialization-newtype-wrapper` declined any instantiation with an
+argument declared in a class, such as `std::map<int, Outer::Value>`, as
+it declined one declared in a function or an unnamed namespace. A member
+class or enum can be named from namespace scope as well, by its
+enclosing classes' names, so long as each is a public member and none of
+the enclosing classes is a template's specialization, whose arguments
+that name would leave out.
+
+Such an argument is now marked. Its spelling is its qualified name with
+the enclosing classes in it, `ns::Outer::Value`, built from the
+declarations clang names rather than from bindgen's path for it,
+`root::ns::Outer_Value`, which could equally be the path of a class
+declared as `ns::Outer_Value`.
+
+Still declined: a class or enum which is private or protected, or a
+member of a private or protected class; one nested in a class template,
+in a specialization of one, or in an anonymous class; and one whose name
+a member function or data member of the same name hides in its class.
+Members hide a member class the way functions and variables hide a class
+at namespace scope, so they are now gathered with them, each recorded in
+the scope which declares it. For a member of an anonymous union or struct
+that is the class holding it; an unnamed class which declares an object or
+is named by a typedef keeps its members to itself, so it is told apart with
+`clang_Cursor_isAnonymousRecordDecl`, which, unlike
+`clang_Cursor_isAnonymous`, is false for it.
+--- a/clang.rs
++++ b/clang.rs
+@@ -158,6 +158,14 @@ impl Cursor {
+         unsafe { clang_Cursor_isAnonymous(self.x) != 0 }
+     }
+ 
++    /// Is this cursor's referent an anonymous struct or union, declared with
++    /// neither a name nor an object, whose members are members of the scope
++    /// holding it? Unlike [`Cursor::is_anonymous`], false for an unnamed
++    /// record which declares an object or is named by a typedef.
++    pub(crate) fn is_anonymous_record_decl(&self) -> bool {
++        unsafe { clang_Cursor_isAnonymousRecordDecl(self.x) != 0 }
++    }
++
+     /// Get this cursor's referent's spelling.
+     pub(crate) fn spelling(&self) -> String {
+         unsafe { cxstring_into_string(clang_getCursorSpelling(self.x)) }
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -2527,9 +2527,9 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         })
+     }
+ 
+-    /// Whether a function, variable or enumerator declared in the same scope
+-    /// as the class or enum `declaration` has its name, and so hides it from
+-    /// its plain name.
++    /// Whether a function, variable, data member or enumerator declared in
++    /// the same scope as the class or enum `declaration` has its name, and so
++    /// hides it from its plain name.
+     pub(crate) fn is_hidden_class_name(&mut self, declaration: &Cursor) -> bool {
+         let key = (
+             self.scope_key(&declaration.semantic_parent()),
+@@ -2582,6 +2582,20 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+                     ));
+                     CXChildVisit_Continue
+                 }
++                // A member function or data member hides a member class of
++                // the same name. An anonymous union's or struct's members
++                // are declared in the scope which holds it; an unnamed
++                // record's with an object or a typedef name are its own.
++                CXCursor_CXXMethod | CXCursor_FieldDecl => {
++                    let mut scope = cursor.semantic_parent();
++                    while scope.is_anonymous_record_decl() {
++                        scope = scope.semantic_parent();
++                    }
++                    facts
++                        .hiding_names
++                        .insert((scope_key(scope), cursor.spelling()));
++                    CXChildVisit_Continue
++                }
+                 // An unscoped enum's enumerators are declared in the scope
+                 // the enum is.
+                 CXCursor_EnumConstantDecl => {
+@@ -3736,7 +3750,8 @@ struct NamespaceScopeFacts {
+     /// translation unit declares and never defines.
+     undefined_partial_specializations: HashSet<String>,
+     /// Each scope, by `BindgenContext::scope_key`, with the name of every
+-    /// function, variable, using-declaration or enumerator declared in it.
++    /// function, variable, data member, using-declaration or enumerator
++    /// declared in it.
+     hiding_names: HashSet<(String, String)>,
+ }
+ 
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -595,6 +595,7 @@ fn qualified_spelling(ty: &clang::Type) -> Option<String> {
+ 
+     let declaration = ty.declaration();
+     let mut scopes = Vec::new();
++    let mut member = declaration;
+     let mut current = declaration.fallible_semantic_parent();
+     while let Some(parent) = current {
+         if parent == declaration.translation_unit() {
+@@ -604,8 +605,14 @@ fn qualified_spelling(ty: &clang::Type) -> Option<String> {
+             CXCursor_LinkageSpec => {}
+             CXCursor_Namespace if parent.is_inline_namespace() => {}
+             CXCursor_Namespace => scopes.push(parent.spelling()),
++            CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
++                if is_nameable_member(member, parent) =>
++            {
++                scopes.push(parent.spelling())
++            }
+             _ => return None,
+         }
++        member = parent;
+         current = parent.fallible_semantic_parent();
+     }
+     scopes.reverse();
+@@ -657,12 +664,14 @@ fn nameable(ty: &clang::Type, ctx: &mut BindgenContext) -> bool {
+     }
+ }
+ 
+-/// Whether the class or enum `declaration` is named, and declared directly
+-/// in the global namespace or a named one: not in a class, a function or an
+-/// unnamed namespace, nor in an inline namespace outside `std`, whose name
+-/// its path leaves out and where two may declare the same name. Within `std`
+-/// inline namespaces are the implementation's own versioning namespaces,
+-/// which a program may not add to and which declare each name once.
++/// Whether the class or enum `declaration` is named, and declared in the
++/// global namespace or a named one, directly or as a member of classes
++/// declared there which [`is_nameable_member`] lets through: not in a class
++/// template, a function or an unnamed namespace, nor in an inline namespace
++/// outside `std`, whose name its path leaves out and where two may declare
++/// the same name. Within `std` inline namespaces are the implementation's
++/// own versioning namespaces, which a program may not add to and which
++/// declare each name once.
+ fn is_declared_in_a_namespace(declaration: clang::Cursor) -> bool {
+     use clang_sys::*;
+ 
+@@ -681,6 +690,8 @@ fn is_declared_in_a_namespace(declaration: clang::Cursor) -> bool {
+                     return false;
+                 }
+             }
++            CXCursor_StructDecl | CXCursor_ClassDecl | CXCursor_UnionDecl
++                if is_nameable_member(current, parent) => {}
+             _ => return false,
+         }
+         current = parent;
+@@ -688,6 +699,17 @@ fn is_declared_in_a_namespace(declaration: clang::Cursor) -> bool {
+     true
+ }
+ 
++/// Whether `member`, declared in the class `class`, can be named from
++/// namespace scope as `class::member`: it is public, and `class` is named
++/// and is not a template's specialization, whose arguments that name would
++/// leave out.
++fn is_nameable_member(member: clang::Cursor, class: clang::Cursor) -> bool {
++    member.access_specifier() == clang_sys::CX_CXXPublic &&
++        !class.is_anonymous() &&
++        !class.spelling().is_empty() &&
++        !class.is_template_specialization()
++}
++
+ /// Whether the namespace `namespace` is `std` or nested in it.
+ fn is_within_std(namespace: clang::Cursor) -> bool {
+     let mut current = namespace;
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -400,11 +400,13 @@ options! {
+     /// `wchar_t` or `__int128`), `float` or `double`, a class or enum, or a
+     /// pointer to one of those - not to another pointer - with `const`
+     /// allowed at either level and `volatile` at neither. Every class or enum
+-    /// named, the specialization's own included, has to be declared directly
+-    /// in the global namespace or a named one which is not inline (the
+-    /// standard library's own inline namespaces excepted), not be hidden by
+-    /// a function, variable or enumerator of the same name in its scope, and
+-    /// be complete or able to be completed.
++    /// named, the specialization's own included, has to be declared in the
++    /// global namespace or a named one which is not inline (the standard
++    /// library's own inline namespaces excepted), directly or as a public
++    /// member of named classes declared there which are not template
++    /// specializations, not be hidden by a function, variable, data member
++    /// or enumerator of the same name in its scope, and be complete or able
++    /// to be completed.
+     ///
+     /// Whether or not its arguments can be marked, an instantiation whose
+     /// written arguments are not its specialization's is wrapped as

@@ -47,6 +47,11 @@ pub(crate) const BLOCK_FUNCTIONS: &str = "block_functions";
 /// to in its own words rather than the shared ones.
 pub const RETURNS_BORROW_FROM: &str = "returns_borrow_from";
 
+/// The name of the `movable!` directive, written down in the same two places
+/// as `BLOCK_FUNCTIONS` above. Also read by the engine, which reports a
+/// `movable!` naming no mapped class in its own words.
+pub const MOVABLE: &str = "movable";
+
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
 pub(crate) fn get_directives() -> &'static DirectivesMap {
@@ -113,6 +118,13 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
             Box::new(StringList(
                 |config| &mut config.throws_list,
                 |config| &config.throws_list,
+            )),
+        );
+        need_exclamation.insert(
+            MOVABLE.into(),
+            Box::new(StringList(
+                |config| &mut config.movable.0,
+                |config| &config.movable.0,
             )),
         );
         need_exclamation.insert(

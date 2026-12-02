@@ -12,7 +12,11 @@ mod implicit_constructors;
 mod overload_ambiguity;
 pub(crate) use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
+mod signature_check;
 mod subclass;
+pub(crate) use signature_check::{
+    CheckedPosition, DeclaredType, Position, SignatureCheck, SignatureCheckTarget,
+};
 
 use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -225,6 +229,9 @@ pub(crate) struct FnAnalysis {
     /// doc attribute saying what C++ calls it and - for one of several
     /// overloads - which of them this is. Empty otherwise. See [`rename_doc`].
     pub(crate) rename_doc: Vec<Attribute>,
+    /// The compile-time check of this function's map-typed positions, where
+    /// one is made. See [`signature_check`].
+    pub(crate) signature_check: Option<SignatureCheck>,
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +257,9 @@ pub(crate) struct ArgumentAnalysis {
     has_buried_volatile: bool,
     /// How C++ declared this parameter, for telling overloads apart.
     passing: ParamPassing,
+    /// The type a signature check holds this parameter to, where it names a
+    /// map specialization.
+    declared: Option<DeclaredType>,
 }
 
 pub(crate) struct ReturnTypeAnalysis {
@@ -275,6 +285,9 @@ pub(crate) struct ReturnTypeAnalysis {
     was_volatile: bool,
     deps: HashSet<QualifiedName>,
     placement_param_needed: Option<(FnArg, ArgumentAnalysis)>,
+    /// The type a signature check holds the return to, where it names a map
+    /// specialization.
+    declared: Option<DeclaredType>,
 }
 
 impl Default for ReturnTypeAnalysis {
@@ -289,6 +302,7 @@ impl Default for ReturnTypeAnalysis {
             was_volatile: false,
             deps: Default::default(),
             placement_param_needed: None,
+            declared: None,
         }
     }
 }
@@ -551,6 +565,11 @@ pub(crate) struct FnAnalyzer<'a> {
     /// exist.
     operators: HashMap<QualifiedName, (Vec<ConversionFunction>, Vec<CallOperator>)>,
     force_wrapper_generation: bool,
+    parse_callback_results: &'a ParseCallbackResults,
+    /// How many functions bindgen declared under each name, in each
+    /// namespace and class.
+    bindgen_declarations:
+        std::collections::HashMap<(signature_check::DeclarationScope, String), usize>,
 }
 
 /// What one class's declaration says about where its members come from.
@@ -613,7 +632,7 @@ impl<'a> FnAnalyzer<'a> {
         apis: ApiVec<PodPhase>,
         unsafe_policy: &'a UnsafePolicy,
         config: &'a IncludeCppConfig,
-        parse_callback_results: &ParseCallbackResults,
+        parse_callback_results: &'a ParseCallbackResults,
         force_wrapper_generation: bool,
     ) -> ApiVec<FnPrePhase3> {
         let ancestry = Self::build_ancestry(&apis);
@@ -669,6 +688,13 @@ impl<'a> FnAnalyzer<'a> {
             ),
             operators: Self::build_operators(&apis, parse_callback_results),
             force_wrapper_generation,
+            parse_callback_results,
+            bindgen_declarations: signature_check::bindgen_declaration_counts(
+                apis.iter().filter_map(|api| match api {
+                    Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
+                    _ => None,
+                }),
+            ),
         };
         me.reserve_ideal_names(&apis);
         let mut results = ApiVec::new();
@@ -3462,6 +3488,7 @@ impl<'a> FnAnalyzer<'a> {
             });
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
+        let declared_return = return_analysis.declared.take();
 
         // Sometimes, the return type will actually be a value type
         // for which we instead want to _pass_ a pointer into which the value
@@ -3927,6 +3954,12 @@ impl<'a> FnAnalyzer<'a> {
             set_ignore_reason(ConvertErrorFromCpp::FunctionBlocked);
         }
 
+        let signature_check = if ignore_reason.is_ok() && externally_callable {
+            self.signature_check(&name, fun, &kind, &param_details, declared_return.as_ref())
+        } else {
+            None
+        };
+
         let analysis = FnAnalysis {
             passes_specialization_by_value: std::mem::take(&mut self.specialization_by_value),
             passes_specialization_by_rvalue_reference: std::mem::take(
@@ -3952,6 +3985,7 @@ impl<'a> FnAnalyzer<'a> {
             rust_wrapper_needed,
             may_throw,
             rename_doc,
+            signature_check,
         };
         // For everything other than functions, the API name is immutable.
         // It would be nice to get to that point with functions, but at present
@@ -4317,6 +4351,9 @@ impl<'a> FnAnalyzer<'a> {
                     is_placement_return_destination,
                 )?;
                 let passing = ParamPassing::new(&annotated_type);
+                let declared = signature_check::declared_type(&annotated_type, |name| {
+                    self.type_converter.is_canonical_specialization(name)
+                });
                 let exposes_raw_pointer = annotated_type.exposes_raw_pointer_to_cpp();
                 let has_buried_volatile =
                     annotated_type.unwritten_volatile == type_converter::UnwrittenVolatile::Deeper;
@@ -4353,6 +4390,7 @@ impl<'a> FnAnalyzer<'a> {
                         is_placement_return_destination,
                         has_buried_volatile,
                         passing,
+                        declared,
                     },
                 )
             }
@@ -4789,6 +4827,9 @@ impl<'a> FnAnalyzer<'a> {
                 let pointee_was_volatile_rvalue_reference =
                     pointee_was_volatile && returns_rvalue_reference;
                 let was_const = annotated_type.is_const;
+                let declared = signature_check::declared_type(&annotated_type, |name| {
+                    self.type_converter.is_canonical_specialization(name)
+                });
                 let map_by_value = self.type_converter.specialization_by_value(&annotated_type);
                 if let (Some(container), true) = (map_by_value, was_const) {
                     return Err(ConvertErrorFromCpp::SpecializationByConstValue(
@@ -4858,6 +4899,7 @@ impl<'a> FnAnalyzer<'a> {
                         was_volatile,
                         deps: annotated_type.types_encountered,
                         placement_param_needed: None,
+                        declared,
                     });
                 }
                 match ty {
@@ -4900,6 +4942,7 @@ impl<'a> FnAnalyzer<'a> {
                                 was_volatile,
                                 deps: annotated_type.types_encountered,
                                 placement_param_needed: Some((fnarg, analysis)),
+                                declared,
                                 ..Default::default()
                             }
                         } else {
@@ -4919,6 +4962,7 @@ impl<'a> FnAnalyzer<'a> {
                                 was_const,
                                 was_volatile,
                                 deps: annotated_type.types_encountered,
+                                declared,
                                 ..Default::default()
                             }
                         }
@@ -4967,6 +5011,7 @@ impl<'a> FnAnalyzer<'a> {
                             was_volatile,
                             deps: annotated_type.types_encountered,
                             placement_param_needed: None,
+                            declared,
                         }
                     }
                 }

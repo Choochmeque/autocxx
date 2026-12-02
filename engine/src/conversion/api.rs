@@ -8,7 +8,7 @@
 
 use crate::vendored_bindgen::callbacks::{
     Deprecation, ExceptionSpecification, Explicitness, MethodKind as CppMethodKind,
-    SpecialMemberKind, TypeLayout, Virtualness,
+    SpecialMemberKind, StandardFunctor, TypeLayout, Virtualness,
 };
 
 use syn::{
@@ -22,7 +22,7 @@ use crate::{
         Attribute, FnArg, Ident, ItemConst, ItemEnum, ItemStruct, ItemType, ReturnType, Type,
         Visibility,
     },
-    parse_callbacks::CppOriginalName,
+    parse_callbacks::{CppOriginalName, FunctorSpecialization},
 };
 use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, RustPath, UnsafePolicy};
 use indexmap::map::IndexMap as HashMap;
@@ -144,7 +144,7 @@ pub(crate) enum MapConstruction {
     /// The comparator, hasher, key equality and allocator are the standard
     /// library's; what is left needs the analysed classes, and
     /// `settle_map_lookups` decides it.
-    Unsettled(MapConstructionChecks),
+    Unsettled(Box<MapConstructionChecks>),
     Generated,
     Refused(MapNewRefusal),
 }
@@ -154,9 +154,30 @@ pub(crate) enum MapConstruction {
 pub(crate) struct MapConstructionChecks {
     /// Classes in the key or mapped type, which dropping the map destroys.
     pub(crate) destroyed: Vec<QualifiedName>,
-    /// The key of a `std::unordered_map` hashed by `std::hash`, where it is a
-    /// class or enum: the standard library hashes only an enum.
-    pub(crate) hashed: Option<QualifiedName>,
+    /// The map's own key, where `std::hash` hashes it and it is a class or
+    /// enum: the standard library hashes only an enum. With its C++ spelling.
+    pub(crate) hashed: Vec<(QualifiedName, String)>,
+    /// The key of a `std::map`, where it is a class or enum, which `new`
+    /// value-initializes a `std::less` of; with its C++ spelling.
+    pub(crate) ordered: Option<Box<(QualifiedName, String)>>,
+    /// The classes and enums `std::hash` hashes in the maps the map holds,
+    /// which destroying the map destroys.
+    pub(crate) inner_hashed: Vec<QualifiedName>,
+    /// The functor and allocator classes of the maps the map holds, which
+    /// destroying the map destroys.
+    pub(crate) functors: Vec<DestroyedFunctor>,
+}
+
+/// A comparator, hasher, key equality or allocator class of a map held in a
+/// bound map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DestroyedFunctor {
+    pub(crate) class: QualifiedName,
+    /// The holding map, as C++ spells it.
+    pub(crate) map: String,
+    pub(crate) role: &'static str,
+    /// The class, as C++ spells it.
+    pub(crate) ty: String,
 }
 
 impl MapConstruction {
@@ -182,10 +203,35 @@ pub(crate) enum MapNewRefusal {
     },
     /// `std::hash` of a key the standard library does not hash.
     KeyHash { hasher: String, key: String },
+    /// A comparator, hasher or key equality, `functor` in its `role`, which
+    /// a specialization of the program's may replace.
+    SpecializedFunctor {
+        role: &'static str,
+        functor: String,
+        of_the_enum: bool,
+    },
+    /// An enum key nothing reported, so nothing says whether the functors
+    /// named are specialized.
+    UnknownSpecializations(String),
     /// A key or mapped type C++ may not be able to destroy.
     Undestroyable { ty: String, why: String },
+    /// `std::hash` of a key the standard library does not hash, in a map
+    /// destroying the map destroys.
+    InnerKeyHash { hasher: String, key: String },
+    /// A functor or allocator of a held map C++ may not be able to destroy.
+    UndestroyableFunctor(Box<FunctorRefusal>),
     /// Template arguments autocxx cannot read.
     Unreadable(String),
+}
+
+/// A functor or allocator `ty`, standing as `role` in the held map `map`,
+/// and why C++ may not be able to destroy it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FunctorRefusal {
+    pub(crate) map: String,
+    pub(crate) role: &'static str,
+    pub(crate) ty: String,
+    pub(crate) why: String,
 }
 
 impl std::fmt::Display for MapNewRefusal {
@@ -199,9 +245,38 @@ impl std::fmt::Display for MapNewRefusal {
                 f,
                 "the hasher `{hasher}` hashes `{key}`, which the standard library does not hash; autocxx cannot establish that it is enabled and default-constructible"
             ),
+            Self::SpecializedFunctor {
+                role,
+                functor,
+                of_the_enum: true,
+            } => write!(
+                f,
+                "the {role} `{functor}` is a specialization the program declares; autocxx cannot establish that it is default-constructible, so new is generated only for the standard library's own"
+            ),
+            Self::SpecializedFunctor {
+                role,
+                functor,
+                of_the_enum: false,
+            } => write!(
+                f,
+                "the {role} `{functor}` may be a partial specialization the program declares, which autocxx cannot rule out; autocxx cannot establish that it is default-constructible, so new is not generated"
+            ),
+            Self::UnknownSpecializations(functors) => write!(
+                f,
+                "autocxx cannot establish whether {functors} is a specialization the program declares, so new is not generated"
+            ),
             Self::Undestroyable { ty, why } => write!(
                 f,
                 "dropping the map destroys its `{ty}` entries, and autocxx cannot establish that C++ can destroy one: {why}"
+            ),
+            Self::InnerKeyHash { hasher, key } => write!(
+                f,
+                "the hasher `{hasher}` hashes `{key}`, which the standard library does not hash; autocxx cannot establish that it is enabled"
+            ),
+            Self::UndestroyableFunctor(refusal) => write!(
+                f,
+                "destroying a `{}` destroys its {} `{}`, and autocxx cannot establish that C++ can destroy one: {}",
+                refusal.map, refusal.role, refusal.ty, refusal.why
             ),
             Self::Unreadable(map) => write!(
                 f,
@@ -259,6 +334,10 @@ pub(crate) enum MapLookup {
         /// The mapped type, where it is a class, which has to be generated
         /// for `get` and `iter` to name it.
         value_class: Option<QualifiedName>,
+        /// Whether the mapped type is a map's specialization.
+        value_is_map: bool,
+        /// The mapped type's C++ spelling, for messages.
+        value_cpp: String,
         /// Every name converting the key and the mapped type met.
         deps: HashSet<QualifiedName>,
         /// Why `get` alone is withheld: the comparator, or the hasher or key
@@ -268,8 +347,114 @@ pub(crate) enum MapLookup {
         string_key: bool,
         /// How `index_mut` hands out the mapped value.
         value_mut: MutableValue,
+        /// Where the key is an enum: how `iter` copies it out, or why `iter`
+        /// is withheld.
+        enum_key: Option<Box<Result<CopiedEnum, MapLookupRefusal>>>,
+        /// Where the mapped type is an enum: how it is copied out, as no
+        /// reference to it is handed out.
+        value_enum: Option<Box<CopiedEnum>>,
+        /// Where the mapped type is a class: what `movable!` and its destructor
+        /// allow.
+        mapped_class: Box<MappedClass>,
     },
     Withheld(MapLookupRefusal),
+    /// A map keyed by a class or enum, which `settle_map_lookups` decides:
+    /// `lookup` if `key` is an enum autocxx generates, otherwise
+    /// [`MapLookupRefusal::ClassOrEnumKey`].
+    KeyUnsettled {
+        key: QualifiedName,
+        key_cpp: String,
+        container: MapContainer,
+        lookup: Box<MapLookup>,
+    },
+}
+
+/// What a class mapped type allows beyond `get`: whether `try_insert` and
+/// `insert_or_assign` move a value in, and whether `erase` may destroy one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MappedClass {
+    /// Not yet settled by `settle_map_lookups`.
+    Unsettled,
+    /// C++ may destroy it, and no `movable!` names it.
+    Unstated,
+    /// C++ may destroy it, and a `movable!` names it, so C++ moves it out of
+    /// a `UniquePtr`.
+    Moved,
+    /// Why autocxx knows C++ may not destroy it, and whether a `movable!`
+    /// names it.
+    Undestroyable { movable: bool, why: String },
+}
+
+/// An enum generated as a Rust enum, which a bound map hands out by value:
+/// C++ answers the stored value as the integer `repr`, and Rust matches it
+/// against `variants`, panicking on any other.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CopiedEnum {
+    /// Its C++ spelling, for messages.
+    pub(crate) cpp: String,
+    pub(crate) repr: EnumRepr,
+    /// Every variant of the Rust enum: one per distinct enumerator value, as
+    /// bindgen makes an alias a constant.
+    pub(crate) variants: Vec<syn::Ident>,
+}
+
+/// The `repr` bindgen gives a Rust enum: the size and signedness of the C++
+/// enum's underlying type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnumRepr {
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+}
+
+impl EnumRepr {
+    /// The `repr` named `name`.
+    pub(crate) fn from_rust(name: &str) -> Option<Self> {
+        Some(match name {
+            "u8" => Self::U8,
+            "i8" => Self::I8,
+            "u16" => Self::U16,
+            "i16" => Self::I16,
+            "u32" => Self::U32,
+            "i32" => Self::I32,
+            "u64" => Self::U64,
+            "i64" => Self::I64,
+            _ => return None,
+        })
+    }
+
+    /// The Rust primitive.
+    pub(crate) fn rust_name(self) -> &'static str {
+        match self {
+            Self::U8 => "u8",
+            Self::I8 => "i8",
+            Self::U16 => "u16",
+            Self::I16 => "i16",
+            Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::U64 => "u64",
+            Self::I64 => "i64",
+        }
+    }
+
+    /// The C++ type cxx maps the Rust primitive to.
+    pub(crate) fn cpp_name(self) -> &'static str {
+        match self {
+            Self::U8 => "::std::uint8_t",
+            Self::I8 => "::std::int8_t",
+            Self::U16 => "::std::uint16_t",
+            Self::I16 => "::std::int16_t",
+            Self::U32 => "::std::uint32_t",
+            Self::I32 => "::std::int32_t",
+            Self::U64 => "::std::uint64_t",
+            Self::I64 => "::std::int64_t",
+        }
+    }
 }
 
 /// How `index_mut` hands out a mapped value.
@@ -284,39 +469,165 @@ pub(crate) enum MutableValue {
 /// How `try_insert` and `insert_or_assign` take the mapped value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InsertedValue {
-    /// By value: bool, a built-in integer, f32 or f64.
+    /// By value: bool, a built-in integer, f32, f64 or an enum.
     ByValue,
-    /// By reference, copied by C++: std::string.
+    /// std::string, as any `autocxx::StringParam`: a C++ string by reference,
+    /// copied by C++, or a Rust string's bytes, which C++ constructs the value
+    /// from.
     ByReference,
+    /// In a `UniquePtr`, moved out of by C++: a class `movable!` names.
+    Moved,
 }
 
 /// One operation's (key, mapped) bridge types, or why it is withheld.
 pub(crate) type MapOperation<'a> = Result<(&'a Type, &'a Type), MapLookupRefusal>;
 
 impl MapLookup {
-    /// `get`'s and `iter`'s bridge types, or why each is withheld. Both code
-    /// generators decide by this alone.
-    pub(crate) fn operations(&self, policy: &UnsafePolicy) -> (MapOperation<'_>, MapOperation<'_>) {
+    /// The bridge types of every method taking a key, or why they are
+    /// withheld: `get`'s, before what the mapped type asks of it.
+    fn keyed(&self, policy: &UnsafePolicy) -> MapOperation<'_> {
         match self {
-            Self::Withheld(refusal) => (Err(refusal.clone()), Err(refusal.clone())),
+            Self::Withheld(refusal) => Err(refusal.clone()),
+            Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
             Self::Typed { .. }
                 if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) =>
             {
-                (
-                    Err(MapLookupRefusal::WrappedReferences),
-                    Err(MapLookupRefusal::WrappedReferences),
-                )
+                Err(MapLookupRefusal::WrappedReferences(
+                    WrappedMethods::TakingAKey,
+                ))
             }
             Self::Typed {
                 key,
                 value,
                 get_withheld,
                 ..
-            } => {
-                let types = (key.as_ref(), value.as_ref());
-                (get_withheld.clone().map_or(Ok(types), Err), Ok(types))
-            }
+            } => get_withheld
+                .clone()
+                .map_or(Ok((key.as_ref(), value.as_ref())), Err),
         }
+    }
+
+    /// `get`'s and `iter`'s bridge types, or why each is withheld. Both code
+    /// generators decide by this alone; [`MapLookup::copied`] says what
+    /// `iter` copies.
+    pub(crate) fn operations(&self, policy: &UnsafePolicy) -> (MapOperation<'_>, MapOperation<'_>) {
+        let keyed = self.keyed(policy);
+        match self {
+            Self::Typed {
+                key,
+                value,
+                enum_key,
+                value_enum,
+                ..
+            } if !matches!(keyed, Err(MapLookupRefusal::WrappedReferences(_))) => {
+                let get = match value_enum {
+                    Some(copied) => keyed.and(Err(MapLookupRefusal::EnumValue(copied.cpp.clone()))),
+                    None => keyed,
+                };
+                let iter = match enum_key.as_deref() {
+                    Some(Err(refusal)) => Err(refusal.clone()),
+                    _ => Ok((key.as_ref(), value.as_ref())),
+                };
+                (get, iter)
+            }
+            // `iter` copying out both the key and the mapped value hands out
+            // no reference, and its receiver is the `&self` `len` has.
+            Self::Typed {
+                key,
+                value,
+                enum_key,
+                value_enum,
+                ..
+            } => {
+                let iter = match (enum_key.as_deref(), value_enum) {
+                    (Some(Ok(_)), Some(_)) => Ok((key.as_ref(), value.as_ref())),
+                    _ => Err(MapLookupRefusal::WrappedReferences(WrappedMethods::Iter)),
+                };
+                (keyed, iter)
+            }
+            _ => (keyed.clone(), keyed),
+        }
+    }
+
+    /// The key and the mapped type, where each is an enum `iter` copies out.
+    pub(crate) fn copied(&self) -> (Option<&CopiedEnum>, Option<&CopiedEnum>) {
+        match self {
+            Self::Typed {
+                enum_key,
+                value_enum,
+                ..
+            } => (
+                enum_key.as_deref().and_then(|key| key.as_ref().ok()),
+                value_enum.as_deref(),
+            ),
+            _ => (None, None),
+        }
+    }
+
+    /// `get_copied`'s bridge types and the enum it copies, or why it is
+    /// withheld: exactly where the mapped type is an enum.
+    pub(crate) fn get_copied(
+        &self,
+        policy: &UnsafePolicy,
+    ) -> Option<Result<(&Type, &Type, &CopiedEnum), MapLookupRefusal>> {
+        match self {
+            Self::Typed {
+                value_enum: Some(copied),
+                ..
+            } => Some(
+                self.keyed(policy)
+                    .map(|(key, value)| (key, value, copied.as_ref())),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Every name converting the key and the mapped type met, where either
+    /// was converted.
+    fn deps(&self) -> Option<&HashSet<QualifiedName>> {
+        match self {
+            Self::Typed { deps, .. } => Some(deps),
+            Self::Withheld(_) => None,
+            Self::KeyUnsettled { lookup, .. } => lookup.deps(),
+        }
+    }
+
+    /// Whether the key is an enum, whose comparison the key-taking shims
+    /// assert is the built-in one.
+    pub(crate) fn enum_key(&self) -> bool {
+        matches!(
+            self,
+            Self::Typed {
+                enum_key: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// The mapped type's C++ spelling, where it was converted.
+    pub(crate) fn value_cpp(&self) -> Option<&str> {
+        match self {
+            Self::Typed { value_cpp, .. } => Some(value_cpp),
+            _ => None,
+        }
+    }
+
+    /// Whether the methods taking a key are generated: `get`, or for an enum
+    /// mapped type `get_copied`.
+    pub(crate) fn takes_keys(&self, policy: &UnsafePolicy) -> bool {
+        self.keyed(policy).is_ok()
+    }
+
+    /// Whether the key is `std::string`, so the methods taking one take an
+    /// `autocxx::StringParam` and each has a `_str` shim beside it.
+    pub(crate) fn string_key(&self) -> bool {
+        matches!(
+            self,
+            Self::Typed {
+                string_key: true,
+                ..
+            }
+        )
     }
 
     /// `get_str`'s mapped bridge type: exactly where `get` is generated and
@@ -343,27 +654,97 @@ impl MapLookup {
         match self {
             Self::Typed { value_mut, .. } => Ok((key, value, *value_mut)),
             Self::Withheld(refusal) => Err(refusal.clone()),
+            Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
         }
     }
 
-    /// The bridge types of `try_insert`, `insert_or_assign` and `erase`, and
-    /// how the first two take the value: where `get` is generated and the
-    /// mapped type is not a class, otherwise `get`'s refusal or the class's.
+    /// The bridge types of `try_insert` and `insert_or_assign`, and how they
+    /// take the value: where the methods taking a key are generated and the
+    /// mapped type is not a class or is one `movable!` names, otherwise their
+    /// refusal or the class's.
     pub(crate) fn insertion(
         &self,
         policy: &UnsafePolicy,
     ) -> Result<(&Type, &Type, InsertedValue), MapLookupRefusal> {
-        let (key, value, form) = self.index_mut(policy)?;
-        match (self, form) {
-            (
-                Self::Typed {
-                    value_class: Some(class),
-                    ..
-                },
-                _,
-            ) => Err(MapLookupRefusal::ClassValueInsertion(class.to_cpp_name())),
-            (_, MutableValue::Plain) => Ok((key, value, InsertedValue::ByValue)),
-            (_, MutableValue::Pinned) => Ok((key, value, InsertedValue::ByReference)),
+        let (key, value) = self.keyed(policy)?;
+        match self {
+            Self::Typed {
+                value_class: Some(_),
+                value_cpp,
+                mapped_class,
+                ..
+            } => match mapped_class.as_ref() {
+                MappedClass::Moved => Ok((key, value, InsertedValue::Moved)),
+                MappedClass::Undestroyable { movable: true, why } => {
+                    Err(MapLookupRefusal::UnmovableClass {
+                        value: value_cpp.clone(),
+                        why: why.clone(),
+                    })
+                }
+                MappedClass::Undestroyable {
+                    movable: false,
+                    why,
+                } => Err(MapLookupRefusal::UninsertableClass {
+                    value: value_cpp.clone(),
+                    why: why.clone(),
+                }),
+                MappedClass::Unsettled | MappedClass::Unstated => {
+                    Err(MapLookupRefusal::ClassValueInsertion(value_cpp.clone()))
+                }
+            },
+            Self::Typed {
+                value_is_map: true,
+                value_cpp,
+                ..
+            } => Err(MapLookupRefusal::MapValueInsertion(value_cpp.clone())),
+            Self::Typed {
+                value_enum: Some(_),
+                ..
+            }
+            | Self::Typed {
+                value_mut: MutableValue::Plain,
+                ..
+            } => Ok((key, value, InsertedValue::ByValue)),
+            Self::Typed {
+                value_mut: MutableValue::Pinned,
+                ..
+            } => Ok((key, value, InsertedValue::ByReference)),
+            Self::Withheld(refusal) => Err(refusal.clone()),
+            Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
+        }
+    }
+
+    /// The key bridge type of `erase`: where the methods taking a key are
+    /// generated and C++ may destroy the mapped type, otherwise their refusal
+    /// or the class's. Erasing constructs nothing, so it is not
+    /// [`Self::insertion`]'s question.
+    pub(crate) fn erase(&self, policy: &UnsafePolicy) -> Result<&Type, MapLookupRefusal> {
+        let (key, _) = self.keyed(policy)?;
+        match self {
+            Self::Typed {
+                value_class: Some(_),
+                value_cpp,
+                mapped_class,
+                ..
+            }
+            | Self::Typed {
+                value_is_map: true,
+                value_cpp,
+                mapped_class,
+                ..
+            } => match mapped_class.as_ref() {
+                MappedClass::Unstated | MappedClass::Moved => Ok(key),
+                MappedClass::Undestroyable { why, .. } => {
+                    Err(MapLookupRefusal::UndestroyableValue {
+                        value: value_cpp.clone(),
+                        why: why.clone(),
+                    })
+                }
+                MappedClass::Unsettled => {
+                    unreachable!("settle_map_lookups settles every class and map mapped type")
+                }
+            },
+            _ => Ok(key),
         }
     }
 }
@@ -378,95 +759,251 @@ pub(crate) enum MapLookupRefusal {
     ContainerKey(String),
     ClassOrEnumKey(String),
     OtherKey(String),
+    /// A non-template comparison operator over the enum key replaces the
+    /// built-in `<`.
+    UserEnumOrdering(String),
+    /// Nothing reported whether the enum key has a comparison operator of its
+    /// own.
+    UnknownEnumOrdering(String),
+    /// A non-template `operator==` over the enum key replaces the built-in
+    /// `==`.
+    UserEnumEquality(String),
+    /// A specialization of a standard functor which may replace the standard
+    /// library's for the enum key.
+    SpecializedFunctor {
+        key: String,
+        specialization: FunctorSpecialization,
+    },
+    /// Nothing reported whether the enum key has a standard functor
+    /// specialized for it.
+    UnknownSpecializations(String),
+    /// An enum key or mapped type which cannot be copied out of the map.
+    UncopyableEnum {
+        role: &'static str,
+        ty: String,
+        why: &'static str,
+    },
     TransparentComparator,
     UserComparator(String),
     UserHasher(String),
     UserKeyEquality(String),
     TransparentKeyEquality,
     EnumValue(String),
-    ValueNotGenerated { value: String, why: String },
+    ValueNotGenerated {
+        value: String,
+        why: String,
+    },
     PointerValue(String),
     CharacterValue(String),
     ContainerValue(String),
     OtherValue(String),
-    WrappedReferences,
+    /// The `unsafe_references_wrapped` policy, and what it withholds.
+    WrappedReferences(WrappedMethods),
     ClassValueInsertion(String),
+    /// A class `movable!` names, which autocxx knows cannot be moved in.
+    UnmovableClass {
+        value: String,
+        why: String,
+    },
+    /// A class no `movable!` names, which autocxx knows cannot be moved in.
+    UninsertableClass {
+        value: String,
+        why: String,
+    },
+    /// A class C++ may not destroy, which `erase` would.
+    UndestroyableValue {
+        value: String,
+        why: String,
+    },
+    MapValueInsertion(String),
 }
 
-const MAP_KEYS: &str =
-    "get and iter are generated only for bool, built-in integer and std::string keys";
+/// The methods `unsafe_references_wrapped` withholds from a bound map, by
+/// why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WrappedMethods {
+    /// Each takes its key as a plain `&K`.
+    TakingAKey,
+    /// `iter`, whose items reference the map.
+    Iter,
+}
+
+/// The keys both containers get `iter` and the methods taking a key for.
+const MAP_KEYS: &str = "iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys";
+
+/// The C++ name of a standard functor.
+fn functor_name(functor: StandardFunctor) -> &'static str {
+    match functor {
+        StandardFunctor::Hash => "std::hash",
+        StandardFunctor::Less => "std::less",
+        StandardFunctor::EqualTo => "std::equal_to",
+    }
+}
+
+/// What a standard functor does to keys.
+fn functor_use(functor: StandardFunctor) -> &'static str {
+    match functor {
+        StandardFunctor::Hash => "hashes",
+        StandardFunctor::Less => "orders",
+        StandardFunctor::EqualTo => "compares",
+    }
+}
 
 impl std::fmt::Display for MapLookupRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::FloatKey(k, MapContainer::Ordered) => write!(
                 f,
-                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN does not order under std::less)"
+                "the key type `{k}` is floating-point; {} (NaN does not order under std::less)",
+                MAP_KEYS
             ),
             Self::FloatKey(k, MapContainer::Unordered) => write!(
                 f,
-                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN is not equal to itself)"
+                "the key type `{k}` is floating-point; {} (NaN is not equal to itself)",
+                MAP_KEYS
             ),
             Self::PointerKey(k) => write!(
                 f,
-                "the key type `{k}` is a pointer; get and iter are not generated for pointer keys yet"
+                "the key type `{k}` is a pointer; iter and the methods taking a key are not generated for pointer keys"
             ),
-            Self::CharacterKey(k) => write!(f, "the key type `{k}` is a character type; {MAP_KEYS}"),
-            Self::ContainerKey(k) => write!(f, "the key type `{k}` is a container; {MAP_KEYS}"),
-            Self::ClassOrEnumKey(k) => {
-                write!(f, "the key type `{k}` is a class or enumeration; {MAP_KEYS}")
+            Self::CharacterKey(k) => write!(
+                f,
+                "the key type `{k}` is a character type; {}",
+                MAP_KEYS
+            ),
+            Self::ContainerKey(k) => write!(
+                f,
+                "the key type `{k}` is a container; {}",
+                MAP_KEYS
+            ),
+            Self::ClassOrEnumKey(k) => write!(
+                f,
+                "the key type `{k}` is a class, or an enum autocxx does not generate; {MAP_KEYS}"
+            ),
+            Self::OtherKey(k) => write!(
+                f,
+                "the key type `{k}` is not supported; {}",
+                MAP_KEYS
+            ),
+            Self::UserEnumOrdering(k) => write!(
+                f,
+                "the key type `{k}` has a user-declared comparison operator, which replaces the built-in operator< std::less<Key> would call; autocxx cannot establish that it does not throw or how it orders keys, so the methods taking a key are generated only where the built-in comparison is used"
+            ),
+            Self::UnknownEnumOrdering(k) => write!(
+                f,
+                "autocxx cannot establish whether the key type `{k}` has a user-declared comparison operator, so the methods taking a key are not generated"
+            ),
+            Self::UserEnumEquality(k) => write!(
+                f,
+                "the key type `{k}` has a user-declared operator==, which replaces the built-in operator== std::equal_to<Key> would call; autocxx cannot establish that it does not throw or that it agrees with std::hash<Key>, so the methods taking a key are generated only where the built-in comparison is used"
+            ),
+            Self::SpecializedFunctor {
+                key,
+                specialization:
+                    FunctorSpecialization {
+                        functor,
+                        of_the_enum: true,
+                    },
+            } => {
+                let name = functor_name(*functor);
+                write!(
+                    f,
+                    "the key type `{key}` has a specialization of {name} the program declares, which replaces the standard library's {name}<Key>; autocxx cannot establish that it does not throw or how it {} keys, so the methods taking a key are generated only where the standard library's {name}<Key> is used",
+                    functor_use(*functor)
+                )
             }
-            Self::OtherKey(k) => write!(f, "the key type `{k}` is not supported; {MAP_KEYS}"),
+            Self::SpecializedFunctor {
+                key,
+                specialization:
+                    FunctorSpecialization {
+                        functor,
+                        of_the_enum: false,
+                    },
+            } => {
+                let name = functor_name(*functor);
+                write!(
+                    f,
+                    "the program declares a partial specialization of {name}, or one over a type autocxx cannot read, which autocxx cannot rule out for the key type `{key}` and which would replace the standard library's {name}<Key>, so the methods taking a key are not generated"
+                )
+            }
+            Self::UnknownSpecializations(k) => write!(
+                f,
+                "autocxx cannot establish whether the program declares a specialization of std::hash, std::less or std::equal_to for the key type `{k}`, so the methods taking a key are not generated"
+            ),
+            Self::UncopyableEnum { role, ty, why } => write!(
+                f,
+                "the {role} `{ty}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to one is handed out, and it cannot be copied out and checked either: {why}"
+            ),
             Self::TransparentComparator => write!(
                 f,
-                "the comparator is the transparent std::less<void>; get is generated only for the default std::less<Key>"
+                "the comparator is the transparent std::less<void>; the methods taking a key are generated only for the default std::less<Key>"
             ),
             Self::UserComparator(c) => write!(
                 f,
-                "the comparator `{c}` is not std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so get is generated only for the default comparator"
+                "the comparator `{c}` is not std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so the methods taking a key are generated only for the default comparator"
             ),
             Self::UserHasher(h) => write!(
                 f,
-                "the hasher `{h}` is not std::hash<Key>; autocxx cannot establish that it does not throw or that it agrees with the key equality, so get is generated only for the default hasher"
+                "the hasher `{h}` is not std::hash<Key>; autocxx cannot establish that it does not throw or that it agrees with the key equality, so the methods taking a key are generated only for the default hasher"
             ),
             Self::UserKeyEquality(e) => write!(
                 f,
-                "the key equality `{e}` is not std::equal_to<Key>; autocxx cannot establish that it does not throw, so get is generated only for the default key equality"
+                "the key equality `{e}` is not std::equal_to<Key>; autocxx cannot establish that it does not throw, so the methods taking a key are generated only for the default key equality"
             ),
             Self::TransparentKeyEquality => write!(
                 f,
-                "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>"
+                "the key equality is the transparent std::equal_to<void>; the methods taking a key are generated only for the default std::equal_to<Key>"
             ),
             Self::EnumValue(v) => write!(
                 f,
-                "the mapped type `{v}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out"
+                "the mapped type `{v}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it"
             ),
             Self::ValueNotGenerated { value, why } => {
                 write!(f, "the mapped type `{value}` has no autocxx binding: {why}")
             }
             Self::PointerValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a pointer; get and iter are not generated for it yet"
+                "the mapped type `{v}` is a pointer; iter and the methods taking a key are not generated for pointer mapped types"
             ),
             Self::CharacterValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a character type; get and iter are not generated for it yet"
+                "the mapped type `{v}` is a character type; iter and the methods taking a key are not generated for character mapped types"
             ),
             Self::ContainerValue(v) => write!(
                 f,
-                "the mapped type `{v}` is a container; get and iter are not generated for it yet"
+                "the mapped type `{v}` is a container; iter and the methods taking a key are not generated for container mapped types"
             ),
             Self::OtherValue(v) => write!(
                 f,
-                "the mapped type `{v}` is not supported; get and iter are not generated for it yet"
+                "the mapped type `{v}` is not supported; iter and the methods taking a key are not generated for it"
             ),
-            Self::WrappedReferences => write!(
+            Self::WrappedReferences(WrappedMethods::TakingAKey) => write!(
                 f,
-                "the unsafe_references_wrapped safety policy hands C++ references to Rust as CppRef, and get and iter would hand out plain Rust references"
+                "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and the methods taking a key take it as a plain Rust reference"
+            ),
+            Self::WrappedReferences(WrappedMethods::Iter) => write!(
+                f,
+                "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and iter hands out references into the map as plain Rust references"
             ),
             Self::ClassValueInsertion(v) => write!(
                 f,
-                "the mapped type `{v}` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types, as autocxx cannot establish whether a class can be copied into the map"
+                "the mapped type `{v}` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\"{v}\") directive states that it is nothrow move-constructible and nothrow move-assignable"
+            ),
+            Self::UnmovableClass { value, why } => write!(
+                f,
+                "the mapped type `{value}` is named by movable!, but autocxx cannot move it into the map, so try_insert and insert_or_assign are not generated: {why}"
+            ),
+            Self::UninsertableClass { value, why } => write!(
+                f,
+                "the mapped type `{value}` is a class autocxx cannot move into the map, so try_insert and insert_or_assign are not generated: {why}"
+            ),
+            Self::UndestroyableValue { value, why } => write!(
+                f,
+                "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `{value}`, so erase is not generated: {why}"
+            ),
+            Self::MapValueInsertion(v) => write!(
+                f,
+                "the mapped type `{v}` is a map; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a map can be moved into the map"
             ),
         }
     }
@@ -484,22 +1021,50 @@ pub(crate) enum MapShim {
     /// One `find`, answering the address of the mapped value or
     /// null.
     Get,
+    /// [`MapShim::Get`] over an enum mapped type, answering whether the key
+    /// is present and writing the value as its integer.
+    GetCopied,
     /// [`MapShim::Get`] with the key made from a `&str`'s bytes.
     GetStr,
+    /// [`MapShim::GetCopied`] with the key made from a `&str`'s bytes.
+    GetCopiedStr,
     /// [`MapShim::Get`] on a mutable map, answering a mutable address.
     IndexMut,
+    /// [`MapShim::IndexMut`] with the key made from a `&str`'s bytes.
+    IndexMutStr,
     /// Inserts unless the key is present: with `emplace_hint` after
     /// `lower_bound` in a `std::map`, with `emplace` after `find` in a
     /// `std::unordered_map`.
     TryInsert,
+    /// [`MapShim::TryInsert`] with the key made from a `&str`'s bytes and
+    /// moved into a new node.
+    TryInsertStr,
     /// [`MapShim::TryInsert`], assigning the value where the key is present.
     InsertOrAssign,
+    /// [`MapShim::InsertOrAssign`] as [`MapShim::TryInsertStr`] is to
+    /// [`MapShim::TryInsert`].
+    InsertOrAssignStr,
+    /// [`MapShim::TryInsert`] of a `std::string` mapped value constructed in
+    /// the new node from a `&str`'s bytes.
+    TryInsertStrValue,
+    /// [`MapShim::InsertOrAssign`] as [`MapShim::TryInsertStrValue`] is to
+    /// [`MapShim::TryInsert`], assigning the bytes where the key is present.
+    InsertOrAssignStrValue,
+    /// [`MapShim::TryInsertStrValue`] with the key as in
+    /// [`MapShim::TryInsertStr`].
+    TryInsertStrStrValue,
+    /// [`MapShim::InsertOrAssignStrValue`] with the key as in
+    /// [`MapShim::InsertOrAssignStr`].
+    InsertOrAssignStrStrValue,
     /// `erase` by key.
     Erase,
+    /// [`MapShim::Erase`] with the key made from a `&str`'s bytes.
+    EraseStr,
     /// Makes the cursor `next` walks: the map's `begin` and `end`.
     Iter,
-    /// Writes the addresses of the cursor's key and mapped value and
-    /// advances, or answers false at the end without advancing.
+    /// Writes the addresses of the cursor's key and mapped value (or, for an
+    /// enum, its integer) and advances, or answers false at the end without
+    /// advancing.
     Next,
 }
 
@@ -512,11 +1077,21 @@ impl MapShim {
             Self::Len => "len",
             Self::IsEmpty => "is_empty",
             Self::Get => "get",
+            Self::GetCopied => "get_copied",
             Self::GetStr => "get_str",
+            Self::GetCopiedStr => "get_copied_str",
             Self::IndexMut => "index_mut",
+            Self::IndexMutStr => "index_mut_str",
             Self::TryInsert => "try_insert",
+            Self::TryInsertStr => "try_insert_str",
             Self::InsertOrAssign => "insert_or_assign",
+            Self::InsertOrAssignStr => "insert_or_assign_str",
+            Self::TryInsertStrValue => "try_insert_str_value",
+            Self::InsertOrAssignStrValue => "insert_or_assign_str_value",
+            Self::TryInsertStrStrValue => "try_insert_str_str_value",
+            Self::InsertOrAssignStrStrValue => "insert_or_assign_str_str_value",
             Self::Erase => "erase",
+            Self::EraseStr => "erase_str",
             Self::Iter => "iter",
             Self::Next => "next",
         }
@@ -550,15 +1125,8 @@ impl HolderSurface {
             | Self::WeakPtr { deps, .. }
             | Self::VectorOfPointers { deps, .. }
             | Self::CustomPtr { deps, .. }
-            | Self::ConstRef { deps, .. }
-            | Self::Map {
-                lookup: MapLookup::Typed { deps, .. },
-                ..
-            } => Some(deps),
-            Self::Map {
-                lookup: MapLookup::Withheld(_),
-                ..
-            } => None,
+            | Self::ConstRef { deps, .. } => Some(deps),
+            Self::Map { lookup, .. } => lookup.deps(),
         };
         deps.into_iter().flatten()
     }
@@ -582,9 +1150,9 @@ pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig)
     generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
 }
 
-/// The C++ typedef of a bound map with `new` which its `cxx::bridge` names
-/// it by: cxx names the `std::unique_ptr` support it defines for `new` after
-/// the C++ name, so each bridge needs one of its own.
+/// The C++ typedef of a bound map which its `cxx::bridge` names it by: cxx
+/// names the `std::unique_ptr` support it defines for the map after the C++
+/// name, so each bridge needs one of its own.
 pub(crate) fn map_bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "bridged"))
 }

@@ -3140,7 +3140,7 @@ fn map_checks_for(
 /// std::unordered_map in the generated Rust: a map is an opaque extern type
 /// only. A map's name ends in `AutocxxConcrete`, optionally numbered; what
 /// autocxx generates beside a map, and stubs for C++ items named after one,
-/// continue past it.
+/// continue past it. `IntoIterator` for `&'a` a map is `iter`, not the map's.
 struct NoMapStructOrTraitImpl;
 
 impl CodeCheckerFns for NoMapStructOrTraitImpl {
@@ -3189,6 +3189,10 @@ fn test_map_checks_refuse_a_struct_or_trait_impl_for_a_map() {
     assert!(check(quote! {
         pub struct std_map_int_int_AutocxxConcrete_autocxx_iterator<'a> { a: &'a i32 }
         impl<'a> Iterator for std_map_int_int_AutocxxConcrete_autocxx_iterator<'a> {}
+    })
+    .is_ok());
+    assert!(check(quote! {
+        impl<'a> IntoIterator for &'a std_map_int_int_AutocxxConcrete {}
     })
     .is_ok());
     assert!(check(quote! { impl Clone for std_map_int_int_AutocxxConcrete1 {} }).is_err());
@@ -3782,19 +3786,1093 @@ fn test_map_identity_alias_template_binds() {
     );
 }
 
-/// A std::map as another std::map's value, which is not among the standard
-/// library templates an argument may instantiate: refused.
+/// A std::map as another std::map's mapped type: the inner map is the type
+/// it is anywhere, so `get` and `iter` on the outer one hand out the inner
+/// map, which C++ functions on the inner map take and whose own `get`,
+/// `index_mut` and insertion work. The outer map has no insertion.
 #[test]
-fn test_map_identity_map_as_a_map_value_is_refused() {
+fn test_map_identity_map_as_a_map_value_binds() {
     let hdr = indoc! {"
-        #include <cstddef>
         #include <cstdint>
         #include <map>
-        inline uint32_t via_nested(const std::map<int, std::map<int, int>>& m) {
+        #include <memory>
+        #include <string>
+        using Nested = std::map<int, std::map<std::string, int>>;
+        inline std::unique_ptr<std::map<int, std::map<std::string, int>>> make_outer() {
+            auto m = std::make_unique<std::map<int, std::map<std::string, int>>>();
+            (*m)[1][\"a\"] = 10;
+            (*m)[1][\"b\"] = 20;
+            (*m)[2][\"c\"] = 30;
+            return m;
+        }
+        inline uint32_t inner_size(const std::map<std::string, int>& m) {
+            return static_cast<uint32_t>(m.size() + 100);
+        }
+        inline uint32_t total(const std::map<int, std::map<std::string, int>>& m) {
+            uint32_t n = 0;
+            for (const auto& entry : m) {
+                n += static_cast<uint32_t>(entry.second.size());
+            }
+            return n;
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make_outer", "inner_size", "total", "Nested"],
+        quote! {
+            let mut outer = ffi::make_outer();
+            assert_eq!(outer.len(), 2);
+            assert!(!outer.is_empty());
+            assert_eq!(ffi::total(&outer), 3);
+            let inner = outer.get(&autocxx::c_int(1)).unwrap();
+            assert_eq!(inner.len(), 2);
+            assert_eq!(ffi::inner_size(inner), 102);
+            assert_eq!(inner.get_str("b"), Some(&autocxx::c_int(20)));
+            assert!(outer.get(&autocxx::c_int(3)).is_none());
+            let seen: Vec<(i32, usize)> = outer.iter().map(|(k, v)| (k.0, v.len())).collect();
+            assert_eq!(seen, vec![(1, 2), (2, 1)]);
+            let mut second = outer.pin_mut().index_mut(&autocxx::c_int(2)).unwrap();
+            cxx::let_cxx_string!(key = "d");
+            assert!(second.as_mut().try_insert(&key, autocxx::c_int(40)));
+            assert_eq!(second.len(), 2);
+            assert_eq!(ffi::total(&outer), 4);
+            assert!(outer.pin_mut().erase(&autocxx::c_int(1)));
+            assert!(!outer.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(outer.len(), 1);
+            assert_eq!(ffi::total(&outer), 2);
+            let empty = ffi::Nested::new();
+            assert!(empty.is_empty());
+        },
+        &[],
+        || {
+            vec![
+                Box::new(MapStubWithheld("try_insert", "the mapped type `std::map<")),
+                Box::new(MapStubWithheld("insert_or_assign", "the mapped type `std::map<")),
+                make_string_finder(vec![
+                    "a lookup by key and iteration. Values (not keys) may be changed in place with `index_mut`. Entries may be removed with `erase`. Neither Send nor Sync".to_string(),
+                ]),
+            ]
+        },
+    );
+}
+
+/// `std::map<int, std::map<int, int>>` written as a typedef line: the inner
+/// map spelled by its whole specialization.
+const MAP_INT_MAP_INT_INT_TYPEDEF: &str = "typedef std::map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::less<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>> std_map_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_std_less_int_std_allocator_std_pair_const_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
+
+/// A std::map as a std::unordered_map's mapped type, keyed by std::string:
+/// `get_str`, `get`, `index_mut` and `iter` hand out the inner map, whose
+/// own lookups reach the class values it holds.
+#[test]
+fn test_unordered_map_of_maps_binds() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <memory>
+        #include <string>
+        #include <unordered_map>
+        struct Pod { int x; };
+        using Registry = std::unordered_map<std::string, std::map<int, Pod>>;
+        inline std::unique_ptr<Registry> make_registry() {
+            auto r = std::make_unique<Registry>();
+            (*r)[\"first\"][1].x = 11;
+            (*r)[\"first\"][2].x = 12;
+            (*r)[\"second\"][3].x = 13;
+            return r;
+        }
+        inline int x_of(const Pod& p) { return p.x; }
+        inline void set_x(Pod& p, int x) { p.x = x; }
+        inline int sum_of(const std::map<int, Pod>& m) {
+            int n = 0;
+            for (const auto& entry : m) {
+                n += entry.second.x;
+            }
+            return n;
+        }
+    "};
+    run_map_test_with_cxx_for(
+        "std_unordered_map_",
+        "",
+        hdr,
+        &["make_registry", "sum_of", "x_of", "set_x", "Pod", "Registry"],
+        quote! {
+            let mut r = ffi::make_registry();
+            assert_eq!(r.len(), 2);
+            let first = r.get_str("first").unwrap();
+            assert_eq!(first.len(), 2);
+            assert_eq!(ffi::x_of(first.get(&autocxx::c_int(2)).unwrap()), autocxx::c_int(12));
+            assert_eq!(ffi::sum_of(first), autocxx::c_int(23));
+            cxx::let_cxx_string!(second_key = "second");
+            let second = r.get(&second_key).unwrap();
+            let items: Vec<(i32, i32)> = second.iter().map(|(k, v)| (k.0, ffi::x_of(v).0)).collect();
+            assert_eq!(items, vec![(3, 13)]);
+            cxx::let_cxx_string!(first_key = "first");
+            let first = r.pin_mut().index_mut(&first_key).unwrap();
+            ffi::set_x(first.index_mut(&autocxx::c_int(1)).unwrap(), autocxx::c_int(21));
+            assert_eq!(ffi::sum_of(r.get_str("first").unwrap()), autocxx::c_int(33));
+            let total: usize = r.iter().map(|(_, inner)| inner.len()).sum();
+            assert_eq!(total, 3);
+            assert!(r.pin_mut().erase(&second_key));
+            assert!(!r.pin_mut().erase(&second_key));
+            assert_eq!(r.len(), 1);
+            assert!(ffi::Registry::new().is_empty());
+        },
+        &["typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<int, Pod, std::less<int>, std::allocator<std::pair<const int, Pod>>>, std::hash<"],
+        || vec![Box::new(MapStubWithheld("try_insert", "the mapped type `std::map<int, Pod, std::less<int>, std::allocator<std::pair<const int, Pod>>>` is a map"))],
+    );
+}
+
+/// Three maps deep, the two containers alternating: each level is a map of
+/// its own, reached through the one above it, and an insertion at the
+/// bottom is what C++ counts.
+#[test]
+fn test_map_identity_maps_three_deep_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <unordered_map>
+        using Deep = std::map<int, std::unordered_map<int, std::map<int, int>>>;
+        inline std::unique_ptr<Deep> make_deep() {
+            auto d = std::make_unique<Deep>();
+            (*d)[1][2][3] = 4;
+            (*d)[1][2][5] = 6;
+            (*d)[7][8][9] = 10;
+            return d;
+        }
+        inline uint32_t leaves(const Deep& d) {
+            uint32_t n = 0;
+            for (const auto& outer : d) {
+                for (const auto& middle : outer.second) {
+                    n += static_cast<uint32_t>(middle.second.size());
+                }
+            }
+            return n;
+        }
+        inline uint32_t middle_size(const std::unordered_map<int, std::map<int, int>>& m) {
+            return static_cast<uint32_t>(m.size() + 50);
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make_deep", "leaves", "middle_size", "Deep"],
+        quote! {
+            let mut d = ffi::make_deep();
+            assert_eq!(ffi::leaves(&d), 3);
+            let middle = d.get(&autocxx::c_int(1)).unwrap();
+            assert_eq!(ffi::middle_size(middle), 51);
+            let leaf = middle.get(&autocxx::c_int(2)).unwrap();
+            assert_eq!(leaf.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            let keys: Vec<i32> = leaf.iter().map(|(k, _)| k.0).collect();
+            assert_eq!(keys, vec![3, 5]);
+            let leaf = d
+                .pin_mut()
+                .index_mut(&autocxx::c_int(7))
+                .unwrap()
+                .index_mut(&autocxx::c_int(8))
+                .unwrap();
+            assert!(leaf.try_insert(&autocxx::c_int(11), autocxx::c_int(12)));
+            assert_eq!(ffi::leaves(&d), 4);
+            assert!(ffi::Deep::new().is_empty());
+        },
+        &[
+            MAP_INT_INT_TYPEDEF,
+            "typedef std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>> ",
+            "typedef std::map<int, std::unordered_map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::hash<int>, std::equal_to<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>>, std::less<int>, ",
+        ],
+        || vec![Box::new(CppLineCount(&["typedef std::"], 3))],
+    );
+}
+
+/// The inner map is one Rust type whether it is spelled through an alias,
+/// directly or on its own, and an outer map is the same type through an
+/// alias of its own. An inner map with another comparator is another
+/// specialization, and so is the outer map holding it: each overload is
+/// reached with its own.
+#[test]
+fn test_map_identity_inner_maps_unify_and_stay_distinct() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <map>
+        #include <memory>
+        using Inner = std::map<int, int>;
+        using ByAlias = std::map<int, Inner>;
+        inline std::unique_ptr<std::map<int, std::map<int, int>>> make_plain() {
+            auto m = std::make_unique<std::map<int, std::map<int, int>>>();
+            (*m)[1][2] = 3;
+            return m;
+        }
+        inline std::unique_ptr<std::map<int, std::map<int, int, std::less<>>>> make_transparent() {
+            auto m = std::make_unique<std::map<int, std::map<int, int, std::less<>>>>();
+            (*m)[1][2] = 3;
+            (*m)[4][5] = 6;
+            return m;
+        }
+        inline uint32_t through_alias(const ByAlias& m) { return static_cast<uint32_t>(m.size() + 10); }
+        inline uint32_t pick(const std::map<int, std::map<int, int>>& m) { return static_cast<uint32_t>(m.size() + 20); }
+        inline uint32_t pick(const std::map<int, std::map<int, int, std::less<>>>& m) {
+            return static_cast<uint32_t>(m.size() + 30);
+        }
+        inline uint32_t inner_only(const Inner& m) { return static_cast<uint32_t>(m.size() + 40); }
+        inline uint32_t inner_transparent(const std::map<int, int, std::less<>>& m) {
+            return static_cast<uint32_t>(m.size() + 60);
+        }
+    "};
+    run_map_test(
+        hdr,
+        &[
+            "make_plain",
+            "make_transparent",
+            "through_alias",
+            "pick",
+            "inner_only",
+            "inner_transparent",
+            "Inner",
+            "ByAlias",
+        ],
+        quote! {
+            let plain = ffi::make_plain();
+            let transparent = ffi::make_transparent();
+            let by_alias: &ffi::ByAlias = &plain;
+            assert_eq!(ffi::through_alias(by_alias), 11);
+            assert_eq!(ffi::pick(&plain), 21);
+            assert_eq!(ffi::pick1(&transparent), 32);
+            let inner: &ffi::Inner = plain.get(&autocxx::c_int(1)).unwrap();
+            assert_eq!(ffi::inner_only(inner), 41);
+            assert_eq!(ffi::inner_only(&ffi::Inner::new()), 40);
+            assert_eq!(ffi::inner_transparent(transparent.get(&autocxx::c_int(4)).unwrap()), 61);
+        },
+        &[
+            MAP_INT_INT_TYPEDEF,
+            MAP_INT_INT_TRANSPARENT_TYPEDEF,
+            MAP_INT_MAP_INT_INT_TYPEDEF,
+            "typedef std::map<int, std::map<int, int, std::less<void>, std::allocator<std::pair<const int, int>>>, std::less<int>, ",
+        ],
+        || vec![Box::new(CppLineCount(&["typedef std::"], 4))],
+    );
+}
+
+/// An inner map over a member class, beside a class declared under the
+/// member's flattened name and a function template which takes anything:
+/// the outer map names the inner one by its marker's spelling, so each
+/// function is reached with the map it was declared to take rather than the
+/// template.
+#[test]
+fn test_map_identity_inner_map_over_a_member_class_reaches_its_function_beside_flattened_decoys() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Outer { struct Value { int a; }; };
+        struct Outer_Value { int b; };
+        namespace ns {
+        struct Outer { struct Value { int c; }; };
+        struct Outer_Value { int d; };
+        }
+        inline std::unique_ptr<std::map<int, std::map<int, Outer::Value>>> make() {
+            auto m = std::make_unique<std::map<int, std::map<int, Outer::Value>>>();
+            (*m)[1][2].a = 3;
+            return m;
+        }
+        inline std::unique_ptr<std::map<int, std::map<int, ns::Outer::Value>>> make_ns() {
+            return std::make_unique<std::map<int, std::map<int, ns::Outer::Value>>>();
+        }
+        inline uint32_t pick(const std::map<int, std::map<int, Outer::Value>>& m) {
+            return static_cast<uint32_t>(m.size() + 1);
+        }
+        template <class T> uint32_t pick(const T&) { return 100; }
+        inline uint32_t pick_ns(const std::map<int, std::map<int, ns::Outer::Value>>& m) {
+            return static_cast<uint32_t>(m.size() + 3);
+        }
+        template <class T> uint32_t pick_ns(const T&) { return 300; }
+        inline uint32_t pick_inner(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 5); }
+        template <class T> uint32_t pick_inner(const T&) { return 500; }
+        inline uint32_t flat(const std::map<int, std::map<int, Outer_Value>>& m) {
+            return static_cast<uint32_t>(m.size() + 7);
+        }
+        inline uint32_t flat(const std::map<int, std::map<int, ns::Outer_Value>>& m) {
+            return static_cast<uint32_t>(m.size() + 9);
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "make_ns", "pick", "pick_ns", "pick_inner"],
+        quote! {
+            let m = ffi::make();
+            assert_eq!(ffi::pick(&m), 2);
+            assert_eq!(ffi::pick_inner(m.get(&autocxx::c_int(1)).unwrap()), 6);
+            assert_eq!(ffi::pick_ns(&ffi::make_ns()), 3);
+        },
+        &[
+            "typedef std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
+            "typedef std::map<int, std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>, std::less<int>, ",
+            "typedef std::map<int, std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>, std::less<int>, ",
+        ],
+        || {
+            vec![Box::new(CppMatcher::new(
+                &[],
+                &["Outer_Value,", "Outer_Value>"],
+            ))]
+        },
+    );
+}
+
+/// Wants every identifier in the generated C++ and Rust shorter than `.0`,
+/// and exactly `.1` distinct concrete types named by hash.
+struct IdentifierLengths(usize, usize);
+
+impl IdentifierLengths {
+    fn check(&self, text: &str) -> Result<(), String> {
+        let identifiers: std::collections::BTreeSet<&str> = text
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        if let Some(longest) = identifiers.iter().find(|word| word.len() >= self.0) {
+            return Err(format!("{} characters: {longest}", longest.len()));
+        }
+        let hashed = identifiers
+            .iter()
+            .filter(|word| {
+                word.strip_prefix("AutocxxConcrete_").is_some_and(|hash| {
+                    !hash.is_empty() && hash.chars().all(|c| c.is_ascii_hexdigit())
+                })
+            })
+            .count();
+        if hashed != self.1 {
+            return Err(format!(
+                "{hashed} concrete types named by hash, wanted {}",
+                self.1
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl CodeCheckerFns for IdentifierLengths {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        self.check(&rs.to_token_stream().to_string())
+            .map_err(TestError::RsCodeExaminationFail)
+    }
+
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let all: String = cpp
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.check(&all).map_err(|why| {
+            eprintln!("{why}");
+            TestError::CppCodeExaminationFail
+        })
+    }
+}
+
+/// Maps of maps of std::string three deep, whose names spelt out would be
+/// longer than some C++ compilers take: each is named by a hash of its whole
+/// spelling, two specializations by two hashes, its Rust doc gives the
+/// spelling, and every generated identifier is shorter than the 2048
+/// characters MSVC allows. The map two deep
+/// keeps the name which spells it out, and each level is reached at runtime.
+#[test]
+fn test_map_identity_long_specializations_are_named_by_hash() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        #include <unordered_map>
+        using Deep = std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>;
+        using DeepCounts = std::unordered_map<std::string, std::map<std::string, std::map<std::string, std::string>>>;
+        using Shallow = std::map<std::string, std::map<std::string, std::string>>;
+        inline std::unique_ptr<Deep> make_deep() {
+            auto d = std::make_unique<Deep>();
+            (*d)[\"a\"][\"b\"][\"c\"] = \"d\";
+            return d;
+        }
+        inline std::unique_ptr<DeepCounts> make_counts() {
+            auto d = std::make_unique<DeepCounts>();
+            (*d)[\"x\"][\"y\"][\"z\"] = \"w\";
+            return d;
+        }
+        inline uint32_t count_shallow(const Shallow& m) { return static_cast<uint32_t>(m.size() + 10); }
+    "};
+    run_map_test(
+        hdr,
+        &[
+            "make_deep",
+            "make_counts",
+            "count_shallow",
+            "Deep",
+            "DeepCounts",
+            "Shallow",
+        ],
+        quote! {
+            let deep = ffi::make_deep();
+            let shallow: &ffi::Shallow = deep.get_str("a").unwrap();
+            assert_eq!(ffi::count_shallow(shallow), 11);
+            let leaf = shallow.get_str("b").unwrap().get_str("c").unwrap();
+            assert_eq!(leaf.to_str().unwrap(), "d");
+            let counts = ffi::make_counts();
+            let leaf = counts.get_str("x").unwrap().get_str("y").unwrap().get_str("z");
+            assert_eq!(leaf.unwrap().to_str().unwrap(), "w");
+            assert!(ffi::Deep::new().is_empty());
+        },
+        &[],
+        || {
+            vec![
+                Box::new(IdentifierLengths(2048, 2)),
+                Box::new(CppLineCount(
+                    &[
+                        "typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<",
+                        "> AutocxxConcrete_",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "typedef std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::basic_string<char",
+                        "> std_map_std_basic_string_char_std_char_traits_char_std_allocator_char_std_map_std_basic_string_char_",
+                    ],
+                    1,
+                )),
+                make_string_finder(vec![
+                    "The C++ type `std::map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<".to_string(),
+                    "The C++ type `std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, std::map<".to_string(),
+                ]),
+            ]
+        },
+    );
+}
+
+/// A map of maps over a class C++ may not destroy: `erase` on the outer
+/// map would destroy one, so it is a stub saying why, as on the inner map.
+///
+/// The destructor is private only where autocxx reads the header: a map over
+/// a class C++ really may not destroy instantiates `std::pair`, whose
+/// implicitly deleted destructor MSVC's /W4 reports as C4624.
+#[test]
+fn test_map_identity_map_of_maps_over_an_undestroyable_class_withholds_erase() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        class Sealed {
+        public:
+            uint32_t v = 0;
+        #ifdef BINDGEN
+        private:
+            ~Sealed() {}
+        #endif
+        };
+        inline uint32_t count(const std::map<int, std::map<int, Sealed>>& m) { return static_cast<uint32_t>(m.size() + 1); }
+    "};
+    run_map_test(hdr, &["count", "Sealed"], quote! {}, &[], || {
+        vec![
+                Box::new(MapStubWithheld(
+                    "erase",
+                    "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `std::map<int, Sealed, std::less<int>, std::allocator<std::pair<const int, Sealed>>>`, so erase is not generated: destroying one destroys its `Sealed` entries: ",
+                )),
+                Box::new(MapStubWithheld(
+                    "erase",
+                    "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `Sealed`",
+                )),
+            ]
+    });
+}
+
+/// `movable!` naming the class an inner map maps gives that inner map, a
+/// bound map of its own, `try_insert` and `insert_or_assign`, reached through
+/// `index_mut` on the outer map, whose own stay withheld. A `movable!`
+/// naming a map names no class a map maps.
+#[test]
+fn test_map_identity_movable_class_of_an_inner_map_is_inserted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct V {
+            uint32_t v;
+        };
+        using Nested = std::map<int, std::map<int, V>>;
+        inline std::unique_ptr<Nested> make_nested() {
+            std::unique_ptr<Nested> m(new Nested());
+            (*m)[1];
+            return m;
+        }
+        inline uint32_t value_at(const Nested& m, int a, int b) {
+            const auto outer = m.find(a);
+            if (outer == m.end()) {
+                return 0;
+            }
+            const auto inner = outer->second.find(b);
+            return inner == outer->second.end() ? 0 : inner->second.v;
+        }
+    "};
+    let rs = quote! {
+        let mut m = ffi::make_nested();
+        let inner = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+        assert!(inner.try_insert(&autocxx::c_int(2), cxx::UniquePtr::new(ffi::V { v: 7 })));
+        assert_eq!(ffi::value_at(&m, autocxx::c_int(1), autocxx::c_int(2)), 7);
+        let inner = m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap();
+        assert!(!inner.insert_or_assign(&autocxx::c_int(2), cxx::UniquePtr::new(ffi::V { v: 9 })));
+        assert_eq!(ffi::value_at(&m, autocxx::c_int(1), autocxx::c_int(2)), 9);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&[]);
+        checks.push(Box::new(MapStubWithheld(
+            "try_insert",
+            "the mapped type `std::map<int, V, std::less<int>, std::allocator<std::pair<const int, V>>>` is a map",
+        )));
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            directives_from_lists(
+                &["make_nested", "value_at", "Nested"],
+                &["V"],
+                Some(quote! { movable!("V") }),
+            ),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["make_nested", "Nested"],
+            &["V"],
+            Some(quote! { movable!("std::map<int, V>") }),
+        ),
+        None,
+        &["The 'movable' directive for 'std::map<int, V>' named no class"],
+    );
+}
+
+/// The compile-time check of `function`'s signature naming the concrete type
+/// of a map of maps, `position` what it asserts of it.
+fn nested_signature_check(
+    position: String,
+    function: &str,
+) -> autocxx_integration_tests::CodeChecker {
+    Box::new(CppLineCountOf(
+        vec![
+            "static_assert(autocxx_signature_0x".to_string(),
+            position,
+            format!("(static_cast<decltype(&::{function})>(nullptr))"),
+        ],
+        1,
+    ))
+}
+
+/// Functions taking and returning maps of maps get the compile-time check of
+/// their signatures, naming each map by its concrete type, hashed or not, and
+/// the check holds.
+#[test]
+fn test_map_signature_check_of_maps_of_maps() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <string>
+        using Deep = std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>;
+        inline std::unique_ptr<std::map<int, std::map<int, int>>> make() {
+            return std::unique_ptr<std::map<int, std::map<int, int>>>(new std::map<int, std::map<int, int>>());
+        }
+        inline uint32_t count(const std::map<int, std::map<int, int>>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline std::map<int, std::map<int, int>> copy(const std::map<int, std::map<int, int>>& m) { return m; }
+        inline uint32_t count_deep(const Deep& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline std::unique_ptr<Deep> make_deep() { return std::unique_ptr<Deep>(new Deep()); }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "count", "copy", "count_deep", "make_deep"],
+        quote! {
+            let m = ffi::make();
+            assert_eq!(ffi::count(&m), 1);
+            assert_eq!(ffi::count(&ffi::copy(&m)), 1);
+            assert_eq!(ffi::count_deep(&ffi::make_deep()), 2);
+        },
+        &[MAP_INT_MAP_INT_INT_TYPEDEF],
+        || {
+            let outer = "std_map_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_std_less_int_std_allocator_std_pair_const_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete";
+            vec![
+                nested_signature_check(format!("::return_is<std::unique_ptr<{outer}>>("), "make"),
+                nested_signature_check(format!("::param_is<0, const {outer}&>("), "count"),
+                nested_signature_check(format!("::return_is<{outer}>("), "copy"),
+                nested_signature_check(
+                    "::param_is<0, const AutocxxConcrete_".to_string(),
+                    "count_deep",
+                ),
+                nested_signature_check(
+                    "::return_is<std::unique_ptr<AutocxxConcrete_".to_string(),
+                    "make_deep",
+                ),
+            ]
+        },
+    );
+}
+
+/// Inner maps reached through an outer map have their whole surface: enum
+/// keys and values copied out by `get_copied` and iteration, and member
+/// class values by reference.
+#[test]
+fn test_map_identity_inner_maps_over_enums_and_member_classes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <unordered_map>
+        namespace nm {
+        enum class Colour : uint32_t { Red, Green, Blue };
+        struct Outer {
+            struct Value {
+                uint32_t v;
+            };
+        };
+        using ByColour = std::map<int, std::map<Colour, Colour>>;
+        using Members = std::unordered_map<int, std::map<int, Outer::Value>>;
+        inline std::unique_ptr<ByColour> make_by_colour() {
+            std::unique_ptr<ByColour> m(new ByColour());
+            (*m)[1][Colour::Green] = Colour::Blue;
+            (*m)[1][Colour::Red] = Colour::Green;
+            return m;
+        }
+        inline std::unique_ptr<Members> make_members() {
+            std::unique_ptr<Members> m(new Members());
+            (*m)[2][3].v = 9;
+            return m;
+        }
+        }
+    "};
+    run_map_fixture_test(
+        hdr,
+        &[
+            "nm::make_by_colour",
+            "nm::make_members",
+            "nm::Colour",
+            "nm::ByColour",
+            "nm::Members",
+        ],
+        &["nm::Outer_Value"],
+        quote! {
+            use ffi::nm::Colour;
+            let m = ffi::nm::make_by_colour();
+            let inner = m.get(&autocxx::c_int(1)).unwrap();
+            assert!(inner.get_copied(&Colour::Green) == Some(Colour::Blue));
+            assert!(inner.get_copied(&Colour::Blue).is_none());
+            let items: Vec<(Colour, Colour)> = inner.iter().collect();
+            assert!(items == vec![(Colour::Red, Colour::Green), (Colour::Green, Colour::Blue)]);
+            let members = ffi::nm::make_members();
+            let value: &ffi::nm::Outer_Value = members
+                .get(&autocxx::c_int(2))
+                .unwrap()
+                .get(&autocxx::c_int(3))
+                .unwrap();
+            assert_eq!(value.v, 9);
+        },
+        Vec::new,
+    );
+}
+
+/// A map whose name spelt out is longer than 1024 characters and shorter
+/// than any identifier limit keeps that name.
+#[test]
+fn test_map_identity_long_readable_name_is_kept() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <vector>
+        using Vec4 = std::map<int, std::vector<std::vector<std::vector<std::vector<double>>>>>;
+        inline std::unique_ptr<Vec4> make_vec4() {
+            std::unique_ptr<Vec4> m(new Vec4());
+            (*m)[1].resize(2);
+            return m;
+        }
+        inline uint32_t count_vec4(const Vec4& m) { return static_cast<uint32_t>(m.size() + m.at(1).size()); }
+    "};
+    run_map_test(
+        hdr,
+        &["make_vec4", "count_vec4", "Vec4"],
+        quote! {
+            assert_eq!(ffi::count_vec4(&ffi::make_vec4()), 3);
+        },
+        &[],
+        || {
+            vec![
+                Box::new(IdentifierLengths(2048, 0)),
+                make_string_finder(vec![
+                    "pub type Vec4 = std_map_int_std_vector_std_vector_std_vector_std_vector_double_".to_string(),
+                ]),
+            ]
+        },
+    );
+}
+
+/// One map of maps in two bridges, each binding a function of its own: each
+/// bridge declares both maps and their shims under names of its own, so the
+/// two link side by side.
+#[test]
+fn test_map_identity_map_of_maps_in_two_bridges_links() {
+    let hdr = indoc! {"
+        #include <map>
+        inline const std::map<int, std::map<int, int>>* the_map() {
+            static const std::map<int, std::map<int, int>> m{{1, {{2, 3}}}};
+            return &m;
+        }
+        inline const std::map<int, std::map<int, int>>* the_map_one() { return the_map(); }
+        inline const std::map<int, std::map<int, int>>* the_map_two() { return the_map(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("the_map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("the_map_two")
+        }
+        fn main() {
+            let one = unsafe { &*ffi::the_map_one() };
+            let two = unsafe { &*ffi2::the_map_two() };
+            assert_eq!(one.len(), 1);
+            assert_eq!(two.len(), 1);
+            assert_eq!(one.get(&autocxx::c_int(1)).unwrap().get(&autocxx::c_int(2)), Some(&autocxx::c_int(3)));
+            assert_eq!(two.get(&autocxx::c_int(1)).unwrap().get(&autocxx::c_int(2)), Some(&autocxx::c_int(3)));
+            assert!(two.get(&autocxx::c_int(2)).is_none());
+        }
+    };
+    do_run_test_manual(
+        "",
+        hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "inline ",
+                parts: &["_autocxx_get_0x"],
+                count: 4,
+            }),
+            Box::new(CppLineCount(&[MAP_INT_MAP_INT_INT_TYPEDEF], 2)),
+        ])),
+    )
+    .unwrap();
+}
+
+/// A `std::vector` of maps as the mapped type: the outer map binds, spelled
+/// with the whole specialization of the maps it holds, and withholds `get`
+/// and `iter` as it does for any container value.
+#[test]
+fn test_map_identity_vector_of_maps_value_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <vector>
+        inline std::unique_ptr<std::map<int, std::vector<std::map<int, int>>>> make() {
+            auto m = std::make_unique<std::map<int, std::vector<std::map<int, int>>>>();
+            (*m)[1].resize(2);
+            (*m)[1][0][5] = 6;
+            return m;
+        }
+        inline uint32_t count(const std::map<int, std::vector<std::map<int, int>>>& m) {
+            return static_cast<uint32_t>(m.size() + m.at(1).size() + m.at(1)[0].size() + 10);
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "count"],
+        quote! {
+            let m = ffi::make();
+            assert_eq!(m.len(), 1);
+            assert_eq!(ffi::count(&m), 14);
+        },
+        &["typedef std::map<int, std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>, std::less<int>, "],
+        || get_and_iter_withheld("the mapped type `std::vector<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::allocator<std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>` is a container"),
+    );
+}
+
+/// A map as another map's key, which `get` and `iter` would need to order
+/// or hash: the map holding it is refused as any map over an argument
+/// autocxx does not name is.
+#[test]
+fn test_map_identity_map_as_a_map_key_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <vector>
+        inline uint32_t keyed(const std::map<std::map<int, int>, int>& m) { return static_cast<uint32_t>(m.size()); }
+        inline uint32_t keyed_by_vector(const std::map<std::vector<std::map<int, int>>, int>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+        inline uint32_t compared(const std::map<int, int, std::less<std::map<int, int>>>& m) {
             return static_cast<uint32_t>(m.size());
         }
     "};
-    assert_map_marker_declined(hdr, &["via_nested"], "via_nested");
+    for name in ["keyed", "keyed_by_vector", "compared"] {
+        assert_map_marker_declined(hdr, &[name], name);
+    }
+}
+
+/// A user template around a map of maps stays refused as one around any
+/// map is.
+#[test]
+fn test_map_identity_user_template_around_a_map_of_maps_is_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        template <class T> struct W { T value; };
+        inline int wrapped(const W<std::map<int, std::map<int, int>>>&) { return 7; }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["wrapped"],
+        &[],
+        &[
+            "directive for 'wrapped' did not result in any usable code",
+            "Found an attempt at using a specialization of std::map, a template autocxx could not generate",
+        ],
+    );
+}
+
+/// An inner map bindgen does not mark - over a `wchar_t` or a private member
+/// class, or holding such a map itself - leaves the map holding it unmarked
+/// too: both are refused as any map over an argument autocxx does not name
+/// is.
+#[test]
+fn test_map_identity_map_over_an_unmarked_inner_map_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <unordered_map>
+        class Outer {
+            struct Hidden { int x; };
+        public:
+            using Value = Hidden;
+        };
+        inline uint32_t wide(const std::map<int, std::map<int, wchar_t>>& m) { return static_cast<uint32_t>(m.size()); }
+        inline uint32_t hidden(const std::map<int, std::map<int, Outer::Value>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+        inline uint32_t deep(const std::unordered_map<int, std::unordered_map<int, std::map<int, wchar_t>>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    for (name, outer) in [
+        ("wide", "std::map"),
+        ("hidden", "std::map"),
+        ("deep", "std::unordered_map"),
+    ] {
+        let directive = format!("directive for '{name}' did not result in any usable code");
+        let reason = format!(
+            "{outer} could not be generated because: bindgen did not write all of the template parameters"
+        );
+        run_test_expect_fail_with_errors("", hdr, quote! {}, &[name], &[], &[&directive, &reason]);
+    }
+}
+
+/// An inner map bindgen marks and autocxx does not name - over a user
+/// template's specialization, or a class named like a Rust type autocxx
+/// gives a meaning of its own, at any depth - leaves the map holding it
+/// refused as any map over an argument autocxx does not name is.
+#[test]
+fn test_map_identity_map_over_a_refused_inner_map_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <unordered_map>
+        template <class T> struct W { T value; };
+        struct Pin { int p; };
+        inline uint32_t wrapped(const std::map<int, std::map<int, W<int>>>& m) { return static_cast<uint32_t>(m.size()); }
+        inline uint32_t reserved(const std::map<int, std::unordered_map<int, Pin>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+        inline uint32_t deep(const std::unordered_map<int, std::unordered_map<int, std::map<int, W<int>>>>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+    "};
+    for (name, outer) in [
+        ("wrapped", "std::map"),
+        ("reserved", "std::map"),
+        ("deep", "std::unordered_map"),
+    ] {
+        let directive = format!("directive for '{name}' did not result in any usable code");
+        let reason = format!(
+            "{outer} could not be generated because: bindgen did not write all of the template parameters"
+        );
+        run_test_expect_fail_with_errors("", hdr, quote! {}, &[name], &[], &[&directive, &reason]);
+    }
+}
+
+/// An alias of a map over a refused inner map is an opaque type of the
+/// alias's own name, as an alias of any map autocxx does not name is, and a
+/// function taking it by reference binds.
+#[test]
+fn test_map_identity_alias_of_a_map_over_a_refused_inner_map_is_opaque() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        template <class T> struct W { T value; };
+        using Wrapped = std::map<int, std::map<int, W<int>>>;
+        inline uint32_t count(const Wrapped& m) { return static_cast<uint32_t>(m.size()); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Wrapped")
+            generate!("count")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "# [cxx_name = \"Wrapped\"] type Wrapped ;".to_string(),
+                "(m : & Wrapped) -> u32".to_string(),
+            ]),
+            Box::new(CppMatcher::new(&[], &["typedef std::map<int, std::map<"])),
+        ])),
+        None,
+    );
+}
+
+/// A map of maps returned by value, of either container, comes back as a
+/// `UniquePtr` filled with `new`, and the inner maps are reached through it.
+#[test]
+fn test_map_identity_map_of_maps_by_value_return_binds() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <unordered_map>
+        inline std::map<int, std::map<int, int>> nested() {
+            std::map<int, std::map<int, int>> m;
+            m[1][2] = 3;
+            return m;
+        }
+        inline std::unordered_map<int, std::map<int, int>> unordered_nested() {
+            std::unordered_map<int, std::map<int, int>> m;
+            m[4][5] = 6;
+            m[7];
+            return m;
+        }
+    "};
+    run_map_test(
+        hdr,
+        &["nested", "unordered_nested"],
+        quote! {
+            use autocxx::c_int;
+            let m = ffi::nested();
+            assert_eq!(m.len(), 1);
+            assert_eq!(m.get(&c_int(1)).unwrap().get(&c_int(2)), Some(&c_int(3)));
+            let u = ffi::unordered_nested();
+            assert_eq!(u.len(), 2);
+            assert_eq!(u.get(&c_int(4)).unwrap().get(&c_int(5)), Some(&c_int(6)));
+            assert!(u.get(&c_int(7)).unwrap().is_empty());
+        },
+        &[MAP_INT_INT_TYPEDEF, MAP_INT_MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                make_string_finder(vec![
+                    "() -> UniquePtr < std_map_int_std_map_int_int".to_string(),
+                    "() -> UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
+                ]),
+                Box::new(CppLineCount(
+                    &[">(new std_map_int_std_map_", "(nested()))"],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        ">(new std_unordered_map_int_std_map_",
+                        "(unordered_nested()))",
+                    ],
+                    1,
+                )),
+                Box::new(CppMatcher::new(&[], &["std::make_unique<std_"])),
+            ]
+        },
+    );
+}
+
+/// A `throws!` function returning a map of maps by value, of either
+/// container: `Ok` holds the map, `Err` carries the C++ message.
+#[test]
+fn test_map_identity_map_of_maps_by_value_return_under_throws() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <stdexcept>
+        #include <unordered_map>
+        inline std::map<int, std::map<int, int>> build(uint32_t n) {
+            std::map<int, std::map<int, int>> m;
+            m[1][2] = 3;
+            if (n == 0) {
+                throw std::runtime_error(\"no entries wanted\");
+            }
+            return m;
+        }
+        inline std::unordered_map<int, std::map<int, int>> build_unordered(uint32_t n) {
+            std::unordered_map<int, std::map<int, int>> m;
+            m[4][5] = 6;
+            if (n == 0) {
+                throw std::runtime_error(\"none either\");
+            }
+            return m;
+        }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        let m = ffi::build(1).unwrap();
+        assert_eq!(m.get(&c_int(1)).unwrap().get(&c_int(2)), Some(&c_int(3)));
+        assert_eq!(ffi::build(0).err().unwrap().what(), "no entries wanted");
+        let u = ffi::build_unordered(1).unwrap();
+        assert_eq!(u.get(&c_int(4)).unwrap().get(&c_int(5)), Some(&c_int(6)));
+        assert_eq!(ffi::build_unordered(0).err().unwrap().what(), "none either");
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&[MAP_INT_MAP_INT_INT_TYPEDEF]);
+        checks.push(make_string_finder(vec![
+            "-> Result < UniquePtr < std_map_int_std_map_int_int".to_string(),
+            "-> Result < UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
+        ]));
+        checks.push(Box::new(CppLineCount(
+            &[">(new std_map_int_std_map_", "(build(arg0)))"],
+            1,
+        )));
+        checks.push(Box::new(CppLineCount(
+            &[
+                ">(new std_unordered_map_int_std_map_",
+                "(build_unordered(arg0)))",
+            ],
+            1,
+        )));
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! {
+                generate!("build")
+                generate!("build_unordered")
+                throws!("build")
+                throws!("build_unordered")
+            },
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
 }
 
 /// One `std::map<int, V>` overload set per group of value types which a
@@ -4062,31 +5140,6 @@ fn test_map_identity_user_templates_around_and_inside_a_map_are_refused() {
     assert_map_marker_declined(hdr, &["mapflip"], "mapflip");
 }
 
-/// Member classes - private or protected ones reached through a public alias,
-/// and a public one - are not declared directly in a namespace, so a map of
-/// any of them is refused.
-#[test]
-fn test_map_identity_member_class_argument_is_refused() {
-    let hdr = indoc! {"
-        #include <cstddef>
-        #include <cstdint>
-        #include <map>
-        class Outer {
-            struct Hidden { int x; };
-        protected:
-            struct Prot { int y; };
-        public:
-            using Value = Hidden;
-            using PValue = Prot;
-            struct Pub { int z; };
-        };
-        inline uint32_t inspect(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
-        inline uint32_t inspect(const std::map<int, Outer::PValue>& m) { return static_cast<uint32_t>(m.size() + 2); }
-        inline uint32_t inspect(const std::map<int, Outer::Pub>& m) { return static_cast<uint32_t>(m.size() + 3); }
-    "};
-    assert_map_marker_declined(hdr, &["inspect"], "inspect");
-}
-
 /// Two classes of one name in two inline namespaces: the path leaves the
 /// inline namespaces out, so a map of either is refused rather than both
 /// named `n::V`. A name in one of the standard library's own inline
@@ -4225,24 +5278,36 @@ fn test_map_identity_arguments_named_by_other_routes() {
 }
 
 /// `Outer::Inner` beside a global `Outer_Inner`, the name bindgen flattens
-/// the nested class to, as std::map values: the nested class is not declared
-/// directly in a namespace, so `nested` is refused; the global class binds,
-/// and `flat` reaches its own overload rather than the template beside it.
+/// the nested class to, as std::map values, each bound without the other:
+/// each map is spelled by its own class's name, and each function reaches
+/// its own overload rather than the template beside it.
 #[test]
-fn test_map_identity_nested_class_value_is_refused_beside_a_global_decoy() {
+fn test_map_identity_nested_class_value_and_global_decoy_each_bind() {
     let hdr = indoc! {"
         #include <map>
         #include <memory>
         struct Outer { struct Inner { int a; }; };
         struct Outer_Inner { int b; };
         inline int nested(const std::map<int, Outer::Inner>&) { return 1; }
+        template <class T> int nested(const T&) { return 4; }
         inline int flat(const std::map<int, Outer_Inner>&) { return 2; }
         template <class T> int flat(const T&) { return 3; }
+        inline std::unique_ptr<std::map<int, Outer::Inner>> make_nested() {
+            return std::make_unique<std::map<int, Outer::Inner>>();
+        }
         inline std::unique_ptr<std::map<int, Outer_Inner>> make_flat() {
             return std::make_unique<std::map<int, Outer_Inner>>();
         }
     "};
-    assert_map_marker_declined(hdr, &["nested"], "nested");
+    run_map_test(
+        hdr,
+        &["nested", "make_nested"],
+        quote! {
+            assert_eq!(ffi::nested(&ffi::make_nested()), autocxx::c_int(1));
+        },
+        &["typedef std::map<int, Outer::Inner, std::less<int>, std::allocator<std::pair<const int, Outer::Inner>>>"],
+        || vec![Box::new(CppMatcher::new(&[], &["std::map<int, Outer_Inner"]))],
+    );
     run_map_test(
         hdr,
         &["flat", "make_flat"],
@@ -4252,6 +5317,584 @@ fn test_map_identity_nested_class_value_is_refused_beside_a_global_decoy() {
         &["typedef std::map<int, Outer_Inner, std::less<int>, std::allocator<std::pair<const int, Outer_Inner>>>"],
         || vec![Box::new(CppMatcher::new(&[], &["Outer::Inner"]))],
     );
+}
+
+/// Member classes `Outer::Value` and `ns::Outer::Value` as std::map values,
+/// beside classes declared under the names bindgen flattens them to,
+/// `Outer_Value` and `ns::Outer_Value`. Each map is made by `new` under its
+/// alias, so its C++ type is the one the alias spells; a map of a decoy
+/// would reach the function template beside each function instead.
+#[test]
+fn test_map_identity_member_class_value_reaches_its_function_beside_flattened_decoys() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        struct Outer { struct Value { int a; }; };
+        struct Outer_Value { int b; };
+        namespace ns {
+        struct Outer { struct Value { int c; }; };
+        struct Outer_Value { int d; };
+        using Values = std::map<int, Outer::Value>;
+        }
+        using Values = std::map<int, Outer::Value>;
+        inline uint32_t pick(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        template <class T> uint32_t pick(const T&) { return 100; }
+        inline uint32_t pick_ns(const std::map<int, ns::Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 3); }
+        template <class T> uint32_t pick_ns(const T&) { return 300; }
+        inline void put(std::map<int, Outer::Value>& m, int k) { m[k].a = k; }
+        inline uint32_t flat(const std::map<int, Outer_Value>& m) { return static_cast<uint32_t>(m.size() + 5); }
+        inline uint32_t flat(const std::map<int, ns::Outer_Value>& m) { return static_cast<uint32_t>(m.size() + 6); }
+    "};
+    run_map_test(
+        hdr,
+        &["Values", "ns::Values", "pick", "pick_ns", "put"],
+        quote! {
+            let mut m = ffi::Values::new();
+            ffi::put(m.pin_mut(), autocxx::c_int(4));
+            assert_eq!(ffi::pick(&m), 2);
+            let n = ffi::ns::Values::new();
+            assert_eq!(ffi::pick_ns(&n), 3);
+        },
+        &[
+            "typedef std::map<int, Outer::Value, std::less<int>, std::allocator<std::pair<const int, Outer::Value>>>",
+            "typedef std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
+        ],
+        || {
+            vec![Box::new(CppMatcher::new(
+                &[],
+                &["std::map<int, Outer_Value", "std::map<int, ns::Outer_Value"],
+            ))]
+        },
+    );
+}
+
+/// A member class and the class declared under its flattened name, both
+/// generated: bindgen names both `Outer_Value`, so neither is bound, and
+/// neither is a map over the other.
+#[test]
+fn test_map_identity_member_class_value_beside_a_generated_flattened_decoy_is_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        struct Outer { struct Value { int a; }; };
+        struct Outer_Value { int b; };
+        inline uint32_t nested(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t flat(const std::map<int, Outer_Value>& m) { return static_cast<uint32_t>(m.size() + 2); }
+    "};
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &["nested", "flat"],
+        &[],
+        &["directive for 'nested' did not result in any usable code"],
+    );
+}
+
+/// Member classes of two classes with one last name, `A::Value` and
+/// `B::Value`, are two maps; the same map spelled through an alias is one.
+#[test]
+fn test_map_identity_member_classes_of_one_name_stay_apart_and_alias_alike() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct A { struct Value { int a; }; };
+        struct B { struct Value { int b; }; };
+        using AValues = std::map<int, A::Value>;
+        inline std::unique_ptr<std::map<int, A::Value>> make_a() { return std::make_unique<std::map<int, A::Value>>(); }
+        inline std::unique_ptr<std::map<int, B::Value>> make_b() { return std::make_unique<std::map<int, B::Value>>(); }
+        inline uint32_t which(const std::map<int, A::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t which(const std::map<int, B::Value>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline uint32_t which_alias(const AValues& m) { return static_cast<uint32_t>(m.size() + 3); }
+    "};
+    run_map_test(
+        hdr,
+        &["make_a", "make_b", "which", "which_alias"],
+        quote! {
+            let a: cxx::UniquePtr<ffi::AValues> = ffi::make_a();
+            assert_eq!(ffi::which(&a), 1);
+            assert_eq!(ffi::which_alias(&a), 3);
+            assert_eq!(ffi::which1(&ffi::make_b()), 2);
+        },
+        &[
+            "typedef std::map<int, A::Value, std::less<int>, std::allocator<std::pair<const int, A::Value>>>",
+            "typedef std::map<int, B::Value, std::less<int>, std::allocator<std::pair<const int, B::Value>>>",
+        ],
+        Vec::new,
+    );
+}
+
+/// Maps over member classes and enums, for the lookup surface below.
+const MAP_MEMBER_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <vector>
+    namespace mb {
+    struct Outer {
+        struct Pt { int x; int y; };
+        enum class Kind { Small, Large };
+        struct Key {
+            int v;
+            bool operator<(const Key& other) const { return v < other.v; }
+        };
+    };
+    struct Ranked {
+        enum class Level { Low, High };
+        friend bool operator<(Level l, Level r) { return static_cast<int>(l) > static_cast<int>(r); }
+    };
+    struct Graded { enum class Grade { A, B }; };
+    inline bool operator<(Graded::Grade l, Graded::Grade r) { return static_cast<int>(l) > static_cast<int>(r); }
+    }
+    inline std::unique_ptr<std::map<int, mb::Outer::Pt>> make_points() {
+        auto m = std::make_unique<std::map<int, mb::Outer::Pt>>();
+        (*m)[7] = mb::Outer::Pt{1, 2};
+        return m;
+    }
+    inline int pt_sum(const std::map<int, mb::Outer::Pt>& m, int k) {
+        auto it = m.find(k);
+        return it == m.end() ? -1 : it->second.x + it->second.y;
+    }
+    inline std::unique_ptr<std::map<mb::Outer::Kind, uint32_t>> make_by_kind() {
+        auto m = std::make_unique<std::map<mb::Outer::Kind, uint32_t>>();
+        (*m)[mb::Outer::Kind::Large] = 4;
+        return m;
+    }
+    inline uint32_t kind_value(const std::map<mb::Outer::Kind, uint32_t>& m, mb::Outer::Kind k) {
+        const auto found = m.find(k);
+        return found == m.end() ? 0 : found->second;
+    }
+    inline std::unique_ptr<std::map<mb::Ranked::Level, uint32_t>> make_by_level() {
+        return std::make_unique<std::map<mb::Ranked::Level, uint32_t>>();
+    }
+    inline uint32_t count_by_level(const std::map<mb::Ranked::Level, uint32_t>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::map<mb::Graded::Grade, uint32_t>> make_by_grade() {
+        return std::make_unique<std::map<mb::Graded::Grade, uint32_t>>();
+    }
+    inline uint32_t count_by_grade(const std::map<mb::Graded::Grade, uint32_t>& m) {
+        return static_cast<uint32_t>(m.size() + 100);
+    }
+    inline std::unique_ptr<std::map<mb::Outer::Key, int>> make_by_key() {
+        return std::make_unique<std::map<mb::Outer::Key, int>>();
+    }
+    inline uint32_t count_by_key(const std::map<mb::Outer::Key, int>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    inline std::unique_ptr<std::map<int, mb::Outer::Kind>> make_kinds() {
+        return std::make_unique<std::map<int, mb::Outer::Kind>>();
+    }
+    inline uint32_t count_kinds(const std::map<int, mb::Outer::Kind>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    inline std::unique_ptr<std::map<std::string, std::vector<const mb::Outer::Pt*>>> make_lists() {
+        return std::make_unique<std::map<std::string, std::vector<const mb::Outer::Pt*>>>();
+    }
+    inline uint32_t count_lists(const std::map<std::string, std::vector<const mb::Outer::Pt*>>& m) {
+        return static_cast<uint32_t>(m.size() + 200);
+    }
+"};
+
+/// A member POD class value: `get`, `iter` and `index_mut` as for one
+/// declared in a namespace.
+#[test]
+fn test_map_lookup_member_class_value() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &["make_points", "pt_sum"],
+        &["mb::Outer_Pt"],
+        quote! {
+            let mut m = ffi::make_points();
+            let p: &ffi::mb::Outer_Pt = m.get(&autocxx::c_int(7)).unwrap();
+            assert_eq!((p.x, p.y), (1, 2));
+            assert!(m.get(&autocxx::c_int(8)).is_none());
+            let items: Vec<(i32, i32)> = m.iter().map(|(k, v)| (k.0, v.x)).collect();
+            assert_eq!(items, vec![(7, 1)]);
+            m.pin_mut().index_mut(&autocxx::c_int(7)).unwrap().x = 10;
+            assert_eq!(ffi::pt_sum(&m, autocxx::c_int(7)), autocxx::c_int(12));
+        },
+        || {
+            vec![
+                Box::new(CppMatcher::new(
+                    &["typedef std::map<int, mb::Outer::Pt, std::less<int>, std::allocator<std::pair<const int, mb::Outer::Pt>>>"],
+                    &[],
+                )) as autocxx_integration_tests::CodeChecker,
+            ]
+        },
+    );
+}
+
+/// A member enum key whose `<` is the built-in one: every key-taking method,
+/// each shim asserting the key's `<` cannot throw, and `iter` yielding each
+/// key copied, as for an enum declared in a namespace.
+#[test]
+fn test_map_lookup_member_enum_key() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &["make_by_kind", "kind_value", "mb::Outer_Kind"],
+        &[],
+        quote! {
+            let mut m = ffi::make_by_kind();
+            assert_eq!(m.get(&ffi::mb::Outer_Kind::Large), Some(&autocxx::c_uint(4)));
+            assert_eq!(m.get(&ffi::mb::Outer_Kind::Small), None);
+            *m.pin_mut().index_mut(&ffi::mb::Outer_Kind::Large).unwrap() = autocxx::c_uint(10);
+            assert_eq!(ffi::kind_value(&m, ffi::mb::Outer_Kind::Large), 10);
+            assert!(m.pin_mut().try_insert(&ffi::mb::Outer_Kind::Small, autocxx::c_uint(5)));
+            assert!(!m.pin_mut().insert_or_assign(&ffi::mb::Outer_Kind::Small, autocxx::c_uint(6)));
+            assert_eq!(ffi::kind_value(&m, ffi::mb::Outer_Kind::Small), 6);
+            assert!(m.pin_mut().erase(&ffi::mb::Outer_Kind::Large));
+            assert_eq!(m.len(), 1);
+            let items: Vec<(ffi::mb::Outer_Kind, u32)> = m.iter().map(|(k, v)| (k, v.0)).collect();
+            assert!(items == vec![(ffi::mb::Outer_Kind::Small, 6)]);
+        },
+        || {
+            vec![
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::key_type&>() < ::std::declval<const ",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(sizeof(::std::underlying_type<",
+                        "::key_type>::type) == sizeof(",
+                    ],
+                    1,
+                )),
+            ]
+        },
+    );
+}
+
+/// Member enum keys with an `operator<` of their own, as a hidden friend of
+/// the enclosing class, which argument-dependent lookup finds through it, and
+/// at namespace scope: the key-taking methods are withheld.
+#[test]
+fn test_map_lookup_member_enum_keys_with_user_ordering_are_withheld() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &[
+            "make_by_level",
+            "count_by_level",
+            "make_by_grade",
+            "count_by_grade",
+        ],
+        &[],
+        quote! {
+            assert_eq!(ffi::count_by_level(&ffi::make_by_level()), 100);
+            assert_eq!(ffi::count_by_grade(&ffi::make_by_grade()), 100);
+        },
+        || {
+            vec![
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the key type `mb::Ranked::Level` has a user-declared comparison operator",
+                )) as autocxx_integration_tests::CodeChecker,
+                Box::new(MapStubWithheld(
+                    "get",
+                    "the key type `mb::Graded::Grade` has a user-declared comparison operator",
+                )),
+            ]
+        },
+    );
+}
+
+/// Member classes as keys and a pointer to a member class inside a vector:
+/// the map binds, and `get` and `iter` are withheld for the reasons given for
+/// ones declared in a namespace. A member enum value is copied out, as one
+/// declared in a namespace is, and its `get` stub names it as C++ does.
+#[test]
+fn test_map_lookup_member_class_keys_are_withheld_and_enum_values_copied() {
+    run_map_fixture_test(
+        MAP_MEMBER_FIXTURES,
+        &[
+            "make_by_key",
+            "count_by_key",
+            "make_kinds",
+            "count_kinds",
+            "make_lists",
+            "count_lists",
+        ],
+        &[],
+        quote! {
+            assert_eq!(ffi::count_by_key(&ffi::make_by_key()), 100);
+            assert_eq!(ffi::count_kinds(&ffi::make_kinds()), 100);
+            assert!(ffi::make_kinds().get_copied(&autocxx::c_int(1)).is_none());
+            assert_eq!(ffi::make_kinds().iter().count(), 0);
+            assert_eq!(ffi::count_lists(&ffi::make_lists()), 200);
+        },
+        || {
+            let mut checks =
+                get_and_iter_withheld("the key type `mb::Outer::Key` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys");
+            checks.push(Box::new(MapStubWithheld(
+                "get",
+                "the mapped type `mb::Outer::Kind` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it",
+            )));
+            checks.extend(get_and_iter_withheld(
+                "the mapped type `std::vector<const mb::Outer::Pt*, std::allocator<const mb::Outer::Pt*>>` is a container",
+            ));
+            checks
+        },
+    );
+}
+
+/// A member enum value: `get_copied` and iteration copy it out, insertion
+/// takes it by value, and a value C++ stored which is no enumerator panics
+/// with the enum's C++ name, not its flattened one.
+#[test]
+fn test_map_lookup_member_enum_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Outer { enum class Kind { Small, Large }; };
+        typedef std::map<uint32_t, Outer::Kind> Kinds;
+        inline std::unique_ptr<Kinds> make_kinds() {
+            auto m = std::make_unique<Kinds>();
+            (*m)[1] = Outer::Kind::Large;
+            return m;
+        }
+        inline void store_raw_kind(Kinds& m, uint32_t k, int32_t raw) {
+            m[k] = static_cast<Outer::Kind>(raw);
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut m = ffi::make_kinds();
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(ffi::Outer_Kind::Large));
+            assert!(m.get_copied(&autocxx::c_uint(2)).is_none());
+            assert!(m.pin_mut().try_insert(&autocxx::c_uint(2), ffi::Outer_Kind::Small));
+            let items: Vec<(u32, ffi::Outer_Kind)> = m.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(1, ffi::Outer_Kind::Large), (2, ffi::Outer_Kind::Small)]);
+            ffi::store_raw_kind(m.pin_mut(), 3, 7);
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                m.get_copied(&autocxx::c_uint(3));
+            }))
+            .expect_err("no panic");
+            assert_eq!(
+                payload.downcast_ref::<String>().map(String::as_str),
+                Some("C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators")
+            );
+        },
+        &["make_kinds", "store_raw_kind", "Outer_Kind"],
+        &[],
+    );
+}
+
+/// A std::unordered_map with a member enum key and one with a std::string
+/// key over a class two classes deep: both bind; the enum key is looked up
+/// as one declared in a namespace is, and the class value is found.
+#[test]
+fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <unordered_map>
+        namespace ns {
+        struct A { struct B { struct C { int v; }; enum class Kind { One, Two }; }; };
+        }
+        inline std::unique_ptr<std::unordered_map<std::string, ns::A::B::C>> make_named() {
+            auto m = std::make_unique<std::unordered_map<std::string, ns::A::B::C>>();
+            (*m)[\"k\"].v = 6;
+            return m;
+        }
+        inline int named(const std::unordered_map<std::string, ns::A::B::C>& m) { return m.at(\"k\").v; }
+        template <class T> int named(const T&) { return 100; }
+        inline std::unique_ptr<std::unordered_map<ns::A::B::Kind, int>> make_by_kind() {
+            auto m = std::make_unique<std::unordered_map<ns::A::B::Kind, int>>();
+            (*m)[ns::A::B::Kind::Two] = 2;
+            return m;
+        }
+        inline uint32_t count_by_kind(const std::unordered_map<ns::A::B::Kind, int>& m) {
+            return static_cast<uint32_t>(m.size() + 10);
+        }
+    "};
+    run_map_fixture_test_for(
+        UMAP,
+        hdr,
+        &[
+            "make_named",
+            "named",
+            "make_by_kind",
+            "count_by_kind",
+            "ns::A_B_Kind",
+        ],
+        &["ns::A_B_C"],
+        quote! {
+            let m = ffi::make_named();
+            assert_eq!(ffi::named(&m), autocxx::c_int(6));
+            cxx::let_cxx_string!(k = "k");
+            assert_eq!(m.get(&k).unwrap().v, 6);
+            let by_kind = ffi::make_by_kind();
+            assert_eq!(by_kind.get(&ffi::ns::A_B_Kind::Two), Some(&autocxx::c_int(2)));
+            assert_eq!(by_kind.get(&ffi::ns::A_B_Kind::One), None);
+            assert_eq!(ffi::count_by_kind(&by_kind), 11);
+        },
+        || {
+            vec![Box::new(CppMatcher::new(
+                &[
+                    "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, ns::A::B::C,",
+                    "typedef std::unordered_map<ns::A::B::Kind, int, std::hash<ns::A::B::Kind>, std::equal_to<ns::A::B::Kind>,",
+                ],
+                &[],
+            )) as autocxx_integration_tests::CodeChecker]
+        },
+    );
+}
+
+/// A member class nobody can name from namespace scope, or whose plain name
+/// names something else, as a std::map value: a private or protected one
+/// reached through a public alias, a public one inside a private one, one in
+/// an explicit specialization of a class template, in a class in an unnamed
+/// namespace or in an unnamed class, and one a data member, member function
+/// or enumerator of an unnamed enum of the same name hides. Each map is
+/// refused.
+#[test]
+fn test_map_identity_unnameable_member_class_arguments_are_refused() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        class Outer {
+            struct Hidden { int x; };
+            struct Private { struct Inner { int w; }; };
+        protected:
+            struct Prot { int y; };
+        public:
+            using Value = Hidden;
+            using PValue = Prot;
+            using IValue = Private::Inner;
+        };
+        template <class T> struct Tmpl { T t; };
+        template <> struct Tmpl<long> { struct Node { int n; }; };
+        namespace { struct Anon { struct Node { int a; }; }; }
+        struct ByField { struct Node { int f; }; int Node; };
+        struct ByMethod { struct Node { int m; }; void Node() {} };
+        struct Holder { struct { struct Node { int u; }; int x; } unnamed; };
+        struct ByEnum { enum { Node }; struct Node { int e; }; };
+        inline uint32_t hidden(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        inline uint32_t prot(const std::map<int, Outer::PValue>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        inline uint32_t inner(const std::map<int, Outer::IValue>& m) { return static_cast<uint32_t>(m.size() + 3); }
+        inline uint32_t specialized(const std::map<int, Tmpl<long>::Node>& m) { return static_cast<uint32_t>(m.size() + 4); }
+        inline uint32_t anonymous(const std::map<int, Anon::Node>& m) { return static_cast<uint32_t>(m.size() + 5); }
+        inline uint32_t anonymous_empty() { return anonymous(std::map<int, Anon::Node>()); }
+        inline uint32_t by_field(const std::map<int, struct ByField::Node>& m) { return static_cast<uint32_t>(m.size() + 6); }
+        inline uint32_t by_method(const std::map<int, struct ByMethod::Node>& m) { return static_cast<uint32_t>(m.size() + 7); }
+        inline uint32_t in_unnamed(const std::map<int, decltype(Holder::unnamed)::Node>& m) { return static_cast<uint32_t>(m.size() + 8); }
+        inline uint32_t by_enumerator(const std::map<int, struct ByEnum::Node>& m) { return static_cast<uint32_t>(m.size() + 9); }
+    "};
+    for name in [
+        "hidden",
+        "prot",
+        "inner",
+        "specialized",
+        "anonymous",
+        "by_field",
+        "by_method",
+        "in_unnamed",
+        "by_enumerator",
+    ] {
+        assert_map_marker_declined(hdr, &[name], name);
+    }
+}
+
+/// Classes beside unnamed classes with a member of the same name, which
+/// hides nothing: the unnamed class has an object or a typedef name, so its
+/// members stay its own. At namespace scope and in a class, each map binds
+/// and reaches its own function rather than the template beside it.
+#[test]
+fn test_map_identity_class_value_beside_a_same_named_member_of_an_unnamed_class_binds() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Value { int x; };
+        static struct { int Value; } unrelated{};
+        inline int read_unrelated() { return unrelated.Value; }
+        struct Plain { int p; };
+        typedef struct { int Plain; } Tagless;
+        struct Outer {
+            struct { int V; } obj;
+            struct V { int v; };
+        };
+        inline std::unique_ptr<std::map<int, Value>> make() { return std::make_unique<std::map<int, Value>>(); }
+        inline uint32_t count(const std::map<int, Value>& m) { return static_cast<uint32_t>(m.size() + 1); }
+        template <class T> uint32_t count(const T&) { return 100; }
+        inline std::unique_ptr<std::map<int, Plain>> make_plain() { return std::make_unique<std::map<int, Plain>>(); }
+        inline uint32_t count_plain(const std::map<int, Plain>& m) { return static_cast<uint32_t>(m.size() + 2); }
+        template <class T> uint32_t count_plain(const T&) { return 200; }
+        inline std::unique_ptr<std::map<int, Outer::V>> make_member() { return std::make_unique<std::map<int, Outer::V>>(); }
+        inline uint32_t count_member(const std::map<int, Outer::V>& m) { return static_cast<uint32_t>(m.size() + 3); }
+        template <class T> uint32_t count_member(const T&) { return 300; }
+    "};
+    run_map_test(
+        hdr,
+        &["make", "count", "make_plain", "count_plain", "make_member", "count_member"],
+        quote! {
+            assert_eq!(ffi::count(&ffi::make()), 1);
+            assert_eq!(ffi::count_plain(&ffi::make_plain()), 2);
+            assert_eq!(ffi::count_member(&ffi::make_member()), 3);
+        },
+        &[
+            "typedef std::map<int, Value, std::less<int>, std::allocator<std::pair<const int, Value>>>",
+            "typedef std::map<int, Plain, std::less<int>, std::allocator<std::pair<const int, Plain>>>",
+            "typedef std::map<int, Outer::V, std::less<int>, std::allocator<std::pair<const int, Outer::V>>>",
+        ],
+        Vec::new,
+    );
+}
+
+/// A blocked member class as the mapped type: the map binds, spelled by the
+/// class's own name, and `get` is withheld as for a blocked class declared in
+/// a namespace.
+#[test]
+fn test_map_lookup_blocked_member_class_value_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Outer { struct Blocked { int v; }; };
+        inline std::unique_ptr<std::map<int, Outer::Blocked>> make() { return std::make_unique<std::map<int, Outer::Blocked>>(); }
+        inline uint32_t count(const std::map<int, Outer::Blocked>& m) { return static_cast<uint32_t>(m.size() + 100); }
+        template <class T> uint32_t count(const T&) { return 1; }
+    "};
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        let mut checks = map_checks(&["typedef std::map<int, Outer::Blocked, std::less<int>, std::allocator<std::pair<const int, Outer::Blocked>>>"]);
+        checks.push(Box::new(MapStubWithheld(
+            "get",
+            "the mapped type `Outer::Blocked` has no autocxx binding",
+        )));
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let m = ffi::make();
+                assert_eq!(ffi::count(&m), 100);
+            },
+            directives_from_lists(
+                &["make", "count"],
+                &[],
+                Some(quote! { block!("Outer_Blocked") }),
+            ),
+            builder_modifier,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
 }
 
 /// An explicit specialization declared, never defined, in another header at
@@ -4498,9 +6141,8 @@ fn test_map_identity_does_not_renumber_a_clashing_concrete_name() {
 /// One std::map specialization in two `include_cpp!` blocks of one crate:
 /// each bridge has its own concrete type, and both build, link and run. Each
 /// block binds functions of its own, because cxx names a function's thunk
-/// after the function alone; and the map is handed over by pointer, because
-/// a `UniquePtr` of it would have cxx define its support functions, named
-/// after the C++ type, once per bridge.
+/// after the function alone. `test_map_unique_ptr_two_bridges_link` hands
+/// the map over in a `UniquePtr` instead.
 #[test]
 fn test_map_identity_same_specialization_in_two_bridges() {
     let hdr = indoc! {"
@@ -6387,7 +8029,7 @@ fn test_map_lookup_string_key_dropped_before_the_value_is_used() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -6494,6 +8136,8 @@ const MAP_WITHHELD_FIXTURES: &str = indoc! {"
         bool operator()(int a, int b) const { return a > b; }
     };
     struct Blocked { int v; };
+    enum class Ranked { Low, High };
+    bool operator<(Ranked, Ranked);
     }
     #define WITHHELD(name, ...) \\
         inline std::unique_ptr<std::map<__VA_ARGS__>> make_##name() { \\
@@ -6507,6 +8151,7 @@ const MAP_WITHHELD_FIXTURES: &str = indoc! {"
     WITHHELD(vector_key, std::vector<int>, int)
     WITHHELD(class_key, wh::Key, int)
     WITHHELD(enum_key, wh::Colour, int)
+    WITHHELD(user_ordered_enum_key, wh::Ranked, int)
     WITHHELD(transparent, int, int, std::less<>)
     WITHHELD(user_comparator, int, int, wh::ByDesc)
     WITHHELD(enum_value, int, wh::Colour)
@@ -6529,12 +8174,7 @@ const MAP_WITHHELD: &[(&str, &str, bool)] = &[
     ),
     (
         "class_key",
-        "the key type `wh::Key` is a class or enumeration",
-        false,
-    ),
-    (
-        "enum_key",
-        "the key type `wh::Colour` is a class or enumeration",
+        "the key type `wh::Key` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys",
         false,
     ),
     (
@@ -6546,11 +8186,6 @@ const MAP_WITHHELD: &[(&str, &str, bool)] = &[
         "user_comparator",
         "the comparator `wh::ByDesc` is not std::less<Key>",
         true,
-    ),
-    (
-        "enum_value",
-        "the mapped type `wh::Colour` is an enum",
-        false,
     ),
     (
         "vector_value",
@@ -6580,25 +8215,35 @@ struct MapStubWithheld(&'static str, &'static str);
 
 impl CodeCheckerFns for MapStubWithheld {
     fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
-        let toks = rs.to_token_stream().to_string();
-        let reason = format!("autocxx bindings couldn't be generated: {}", self.1);
-        let stub = format!(
-            "fn {} (_uhoh : autocxx :: BindingGenerationFailure)",
-            self.0
-        );
-        let found = toks.match_indices(&reason).any(|(i, _)| {
-            toks[i..]
-                .find("fn ")
-                .is_some_and(|f| toks[i + f..].starts_with(&stub))
-        });
-        if found {
-            Ok(())
-        } else {
-            Err(TestError::RsCodeExaminationFail(format!(
-                "no {} stub giving the reason {:?}",
-                self.0, self.1
-            )))
-        }
+        check_map_stub(rs, self.0, self.1)
+    }
+}
+
+/// [`MapStubWithheld`] with a reason made at run time.
+struct MapStubWithheldOwned(&'static str, String);
+
+impl CodeCheckerFns for MapStubWithheldOwned {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        check_map_stub(rs, self.0, &self.1)
+    }
+}
+
+/// Wants a stub for `method` whose reason starts `reason`.
+fn check_map_stub(rs: syn::File, method: &str, reason: &str) -> Result<(), TestError> {
+    let toks = rs.to_token_stream().to_string();
+    let full = format!("autocxx bindings couldn't be generated: {reason}");
+    let stub = format!("fn {method} (_uhoh : autocxx :: BindingGenerationFailure)");
+    let found = toks.match_indices(&full).any(|(i, _)| {
+        toks[i..]
+            .find("fn ")
+            .is_some_and(|f| toks[i + f..].starts_with(&stub))
+    });
+    if found {
+        Ok(())
+    } else {
+        Err(TestError::RsCodeExaminationFail(format!(
+            "no {method} stub giving the reason {reason:?}"
+        )))
     }
 }
 
@@ -6715,8 +8360,8 @@ fn test_map_lookup_withheld_class_key() {
 }
 
 #[test]
-fn test_map_lookup_withheld_enum_key() {
-    assert_withheld_get_does_not_compile("enum_key");
+fn test_map_lookup_withheld_user_ordered_enum_key() {
+    assert_withheld_get_does_not_compile("user_ordered_enum_key");
 }
 
 #[test]
@@ -6752,6 +8397,1380 @@ fn test_map_lookup_withheld_char_value() {
 #[test]
 fn test_map_lookup_withheld_blocked_value() {
     assert_withheld_get_does_not_compile("blocked_value");
+}
+
+/// Maps keyed by enums whose `<` is the built-in one: a scoped enum in a
+/// namespace with an `operator==` of its own, spelled through a typedef, and
+/// a global unscoped enum with an `operator<` the built-in one beats.
+const MAP_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    namespace ek {
+    enum class Colour { Red, Green, Blue };
+    inline bool operator==(Colour, Colour) { return false; }
+    }
+    enum Shade { Light, Dark };
+    inline bool operator<(Shade, int) { return false; }
+    typedef std::map<ek::Colour, uint32_t> ColourMap;
+    inline std::unique_ptr<ColourMap> make_colours() {
+        auto m = std::make_unique<ColourMap>();
+        (*m)[ek::Colour::Red] = 1;
+        (*m)[ek::Colour::Blue] = 3;
+        return m;
+    }
+    inline uint32_t colour_value(const ColourMap& m, ek::Colour c) {
+        const auto found = m.find(c);
+        return found == m.end() ? 0 : found->second;
+    }
+    inline std::unique_ptr<std::map<Shade, uint32_t>> make_shades() {
+        auto m = std::make_unique<std::map<Shade, uint32_t>>();
+        (*m)[Dark] = 7;
+        return m;
+    }
+"};
+
+/// An enum key is taken by reference by every key-taking method, each shim
+/// asserts the key's `<` cannot throw, and `iter` yields each key copied out
+/// and checked, never a reference to one.
+#[test]
+fn test_map_lookup_enum_key() {
+    run_map_fixture_test(
+        MAP_ENUM_KEY_FIXTURES,
+        &[
+            "make_colours",
+            "colour_value",
+            "make_shades",
+            "ek::Colour",
+            "Shade",
+        ],
+        &[],
+        quote! {
+            let mut m = ffi::make_colours();
+            assert_eq!(m.get(&ffi::ek::Colour::Red), Some(&autocxx::c_uint(1)));
+            assert_eq!(m.get(&ffi::ek::Colour::Blue), Some(&autocxx::c_uint(3)));
+            assert_eq!(m.get(&ffi::ek::Colour::Green), None);
+            assert_eq!(m.len(), 2);
+            *m.pin_mut().index_mut(&ffi::ek::Colour::Red).unwrap() = autocxx::c_uint(10);
+            assert_eq!(ffi::colour_value(&m, ffi::ek::Colour::Red), 10);
+            assert!(m.pin_mut().index_mut(&ffi::ek::Colour::Green).is_none());
+            assert!(m.pin_mut().try_insert(&ffi::ek::Colour::Green, autocxx::c_uint(5)));
+            assert!(!m.pin_mut().try_insert(&ffi::ek::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(ffi::colour_value(&m, ffi::ek::Colour::Green), 5);
+            assert!(!m.pin_mut().insert_or_assign(&ffi::ek::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(m.get(&ffi::ek::Colour::Green), Some(&autocxx::c_uint(6)));
+            assert!(m.pin_mut().erase(&ffi::ek::Colour::Blue));
+            assert!(!m.pin_mut().erase(&ffi::ek::Colour::Blue));
+            assert_eq!(m.len(), 2);
+            let items: Vec<(ffi::ek::Colour, u32)> = m.iter().map(|(k, v)| (k, v.0)).collect();
+            assert!(items == vec![(ffi::ek::Colour::Red, 10), (ffi::ek::Colour::Green, 6)]);
+            let shades = ffi::make_shades();
+            assert_eq!(shades.get(&ffi::Shade::Dark), Some(&autocxx::c_uint(7)));
+            assert_eq!(shades.get(&ffi::Shade::Light), None);
+            let mut shades = shades.iter();
+            assert!(shades.next().map(|(k, v)| (k, v.0)) == Some((ffi::Shade::Dark, 7)));
+            assert!(shades.next().is_none());
+        },
+        || {
+            vec![
+                make_string_finder(vec![
+                    "type Item = (output :: ek :: Colour , & 'a autocxx :: c_uint)".to_string(),
+                    "type Item = (output :: Shade , & 'a autocxx :: c_uint)".to_string(),
+                ]),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::key_type&>() < ::std::declval<const ",
+                    ],
+                    2,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(sizeof(::std::underlying_type<",
+                        "::key_type>::type) == sizeof(",
+                    ],
+                    2,
+                )),
+                Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 2)),
+                Box::new(CppLineCount(
+                    &[
+                        "inline ::std::unique_ptr<",
+                        "_autocxx_new_0x",
+                        "() { return ::std::unique_ptr<",
+                    ],
+                    2,
+                )),
+            ]
+        },
+    );
+}
+
+/// An `operator<` hidden from autocxx's parse, which may throw, fails the C++
+/// build at the assertion rather than being called by `get`.
+#[test]
+fn test_map_lookup_enum_key_with_hidden_ordering_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        enum class Hidden { A, B };
+        #ifndef BINDGEN
+        inline bool operator<(Hidden l, Hidden r) {
+            return static_cast<int>(l) > static_cast<int>(r);
+        }
+        #endif
+        inline std::unique_ptr<std::map<Hidden, uint32_t>> make_hidden() {
+            return std::make_unique<std::map<Hidden, uint32_t>>();
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["make_hidden"],
+        &[],
+        "autocxx: the map's key type has an operator< which may throw",
+    );
+}
+
+/// Maps keyed by enums with a non-template `operator<` of their own: declared
+/// only, taking `const` references, deleted, a friend of a class, with
+/// parameters spelled through aliases of a reference, of the enum and of a
+/// `const` enum, at global scope for a global enum, and declared after the
+/// functions using the map. One taking rvalue references through an alias
+/// is no candidate for `std::less`'s `const` operands, and is withheld all
+/// the same.
+const MAP_ENUM_ORDERING_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    namespace uo {
+    enum class DeclaredOnly { A, B };
+    bool operator<(DeclaredOnly, DeclaredOnly);
+    enum class ByReference { A, B };
+    inline bool operator<(const ByReference& l, const ByReference& r) {
+        return static_cast<int>(l) > static_cast<int>(r);
+    }
+    enum class Deleted { A, B };
+    bool operator<(Deleted, Deleted) = delete;
+    enum class Befriended { A, B };
+    struct Friend {
+        friend bool operator<(Befriended l, Befriended r) {
+            return static_cast<int>(l) > static_cast<int>(r);
+        }
+    };
+    }
+    namespace ua {
+    enum class RefAliased { A, B };
+    using RefAlias = const RefAliased&;
+    bool operator<(RefAlias, RefAlias) noexcept;
+    enum class ThrowingRefAliased { A, B };
+    using ThrowingRefAlias = const ThrowingRefAliased&;
+    inline bool operator<(ThrowingRefAlias l, ThrowingRefAlias r) {
+        return static_cast<int>(l) > static_cast<int>(r);
+    }
+    enum class EnumAliased { A, B };
+    using EnumAlias = EnumAliased;
+    bool operator<(EnumAlias, const EnumAlias&);
+    enum class ConstAliased { A, B };
+    using ConstAlias = const ConstAliased;
+    bool operator<(ConstAlias, ConstAlias);
+    enum class RvalueAliased { A, B };
+    using RvalueAlias = RvalueAliased&&;
+    bool operator<(RvalueAlias, RvalueAlias);
+    }
+    enum GlobalShade { GlobalLight, GlobalDark };
+    bool operator<(GlobalShade, GlobalShade);
+    enum class Late { A, B };
+    #define ORDERED(name, key) \\
+        inline std::unique_ptr<std::map<key, uint32_t>> make_##name() { \\
+            return std::make_unique<std::map<key, uint32_t>>(); \\
+        } \\
+        inline uint32_t count_##name(const std::map<key, uint32_t>& m) { \\
+            return static_cast<uint32_t>(m.size() + 100); \\
+        }
+    ORDERED(declared_only, uo::DeclaredOnly)
+    ORDERED(by_reference, uo::ByReference)
+    ORDERED(deleted, uo::Deleted)
+    ORDERED(befriended, uo::Befriended)
+    ORDERED(ref_alias, ua::RefAliased)
+    ORDERED(throwing_ref_alias, ua::ThrowingRefAliased)
+    ORDERED(enum_alias, ua::EnumAliased)
+    ORDERED(const_alias, ua::ConstAliased)
+    ORDERED(rvalue_alias, ua::RvalueAliased)
+    ORDERED(global_shade, GlobalShade)
+    ORDERED(late, Late)
+    inline bool operator<(Late, Late) { return false; }
+"};
+
+/// Every map in [`MAP_ENUM_ORDERING_FIXTURES`], with the start of the reason
+/// its key-taking stubs give.
+const MAP_ENUM_ORDERING: &[(&str, &str)] = &[
+    (
+        "declared_only",
+        "the key type `uo::DeclaredOnly` has a user-declared comparison operator, which replaces the built-in operator< std::less<Key> would call",
+    ),
+    (
+        "by_reference",
+        "the key type `uo::ByReference` has a user-declared comparison operator",
+    ),
+    (
+        "deleted",
+        "the key type `uo::Deleted` has a user-declared comparison operator",
+    ),
+    (
+        "befriended",
+        "the key type `uo::Befriended` has a user-declared comparison operator",
+    ),
+    (
+        "ref_alias",
+        "the key type `ua::RefAliased` has a user-declared comparison operator",
+    ),
+    (
+        "throwing_ref_alias",
+        "the key type `ua::ThrowingRefAliased` has a user-declared comparison operator",
+    ),
+    (
+        "enum_alias",
+        "the key type `ua::EnumAliased` has a user-declared comparison operator",
+    ),
+    (
+        "const_alias",
+        "the key type `ua::ConstAliased` has a user-declared comparison operator",
+    ),
+    (
+        "rvalue_alias",
+        "the key type `ua::RvalueAliased` has a user-declared comparison operator",
+    ),
+    (
+        "global_shade",
+        "the key type `GlobalShade` has a user-declared comparison operator",
+    ),
+    (
+        "late",
+        "the key type `Late` has a user-declared comparison operator",
+    ),
+];
+
+/// A user-declared `operator<` over an enum key withholds every key-taking
+/// method, saying why, with no C++ behind them; the map keeps `len` and
+/// `iter`, which compares no keys, and still reaches the C++ function taking
+/// it.
+#[test]
+fn test_map_lookup_enum_key_with_user_ordering_is_withheld() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _) in MAP_ENUM_ORDERING {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(m.len(), 0);
+            assert!(m.is_empty());
+            assert_eq!(m.iter().count(), 0);
+            assert_eq!(ffi::#count(&m), 100);
+        });
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    run_map_fixture_test(
+        MAP_ENUM_ORDERING_FIXTURES,
+        &generate,
+        &[],
+        quote! { #(#calls)* },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for (_, reason) in MAP_ENUM_ORDERING {
+                for method in [
+                    "get",
+                    "index_mut",
+                    "try_insert",
+                    "insert_or_assign",
+                    "erase",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+            }
+            checks.push(Box::new(CppLineCount(&["static_assert(noexcept("], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+            checks
+        },
+    );
+}
+
+/// A `std::map` keyed by an enum with a specialization of `std::less` the
+/// program declares, and one keyed by an enum with `std::hash` and
+/// `std::equal_to` specialized, which a `std::map` does not call.
+const MAP_ENUM_LESS_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    namespace ml {
+    enum class Ranked { A, B };
+    enum class Hashed { A, B };
+    struct Box { enum class Seeded { A, B }; };
+    }
+    namespace std {
+    template <> struct less<ml::Box::Seeded> {
+        less() = delete;
+        explicit less(int seed) : s(seed) {}
+        bool operator()(ml::Box::Seeded l, ml::Box::Seeded r) const {
+            return static_cast<int>(l) + s < static_cast<int>(r) + s;
+        }
+        int s;
+    };
+    template <> struct less<ml::Ranked> {
+        bool operator()(ml::Ranked l, ml::Ranked r) const { return static_cast<int>(l) > static_cast<int>(r); }
+    };
+    template <> struct hash<ml::Hashed> {
+        std::size_t operator()(ml::Hashed h) const { return static_cast<std::size_t>(h) + 1u; }
+    };
+    template <> struct equal_to<ml::Hashed> {
+        bool operator()(ml::Hashed, ml::Hashed) const { return true; }
+    };
+    }
+    inline std::unique_ptr<std::map<ml::Ranked, uint32_t>> make_ranked() {
+        auto m = std::make_unique<std::map<ml::Ranked, uint32_t>>();
+        (*m)[ml::Ranked::A] = 1;
+        return m;
+    }
+    inline uint32_t count_ranked(const std::map<ml::Ranked, uint32_t>& m) { return static_cast<uint32_t>(m.size() + 100); }
+    inline std::unique_ptr<std::map<ml::Hashed, uint32_t>> make_hashed() {
+        auto m = std::make_unique<std::map<ml::Hashed, uint32_t>>();
+        (*m)[ml::Hashed::B] = 2;
+        return m;
+    }
+    inline std::unique_ptr<std::map<ml::Box::Seeded, uint32_t>> make_seeded() {
+        auto m = std::make_unique<std::map<ml::Box::Seeded, uint32_t>>(std::less<ml::Box::Seeded>(1));
+        (*m)[ml::Box::Seeded::B] = 3;
+        return m;
+    }
+"};
+
+/// A specialization of `std::less` the program declares for an enum key
+/// withholds every key-taking method of a `std::map` keyed by it, and `new`,
+/// saying why, naming a member enum as C++ does; `iter` stays, and a
+/// specialization without a default constructor builds. Specializations of
+/// `std::hash` and `std::equal_to` withhold nothing from a `std::map`.
+#[test]
+fn test_map_lookup_enum_key_with_less_specialization_is_withheld() {
+    run_map_fixture_test(
+        MAP_ENUM_LESS_FIXTURES,
+        &[
+            "make_ranked",
+            "count_ranked",
+            "make_hashed",
+            "make_seeded",
+            "ml::Box_Seeded",
+        ],
+        &[],
+        quote! {
+            let m = ffi::make_ranked();
+            assert_eq!(m.len(), 1);
+            let keys: Vec<ffi::ml::Ranked> = m.iter().map(|(k, _)| k).collect();
+            assert!(keys == vec![ffi::ml::Ranked::A]);
+            assert_eq!(ffi::count_ranked(&m), 101);
+            let mut h = ffi::make_hashed();
+            assert_eq!(h.get(&ffi::ml::Hashed::B), Some(&autocxx::c_uint(2)));
+            assert!(h.pin_mut().try_insert(&ffi::ml::Hashed::A, autocxx::c_uint(1)));
+            assert!(h.pin_mut().erase(&ffi::ml::Hashed::B));
+            assert_eq!(h.len(), 1);
+            let seeded = ffi::make_seeded();
+            let keys: Vec<ffi::ml::Box_Seeded> = seeded.iter().map(|(k, _)| k).collect();
+            assert!(keys == vec![ffi::ml::Box_Seeded::B]);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in [
+                "get",
+                "index_mut",
+                "try_insert",
+                "insert_or_assign",
+                "erase",
+            ] {
+                checks.push(Box::new(MapStubWithheld(
+                    method,
+                    "the key type `ml::Ranked` has a specialization of std::less the program declares, which replaces the standard library's std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so the methods taking a key are generated only where the standard library's std::less<Key> is used",
+                )));
+            }
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "static_assert(noexcept(::std::declval<const ",
+                    "::key_type&>() < ",
+                ],
+                1,
+            )));
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the comparator `std::less<ml::Ranked>` is a specialization the program declares; autocxx cannot establish that it is default-constructible, so new is generated only for the standard library's own",
+            )));
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the comparator `std::less<ml::Box::Seeded>` is a specialization the program declares",
+            )));
+            checks.push(Box::new(MapStubWithheld(
+                "get",
+                "the key type `ml::Box::Seeded` has a specialization of std::less the program declares",
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline ::std::unique_ptr<",
+                    "_autocxx_new_0x",
+                    "() { return ::std::unique_ptr<",
+                ],
+                1,
+            )));
+            checks
+        },
+    );
+}
+
+/// `std::unordered_map`s keyed by a scoped enum in a namespace, a global
+/// unscoped enum and a member enum mapped to an enum, and one `new` makes.
+/// Specializations of `std::hash` and `std::equal_to` for other types, and
+/// of `std::less` and an `operator<` and `operator!=` for the key, change
+/// nothing a `std::unordered_map` calls.
+const UMAP_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <unordered_map>
+    namespace uk {
+    enum class Colour { Red, Green, Blue };
+    inline bool operator<(Colour, Colour) { return false; }
+    inline bool operator!=(Colour, Colour) { return false; }
+    struct Outer { enum class Kind { Small, Large }; };
+    enum class Other { A, B };
+    struct Thing { int v; };
+    }
+    enum Shade { Light, Dark };
+    template <> struct std::hash<uk::Other> {
+        std::size_t operator()(uk::Other o) const { return static_cast<std::size_t>(o) * 7u; }
+    };
+    namespace std {
+    template <> struct hash<uk::Thing> {
+        std::size_t operator()(const uk::Thing& t) const { return static_cast<std::size_t>(t.v); }
+    };
+    template <> struct equal_to<uk::Other> {
+        bool operator()(uk::Other, uk::Other) const { return true; }
+    };
+    template <> struct less<uk::Colour> {
+        bool operator()(uk::Colour, uk::Colour) const { return false; }
+    };
+    }
+    typedef std::unordered_map<uk::Colour, uint32_t> ColourMap;
+    inline std::unique_ptr<ColourMap> make_colours() {
+        auto m = std::make_unique<ColourMap>();
+        (*m)[uk::Colour::Red] = 1;
+        (*m)[uk::Colour::Blue] = 3;
+        return m;
+    }
+    inline uint32_t colour_value(const ColourMap& m, uk::Colour c) {
+        const auto found = m.find(c);
+        return found == m.end() ? 0 : found->second;
+    }
+    inline std::unique_ptr<std::unordered_map<Shade, uint32_t>> make_shades() {
+        auto m = std::make_unique<std::unordered_map<Shade, uint32_t>>();
+        (*m)[Dark] = 7;
+        return m;
+    }
+    typedef std::unordered_map<uk::Outer::Kind, uk::Colour> KindColours;
+    inline std::unique_ptr<KindColours> make_kind_colours() {
+        auto m = std::make_unique<KindColours>();
+        (*m)[uk::Outer::Kind::Large] = uk::Colour::Green;
+        return m;
+    }
+    inline uint32_t count_colour_ints(const std::unordered_map<uk::Colour, int>& m) {
+        return static_cast<uint32_t>(m.size());
+    }
+    inline uint32_t other_hash(uk::Other o) { return static_cast<uint32_t>(std::hash<uk::Other>()(o)); }
+"};
+
+/// The std::unordered_map holder of `std::unordered_map<uk::Colour, int>`.
+const UMAP_COLOUR_INT: &str = "std_unordered_map_uk_Colour_int_std_hash_uk_Colour_std_equal_to_uk_Colour_std_allocator_std_pair_const_uk_Colour_int_AutocxxConcrete";
+
+/// An enum key of a std::unordered_map is taken by reference by every
+/// key-taking method, each shim asserts the key's `==` cannot throw and, on
+/// libc++ and libstdc++, that its hasher cannot, and `iter` yields each key
+/// copied out and checked, as for a `std::map`.
+#[test]
+fn test_unordered_map_lookup_enum_key() {
+    let holder = quote::format_ident!("{}", UMAP_COLOUR_INT);
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_ENUM_KEY_FIXTURES,
+        &[
+            "make_colours",
+            "colour_value",
+            "make_shades",
+            "make_kind_colours",
+            "count_colour_ints",
+            "other_hash",
+            "uk::Colour",
+            "uk::Outer_Kind",
+            "uk::Other",
+            "Shade",
+        ],
+        &[],
+        quote! {
+            let mut m = ffi::make_colours();
+            assert_eq!(m.get(&ffi::uk::Colour::Red), Some(&autocxx::c_uint(1)));
+            assert_eq!(m.get(&ffi::uk::Colour::Blue), Some(&autocxx::c_uint(3)));
+            assert_eq!(m.get(&ffi::uk::Colour::Green), None);
+            assert_eq!(m.len(), 2);
+            *m.pin_mut().index_mut(&ffi::uk::Colour::Red).unwrap() = autocxx::c_uint(10);
+            assert_eq!(ffi::colour_value(&m, ffi::uk::Colour::Red), 10);
+            assert!(m.pin_mut().index_mut(&ffi::uk::Colour::Green).is_none());
+            assert!(m.pin_mut().try_insert(&ffi::uk::Colour::Green, autocxx::c_uint(5)));
+            assert!(!m.pin_mut().try_insert(&ffi::uk::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(ffi::colour_value(&m, ffi::uk::Colour::Green), 5);
+            assert!(!m.pin_mut().insert_or_assign(&ffi::uk::Colour::Green, autocxx::c_uint(6)));
+            assert_eq!(m.get(&ffi::uk::Colour::Green), Some(&autocxx::c_uint(6)));
+            assert!(m.pin_mut().erase(&ffi::uk::Colour::Blue));
+            assert!(!m.pin_mut().erase(&ffi::uk::Colour::Blue));
+            assert_eq!(m.len(), 2);
+            let mut items: Vec<(u32, u32)> = m.iter().map(|(k, v)| (k as u32, v.0)).collect();
+            items.sort();
+            assert_eq!(items, vec![(ffi::uk::Colour::Red as u32, 10), (ffi::uk::Colour::Green as u32, 6)]);
+            let shades = ffi::make_shades();
+            assert_eq!(shades.get(&ffi::Shade::Dark), Some(&autocxx::c_uint(7)));
+            assert_eq!(shades.get(&ffi::Shade::Light), None);
+            let mut shades = shades.iter();
+            assert!(shades.next().map(|(k, v)| (k, v.0)) == Some((ffi::Shade::Dark, 7)));
+            assert!(shades.next().is_none());
+            let kinds = ffi::make_kind_colours();
+            assert!(kinds.get_copied(&ffi::uk::Outer_Kind::Large) == Some(ffi::uk::Colour::Green));
+            assert!(kinds.get_copied(&ffi::uk::Outer_Kind::Small).is_none());
+            let items: Vec<(ffi::uk::Outer_Kind, ffi::uk::Colour)> = kinds.iter().collect();
+            assert!(items == vec![(ffi::uk::Outer_Kind::Large, ffi::uk::Colour::Green)]);
+            let mut made = ffi::#holder::new();
+            assert!(made.is_empty());
+            assert!(made.pin_mut().try_insert(&ffi::uk::Colour::Blue, autocxx::c_int(4)));
+            assert_eq!(made.get(&ffi::uk::Colour::Blue), Some(&autocxx::c_int(4)));
+            assert_eq!(ffi::count_colour_ints(&made), 1);
+            assert_eq!(ffi::other_hash(ffi::uk::Other::B), 7);
+        },
+        || {
+            vec![
+                make_string_finder(vec![
+                    "type Item = (output :: uk :: Colour , & 'a autocxx :: c_uint)".to_string(),
+                    "type Item = (output :: Shade , & 'a autocxx :: c_uint)".to_string(),
+                ]),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::key_type&>() == ::std::declval<const ",
+                    ],
+                    4,
+                )),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(noexcept(::std::declval<const ",
+                        "::hasher&>()(::std::declval<const ",
+                    ],
+                    4,
+                )),
+                Box::new(CppLineCount(
+                    &["#if defined(_LIBCPP_VERSION) || defined(__GLIBCXX__)"],
+                    4,
+                )),
+                Box::new(CppLineCount(&["::key_type&>() < "], 0)),
+                Box::new(CppLineCount(
+                    &[
+                        "static_assert(sizeof(::std::underlying_type<",
+                        "::key_type>::type) == sizeof(",
+                    ],
+                    4,
+                )),
+                Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 4)),
+                Box::new(CppLineCount(
+                    &[
+                        "inline ::std::unique_ptr<",
+                        "_autocxx_new_0x",
+                        "() { return ::std::unique_ptr<",
+                    ],
+                    4,
+                )),
+            ]
+        },
+    );
+}
+
+/// A throwing `operator==` hidden from autocxx's parse fails the C++ build
+/// at the assertion rather than being called by `get`.
+#[test]
+fn test_unordered_map_lookup_enum_key_with_hidden_equality_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <unordered_map>
+        enum class Hidden { A, B };
+        #ifndef BINDGEN
+        inline bool operator==(Hidden l, Hidden r) {
+            return static_cast<int>(l) != static_cast<int>(r);
+        }
+        #endif
+        inline std::unique_ptr<std::unordered_map<Hidden, uint32_t>> make_hidden() {
+            return std::make_unique<std::unordered_map<Hidden, uint32_t>>();
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["make_hidden"],
+        &[],
+        "autocxx: the map's key type has an operator== which may throw",
+    );
+}
+
+/// A throwing specialization of `std::hash` hidden from autocxx's parse
+/// fails the C++ build at the assertion on libc++ and libstdc++, which MSVC's
+/// standard library does not get.
+#[cfg(not(target_env = "msvc"))]
+#[test]
+fn test_unordered_map_lookup_enum_key_with_hidden_hash_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        #include <functional>
+        #include <memory>
+        #include <unordered_map>
+        enum class Hidden { A, B };
+        #ifndef BINDGEN
+        template <> struct std::hash<Hidden> {
+            std::size_t operator()(Hidden h) const { return static_cast<std::size_t>(h); }
+        };
+        #endif
+        inline std::unique_ptr<std::unordered_map<Hidden, uint32_t>> make_hidden() {
+            return std::make_unique<std::unordered_map<Hidden, uint32_t>>();
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["make_hidden"],
+        &[],
+        "autocxx: the map's hasher may throw",
+    );
+}
+
+/// std::unordered_maps keyed by enums with a non-template `operator==` of
+/// their own: at namespace scope and declared only, taking `const`
+/// references, a friend of the enclosing class of a member enum, and declared
+/// after the functions using the map; and by enums with `std::hash`
+/// specialized in a `namespace std` block, as `std::hash<E>` at file scope,
+/// declared in a `namespace std` block before it is defined, and without a
+/// default constructor, or with `std::equal_to` specialized.
+const UMAP_ENUM_WITHHELD_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <unordered_map>
+    namespace ue {
+    enum class AtNamespace { A, B };
+    bool operator==(AtNamespace, AtNamespace);
+    enum class ByReference { A, B };
+    inline bool operator==(const ByReference& l, const ByReference& r) {
+        return static_cast<int>(l) != static_cast<int>(r);
+    }
+    struct Holder {
+        enum class Befriended { A, B };
+        friend bool operator==(Befriended l, Befriended r) {
+            return static_cast<int>(l) != static_cast<int>(r);
+        }
+    };
+    enum class Hashed { A, B };
+    enum class HashedQualified { A, B };
+    enum class HashDeclared { A, B };
+    enum class NoDefault { A, B };
+    enum class Compared { A, B };
+    }
+    enum class Late { A, B };
+    namespace std {
+    template <> struct hash<ue::Hashed> {
+        std::size_t operator()(ue::Hashed h) const { return static_cast<std::size_t>(h) + 1u; }
+    };
+    template <> struct hash<ue::HashDeclared>;
+    template <> struct hash<ue::NoDefault> {
+        hash() = delete;
+        explicit hash(int seed) : s(static_cast<std::size_t>(seed)) {}
+        std::size_t operator()(ue::NoDefault n) const { return static_cast<std::size_t>(n) + s; }
+        std::size_t s;
+    };
+    template <> struct equal_to<ue::Compared> {
+        bool operator()(ue::Compared l, ue::Compared r) const {
+            return static_cast<int>(l) / 2 == static_cast<int>(r) / 2;
+        }
+    };
+    }
+    template <> struct std::hash<ue::HashedQualified> {
+        std::size_t operator()(ue::HashedQualified h) const { return static_cast<std::size_t>(h) + 2u; }
+    };
+    #define UNORDERED(name, key, arguments) \\
+        inline std::unique_ptr<std::unordered_map<key, uint32_t>> make_##name() { \\
+            return std::make_unique<std::unordered_map<key, uint32_t>> arguments; \\
+        } \\
+        inline uint32_t count_##name(const std::unordered_map<key, uint32_t>& m) { \\
+            return static_cast<uint32_t>(m.size() + 100); \\
+        }
+    UNORDERED(at_namespace, ue::AtNamespace, ())
+    UNORDERED(by_reference, ue::ByReference, ())
+    UNORDERED(befriended, ue::Holder::Befriended, ())
+    UNORDERED(late, Late, ())
+    UNORDERED(hashed, ue::Hashed, ())
+    UNORDERED(hashed_qualified, ue::HashedQualified, ())
+    template <> struct std::hash<ue::HashDeclared> {
+        std::size_t operator()(ue::HashDeclared h) const { return static_cast<std::size_t>(h) + 3u; }
+    };
+    UNORDERED(hash_declared, ue::HashDeclared, ())
+    UNORDERED(no_default, ue::NoDefault, (1, std::hash<ue::NoDefault>(5)))
+    UNORDERED(compared, ue::Compared, ())
+    inline bool operator==(Late, Late) { return false; }
+"};
+
+/// Every map in [`UMAP_ENUM_WITHHELD_FIXTURES`], with the start of the reason
+/// its key-taking stubs give and of the reason its `new` stub gives, if it
+/// has one.
+const UMAP_ENUM_WITHHELD: &[(&str, &str, Option<&str>)] = &[
+    (
+        "at_namespace",
+        "the key type `ue::AtNamespace` has a user-declared operator==, which replaces the built-in operator== std::equal_to<Key> would call; autocxx cannot establish that it does not throw or that it agrees with std::hash<Key>, so the methods taking a key are generated only where the built-in comparison is used",
+        None,
+    ),
+    (
+        "by_reference",
+        "the key type `ue::ByReference` has a user-declared operator==",
+        None,
+    ),
+    (
+        "befriended",
+        "the key type `ue::Holder::Befriended` has a user-declared operator==",
+        None,
+    ),
+    (
+        "late",
+        "the key type `Late` has a user-declared operator==",
+        None,
+    ),
+    (
+        "hashed",
+        "the key type `ue::Hashed` has a specialization of std::hash the program declares, which replaces the standard library's std::hash<Key>; autocxx cannot establish that it does not throw or how it hashes keys, so the methods taking a key are generated only where the standard library's std::hash<Key> is used",
+        Some("the hasher `std::hash<ue::Hashed>` is a specialization the program declares; autocxx cannot establish that it is default-constructible, so new is generated only for the standard library's own"),
+    ),
+    (
+        "hashed_qualified",
+        "the key type `ue::HashedQualified` has a specialization of std::hash the program declares",
+        Some("the hasher `std::hash<ue::HashedQualified>` is a specialization the program declares"),
+    ),
+    (
+        "hash_declared",
+        "the key type `ue::HashDeclared` has a specialization of std::hash the program declares",
+        Some("the hasher `std::hash<ue::HashDeclared>` is a specialization the program declares"),
+    ),
+    (
+        "no_default",
+        "the key type `ue::NoDefault` has a specialization of std::hash the program declares",
+        Some("the hasher `std::hash<ue::NoDefault>` is a specialization the program declares"),
+    ),
+    (
+        "compared",
+        "the key type `ue::Compared` has a specialization of std::equal_to the program declares, which replaces the standard library's std::equal_to<Key>; autocxx cannot establish that it does not throw or how it compares keys",
+        Some("the key equality `std::equal_to<ue::Compared>` is a specialization the program declares"),
+    ),
+];
+
+/// A user-declared `operator==` over an enum key of a std::unordered_map, or
+/// a specialization of `std::hash` or `std::equal_to` the program declares
+/// for it, withholds every key-taking method, saying why, with no C++ behind
+/// them; a specialization withholds `new` too. The map keeps `len` and
+/// `iter`, which hashes and compares nothing, and still reaches the C++
+/// function taking it.
+#[test]
+fn test_unordered_map_lookup_enum_key_withheld() {
+    let mut generate: Vec<String> = Vec::new();
+    let mut calls = Vec::new();
+    for (name, _, _) in UMAP_ENUM_WITHHELD {
+        generate.push(format!("make_{name}"));
+        generate.push(format!("count_{name}"));
+        let make = quote::format_ident!("make_{}", name);
+        let count = quote::format_ident!("count_{}", name);
+        calls.push(quote! {
+            let m = ffi::#make();
+            assert_eq!(m.len(), 0);
+            assert!(m.is_empty());
+            assert_eq!(m.iter().count(), 0);
+            assert_eq!(ffi::#count(&m), 100);
+        });
+    }
+    let generate: Vec<&str> = generate.iter().map(String::as_str).collect();
+    run_map_fixture_test_for(
+        UMAP,
+        UMAP_ENUM_WITHHELD_FIXTURES,
+        &generate,
+        &[],
+        quote! { #(#calls)* },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            let mut news = 0;
+            for (_, reason, new) in UMAP_ENUM_WITHHELD {
+                for method in [
+                    "get",
+                    "index_mut",
+                    "try_insert",
+                    "insert_or_assign",
+                    "erase",
+                ] {
+                    checks.push(Box::new(MapStubWithheld(method, reason)));
+                }
+                match new {
+                    Some(new) => checks.push(Box::new(MapStubWithheld("new", new))),
+                    None => news += 1,
+                }
+            }
+            checks.push(Box::new(CppLineCountOf(
+                vec![
+                    "inline ::std::unique_ptr<".to_string(),
+                    "_autocxx_new_0x".to_string(),
+                    "() { return ::std::unique_ptr<".to_string(),
+                ],
+                news,
+            )));
+            checks.push(Box::new(CppLineCount(&["static_assert(noexcept("], 0)));
+            checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
+            checks.push(Box::new(CppLineCount(
+                &["inline ", "_autocxx_iter_0x"],
+                UMAP_ENUM_WITHHELD.len(),
+            )));
+            checks
+        },
+    );
+}
+
+/// `std::map`s holding `std::unordered_map`s keyed by an enum, one with the
+/// standard library's `std::hash` and one with a specialization the program
+/// declares.
+const MAP_HELD_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    namespace hk {
+    enum class Plain { A, B };
+    enum class Hashed { A, B };
+    }
+    namespace std {
+    template <> struct hash<hk::Hashed> {
+        std::size_t operator()(hk::Hashed h) const { return static_cast<std::size_t>(h) + 1u; }
+    };
+    }
+    namespace hk {
+    typedef std::unordered_map<Plain, uint32_t> PlainInner;
+    typedef std::map<int, PlainInner> PlainOuter;
+    typedef std::unordered_map<Hashed, uint32_t> HashedInner;
+    typedef std::map<int, HashedInner> HashedOuter;
+    inline void add_plain(PlainOuter& m, int key, Plain inner, uint32_t value) { m[key][inner] = value; }
+    inline void add_hashed(HashedOuter& m, int key, Hashed inner, uint32_t value) { m[key][inner] = value; }
+    inline uint32_t plain_at(const PlainOuter& m, int key, Plain inner) {
+        const auto found = m.find(key);
+        if (found == m.end()) {
+            return 0u;
+        }
+        const auto value = found->second.find(inner);
+        return value == found->second.end() ? 0u : value->second;
+    }
+    inline uint32_t hashed_count(const HashedOuter& m) { return static_cast<uint32_t>(m.size()); }
+    inline uint32_t plain_inner_count(const PlainInner& m) { return static_cast<uint32_t>(m.size()); }
+    }
+"};
+
+/// An outer map gets `new` and `erase` whatever the program specializes for
+/// the key of the maps it holds: an empty outer map holds none, and
+/// destroying one destroys its hasher, which the standard requires to be
+/// destructible. The inner map keyed by a plain enum is fully usable, its own
+/// `new` and key-taking methods included; the one whose `std::hash` the
+/// program specializes withholds its key-taking methods and its own `new`,
+/// which would default-construct the hasher, and keeps `iter`.
+#[test]
+fn test_map_of_unordered_maps_keyed_by_enums() {
+    run_map_fixture_test(
+        MAP_HELD_ENUM_KEY_FIXTURES,
+        &[
+            "hk::add_plain",
+            "hk::add_hashed",
+            "hk::plain_at",
+            "hk::hashed_count",
+            "hk::plain_inner_count",
+            "hk::Plain",
+            "hk::Hashed",
+        ],
+        &[],
+        quote! {
+            use autocxx::{c_int, c_uint};
+            let mut m = ffi::hk::PlainOuter::new();
+            ffi::hk::add_plain(m.pin_mut(), c_int(1), ffi::hk::Plain::B, 5);
+            {
+                let inner = m.get(&c_int(1)).unwrap();
+                assert_eq!(inner.get(&ffi::hk::Plain::B), Some(&c_uint(5)));
+                assert_eq!(inner.get(&ffi::hk::Plain::A), None);
+                let items: Vec<(ffi::hk::Plain, u32)> = inner.iter().map(|(k, v)| (k, v.0)).collect();
+                assert!(items == vec![(ffi::hk::Plain::B, 5)]);
+            }
+            let inner = m.pin_mut().index_mut(&c_int(1)).unwrap();
+            assert!(inner.try_insert(&ffi::hk::Plain::A, c_uint(6)));
+            assert_eq!(ffi::hk::plain_at(&m, c_int(1), ffi::hk::Plain::A), 6);
+            assert!(m.pin_mut().erase(&c_int(1)));
+            assert!(!m.pin_mut().erase(&c_int(1)));
+            assert!(m.is_empty());
+            let mut own = ffi::hk::PlainInner::new();
+            assert!(own.pin_mut().try_insert(&ffi::hk::Plain::A, c_uint(1)));
+            assert!(own.pin_mut().erase(&ffi::hk::Plain::A));
+            assert_eq!(ffi::hk::plain_inner_count(&own), 0);
+            let mut h = ffi::hk::HashedOuter::new();
+            ffi::hk::add_hashed(h.pin_mut(), c_int(2), ffi::hk::Hashed::A, 3);
+            let items: Vec<(ffi::hk::Hashed, u32)> =
+                h.get(&c_int(2)).unwrap().iter().map(|(k, v)| (k, v.0)).collect();
+            assert!(items == vec![(ffi::hk::Hashed::A, 3)]);
+            assert!(h.pin_mut().erase(&c_int(2)));
+            assert_eq!(ffi::hk::hashed_count(&h), 0);
+        },
+        || {
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in [
+                "get",
+                "index_mut",
+                "try_insert",
+                "insert_or_assign",
+                "erase",
+            ] {
+                checks.push(Box::new(MapStubWithheld(
+                    method,
+                    "the key type `hk::Hashed` has a specialization of std::hash the program declares",
+                )));
+            }
+            checks.push(Box::new(MapStubWithheld(
+                "new",
+                "the hasher `std::hash<hk::Hashed>` is a specialization the program declares; autocxx cannot establish that it is default-constructible",
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline ::std::unique_ptr<",
+                    "_autocxx_new_0x",
+                    "() { return ::std::unique_ptr<",
+                ],
+                3,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &["inline bool ", "_autocxx_erase_0x"],
+                3,
+            )));
+            checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 4)));
+            checks
+        },
+    );
+}
+
+/// A class `movable!` names, keyed by an enum.
+const MAP_MOVABLE_ENUM_KEY_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    namespace me {
+    enum class Slot { A, B };
+    struct Tag {
+        explicit Tag(uint32_t value) : v(value) {}
+        Tag(Tag&& other) noexcept : v(other.v) { other.v = 0; }
+        Tag& operator=(Tag&& other) noexcept {
+            v = other.v;
+            other.v = 0;
+            return *this;
+        }
+        Tag(const Tag&) = delete;
+        Tag& operator=(const Tag&) = delete;
+        uint32_t v;
+    };
+    inline std::unique_ptr<Tag> make_tag(uint32_t value) { return std::unique_ptr<Tag>(new Tag(value)); }
+    inline std::unique_ptr<CONTAINER<Slot, Tag>> make_tags() {
+        return std::unique_ptr<CONTAINER<Slot, Tag>>(new CONTAINER<Slot, Tag>());
+    }
+    inline uint32_t tag_at(const CONTAINER<Slot, Tag>& m, Slot slot) {
+        const auto found = m.find(slot);
+        return found == m.end() ? 0u : found->second.v;
+    }
+    }
+"};
+
+/// A class `movable!` names is moved into a map keyed by an enum, of either
+/// container, by `try_insert` and `insert_or_assign`.
+#[test]
+fn test_map_insert_movable_class_under_an_enum_key() {
+    for (container, prefix) in [("std::map", "std_map_"), ("std::unordered_map", UMAP)] {
+        run_test_ex(
+            "",
+            &MAP_MOVABLE_ENUM_KEY_FIXTURES.replace("CONTAINER", container),
+            quote! {
+                let mut m = ffi::me::make_tags();
+                assert!(m.pin_mut().try_insert(&ffi::me::Slot::B, ffi::me::make_tag(7)));
+                assert!(!m.pin_mut().try_insert(&ffi::me::Slot::B, ffi::me::make_tag(8)));
+                assert_eq!(ffi::me::tag_at(&m, ffi::me::Slot::B), 7);
+                assert!(!m.pin_mut().insert_or_assign(&ffi::me::Slot::B, ffi::me::make_tag(9)));
+                assert_eq!(ffi::me::tag_at(&m, ffi::me::Slot::B), 9);
+                assert!(m.pin_mut().insert_or_assign(&ffi::me::Slot::A, ffi::me::make_tag(1)));
+                assert!(m.get(&ffi::me::Slot::A).is_some());
+                assert_eq!(m.len(), 2);
+                assert!(m.pin_mut().erase(&ffi::me::Slot::B));
+                assert_eq!(ffi::me::tag_at(&m, ffi::me::Slot::B), 0);
+                assert_eq!(m.len(), 1);
+            },
+            directives_from_lists(
+                &[
+                    "me::make_tag",
+                    "me::make_tags",
+                    "me::tag_at",
+                    "me::Slot",
+                    "me::Tag",
+                ],
+                &[],
+                Some(quote! { movable!("me::Tag") }),
+            ),
+            None,
+            Some(make_checks({
+                let mut checks = map_checks_for(prefix, &[]);
+                checks.push(Box::new(CppLineCount(
+                    &["is_nothrow_move_constructible"],
+                    1,
+                )));
+                checks.push(Box::new(CppLineCount(
+                    &[
+                        "inline bool ",
+                        "_autocxx_try_insert_0x",
+                        "::std::unique_ptr<",
+                    ],
+                    1,
+                )));
+                checks
+            })),
+            None,
+        );
+    }
+}
+
+/// Maps of enums: a scoped enum in a namespace, a global unscoped enum with
+/// an alias enumerator, enums over `uint8_t`, `int64_t` and `bool`, and a
+/// scoped enum keying a map of another enum. `store_raw_*` stores a value
+/// which is no enumerator.
+const MAP_ENUM_VALUE_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    namespace ev {
+    enum class Colour { Red, Green, Blue };
+    }
+    enum Plain { PlainA, PlainB, PlainAlias = PlainB };
+    enum class Small : uint8_t { Zero = 0, Top = 255 };
+    enum class Big : int64_t { Neg = -5, Huge = 1099511627776 };
+    enum class Flag : bool { No, Yes };
+    typedef std::map<uint32_t, ev::Colour> ColourValues;
+    typedef std::unordered_map<uint32_t, ev::Colour> UColourValues;
+    typedef std::map<ev::Colour, Small> ColourSmalls;
+    inline std::unique_ptr<ColourValues> make_colour_values() {
+        auto m = std::make_unique<ColourValues>();
+        (*m)[1] = ev::Colour::Red;
+        (*m)[3] = ev::Colour::Blue;
+        return m;
+    }
+    inline std::unique_ptr<UColourValues> make_ucolour_values() {
+        auto m = std::make_unique<UColourValues>();
+        (*m)[1] = ev::Colour::Red;
+        (*m)[3] = ev::Colour::Blue;
+        return m;
+    }
+    inline uint32_t colour_at(const ColourValues& m, uint32_t k) {
+        const auto found = m.find(k);
+        return found == m.end() ? 100 : static_cast<uint32_t>(found->second);
+    }
+    inline uint32_t ucolour_at(const UColourValues& m, uint32_t k) {
+        const auto found = m.find(k);
+        return found == m.end() ? 100 : static_cast<uint32_t>(found->second);
+    }
+    inline void store_raw_colour(ColourValues& m, uint32_t k, int32_t raw) {
+        m[k] = static_cast<ev::Colour>(raw);
+    }
+    inline void ustore_raw_colour(UColourValues& m, uint32_t k, int32_t raw) {
+        m[k] = static_cast<ev::Colour>(raw);
+    }
+    inline std::unique_ptr<std::map<uint32_t, Plain>> make_plains() {
+        auto m = std::make_unique<std::map<uint32_t, Plain>>();
+        (*m)[1] = PlainAlias;
+        (*m)[2] = PlainA;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<uint32_t, Plain>> make_uplains() {
+        auto m = std::make_unique<std::unordered_map<uint32_t, Plain>>();
+        (*m)[1] = PlainAlias;
+        (*m)[2] = PlainA;
+        return m;
+    }
+    inline std::unique_ptr<std::map<uint32_t, Small>> make_smalls() {
+        auto m = std::make_unique<std::map<uint32_t, Small>>();
+        (*m)[1] = Small::Top;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<uint32_t, Big>> make_bigs() {
+        auto m = std::make_unique<std::unordered_map<uint32_t, Big>>();
+        (*m)[1] = Big::Huge;
+        (*m)[2] = Big::Neg;
+        return m;
+    }
+    inline std::unique_ptr<std::map<uint32_t, Flag>> make_flags() {
+        auto m = std::make_unique<std::map<uint32_t, Flag>>();
+        (*m)[1] = Flag::Yes;
+        return m;
+    }
+    inline std::unique_ptr<ColourSmalls> make_colour_smalls() {
+        auto m = std::make_unique<ColourSmalls>();
+        (*m)[ev::Colour::Blue] = Small::Top;
+        (*m)[ev::Colour::Red] = Small::Zero;
+        return m;
+    }
+    inline void store_raw_colour_key(ColourSmalls& m, int32_t raw) {
+        m[static_cast<ev::Colour>(raw)] = Small::Zero;
+    }
+"};
+
+/// Every function and enum [`MAP_ENUM_VALUE_FIXTURES`] declares.
+const MAP_ENUM_VALUE_GENERATE: &[&str] = &[
+    "make_colour_values",
+    "make_ucolour_values",
+    "colour_at",
+    "ucolour_at",
+    "store_raw_colour",
+    "ustore_raw_colour",
+    "make_plains",
+    "make_uplains",
+    "make_smalls",
+    "make_bigs",
+    "make_flags",
+    "make_colour_smalls",
+    "store_raw_colour_key",
+    "ev::Colour",
+    "Plain",
+    "Small",
+    "Big",
+    "Flag",
+];
+
+/// `get` and `index_mut` of an enum mapped value are stubs pointing at
+/// `get_copied`.
+const MAP_ENUM_VALUE_REASON: &str = "the mapped type `ev::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it";
+
+fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
+    vec![
+        Box::new(MapStubWithheld("get", MAP_ENUM_VALUE_REASON)),
+        Box::new(MapStubWithheld("index_mut", MAP_ENUM_VALUE_REASON)),
+        make_string_finder(vec![
+            "pub fn get_copied (& self , key : & autocxx :: c_uint) -> :: core :: option :: Option < output :: ev :: Colour >".to_string(),
+            "type Item = (& 'a autocxx :: c_uint , output :: ev :: Colour)".to_string(),
+            "type Item = (output :: ev :: Colour , output :: Small)".to_string(),
+            "with the enum key and mapped value copied out of the map and checked; `for (key, value) in &map` does the same.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items are copies, so they may outlive the iterator and the map.".to_string(),
+            "with the enum mapped value copied out of the map and checked, and the other as a reference into the map itself; `for (key, value) in &map` does the same.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items borrow the map, not the iterator, so they may outlive it;".to_string(),
+        ]),
+        Box::new(CppLineCount(&["inline bool ", "_autocxx_get_copied_0x"], 8)),
+        Box::new(CppLineCount(&["is_signed"], 0)),
+        Box::new(CppLineCount(
+            &[
+                "static_assert(sizeof(::std::underlying_type<",
+                "::mapped_type>::type) == sizeof(",
+            ],
+            8,
+        )),
+    ]
+}
+
+/// A scoped enum mapped value in a std::map: `get_copied` hit and miss,
+/// `try_insert`, `insert_or_assign` and `erase` seen by C++, and `iter`
+/// yielding each value copied; the same over `uint8_t`, `bool` and an
+/// unscoped enum whose alias enumerator reads back as the variant of its
+/// value; and a map with an enum key and an enum value.
+#[test]
+fn test_map_lookup_enum_value() {
+    run_map_fixture_test(
+        MAP_ENUM_VALUE_FIXTURES,
+        MAP_ENUM_VALUE_GENERATE,
+        &[],
+        quote! {
+            use ffi::ev::Colour;
+            let mut m = ffi::make_colour_values();
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(Colour::Red));
+            assert!(m.get_copied(&autocxx::c_uint(3)) == Some(Colour::Blue));
+            assert!(m.get_copied(&autocxx::c_uint(2)).is_none());
+            assert!(m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Green));
+            assert!(!m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Red));
+            assert_eq!(ffi::colour_at(&m, 2), 1);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_uint(2), Colour::Blue));
+            assert_eq!(ffi::colour_at(&m, 2), 2);
+            assert!(m.pin_mut().insert_or_assign(&autocxx::c_uint(4), Colour::Red));
+            assert!(m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert!(!m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert_eq!(ffi::colour_at(&m, 1), 100);
+            assert_eq!(m.iter().len(), 3);
+            let items: Vec<(u32, Colour)> = m.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(2, Colour::Blue), (3, Colour::Blue), (4, Colour::Red)]);
+
+            let plains = ffi::make_plains();
+            assert!(plains.get_copied(&autocxx::c_uint(1)) == Some(ffi::Plain::PlainB));
+            assert!(plains.get_copied(&autocxx::c_uint(2)) == Some(ffi::Plain::PlainA));
+            let items: Vec<(u32, ffi::Plain)> = plains.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(1, ffi::Plain::PlainB), (2, ffi::Plain::PlainA)]);
+
+            let mut smalls = ffi::make_smalls();
+            assert!(smalls.get_copied(&autocxx::c_uint(1)) == Some(ffi::Small::Top));
+            assert!(smalls.pin_mut().try_insert(&autocxx::c_uint(0), ffi::Small::Zero));
+            let items: Vec<(u32, ffi::Small)> = smalls.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(0, ffi::Small::Zero), (1, ffi::Small::Top)]);
+
+            let mut flags = ffi::make_flags();
+            assert!(flags.get_copied(&autocxx::c_uint(1)) == Some(ffi::Flag::Yes));
+            assert!(flags.pin_mut().insert_or_assign(&autocxx::c_uint(2), ffi::Flag::No));
+            let items: Vec<(u32, ffi::Flag)> = flags.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(1, ffi::Flag::Yes), (2, ffi::Flag::No)]);
+
+            let mut both = ffi::make_colour_smalls();
+            assert!(both.get_copied(&Colour::Blue) == Some(ffi::Small::Top));
+            assert!(both.get_copied(&Colour::Green).is_none());
+            assert!(both.pin_mut().try_insert(&Colour::Green, ffi::Small::Top));
+            let items: Vec<(Colour, ffi::Small)> = both.iter().collect();
+            assert!(items == vec![
+                (Colour::Red, ffi::Small::Zero),
+                (Colour::Green, ffi::Small::Top),
+                (Colour::Blue, ffi::Small::Top),
+            ]);
+        },
+        map_enum_value_checks,
+    );
+}
+
+/// The same over std::unordered_map, with an `int64_t` enum.
+#[test]
+fn test_unordered_map_lookup_enum_value() {
+    run_map_fixture_test(
+        MAP_ENUM_VALUE_FIXTURES,
+        MAP_ENUM_VALUE_GENERATE,
+        &[],
+        quote! {
+            use ffi::ev::Colour;
+            let mut m = ffi::make_ucolour_values();
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(Colour::Red));
+            assert!(m.get_copied(&autocxx::c_uint(3)) == Some(Colour::Blue));
+            assert!(m.get_copied(&autocxx::c_uint(2)).is_none());
+            assert!(m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Green));
+            assert!(!m.pin_mut().try_insert(&autocxx::c_uint(2), Colour::Red));
+            assert_eq!(ffi::ucolour_at(&m, 2), 1);
+            assert!(!m.pin_mut().insert_or_assign(&autocxx::c_uint(2), Colour::Blue));
+            assert_eq!(ffi::ucolour_at(&m, 2), 2);
+            assert!(m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert!(!m.pin_mut().erase(&autocxx::c_uint(1)));
+            assert_eq!(ffi::ucolour_at(&m, 1), 100);
+            let mut items: Vec<(u32, Colour)> = m.iter().map(|(k, v)| (k.0, v)).collect();
+            items.sort_by_key(|(k, _)| *k);
+            assert!(items == vec![(2, Colour::Blue), (3, Colour::Blue)]);
+
+            let plains = ffi::make_uplains();
+            assert!(plains.get_copied(&autocxx::c_uint(1)) == Some(ffi::Plain::PlainB));
+            let mut items: Vec<(u32, ffi::Plain)> = plains.iter().map(|(k, v)| (k.0, v)).collect();
+            items.sort_by_key(|(k, _)| *k);
+            assert!(items == vec![(1, ffi::Plain::PlainB), (2, ffi::Plain::PlainA)]);
+
+            let mut bigs = ffi::make_bigs();
+            assert!(bigs.get_copied(&autocxx::c_uint(1)) == Some(ffi::Big::Huge));
+            assert!(bigs.get_copied(&autocxx::c_uint(2)) == Some(ffi::Big::Neg));
+            assert!(!bigs.pin_mut().insert_or_assign(&autocxx::c_uint(1), ffi::Big::Neg));
+            let mut items: Vec<(u32, ffi::Big)> = bigs.iter().map(|(k, v)| (k.0, v)).collect();
+            items.sort_by_key(|(k, _)| *k);
+            assert!(items == vec![(1, ffi::Big::Neg), (2, ffi::Big::Neg)]);
+        },
+        map_enum_value_checks,
+    );
+}
+
+/// A value C++ stored which is no enumerator panics `get_copied` and the
+/// iterator reaching it, naming the value and the enum; other entries read
+/// as before.
+#[test]
+fn test_map_lookup_enum_value_not_an_enumerator_panics() {
+    run_test(
+        "",
+        MAP_ENUM_VALUE_FIXTURES,
+        quote! {
+            fn panic_message(f: impl FnOnce()) -> String {
+                let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                    .expect_err("no panic");
+                payload.downcast_ref::<String>().expect("a formatted message").clone()
+            }
+            let expected = "C++ stored 99 in a `ev::Colour`, which is not one of its enumerators";
+            let mut m = ffi::make_colour_values();
+            ffi::store_raw_colour(m.pin_mut(), 7, 99);
+            assert_eq!(panic_message(|| { m.get_copied(&autocxx::c_uint(7)); }), expected);
+            assert_eq!(panic_message(|| { m.iter().for_each(drop); }), expected);
+            assert!(m.get_copied(&autocxx::c_uint(1)) == Some(ffi::ev::Colour::Red));
+            let mut m = ffi::make_ucolour_values();
+            ffi::ustore_raw_colour(m.pin_mut(), 7, 99);
+            assert_eq!(panic_message(|| { m.get_copied(&autocxx::c_uint(7)); }), expected);
+            assert_eq!(panic_message(|| { m.iter().for_each(drop); }), expected);
+            assert!(m.get_copied(&autocxx::c_uint(3)) == Some(ffi::ev::Colour::Blue));
+            let mut both = ffi::make_colour_smalls();
+            ffi::store_raw_colour_key(both.pin_mut(), -3);
+            assert_eq!(
+                panic_message(|| { both.iter().for_each(drop); }),
+                "C++ stored -3 in a `ev::Colour`, which is not one of its enumerators"
+            );
+            assert!(both.get_copied(&ffi::ev::Colour::Blue) == Some(ffi::Small::Top));
+        },
+        MAP_ENUM_VALUE_GENERATE,
+        &[],
+    );
+}
+
+/// `get_copied` is a method of an enum-valued map alone.
+#[test]
+fn test_map_lookup_get_copied_only_for_enum_values() {
+    assert_withheld_method_does_not_compile(
+        "user_comparator",
+        "get_copied",
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let _ = m.get_copied(key());
+        },
+    );
+}
+
+/// `index_mut` of an enum mapped value, which would hand out a `&mut` into
+/// C++ storage, does not compile.
+#[test]
+fn test_map_index_mut_enum_value_does_not_compile() {
+    assert_withheld_method_does_not_compile(
+        "enum_value",
+        "index_mut",
+        quote! {
+            fn key<K>() -> &'static K {
+                unimplemented!()
+            }
+            let mut m = m;
+            let _ = m.pin_mut().index_mut(key());
+        },
+    );
 }
 
 /// Under `unsafe_references_wrapped` a C++ reference reaches Rust as a
@@ -6840,6 +9859,58 @@ fn test_map_lookup_withheld_under_wrapped_references() {
         matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0599")),
         "expected no method `iter`, got {err:?}"
     );
+}
+
+/// Under `unsafe_references_wrapped` a map whose key and mapped type are both
+/// enums gets `iter`, which copies both out and hands out no reference; the
+/// methods taking a key stay stubs, and so does `iter` over a map whose key
+/// it would reference. autocxx accepts the policy only on nightly Rust.
+#[test]
+fn test_map_iter_copying_both_sides_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let mut checks = map_checks(&[]);
+    checks.push(Box::new(MapStubWithheld(
+        "get_copied",
+        "the unsafe_references_wrapped safety policy",
+    )));
+    checks.push(Box::new(MapStubWithheld(
+        "iter",
+        "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and iter hands out references into the map as plain Rust references",
+    )));
+    checks.push(make_string_finder(vec![
+        "type Item = (output :: ev :: Colour , output :: Small)".to_string(),
+    ]));
+    do_run_test(
+        "",
+        MAP_ENUM_VALUE_FIXTURES,
+        quote! {
+            let m = ffi::make_colour_smalls();
+            let entries: Vec<(ffi::ev::Colour, ffi::Small)> = m.iter().collect();
+            assert!(matches!(
+                entries.as_slice(),
+                [
+                    (ffi::ev::Colour::Red, ffi::Small::Zero),
+                    (ffi::ev::Colour::Blue, ffi::Small::Top),
+                ]
+            ));
+            let mut count = 0;
+            for (_, _) in &*m {
+                count += 1;
+            }
+            assert_eq!(count, m.len());
+        },
+        directives_from_lists(MAP_ENUM_VALUE_GENERATE, &[], None),
+        None,
+        Some(make_checks(checks)),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
 }
 
 /// Runs `rust` against `std::map<int, int>` from `make_ints` and `fill`, and
@@ -7472,14 +10543,24 @@ fn test_map_iter_withheld_class_key() {
     assert_withheld_iter_does_not_compile("class_key");
 }
 
+/// The enum-keyed and enum-valued maps of [`MAP_WITHHELD_FIXTURES`] iterate,
+/// yielding the enum by value.
 #[test]
-fn test_map_iter_withheld_enum_key() {
-    assert_withheld_iter_does_not_compile("enum_key");
-}
-
-#[test]
-fn test_map_iter_withheld_enum_value() {
-    assert_withheld_iter_does_not_compile("enum_value");
+fn test_map_iter_enum_key_and_enum_value() {
+    run_test(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {
+            let keyed = ffi::make_enum_key();
+            let keyed: Option<(ffi::wh::Colour, &autocxx::c_int)> = keyed.iter().next();
+            assert!(keyed.is_none());
+            let valued = ffi::make_enum_value();
+            let valued: Option<(&autocxx::c_int, ffi::wh::Colour)> = valued.iter().next();
+            assert!(valued.is_none());
+        },
+        &["make_enum_key", "make_enum_value"],
+        &[],
+    );
 }
 
 #[test]
@@ -7682,7 +10763,8 @@ fn test_map_iter_helpers_only_read() {
 
 /// One std::map specialization in two `include_cpp!` blocks: each block has
 /// a cursor type of its own, so neither the cursors nor their `UniquePtr`
-/// support collide, and each block iterates the map it is handed.
+/// support collide, and each block iterates the map it is handed, by `iter`
+/// and by `for` over its own `IntoIterator` impl.
 #[test]
 fn test_map_iter_two_bridges_link() {
     let hdr = indoc! {"
@@ -7713,10 +10795,18 @@ fn test_map_iter_two_bridges_link() {
                 unsafe { &*ffi::the_map_one() };
             let two: &ffi2::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete =
                 unsafe { &*ffi2::the_map_two() };
+            let mut looped = Vec::new();
+            for (k, v) in one {
+                looped.push((k.0, v.0));
+            }
+            for (k, v) in two {
+                looped.push((k.0, v.0));
+            }
             let one: Vec<(i32, i32)> = one.iter().map(|(k, v)| (k.0, v.0)).collect();
             let two: Vec<(i32, i32)> = two.iter().map(|(k, v)| (k.0, v.0)).collect();
             assert_eq!(one, vec![(1, 2), (3, 4)]);
             assert_eq!(one, two);
+            assert_eq!(looped, vec![(1, 2), (3, 4), (1, 2), (3, 4)]);
         }
     };
     do_run_test_manual(
@@ -7852,6 +10942,270 @@ fn test_map_iter_holders_whose_names_flatten_alike() {
     );
 }
 
+// `for (key, value) in &map` over bound std::map and std::unordered_map
+// types.
+
+/// Maps of every item shape `iter` yields, for the `IntoIterator` tests below.
+const MAP_INTO_ITER_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    namespace ii {
+    struct Pt { int x; int y; };
+    enum class Colour { Red, Green, Blue };
+    using Ranks = std::map<std::string, uint32_t>;
+    using Deep = std::map<std::string, std::map<std::string, std::map<std::string, std::string>>>;
+    }
+    inline std::unique_ptr<std::map<int, int>> make_ii_ints() {
+        auto m = std::make_unique<std::map<int, int>>();
+        (*m)[1] = 2;
+        (*m)[3] = 4;
+        return m;
+    }
+    inline std::unique_ptr<std::map<std::string, std::string>> make_ii_words() {
+        auto m = std::make_unique<std::map<std::string, std::string>>();
+        (*m)[\"b\"] = \"y\";
+        (*m)[\"a\"] = \"x\";
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, ii::Pt>> make_ii_points() {
+        auto m = std::make_unique<std::map<int, ii::Pt>>();
+        (*m)[7] = ii::Pt{1, 2};
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, ii::Colour>> make_ii_colours() {
+        auto m = std::make_unique<std::map<int, ii::Colour>>();
+        (*m)[1] = ii::Colour::Green;
+        (*m)[2] = ii::Colour::Blue;
+        return m;
+    }
+    inline std::unique_ptr<std::map<ii::Colour, ii::Colour>> make_ii_swaps() {
+        auto m = std::make_unique<std::map<ii::Colour, ii::Colour>>();
+        (*m)[ii::Colour::Blue] = ii::Colour::Red;
+        (*m)[ii::Colour::Red] = ii::Colour::Blue;
+        return m;
+    }
+    inline std::unique_ptr<std::unordered_map<int, int>> make_ii_hashed() {
+        auto m = std::make_unique<std::unordered_map<int, int>>();
+        (*m)[5] = 50;
+        (*m)[6] = 60;
+        return m;
+    }
+    inline std::unique_ptr<std::map<int, std::map<int, int>>> make_ii_nested() {
+        auto m = std::make_unique<std::map<int, std::map<int, int>>>();
+        (*m)[1][10] = 100;
+        (*m)[1][11] = 110;
+        (*m)[2][20] = 200;
+        return m;
+    }
+    inline std::unique_ptr<ii::Ranks> make_ii_ranks() {
+        auto m = std::make_unique<ii::Ranks>();
+        (*m)[\"x\"] = static_cast<uint32_t>(1);
+        (*m)[\"y\"] = static_cast<uint32_t>(2);
+        return m;
+    }
+    inline std::unique_ptr<ii::Deep> make_ii_deep() {
+        auto m = std::make_unique<ii::Deep>();
+        (*m)[\"a\"][\"b\"][\"c\"] = \"d\";
+        return m;
+    }
+"};
+
+/// `&map` is `IntoIterator` with `iter`'s items, in `iter`'s order: integers,
+/// std::string, a POD, an enum value and an enum key and value copied out, an
+/// unordered map, a map of maps at both levels, a namespaced alias, and maps
+/// three deep named by hash; through `&*`, `as_ref().unwrap()` and a generic
+/// function, with the length known up front.
+#[test]
+fn test_map_into_iter_for_loops() {
+    run_map_fixture_test(
+        MAP_INTO_ITER_FIXTURES,
+        &[
+            "make_ii_ints",
+            "make_ii_words",
+            "make_ii_points",
+            "make_ii_colours",
+            "make_ii_swaps",
+            "make_ii_hashed",
+            "make_ii_nested",
+            "make_ii_ranks",
+            "make_ii_deep",
+            "ii::Colour",
+        ],
+        &["ii::Pt"],
+        quote! {
+            use ffi::ii::Colour;
+            fn total<'a, I: IntoIterator<Item = (&'a autocxx::c_int, &'a autocxx::c_int)>>(
+                items: I,
+            ) -> i32 {
+                items.into_iter().map(|(k, v)| k.0 + v.0).sum()
+            }
+            let ints = ffi::make_ii_ints();
+            let mut seen = Vec::new();
+            for (k, v) in &*ints {
+                seen.push((k.0, v.0));
+            }
+            assert_eq!(seen, vec![(1, 2), (3, 4)]);
+            let mut again = Vec::new();
+            for (k, v) in ints.as_ref().unwrap() {
+                again.push((k.0, v.0));
+            }
+            assert_eq!(again, seen);
+            let mut it = (&*ints).into_iter();
+            assert_eq!(it.len(), 2);
+            it.next();
+            assert_eq!(it.len(), 1);
+            assert_eq!(total(&*ints), 10);
+            assert_eq!(total(ints.as_ref().unwrap()), 10);
+
+            let words = ffi::make_ii_words();
+            let mut pairs = Vec::new();
+            for (k, v) in &*words {
+                let (k, v): (&cxx::CxxString, &cxx::CxxString) = (k, v);
+                pairs.push((k.to_str().unwrap().to_string(), v.to_str().unwrap().to_string()));
+            }
+            assert_eq!(
+                pairs,
+                vec![("a".to_string(), "x".to_string()), ("b".to_string(), "y".to_string())]
+            );
+
+            let points = ffi::make_ii_points();
+            let mut count = 0;
+            for (k, p) in &*points {
+                let (k, p): (&autocxx::c_int, &ffi::ii::Pt) = (k, p);
+                assert_eq!((k.0, p.x, p.y), (7, 1, 2));
+                count += 1;
+            }
+            assert_eq!(count, 1);
+
+            let colours = ffi::make_ii_colours();
+            let mut values = Vec::new();
+            for (k, v) in &*colours {
+                let (k, v): (&autocxx::c_int, Colour) = (k, v);
+                values.push((k.0, v));
+            }
+            assert!(values == vec![(1, Colour::Green), (2, Colour::Blue)]);
+
+            let swaps = ffi::make_ii_swaps();
+            let mut swapped = Vec::new();
+            for (k, v) in &*swaps {
+                let (k, v): (Colour, Colour) = (k, v);
+                swapped.push((k, v));
+            }
+            assert!(swapped == vec![(Colour::Red, Colour::Blue), (Colour::Blue, Colour::Red)]);
+
+            let hashed = ffi::make_ii_hashed();
+            let mut buckets = Vec::new();
+            for (k, v) in &*hashed {
+                buckets.push((k.0, v.0));
+            }
+            buckets.sort();
+            assert_eq!(buckets, vec![(5, 50), (6, 60)]);
+            assert_eq!(total(&*hashed), 121);
+
+            let nested = ffi::make_ii_nested();
+            let mut flat = Vec::new();
+            for (k, inner) in &*nested {
+                for (ik, iv) in inner {
+                    flat.push((k.0, ik.0, iv.0));
+                }
+                assert_eq!(inner.into_iter().len(), inner.len());
+            }
+            assert_eq!(flat, vec![(1, 10, 100), (1, 11, 110), (2, 20, 200)]);
+            let (_, first) = (&*nested).into_iter().next().unwrap();
+            assert_eq!(total(first), 231);
+
+            let ranks: cxx::UniquePtr<ffi::ii::Ranks> = ffi::make_ii_ranks();
+            let mut ranked = Vec::new();
+            for (k, v) in &*ranks {
+                ranked.push((k.to_str().unwrap().to_string(), v.0));
+            }
+            assert_eq!(ranked, vec![("x".to_string(), 1u32), ("y".to_string(), 2u32)]);
+
+            let deep: cxx::UniquePtr<ffi::ii::Deep> = ffi::make_ii_deep();
+            let mut leaves = Vec::new();
+            for (a, two) in &*deep {
+                for (b, three) in two {
+                    for (c, d) in three {
+                        leaves.push(format!("{}{}{}{}", a, b, c, d));
+                    }
+                }
+            }
+            assert_eq!(leaves, vec!["abcd".to_string()]);
+        },
+        || {
+            vec![make_string_finder(vec![
+                "impl < 'a > :: core :: iter :: IntoIterator for & 'a std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete { type Item = (& 'a autocxx :: c_int , & 'a autocxx :: c_int) ; type IntoIter = std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete_autocxx_iterator < 'a > ; fn into_iter (self) -> Self :: IntoIter { self . iter () } }".to_string(),
+                "into the map itself; `for (key, value) in &map` does the same.".to_string(),
+                "IntoIterator for & 'a std_unordered_map_int_int_".to_string(),
+                "IntoIterator for & 'a AutocxxConcrete_".to_string(),
+            ])]
+        },
+    );
+}
+
+/// `&map` is not `IntoIterator` where `iter` is a stub.
+#[test]
+fn test_map_into_iter_withheld_is_not_into_iterator() {
+    let err = do_run_test(
+        "",
+        MAP_WITHHELD_FIXTURES,
+        quote! {
+            let m = ffi::make_float_key();
+            for _ in &*m {}
+        },
+        directives_from_lists(&["make_float_key"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("a map without iter was IntoIterator");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains("E0277") && diagnostics.contains("is not an iterator"),
+            "expected `&map` not to be an iterator, but rustc said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+/// While `for` iterates `&map`, the map cannot be passed to C++ to be
+/// written through.
+#[test]
+fn test_map_into_iter_blocks_pin_mut() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let mut m = ffi::make_ints();
+            for (_, v) in &*m {
+                ffi::fill(m.pin_mut());
+                assert_eq!(v.0, 2);
+            }
+        },
+        "E0502",
+    );
+}
+
+/// Nor can what it yields outlive the `UniquePtr` owning the map.
+#[test]
+fn test_map_into_iter_item_does_not_outlive_the_owner() {
+    assert_map_lookup_borrow_refused(
+        quote! {
+            let m = ffi::make_ints();
+            let mut last = None;
+            for (_, v) in &*m {
+                last = Some(v);
+            }
+            drop(m);
+            assert_eq!(last.unwrap().0, 2);
+        },
+        "E0505",
+    );
+}
+
 // `get_str` on bound std::map types.
 
 /// Maps only the `get_str` tests below make and read, beside
@@ -7891,7 +11245,7 @@ fn run_map_get_str_test(
 }
 
 /// A key found and missed by `&str`, one key longer than any small-string
-/// buffer and the empty one among them; `get` keeps its signature.
+/// buffer and the empty one among them; `get` takes a `StringParam`.
 #[test]
 fn test_map_get_str_hit_and_miss() {
     run_map_get_str_test(
@@ -7913,7 +11267,7 @@ fn test_map_get_str_hit_and_miss() {
             vec![make_string_finder(vec![
                 "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
-                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
             ])]
         },
@@ -8219,6 +11573,793 @@ fn test_map_surface_beside_prelude_names() {
         },
         Vec::new,
     );
+}
+
+// String keys given as C++ or Rust strings, on both containers.
+
+/// String-keyed maps of `CONTAINER`, which each test below replaces.
+const MAP_STRING_KEY_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    enum class Colour : uint32_t { Red = 1, Green = 2 };
+    inline std::unique_ptr<CONTAINER<std::string, int>> make_counts() {
+        std::unique_ptr<CONTAINER<std::string, int>> autocxx_m(new CONTAINER<std::string, int>());
+        (*autocxx_m)[\"apples\"] = 1;
+        (*autocxx_m)[\"a key much longer than any small-string buffer holds\"] = 2;
+        (*autocxx_m)[std::string(\"x\\0y\", 3)] = 3;
+        return autocxx_m;
+    }
+    inline uint32_t count_at(const CONTAINER<std::string, int>& counts, const std::string& key) {
+        const auto autocxx_found = counts.find(key);
+        return autocxx_found == counts.end() ? 0u : static_cast<uint32_t>(autocxx_found->second);
+    }
+    inline std::unique_ptr<std::string> make_key(const std::string& text) {
+        return std::unique_ptr<std::string>(new std::string(text));
+    }
+    inline std::shared_ptr<std::string> make_shared_key(const std::string& text) {
+        return std::make_shared<std::string>(text);
+    }
+    inline std::unique_ptr<CONTAINER<std::string, Colour>> make_colours() {
+        std::unique_ptr<CONTAINER<std::string, Colour>> autocxx_m(new CONTAINER<std::string, Colour>());
+        (*autocxx_m)[\"k\"] = Colour::Green;
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, std::map<std::string, int>>> make_nested() {
+        std::unique_ptr<CONTAINER<std::string, std::map<std::string, int>>> autocxx_m(
+            new CONTAINER<std::string, std::map<std::string, int>>());
+        (*autocxx_m)[\"outer\"][\"inner\"] = 7;
+        (*autocxx_m)[\"a second outer key much longer than any small-string buffer\"][\"x\"] = 8;
+        return autocxx_m;
+    }
+"};
+
+/// Every function in [`MAP_STRING_KEY_FIXTURES`], and its enum.
+const MAP_STRING_KEY_GENERATE: &[&str] = &[
+    "make_counts",
+    "count_at",
+    "make_key",
+    "make_shared_key",
+    "make_colours",
+    "make_nested",
+    "Colour",
+];
+
+/// Runs `rust` over [`MAP_STRING_KEY_FIXTURES`] in `container`, with
+/// [`map_checks_for`] `prefix` and `extra`.
+fn run_map_string_key_test(
+    container: &str,
+    prefix: &str,
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
+    run_map_fixture_test_for(
+        prefix,
+        &MAP_STRING_KEY_FIXTURES.replace("CONTAINER", container),
+        MAP_STRING_KEY_GENERATE,
+        &[],
+        rust,
+        extra,
+    )
+}
+
+/// Every key form on every method taking a key: `&str`, `&String`,
+/// `&CxxString`, `&` what `let_cxx_string!` makes, `&UniquePtr<CxxString>`,
+/// `&SharedPtr<CxxString>` and keys from iteration; NUL bytes and a key
+/// beyond the small-string buffer through `&str`; C++ reads what Rust
+/// inserted.
+fn map_string_key_rust() -> TokenStream {
+    quote! {
+        use autocxx::c_int;
+        let mut m = ffi::make_counts();
+        cxx::let_cxx_string!(apples = "apples");
+        let owned = String::from("apples");
+        let ptr = ffi::make_key(&apples);
+        let shared = ffi::make_shared_key(&apples);
+        let long = "a key much longer than any small-string buffer holds";
+
+        let found = m.get(&apples).unwrap();
+        assert_eq!(*found, c_int(1));
+        assert!(std::ptr::eq(m.get("apples").unwrap(), found));
+        assert!(std::ptr::eq(m.get(&owned).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&*apples).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&ptr).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&*ptr).unwrap(), found));
+        assert!(std::ptr::eq(m.get(&shared).unwrap(), found));
+        assert!(std::ptr::eq(m.get_str("apples").unwrap(), found));
+        assert_eq!(m.get(long), Some(&c_int(2)));
+        assert_eq!(m.get("x\0y"), Some(&c_int(3)));
+        assert_eq!(m.get("x"), None);
+        assert_eq!(m.get("pears"), None);
+        assert_eq!(m.get(""), None);
+        for (k, v) in &*m {
+            assert!(std::ptr::eq(m.get(k).unwrap(), v));
+            assert!(std::ptr::eq(m.get(&k).unwrap(), v));
+        }
+
+        *m.pin_mut().index_mut("apples").unwrap() = c_int(10);
+        assert_eq!(ffi::count_at(&m, &apples), 10);
+        *m.pin_mut().index_mut(&apples).unwrap() = c_int(11);
+        *m.pin_mut().index_mut(&ptr).unwrap() = c_int(12);
+        *m.pin_mut().index_mut(&owned).unwrap() = c_int(13);
+        assert_eq!(ffi::count_at(&m, &apples), 13);
+        *m.pin_mut().index_mut(long).unwrap() = c_int(20);
+        assert_eq!(m.get(long), Some(&c_int(20)));
+        assert!(m.pin_mut().index_mut("pears").is_none());
+
+        assert!(m.pin_mut().try_insert("plums", c_int(2)));
+        cxx::let_cxx_string!(plums = "plums");
+        assert_eq!(ffi::count_at(&m, &plums), 2);
+        assert!(!m.pin_mut().try_insert(&plums, c_int(9)));
+        assert!(!m.pin_mut().try_insert(&String::from("plums"), c_int(9)));
+        assert!(!m.pin_mut().try_insert(&shared, c_int(9)));
+        assert_eq!(ffi::count_at(&m, &plums), 2);
+        let long_new = "another key much longer than any small-string buffer holds";
+        assert!(m.pin_mut().try_insert(long_new, c_int(4)));
+        cxx::let_cxx_string!(long_new_cxx = long_new);
+        assert_eq!(ffi::count_at(&m, &long_new_cxx), 4);
+        assert!(m.pin_mut().try_insert("n\0ul", c_int(5)));
+        cxx::let_cxx_string!(nul = "n\0ul");
+        assert_eq!(ffi::count_at(&m, &nul), 5);
+        cxx::let_cxx_string!(n = "n");
+        assert_eq!(ffi::count_at(&m, &n), 0);
+
+        assert!(!m.pin_mut().insert_or_assign("plums", c_int(3)));
+        assert_eq!(ffi::count_at(&m, &plums), 3);
+        assert!(!m.pin_mut().insert_or_assign(&plums, c_int(4)));
+        assert!(!m.pin_mut().insert_or_assign(&*ptr, c_int(14)));
+        assert_eq!(ffi::count_at(&m, &plums), 4);
+        assert_eq!(ffi::count_at(&m, &apples), 14);
+        assert!(m.pin_mut().insert_or_assign(&String::from("cherries"), c_int(6)));
+        assert_eq!(m.get("cherries"), Some(&c_int(6)));
+        let long_third = "a third key much longer than any small-string buffer holds";
+        assert!(m.pin_mut().insert_or_assign(long_third, c_int(7)));
+        assert_eq!(m.get(long_third), Some(&c_int(7)));
+
+        assert!(m.pin_mut().erase("plums"));
+        assert!(!m.pin_mut().erase(&plums));
+        assert!(m.pin_mut().erase(&String::from("cherries")));
+        assert!(m.pin_mut().erase(&nul));
+        assert!(m.pin_mut().erase(long_new));
+        assert!(m.pin_mut().erase(&ptr));
+        assert!(!m.pin_mut().erase(&shared));
+        assert_eq!(m.len(), 3);
+
+        let colours = ffi::make_colours();
+        assert!(colours.get_copied("k") == Some(ffi::Colour::Green));
+        cxx::let_cxx_string!(k = "k");
+        assert!(colours.get_copied(&k) == Some(ffi::Colour::Green));
+        assert!(colours.get_copied(&String::from("k")) == Some(ffi::Colour::Green));
+        assert!(colours.get_copied("j").is_none());
+
+        let mut nested = ffi::make_nested();
+        let inner = nested.get("outer").unwrap();
+        assert_eq!(inner.get("inner"), Some(&c_int(7)));
+        cxx::let_cxx_string!(inner_key = "inner");
+        assert_eq!(inner.get(&inner_key), Some(&c_int(7)));
+        let long_outer = "a second outer key much longer than any small-string buffer";
+        assert_eq!(nested.get(long_outer).and_then(|inner| inner.get("x")), Some(&c_int(8)));
+        let mut inner = nested.pin_mut().index_mut("outer").unwrap();
+        assert!(inner.as_mut().try_insert("added", c_int(9)));
+        assert!(inner.as_mut().erase(&inner_key));
+        assert_eq!(nested.get_str("outer").map(|inner| inner.len()), Some(1));
+        assert_eq!(nested.get("outer").and_then(|inner| inner.get("added")), Some(&c_int(9)));
+        assert!(nested.pin_mut().erase(long_outer));
+        assert!(!nested.pin_mut().erase("outer-not"));
+        assert_eq!(nested.len(), 1);
+    }
+}
+
+/// Wants every method taking a key to hand a C++ string to the shim taking
+/// `key_type`, the one the method called before it took Rust strings, and a
+/// Rust string to the `_str` shim beside it.
+struct StringKeyDispatch(&'static [&'static str]);
+
+impl CodeCheckerFns for StringKeyDispatch {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let ident_after = |at: usize| -> String {
+            toks[at..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect()
+        };
+        let cxx_arm = "autocxx :: StringForm :: Cxx (key) => cxxbridge :: ";
+        let str_arm = "autocxx :: StringForm :: Str (key) => cxxbridge :: ";
+        let cxx_targets: Vec<String> = toks
+            .match_indices(cxx_arm)
+            .map(|(i, _)| ident_after(i + cxx_arm.len()))
+            .collect();
+        let str_targets: Vec<String> = toks
+            .match_indices(str_arm)
+            .map(|(i, _)| ident_after(i + str_arm.len()))
+            .collect();
+        let fail = |what: String| Err(TestError::RsCodeExaminationFail(what));
+        if cxx_targets.len() != str_targets.len() {
+            return fail(format!(
+                "unpaired dispatch: {cxx_targets:?} {str_targets:?}"
+            ));
+        }
+        for role in self.0 {
+            let base = format!("_autocxx_{role}_0x");
+            let twin = if *role == "get" {
+                "_autocxx_get_str_0x".to_string()
+            } else {
+                format!("_autocxx_{role}_str_0x")
+            };
+            let paired = cxx_targets.iter().zip(&str_targets).any(|(cxx, rust)| {
+                cxx.contains(&base) && rust.contains(&twin) && cxx.replace(&base, &twin) == *rust
+            });
+            if !paired {
+                return fail(format!(
+                    "no {role} dispatch to *{base}* and *{twin}*: {cxx_targets:?} {str_targets:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// [`StringKeyDispatch`] for the methods of [`MAP_STRING_KEY_FIXTURES`]'s
+/// maps, and each C++ string shim written once per map that has the method:
+/// `counts` has all of them, `nested` no insertion, `colours` only
+/// `get_copied`, insertion and `erase`, and `inner` extra maps alike
+/// `counts` (the inner `std::map` of a `std::unordered_map`).
+fn map_string_key_checks(inner: usize) -> Vec<autocxx_integration_tests::CodeChecker> {
+    vec![
+        Box::new(StringKeyDispatch(&[
+            "get",
+            "get_copied",
+            "index_mut",
+            "try_insert",
+            "insert_or_assign",
+            "erase",
+        ])),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_0x", "::key_type& key)"], 2 + inner)),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_str_0x", "::rust::Str key)"], 2 + inner)),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_copied_str_0x", "::rust::Str key"], 1)),
+        Box::new(CppLineCount(
+            &["inline ", "_autocxx_index_mut_str_0x", "::rust::Str key)"],
+            2 + inner,
+        )),
+        Box::new(CppLineCount(
+            &["inline ", "_autocxx_try_insert_str_0x", "::rust::Str key"],
+            2 + inner,
+        )),
+        Box::new(CppLineCount(
+            &["inline ", "_autocxx_insert_or_assign_str_0x", "::rust::Str key"],
+            2 + inner,
+        )),
+        Box::new(CppLineCount(&["inline ", "_autocxx_erase_str_0x", "::rust::Str key)"], 3 + inner)),
+        make_string_finder(vec![
+            "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
+                .to_string(),
+            "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int > { self . get (key) }"
+                .to_string(),
+            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                .to_string(),
+        ]),
+    ]
+}
+
+/// [`map_string_key_rust`] over `std::map`.
+#[test]
+fn test_map_string_key_every_form() {
+    run_map_string_key_test("std::map", "std_map_", map_string_key_rust(), || {
+        map_string_key_checks(0)
+    });
+}
+
+/// [`map_string_key_rust`] over `std::unordered_map`.
+#[test]
+fn test_unordered_map_string_key_every_form() {
+    run_map_string_key_test("std::unordered_map", UMAP, map_string_key_rust(), || {
+        map_string_key_checks(1)
+    });
+}
+
+/// A key of another type does not compile, and rustc names the trait.
+#[test]
+fn test_map_string_key_wrong_type_does_not_compile() {
+    for (rust, shown) in [
+        (
+            quote! { let _ = m.get(5); },
+            "`{integer}` is not a `StringParam`",
+        ),
+        (
+            quote! { let _ = m.get(&5); },
+            "`&{integer}` is not a `StringParam`",
+        ),
+        (
+            quote! { let _ = m.pin_mut().erase(String::from("a")); },
+            "String` is not a `StringParam`",
+        ),
+    ] {
+        let err = do_run_test(
+            "",
+            MAP_LOOKUP_FIXTURES,
+            quote! {
+                let mut m = ffi::make_by_name();
+                #rust
+            },
+            directives_from_lists(&["make_by_name"], &[], None),
+            None,
+            None,
+            None,
+            "unsafe_ffi",
+            None,
+        )
+        .expect_err("a key of another type compiled");
+        match err {
+            TestError::RsBuild(diagnostics) => assert!(
+                diagnostics.contains(shown),
+                "expected rustc to say {shown}, but it said:\n{diagnostics}"
+            ),
+            other => panic!("expected a generated-Rust build failure, got {other:?}"),
+        }
+    }
+}
+
+/// A `movable!` class inserted under `&str` keys, through both containers.
+#[test]
+fn test_map_string_key_movable_class() {
+    for container in ["std::map", "std::unordered_map"] {
+        run_test_ex(
+            "",
+            &map_movable_fixtures(container),
+            quote! {
+                cxx::let_cxx_string!(k = "k");
+                cxx::let_cxx_string!(j = "j");
+                cxx::let_cxx_string!(fresh = "fresh");
+                cxx::let_cxx_string!(newer = "newer");
+                let mut witnesses = ffi::mv::make_witnesses();
+                assert!(!witnesses.pin_mut().try_insert("k", ffi::mv::make_witness(&fresh)));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+                assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("kept"));
+                assert!(witnesses.pin_mut().try_insert("j", ffi::mv::make_witness(&fresh)));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+                assert_eq!(ffi::mv::witness_at(&witnesses, &j).to_str(), Ok("fresh"));
+                assert!(!witnesses.pin_mut().insert_or_assign(&String::from("k"), ffi::mv::make_witness(&newer)));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+                assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("newer"));
+                assert!(witnesses.pin_mut().insert_or_assign("long key beyond any small-string buffer", ffi::mv::make_witness(&fresh)));
+                assert_eq!(witnesses.len(), 3);
+                assert!(witnesses.pin_mut().erase("j"));
+                assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+                assert_eq!(witnesses.len(), 2);
+            },
+            map_movable_directives(),
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// Maps with a std::string mapped type under each key kind autocxx binds,
+/// beside a string-keyed enum map and int map, which take no string value;
+/// readers copying a stored value out, or null where the key is absent.
+/// `CONTAINER` is the container.
+const MAP_STRING_VALUE_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    enum class Shade : uint32_t { Light = 1, Dark = 2 };
+    inline std::unique_ptr<CONTAINER<int, std::string>> make_by_int() {
+        std::unique_ptr<CONTAINER<int, std::string>> autocxx_m(new CONTAINER<int, std::string>());
+        (*autocxx_m)[1] = \"one\";
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, std::string>> make_by_name() {
+        std::unique_ptr<CONTAINER<std::string, std::string>> autocxx_m(new CONTAINER<std::string, std::string>());
+        (*autocxx_m)[\"k\"] = \"v\";
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<Shade, std::string>> make_by_shade() {
+        std::unique_ptr<CONTAINER<Shade, std::string>> autocxx_m(new CONTAINER<Shade, std::string>());
+        (*autocxx_m)[Shade::Light] = \"pale\";
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, Shade>> make_shades() {
+        std::unique_ptr<CONTAINER<std::string, Shade>> autocxx_m(new CONTAINER<std::string, Shade>());
+        (*autocxx_m)[\"sky\"] = Shade::Light;
+        return autocxx_m;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, int>> make_counts() {
+        std::unique_ptr<CONTAINER<std::string, int>> autocxx_m(new CONTAINER<std::string, int>());
+        (*autocxx_m)[\"a\"] = 1;
+        return autocxx_m;
+    }
+    inline std::unique_ptr<std::string> int_value(const CONTAINER<int, std::string>& m, int key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
+    }
+    inline std::unique_ptr<std::string> name_value(const CONTAINER<std::string, std::string>& m, const std::string& key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
+    }
+    inline std::unique_ptr<std::string> shade_value(const CONTAINER<Shade, std::string>& m, Shade key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? std::unique_ptr<std::string>() : std::unique_ptr<std::string>(new std::string(autocxx_found->second));
+    }
+    inline uint32_t count_at(const CONTAINER<std::string, int>& m, const std::string& key) {
+        const auto autocxx_found = m.find(key);
+        return autocxx_found == m.end() ? 0u : static_cast<uint32_t>(autocxx_found->second);
+    }
+    inline std::unique_ptr<std::string> make_text(const std::string& text) {
+        return std::unique_ptr<std::string>(new std::string(text));
+    }
+    inline std::shared_ptr<std::string> make_shared_text(const std::string& text) {
+        return std::make_shared<std::string>(text);
+    }
+"};
+
+/// Every function in [`MAP_STRING_VALUE_FIXTURES`], and its enum.
+const MAP_STRING_VALUE_GENERATE: &[&str] = &[
+    "make_by_int",
+    "make_by_name",
+    "make_by_shade",
+    "make_shades",
+    "make_counts",
+    "int_value",
+    "name_value",
+    "shade_value",
+    "count_at",
+    "make_text",
+    "make_shared_text",
+    "Shade",
+];
+
+/// Every value form through `try_insert` and `insert_or_assign` under an int,
+/// a std::string (as a C++ and as a Rust string) and an enum key: `&str`,
+/// `&String`, `&mut String`, `&CxxString`, `&` what `let_cxx_string!` makes,
+/// `&UniquePtr<CxxString>` and `&SharedPtr<CxxString>`. NUL bytes and values
+/// beyond the small-string buffer through `&str`, also assigned over a longer
+/// or shorter value; a present key's value untouched by `try_insert`; C++
+/// reads each value back, and the C++ strings passed are unchanged.
+fn map_string_value_rust() -> TokenStream {
+    quote! {
+        use autocxx::c_int;
+        fn bytes(s: cxx::UniquePtr<cxx::CxxString>) -> Option<Vec<u8>> {
+            s.as_ref().map(|s| s.as_bytes().to_vec())
+        }
+        fn some(s: &str) -> Option<Vec<u8>> {
+            Some(s.as_bytes().to_vec())
+        }
+        cxx::let_cxx_string!(pinned = "pinned");
+        cxx::let_cxx_string!(plain = "plain");
+        cxx::let_cxx_string!(boxed_text = "boxed");
+        cxx::let_cxx_string!(shared_text = "shared");
+        let boxed = ffi::make_text(&boxed_text);
+        let shared = ffi::make_shared_text(&shared_text);
+        let mut owned = String::from("owned");
+        let long = "a value much longer than any small-string buffer holds";
+        let long_key = "a key much longer than any small-string buffer holds";
+
+        let mut m = ffi::make_by_int();
+        let at = |m: &_, k: i32| bytes(ffi::int_value(m, c_int(k)));
+        assert!(m.pin_mut().try_insert(&c_int(10), &pinned));
+        assert!(m.pin_mut().try_insert(&c_int(11), &*plain));
+        assert!(m.pin_mut().try_insert(&c_int(12), &boxed));
+        assert!(m.pin_mut().try_insert(&c_int(13), &shared));
+        assert!(m.pin_mut().try_insert(&c_int(14), "str"));
+        assert!(m.pin_mut().try_insert(&c_int(15), &owned));
+        assert!(m.pin_mut().try_insert(&c_int(16), &mut owned));
+        assert!(m.pin_mut().try_insert(&c_int(17), "a\0b"));
+        assert!(m.pin_mut().try_insert(&c_int(18), long));
+        assert!(m.pin_mut().try_insert(&c_int(19), ""));
+        assert_eq!(at(&m, 10), some("pinned"));
+        assert_eq!(at(&m, 11), some("plain"));
+        assert_eq!(at(&m, 12), some("boxed"));
+        assert_eq!(at(&m, 13), some("shared"));
+        assert_eq!(at(&m, 14), some("str"));
+        assert_eq!(at(&m, 15), some("owned"));
+        assert_eq!(at(&m, 16), some("owned"));
+        assert_eq!(at(&m, 17), Some(b"a\0b".to_vec()));
+        assert_eq!(at(&m, 18), some(long));
+        assert_eq!(at(&m, 19), some(""));
+        assert!(!m.pin_mut().try_insert(&c_int(1), "uno"));
+        assert!(!m.pin_mut().try_insert(&c_int(1), &pinned));
+        assert!(!m.pin_mut().try_insert(&c_int(1), long));
+        assert_eq!(at(&m, 1), some("one"));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), "uno"));
+        assert_eq!(at(&m, 1), some("uno"));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), long));
+        assert_eq!(at(&m, 1), some(long));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), "x\0"));
+        assert_eq!(at(&m, 1), Some(b"x\0".to_vec()));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), &boxed));
+        assert_eq!(at(&m, 1), some("boxed"));
+        assert!(!m.pin_mut().insert_or_assign(&c_int(1), &String::from("eins")));
+        assert_eq!(at(&m, 1), some("eins"));
+        assert!(m.pin_mut().insert_or_assign(&c_int(30), &shared));
+        assert!(m.pin_mut().insert_or_assign(&c_int(31), "a\0long\0value beyond any small-string buffer"));
+        assert_eq!(at(&m, 30), some("shared"));
+        assert_eq!(at(&m, 31), some("a\0long\0value beyond any small-string buffer"));
+        assert_eq!(m.get(&c_int(14)).unwrap().as_bytes(), b"str");
+        assert_eq!(m.len(), 13);
+
+        let mut n = ffi::make_by_name();
+        cxx::let_cxx_string!(k = "k");
+        cxx::let_cxx_string!(cxx_a = "a");
+        cxx::let_cxx_string!(cxx_c = "c");
+        let name_at = |n: &_, key: &str| {
+            cxx::let_cxx_string!(key = key);
+            bytes(ffi::name_value(n, &key))
+        };
+        assert!(n.pin_mut().try_insert(&cxx_a, &pinned));
+        assert!(n.pin_mut().try_insert("b", &*plain));
+        assert!(n.pin_mut().try_insert(&cxx_c, "str"));
+        assert!(n.pin_mut().try_insert("d", "a\0b"));
+        assert!(n.pin_mut().try_insert(&String::from("e"), long));
+        assert!(n.pin_mut().try_insert(long_key, &boxed));
+        assert!(n.pin_mut().try_insert("g", &shared));
+        assert!(n.pin_mut().try_insert("h\0i", &owned));
+        assert_eq!(name_at(&n, "a"), some("pinned"));
+        assert_eq!(name_at(&n, "b"), some("plain"));
+        assert_eq!(name_at(&n, "c"), some("str"));
+        assert_eq!(name_at(&n, "d"), Some(b"a\0b".to_vec()));
+        assert_eq!(name_at(&n, "e"), some(long));
+        assert_eq!(name_at(&n, long_key), some("boxed"));
+        assert_eq!(name_at(&n, "g"), some("shared"));
+        assert_eq!(name_at(&n, "h\0i"), some("owned"));
+        assert!(!n.pin_mut().try_insert("k", "w"));
+        assert!(!n.pin_mut().try_insert(&k, "w"));
+        assert!(!n.pin_mut().try_insert("k", &pinned));
+        assert!(!n.pin_mut().try_insert(&k, &pinned));
+        assert_eq!(name_at(&n, "k"), some("v"));
+        assert!(!n.pin_mut().insert_or_assign("k", "w"));
+        assert_eq!(name_at(&n, "k"), some("w"));
+        assert!(!n.pin_mut().insert_or_assign(&k, &pinned));
+        assert_eq!(name_at(&n, "k"), some("pinned"));
+        assert!(!n.pin_mut().insert_or_assign(&k, "x\0y"));
+        assert_eq!(name_at(&n, "k"), Some(b"x\0y".to_vec()));
+        assert!(!n.pin_mut().insert_or_assign("k", &shared));
+        assert_eq!(name_at(&n, "k"), some("shared"));
+        assert!(n.pin_mut().insert_or_assign("another key much longer than any small-string buffer", long));
+        assert_eq!(name_at(&n, "another key much longer than any small-string buffer"), some(long));
+        assert!(!n.pin_mut().insert_or_assign(&cxx_c.as_ref(), "replaced"));
+        assert_eq!(n.get("c").unwrap().as_bytes(), b"replaced");
+        assert_eq!(n.len(), 10);
+
+        let mut s = ffi::make_by_shade();
+        assert!(s.pin_mut().try_insert(&ffi::Shade::Dark, "dusk"));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Dark)), some("dusk"));
+        assert!(!s.pin_mut().try_insert(&ffi::Shade::Light, &pinned));
+        assert!(!s.pin_mut().try_insert(&ffi::Shade::Light, "bright"));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Light)), some("pale"));
+        assert!(!s.pin_mut().insert_or_assign(&ffi::Shade::Light, &String::from("bright")));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Light)), some("bright"));
+        assert!(!s.pin_mut().insert_or_assign(&ffi::Shade::Light, &boxed));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Light)), some("boxed"));
+        assert!(!s.pin_mut().insert_or_assign(&ffi::Shade::Dark, "a\0b"));
+        assert_eq!(bytes(ffi::shade_value(&s, ffi::Shade::Dark)), Some(b"a\0b".to_vec()));
+        assert_eq!(s.len(), 2);
+
+        let mut shades = ffi::make_shades();
+        assert!(shades.pin_mut().try_insert("sea", ffi::Shade::Dark));
+        assert!(shades.pin_mut().insert_or_assign(&k, ffi::Shade::Dark));
+        assert!(!shades.pin_mut().try_insert("sky", ffi::Shade::Light));
+        assert!(shades.get_copied("sea") == Some(ffi::Shade::Dark));
+        let mut counts = ffi::make_counts();
+        assert!(counts.pin_mut().try_insert("b", c_int(2)));
+        assert!(!counts.pin_mut().insert_or_assign(&cxx_a, c_int(3)));
+        assert_eq!(ffi::count_at(&counts, &cxx_a), 3);
+
+        assert_eq!(pinned.as_bytes(), b"pinned");
+        assert_eq!(plain.as_bytes(), b"plain");
+        assert_eq!(boxed.as_bytes(), b"boxed");
+        assert_eq!(shared.as_bytes(), b"shared");
+        assert_eq!(k.as_bytes(), b"k");
+        assert_eq!(owned, "owned");
+    }
+}
+
+/// Wants `try_insert` and `insert_or_assign` on each map with a std::string
+/// mapped type to hand a C++ string value to the shim taking `mapped_type`,
+/// the one they called before they took Rust strings, and a Rust string to
+/// its `_str_value` twin; under a std::string key, each of those split by the
+/// key's form as [`StringKeyDispatch`] wants. `.0` is how many methods
+/// dispatch on the value, `.1` how many of them also on the key.
+struct StringValueDispatch(usize, usize);
+
+impl CodeCheckerFns for StringValueDispatch {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let toks = rs.to_token_stream().to_string();
+        let cxx_arm = "autocxx :: StringForm :: Cxx (value) => ";
+        let str_arm = "autocxx :: StringForm :: Str (value) => ";
+        let targets = |segment: &str| -> Vec<String> {
+            segment
+                .match_indices("cxxbridge :: ")
+                .map(|(i, m)| {
+                    segment[i + m.len()..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect()
+                })
+                .collect()
+        };
+        let fail = |what: String| Err(TestError::RsCodeExaminationFail(what));
+        let (mut dispatches, mut keyed) = (0, 0);
+        for (at, _) in toks.match_indices(cxx_arm) {
+            let Some(split) = toks[at..].find(str_arm).map(|i| at + i) else {
+                return fail(format!("no Rust string arm after {}", &toks[at..]));
+            };
+            let end = toks[split..]
+                .find("# [doc")
+                .map_or(toks.len(), |i| split + i);
+            let (cxx, rust) = (targets(&toks[at..split]), targets(&toks[split..end]));
+            let Some(role) = ["try_insert", "insert_or_assign"].into_iter().find(|role| {
+                cxx.first()
+                    .is_some_and(|t| t.contains(&format!("_autocxx_{role}_0x")))
+            }) else {
+                return fail(format!("a C++ string value goes to {cxx:?}"));
+            };
+            let base = format!("_autocxx_{role}_0x");
+            let twin = |suffix: &str| cxx[0].replace(&base, &format!("_autocxx_{role}{suffix}_0x"));
+            let wanted: (Vec<String>, Vec<String>) = match cxx.len() {
+                1 => (vec![cxx[0].clone()], vec![twin("_str_value")]),
+                2 => {
+                    keyed += 1;
+                    (
+                        vec![cxx[0].clone(), twin("_str")],
+                        vec![twin("_str_value"), twin("_str_str_value")],
+                    )
+                }
+                _ => return fail(format!("unexpected dispatch {cxx:?} {rust:?}")),
+            };
+            if (cxx.clone(), rust.clone()) != wanted {
+                return fail(format!(
+                    "{role} dispatches to {cxx:?} {rust:?}, wanted {wanted:?}"
+                ));
+            }
+            dispatches += 1;
+        }
+        if (dispatches, keyed) != (self.0, self.1) {
+            return fail(format!(
+                "{dispatches} value dispatches, {keyed} also on the key; wanted {} and {}",
+                self.0, self.1
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// [`StringValueDispatch`] and the shims behind it for
+/// [`MAP_STRING_VALUE_FIXTURES`]'s three maps with a std::string mapped type,
+/// one of them keyed by std::string: a Rust string value is constructed in
+/// the node or assigned from its bytes, with no `std::string` of its own;
+/// the other maps have no `_str_value` shim, and their signatures and the
+/// existing value shims are as before.
+fn map_string_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
+    vec![
+        Box::new(StringValueDispatch(6, 2)),
+        Box::new(CppLineCount(
+            &["inline bool ", "_autocxx_try_insert_0x", "::key_type& key, const ", "::mapped_type& value) {"],
+            3,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_str_value_0x",
+                "::key_type& key, ::rust::Str value) {",
+                "if (autocxx_present) { return false; }",
+                "::std::forward_as_tuple(key), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            3,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_insert_or_assign_str_value_0x",
+                "::key_type& key, ::rust::Str value) {",
+                "if (autocxx_present) { autocxx_hint->second.assign(value.data(), value.size()); return false; }",
+                "::std::forward_as_tuple(key), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            3,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_str_str_value_0x",
+                "& self, ::rust::Str key, ::rust::Str value) {",
+                "::key_type autocxx_key(key.data(), key.size());",
+                "::std::forward_as_tuple(::std::move(autocxx_key)), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            1,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_insert_or_assign_str_str_value_0x",
+                "& self, ::rust::Str key, ::rust::Str value) {",
+                "if (autocxx_present) { autocxx_hint->second.assign(value.data(), value.size()); return false; }",
+                "::std::forward_as_tuple(::std::move(autocxx_key)), ::std::forward_as_tuple(value.data(), value.size())); return true; }",
+            ],
+            1,
+        )),
+        Box::new(CppLineCount(&["inline bool ", "_str_value_0x"], 8)),
+        Box::new(CppLineCount(&["inline bool ", "_str_value_0x", "mapped_type"], 0)),
+        Box::new(CppLineCount(&["inline bool ", "_str_value_0x", "autocxx_hint->second ="], 0)),
+        make_string_finder(vec![
+            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
+                .to_string(),
+            "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
+                .to_string(),
+            "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                .to_string(),
+        ]),
+    ]
+}
+
+/// [`map_string_value_rust`] over `std::map`.
+#[test]
+fn test_map_string_value_every_form() {
+    run_map_fixture_test_for(
+        "std_map_",
+        &MAP_STRING_VALUE_FIXTURES.replace("CONTAINER", "std::map"),
+        MAP_STRING_VALUE_GENERATE,
+        &[],
+        map_string_value_rust(),
+        map_string_value_checks,
+    );
+}
+
+/// [`map_string_value_rust`] over `std::unordered_map`.
+#[test]
+fn test_unordered_map_string_value_every_form() {
+    run_map_fixture_test_for(
+        UMAP,
+        &MAP_STRING_VALUE_FIXTURES.replace("CONTAINER", "std::unordered_map"),
+        MAP_STRING_VALUE_GENERATE,
+        &[],
+        map_string_value_rust(),
+        map_string_value_checks,
+    );
+}
+
+/// A value of another type does not compile under either key, and rustc
+/// names the trait.
+#[test]
+fn test_map_string_value_wrong_type_does_not_compile() {
+    for (rust, shown) in [
+        (
+            quote! { let _ = ffi::make_by_int().pin_mut().try_insert(&autocxx::c_int(1), 5); },
+            "`{integer}` is not a `StringParam`",
+        ),
+        (
+            quote! { let _ = ffi::make_by_name().pin_mut().insert_or_assign("k", &5); },
+            "`&{integer}` is not a `StringParam`",
+        ),
+        (
+            quote! { let _ = ffi::make_by_name().pin_mut().try_insert("k", String::from("v")); },
+            "String` is not a `StringParam`",
+        ),
+    ] {
+        let err = do_run_test(
+            "",
+            &MAP_STRING_VALUE_FIXTURES.replace("CONTAINER", "std::map"),
+            rust,
+            directives_from_lists(&["make_by_int", "make_by_name"], &[], None),
+            None,
+            None,
+            None,
+            "unsafe_ffi",
+            None,
+        )
+        .expect_err("a value of another type compiled");
+        match err {
+            TestError::RsBuild(diagnostics) => assert!(
+                diagnostics.contains(shown),
+                "expected rustc to say {shown}, but it said:\n{diagnostics}"
+            ),
+            other => panic!("expected a generated-Rust build failure, got {other:?}"),
+        }
+    }
 }
 
 // `index_mut` on bound std::map types.
@@ -8794,9 +12935,9 @@ fn test_map_insert_string_int() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString , value : autocxx :: c_int) -> :: core :: primitive :: bool"
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : autocxx :: c_int) -> :: core :: primitive :: bool"
                     .to_string(),
-                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -8831,9 +12972,9 @@ fn test_map_insert_int_string() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
-                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -8867,7 +13008,7 @@ fn test_map_insert_string_string() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : & cxx :: CxxString , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn insert_or_assign (self : :: core :: pin :: Pin < & mut Self > , key : impl autocxx :: StringParam , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -8961,8 +13102,9 @@ fn test_map_insert_through_shared_reference() {
     );
 }
 
-/// Class values, POD or not, get stubs for all three with the reason and no
-/// C++ behind them; `get` and `index_mut` stay.
+/// Class values, POD or not, get insertion stubs with the reason and no C++
+/// behind them; `get`, `index_mut` and `erase` stay, and `erase` destroys
+/// the entry.
 #[test]
 fn test_map_insert_class_value_is_a_stub() {
     run_map_insert_test(
@@ -8978,23 +13120,41 @@ fn test_map_insert_class_value_is_a_stub() {
             let mut m = ffi::make_tokens();
             assert_eq!(ffi::lk::id_of(m.get(&autocxx::c_int(3)).unwrap()), 9);
             assert!(m.pin_mut().index_mut(&autocxx::c_int(3)).is_some());
-            let p = ffi::make_points();
+            assert!(m.pin_mut().erase(&autocxx::c_int(3)));
+            assert!(!m.pin_mut().erase(&autocxx::c_int(3)));
+            assert!(m.get(&autocxx::c_int(3)).is_none());
+            assert!(m.is_empty());
+            let mut p = ffi::make_points();
             assert_eq!(ffi::pt_sum(&p, autocxx::c_int(7)), 3);
+            assert!(!p.pin_mut().erase(&autocxx::c_int(8)));
+            assert!(p.pin_mut().erase(&autocxx::c_int(7)));
+            assert_eq!(p.len(), 0);
         },
         || {
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
-            for method in ["try_insert", "insert_or_assign", "erase"] {
+            for method in ["try_insert", "insert_or_assign"] {
                 for reason in [
-                    "the mapped type `lk::Token` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types",
-                    "the mapped type `lk::Pt` is a class; try_insert, insert_or_assign and erase are generated only for bool, built-in integer, floating-point and std::string mapped types",
+                    "the mapped type `lk::Token` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Token\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
+                    "the mapped type `lk::Pt` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"lk::Pt\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
                 ] {
                     checks.push(Box::new(MapStubWithheld(method, reason)));
                 }
             }
             checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
             checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
-            checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool ",
+                    "_autocxx_erase_0x",
+                    "{ return self.erase(key) != 0; }",
+                ],
+                2,
+            )));
             checks.push(Box::new(CppLineCount(&["#include <tuple>"], 0)));
+            checks.push(make_string_finder(vec![
+                "pub fn erase (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: primitive :: bool".to_string(),
+                "# [doc = \"A C++ `std::map`: its size, a lookup by key and iteration. Values (not keys) may be changed in place with `index_mut`. Entries may be removed with `erase`. Neither Send nor Sync".to_string(),
+            ]));
             checks
         },
     );
@@ -9007,7 +13167,7 @@ fn test_map_insert_class_value_does_not_compile() {
         &["make_tokens", "lk::Token"],
         quote! {
             let mut m = ffi::make_tokens();
-            let _ = m.pin_mut().erase(&autocxx::c_int(3));
+            let _ = m.pin_mut().try_insert(&autocxx::c_int(3), ());
         },
         "E0599",
     );
@@ -9254,6 +13414,636 @@ fn test_map_insert_two_bridges_link() {
     .unwrap();
 }
 
+// `try_insert` and `insert_or_assign` moving in a class `movable!` names.
+
+/// Classes `movable!` names, with maps of them in `CONTAINER` and readers:
+/// one holding a `std::string` with the moves C++ declares, one move-only
+/// whose destructor records what it held, a POD and a member class.
+const MAP_MOVABLE_FIXTURES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <tuple>
+    #include <unordered_map>
+    #include <utility>
+    namespace mv {
+    inline std::string& dropped() {
+        static std::string text;
+        return text;
+    }
+    struct Label {
+        std::string text;
+    };
+    class Witness {
+    public:
+        explicit Witness(const std::string& t) : text(t) {}
+        Witness(Witness&& other) noexcept : text(std::move(other.text)) { other.text.clear(); }
+        Witness& operator=(Witness&& other) noexcept {
+            text = std::move(other.text);
+            other.text.clear();
+            return *this;
+        }
+        Witness(const Witness&) = delete;
+        Witness& operator=(const Witness&) = delete;
+        ~Witness() { dropped() = text; }
+        std::string text;
+    };
+    struct Pt {
+        uint32_t x;
+        uint32_t y;
+    };
+    struct Outer {
+        struct Value {
+            uint32_t v;
+        };
+    };
+    inline std::string last_dropped() { return dropped(); }
+    inline std::unique_ptr<Label> make_label(const std::string& text) {
+        return std::unique_ptr<Label>(new Label{text});
+    }
+    inline std::unique_ptr<Witness> make_witness(const std::string& text) {
+        return std::unique_ptr<Witness>(new Witness(text));
+    }
+    inline std::unique_ptr<Outer::Value> make_value(uint32_t v) {
+        return std::unique_ptr<Outer::Value>(new Outer::Value{v});
+    }
+    inline std::unique_ptr<CONTAINER<uint32_t, Label>> make_labels() {
+        std::unique_ptr<CONTAINER<uint32_t, Label>> m(new CONTAINER<uint32_t, Label>());
+        (*m)[1].text = \"one\";
+        return m;
+    }
+    inline std::string label_at(const CONTAINER<uint32_t, Label>& m, uint32_t key) {
+        const auto found = m.find(key);
+        return found == m.end() ? std::string() : found->second.text;
+    }
+    inline std::unique_ptr<CONTAINER<std::string, Witness>> make_witnesses() {
+        std::unique_ptr<CONTAINER<std::string, Witness>> m(new CONTAINER<std::string, Witness>());
+        m->emplace(std::piecewise_construct, std::forward_as_tuple(\"k\"), std::forward_as_tuple(\"kept\"));
+        return m;
+    }
+    inline std::string witness_at(const CONTAINER<std::string, Witness>& m, const std::string& key) {
+        const auto found = m.find(key);
+        return found == m.end() ? std::string() : found->second.text;
+    }
+    inline std::unique_ptr<CONTAINER<uint32_t, Pt>> make_pts() {
+        return std::unique_ptr<CONTAINER<uint32_t, Pt>>(new CONTAINER<uint32_t, Pt>());
+    }
+    inline uint32_t pt_sum(const CONTAINER<uint32_t, Pt>& m, uint32_t key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0 : static_cast<uint32_t>(found->second.x + found->second.y);
+    }
+    inline std::unique_ptr<CONTAINER<uint32_t, Outer::Value>> make_values() {
+        return std::unique_ptr<CONTAINER<uint32_t, Outer::Value>>(new CONTAINER<uint32_t, Outer::Value>());
+    }
+    inline uint32_t value_at(const CONTAINER<uint32_t, Outer::Value>& m, uint32_t key) {
+        const auto found = m.find(key);
+        return found == m.end() ? 0 : found->second.v;
+    }
+    }
+"};
+
+/// [`MAP_MOVABLE_FIXTURES`] over `container`.
+fn map_movable_fixtures(container: &str) -> String {
+    MAP_MOVABLE_FIXTURES.replace("CONTAINER", container)
+}
+
+/// Every function in [`MAP_MOVABLE_FIXTURES`].
+const MAP_MOVABLE_GENERATE: &[&str] = &[
+    "mv::last_dropped",
+    "mv::make_label",
+    "mv::make_witness",
+    "mv::make_value",
+    "mv::make_labels",
+    "mv::label_at",
+    "mv::make_witnesses",
+    "mv::witness_at",
+    "mv::make_pts",
+    "mv::pt_sum",
+    "mv::make_values",
+    "mv::value_at",
+];
+
+/// `movable!` for every class in [`MAP_MOVABLE_FIXTURES`].
+fn map_movable_directives() -> TokenStream {
+    directives_from_lists(
+        MAP_MOVABLE_GENERATE,
+        &["mv::Pt"],
+        Some(quote! {
+            movable!("mv::Label")
+            movable!("mv::Witness")
+            movable!("mv::Pt")
+            movable!("mv::Outer::Value")
+        }),
+    )
+}
+
+/// What every container's movable classes go through: a present key leaves
+/// both the entry and the value handed in untouched, the value destroyed
+/// unmoved; an absent key gets the value moved in, the moved-from object
+/// destroyed; `insert_or_assign` replaces; `erase` removes; C++ reads each
+/// result.
+fn map_movable_rust() -> TokenStream {
+    quote! {
+        cxx::let_cxx_string!(one = "one");
+        cxx::let_cxx_string!(two = "two");
+        cxx::let_cxx_string!(long = "a label much longer than any small-string buffer holds");
+        let mut labels = ffi::mv::make_labels();
+        assert!(labels.pin_mut().try_insert(&autocxx::c_uint(2), ffi::mv::make_label(&two)));
+        assert_eq!(ffi::mv::label_at(&labels, 2).to_str(), Ok("two"));
+        assert!(!labels.pin_mut().try_insert(&autocxx::c_uint(1), ffi::mv::make_label(&two)));
+        assert_eq!(ffi::mv::label_at(&labels, 1).to_str(), Ok("one"));
+        assert!(!labels.pin_mut().insert_or_assign(&autocxx::c_uint(1), ffi::mv::make_label(&long)));
+        assert_eq!(
+            ffi::mv::label_at(&labels, 1).to_str(),
+            Ok("a label much longer than any small-string buffer holds")
+        );
+        assert!(labels.pin_mut().insert_or_assign(&autocxx::c_uint(3), ffi::mv::make_label(&one)));
+        assert_eq!(ffi::mv::label_at(&labels, 3).to_str(), Ok("one"));
+        assert!(labels.get(&autocxx::c_uint(3)).is_some());
+        assert_eq!(labels.len(), 3);
+        assert!(labels.pin_mut().erase(&autocxx::c_uint(2)));
+        assert!(!labels.pin_mut().erase(&autocxx::c_uint(2)));
+        assert_eq!(ffi::mv::label_at(&labels, 2).to_str(), Ok(""));
+        assert_eq!(labels.len(), 2);
+
+        cxx::let_cxx_string!(k = "k");
+        cxx::let_cxx_string!(j = "j");
+        cxx::let_cxx_string!(fresh = "fresh");
+        cxx::let_cxx_string!(newer = "newer");
+        let mut witnesses = ffi::mv::make_witnesses();
+        assert!(!witnesses.pin_mut().try_insert(&k, ffi::mv::make_witness(&fresh)));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+        assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("kept"));
+        assert!(witnesses.pin_mut().try_insert(&j, ffi::mv::make_witness(&fresh)));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+        assert_eq!(ffi::mv::witness_at(&witnesses, &j).to_str(), Ok("fresh"));
+        assert!(!witnesses.pin_mut().insert_or_assign(&k, ffi::mv::make_witness(&newer)));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok(""));
+        assert_eq!(ffi::mv::witness_at(&witnesses, &k).to_str(), Ok("newer"));
+        assert!(witnesses.pin_mut().erase(&j));
+        assert_eq!(ffi::mv::last_dropped().to_str(), Ok("fresh"));
+        assert_eq!(witnesses.len(), 1);
+
+        let mut pts = ffi::mv::make_pts();
+        assert!(pts.pin_mut().try_insert(&autocxx::c_uint(5), cxx::UniquePtr::new(ffi::mv::Pt { x: 1, y: 2 })));
+        assert_eq!(ffi::mv::pt_sum(&pts, 5), 3);
+        assert!(!pts.pin_mut().try_insert(&autocxx::c_uint(5), cxx::UniquePtr::new(ffi::mv::Pt { x: 7, y: 7 })));
+        assert_eq!(ffi::mv::pt_sum(&pts, 5), 3);
+        assert!(!pts.pin_mut().insert_or_assign(&autocxx::c_uint(5), cxx::UniquePtr::new(ffi::mv::Pt { x: 7, y: 7 })));
+        assert_eq!(ffi::mv::pt_sum(&pts, 5), 14);
+        assert_eq!(pts.get(&autocxx::c_uint(5)).map(|p| p.x), Some(7));
+
+        let mut values = ffi::mv::make_values();
+        assert!(values.pin_mut().try_insert(&autocxx::c_uint(1), ffi::mv::make_value(4)));
+        assert!(values.pin_mut().insert_or_assign(&autocxx::c_uint(2), ffi::mv::make_value(6)));
+        assert!(!values.pin_mut().insert_or_assign(&autocxx::c_uint(1), ffi::mv::make_value(8)));
+        assert_eq!(ffi::mv::value_at(&values, 1), 8);
+        assert_eq!(ffi::mv::value_at(&values, 2), 6);
+        assert_eq!(values.len(), 2);
+    }
+}
+
+/// The Rust signatures of the two moving methods for each map.
+fn map_movable_signature_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
+    let mut signatures = Vec::new();
+    for (key, value) in [
+        ("& autocxx :: c_uint", "output :: mv :: Label"),
+        ("impl autocxx :: StringParam", "output :: mv :: Witness"),
+        ("& autocxx :: c_uint", "output :: mv :: Pt"),
+        ("& autocxx :: c_uint", "output :: mv :: Outer_Value"),
+    ] {
+        for method in ["try_insert", "insert_or_assign"] {
+            signatures.push(format!(
+                "pub fn {method} (self : :: core :: pin :: Pin < & mut Self > , key : {key} , value : :: cxx :: UniquePtr < {value} >) -> :: core :: primitive :: bool"
+            ));
+        }
+    }
+    vec![
+        make_string_finder(signatures),
+        Box::new(CppLineCount(
+            &[
+                "static_assert(::std::is_nothrow_move_constructible<",
+                "autocxx: movable! names ",
+            ],
+            4,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "static_assert(::std::is_nothrow_move_assignable<",
+                "autocxx: movable! names ",
+            ],
+            4,
+        )),
+        Box::new(CppLineCount(
+            &["autocxx: movable! names mv::Outer::Value, "],
+            2,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_0x",
+                "::std::move(*value)",
+            ],
+            4,
+        )),
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_insert_or_assign_0x",
+                "autocxx_hint->second = ::std::move(*value);",
+            ],
+            4,
+        )),
+        // A present key returns before anything is moved.
+        Box::new(CppLineCount(
+            &[
+                "inline bool ",
+                "_autocxx_try_insert_0x",
+                "if (autocxx_present) { return false; }",
+            ],
+            4,
+        )),
+    ]
+}
+
+/// `std::map` of each movable class, through the moving methods.
+#[test]
+fn test_map_insert_movable_classes() {
+    run_test_ex(
+        "",
+        &map_movable_fixtures("std::map"),
+        map_movable_rust(),
+        map_movable_directives(),
+        None,
+        Some(make_checks({
+            let mut checks = map_checks(&[]);
+            checks.extend(map_movable_signature_checks());
+            // The functions taking or returning a map keep their signature
+            // checks; the helpers autocxx writes have none.
+            checks.push(Box::new(CppLineCount(
+                &["static_assert(autocxx_signature_0x"],
+                8,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "static_assert(autocxx_signature_0x",
+                    "::param_is<0, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete&>(static_cast<decltype(&::mv::label_at)>(nullptr))",
+                ],
+                1,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &["autocxx_signature", "_autocxx_try_insert_0x"],
+                0,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &["autocxx_signature", "_autocxx_insert_or_assign_0x"],
+                0,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete_autocxx_try_insert_0x",
+                    "(std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete& self, const std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::key_type& key, ::std::unique_ptr<std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete::mapped_type> value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                ],
+                1,
+            )));
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool std_map_unsigned_int_mv_Label_std_less_unsigned_int_std_allocator_std_pair_const_unsigned_int_mv_Label_AutocxxConcrete_autocxx_insert_or_assign_0x",
+                    "::mapped_type> value) { const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first); if (autocxx_present) { autocxx_hint->second = ::std::move(*value); return false; } self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                ],
+                1,
+            )));
+            checks
+        })),
+        None,
+    );
+}
+
+/// `std::unordered_map` of each movable class, through the moving methods:
+/// `find`, then `emplace` only for an absent key.
+#[test]
+fn test_unordered_map_insert_movable_classes() {
+    run_test_ex(
+        "",
+        &map_movable_fixtures("std::unordered_map"),
+        map_movable_rust(),
+        map_movable_directives(),
+        None,
+        Some(make_checks({
+            let mut checks = map_checks_for(UMAP, &[]);
+            checks.extend(map_movable_signature_checks());
+            checks.push(Box::new(CppLineCount(
+                &[
+                    "inline bool std_unordered_map_unsigned_int_mv_Label_",
+                    "_autocxx_try_insert_0x",
+                    "::mapped_type> value) { const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end(); if (autocxx_present) { return false; } self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(::std::move(*value))); return true; }",
+                ],
+                1,
+            )));
+            checks
+        })),
+        None,
+    );
+}
+
+/// A null `UniquePtr` panics in Rust, naming the method and the class, and
+/// leaves the map as it was.
+#[test]
+fn test_map_insert_movable_null_panics() {
+    for container in ["std::map", "std::unordered_map"] {
+        run_test_ex(
+            "",
+            &map_movable_fixtures(container),
+            quote! {
+                let mut labels = ffi::mv::make_labels();
+                let message = |payload: Box<dyn ::core::any::Any + Send>| {
+                    payload.downcast_ref::<String>().cloned()
+                };
+                let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    labels.pin_mut().try_insert(&autocxx::c_uint(2), cxx::UniquePtr::null());
+                }))
+                .expect_err("no panic");
+                assert_eq!(
+                    message(payload).as_deref(),
+                    Some("try_insert was handed a null UniquePtr<mv::Label>, so there is no value to move into the map")
+                );
+                let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    labels.pin_mut().insert_or_assign(&autocxx::c_uint(1), cxx::UniquePtr::null());
+                }))
+                .expect_err("no panic");
+                assert_eq!(
+                    message(payload).as_deref(),
+                    Some("insert_or_assign was handed a null UniquePtr<mv::Label>, so there is no value to move into the map")
+                );
+                assert_eq!(labels.len(), 1);
+                assert_eq!(ffi::mv::label_at(&labels, 1).to_str(), Ok("one"));
+            },
+            map_movable_directives(),
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// A class `movable!` names whose move constructor, or move assignment, is
+/// not `noexcept` fails the C++ build at the assertion naming it.
+#[test]
+fn test_map_insert_movable_class_with_throwing_moves_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        #include <unordered_map>
+        namespace mv {
+        class ThrowingMove {
+        public:
+            ThrowingMove() : v(0) {}
+            ThrowingMove(ThrowingMove&& other) : v(other.v) {}
+            ThrowingMove& operator=(ThrowingMove&& other) noexcept {
+                v = other.v;
+                return *this;
+            }
+            uint32_t v;
+        };
+        class ThrowingAssign {
+        public:
+            ThrowingAssign() : v(0) {}
+            ThrowingAssign(ThrowingAssign&& other) noexcept : v(other.v) {}
+            ThrowingAssign& operator=(ThrowingAssign&& other) {
+                v = other.v;
+                return *this;
+            }
+            uint32_t v;
+        };
+        inline std::unique_ptr<std::map<uint32_t, ThrowingMove>> make_moves() {
+            return std::unique_ptr<std::map<uint32_t, ThrowingMove>>(new std::map<uint32_t, ThrowingMove>());
+        }
+        inline std::unique_ptr<std::unordered_map<uint32_t, ThrowingAssign>> make_assigns() {
+            return std::unique_ptr<std::unordered_map<uint32_t, ThrowingAssign>>(new std::unordered_map<uint32_t, ThrowingAssign>());
+        }
+        }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["mv::make_moves", "mv::make_assigns"],
+            &[],
+            Some(quote! {
+                movable!("mv::ThrowingMove")
+                movable!("mv::ThrowingAssign")
+            }),
+        ),
+        None,
+        &[
+            "autocxx: movable! names mv::ThrowingMove, which try_insert and insert_or_assign move into the map, but its move constructor may throw or cannot be called",
+            "autocxx: movable! names mv::ThrowingAssign, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called",
+        ],
+    );
+}
+
+/// A class `movable!` names which autocxx knows C++ may not destroy keeps
+/// the stubs, `erase`'s included, saying why, with no C++ behind them; one it
+/// does not name keeps the insertion stubs naming the directive, and `erase`.
+///
+/// The destructor is private only where autocxx reads the header: a map over
+/// a class C++ really may not destroy instantiates `std::pair`, whose
+/// implicitly deleted destructor MSVC's /W4 reports as C4624, and this test
+/// is about what autocxx makes of the fact, on every compiler.
+#[test]
+fn test_map_insert_movable_class_without_a_destructor_is_a_stub() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        namespace mv {
+        class Private {
+        #ifdef BINDGEN
+            ~Private() = default;
+        #endif
+        public:
+            uint32_t x;
+        };
+        struct Plain {
+            uint32_t x;
+        };
+        inline uint32_t privates(const std::map<uint32_t, Private>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        inline uint32_t plains(const std::map<uint32_t, Plain>& m) { return static_cast<uint32_t>(m.size()) + 2; }
+        }
+    "};
+    let mut checks = map_checks(&[]);
+    checks.push(Box::new(MapStubWithheld(
+        "erase",
+        "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `mv::Private`, so erase is not generated: autocxx found no destructor it may call",
+    )));
+    checks.push(Box::new(CppLineCount(
+        &["inline bool ", "_autocxx_erase_0x"],
+        1,
+    )));
+    for method in ["try_insert", "insert_or_assign"] {
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the mapped type `mv::Private` is named by movable!, but autocxx cannot move it into the map, so try_insert and insert_or_assign are not generated: autocxx found no destructor it may call",
+        )));
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the mapped type `mv::Plain` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\\\"mv::Plain\\\") directive states that it is nothrow move-constructible and nothrow move-assignable",
+        )));
+    }
+    checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+    checks.push(Box::new(CppLineCount(&["is_nothrow_move"], 0)));
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["mv::privates", "mv::plains"],
+            &[],
+            Some(quote! { movable!("mv::Private") }),
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+/// A `movable!` naming no class mapped by a bound map is refused: a
+/// misspelling, the flattened name of a member class, a class no map maps,
+/// and an enum mapped type.
+#[test]
+fn test_map_insert_unmatched_movable_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        namespace mv {
+        struct Outer {
+            struct Value {
+                uint32_t v;
+            };
+        };
+        struct Unmapped {
+            uint32_t v;
+        };
+        enum class Colour { Red, Green };
+        inline std::unique_ptr<std::map<uint32_t, Outer::Value>> make_values() {
+            return std::unique_ptr<std::map<uint32_t, Outer::Value>>(new std::map<uint32_t, Outer::Value>());
+        }
+        inline std::unique_ptr<std::map<uint32_t, Colour>> make_colours() {
+            return std::unique_ptr<std::map<uint32_t, Colour>>(new std::map<uint32_t, Colour>());
+        }
+        inline uint32_t unmapped(const Unmapped& u) { return u.v; }
+        }
+    "};
+    for request in [
+        "mv::Mispelt",
+        "mv::Outer_Value",
+        "mv::Unmapped",
+        "mv::Colour",
+    ] {
+        run_test_expect_fail_with_error_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(
+                &["mv::make_values", "mv::make_colours", "mv::unmapped"],
+                &[],
+                Some(quote! { movable!(#request) }),
+            ),
+            &format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, so it permitted nothing."),
+        );
+    }
+}
+
+/// A `movable!` naming the class mapped by a map whose methods taking a key
+/// are withheld, for its key or its functor, is matched: the map stays
+/// bound, and its insertion stubs give the reason the methods taking a key
+/// are withheld. Each map is the only one mapping the class.
+fn check_movable_class_of_a_map_withholding_its_keys(container: &str, header: &str) {
+    let ordered = container == "std::map";
+    let mut maps: Vec<(String, &'static str)> = vec![
+        (
+            format!("{container}<float, V>"),
+            "the key type `float` is floating-point",
+        ),
+        if ordered {
+            (
+                "std::map<int, V, ByDesc>".to_string(),
+                "the comparator `mk::ByDesc` is not std::less<Key>",
+            )
+        } else {
+            (
+                "std::unordered_map<int, V, ByTens>".to_string(),
+                "the hasher `mk::ByTens` is not std::hash<Key>",
+            )
+        },
+    ];
+    if ordered {
+        maps.push((
+            "std::map<Key, V>".to_string(),
+            "the key type `mk::Key` is a class, or an enum autocxx does not generate",
+        ));
+    }
+    for (map, reason) in maps {
+        let hdr = format!(
+            indoc! {"
+                #include <cstddef>
+                #include <cstdint>
+                #include <{header}>
+                namespace mk {{
+                struct V {{
+                    uint32_t v;
+                }};
+                struct Key {{
+                    int k;
+                    bool operator<(const Key& other) const {{ return k < other.k; }}
+                }};
+                struct ByDesc {{
+                    bool operator()(int a, int b) const {{ return a > b; }}
+                }};
+                struct ByTens {{
+                    std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a / 10); }}
+                }};
+                inline uint32_t count(const {map}& m) {{ return static_cast<uint32_t>(m.size()) + 1; }}
+                }}
+            "},
+            header = header,
+            map = map,
+        );
+        let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+        for method in ["try_insert", "insert_or_assign"] {
+            checks.push(Box::new(MapStubWithheld(method, reason)));
+        }
+        checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
+        checks.push(Box::new(CppLineCount(&["is_nothrow_move"], 0)));
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives_from_lists(
+                &["mk::count", "mk::V"],
+                &[],
+                Some(quote! { movable!("mk::V") }),
+            ),
+            None,
+            Some(make_checks(checks)),
+            None,
+        );
+    }
+}
+
+#[test]
+fn test_map_insert_movable_class_of_a_map_withholding_its_keys() {
+    check_movable_class_of_a_map_withholding_its_keys("std::map", "map");
+}
+
+#[test]
+fn test_unordered_map_insert_movable_class_of_a_map_withholding_its_keys() {
+    check_movable_class_of_a_map_withholding_its_keys("std::unordered_map", "unordered_map");
+}
+
 // std::unordered_map specializations, bound as std::map's are: by every
 // template argument, where the hasher and key equality are `std::hash` or
 // `std::equal_to` over an allowed argument or a class of the header's own.
@@ -9468,7 +14258,7 @@ fn assert_unordered_map_refused(hdr: &str, generate: &[&str], refused: &str) {
 const UMAP_TRANSPARENT_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<void>, std::allocator<std::pair<const int, int>>> std_unordered_map_int_int_std_hash_int_std_equal_to_void_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
 /// The reason a map under the transparent key equality gives on its stubs.
-const UMAP_TRANSPARENT_EQUALITY: &str = "the key equality is the transparent std::equal_to<void>; get is generated only for the default std::equal_to<Key>";
+const UMAP_TRANSPARENT_EQUALITY: &str = "the key equality is the transparent std::equal_to<void>; the methods taking a key are generated only for the default std::equal_to<Key>";
 
 /// The transparent key equality `std::equal_to<>`: the map binds, `len` and
 /// `iter` with it, and `get` is a stub saying why.
@@ -9816,7 +14606,7 @@ fn test_unordered_map_lookup_string_key_dropped_before_the_value_is_used() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn get (& self , key : & cxx :: CxxString) -> :: core :: option :: Option < & autocxx :: c_int >"
+                "pub fn get (& self , key : impl autocxx :: StringParam) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
                 "pub fn get_str (& self , key : & :: core :: primitive :: str) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
@@ -9942,24 +14732,19 @@ const UMAP_WITHHELD: &[(&str, &str, bool)] = &[
     ),
     (
         "float_key",
-        "the key type `float` is floating-point; get and iter are generated only for bool, built-in integer and std::string keys (NaN is not equal to itself)",
+        "the key type `float` is floating-point; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys (NaN is not equal to itself)",
         false,
     ),
     ("char_key", "the key type `char` is a character type", false),
     (
         "class_key",
-        "the key type `uw::Key` is a class or enumeration",
+        "the key type `uw::Key` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys",
         false,
     ),
     (
         "enum_key",
-        "the key type `uw::Colour` is a class or enumeration",
-        false,
-    ),
-    (
-        "enum_value",
-        "the mapped type `uw::Colour` is an enum",
-        false,
+        "the hasher `uw::ColourHash` is not std::hash<Key>",
+        true,
     ),
     (
         "vector_value",
@@ -10018,7 +14803,7 @@ fn test_unordered_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
             }
         }
         checks.push(Box::new(CppLineCount(&["_autocxx_get_0x"], 0)));
-        checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 3)));
+        checks.push(Box::new(CppLineCount(&["inline ", "_autocxx_iter_0x"], 4)));
         run_test_ex(
             "",
             UMAP_WITHHELD_FIXTURES,
@@ -11192,7 +15977,7 @@ fn test_unordered_map_insert_bool_string() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & bool , value : & cxx :: CxxString) -> :: core :: primitive :: bool"
+                "pub fn try_insert (self : :: core :: pin :: Pin < & mut Self > , key : & bool , value : impl autocxx :: StringParam) -> :: core :: primitive :: bool"
                     .to_string(),
             ])]
         },
@@ -11269,30 +16054,43 @@ fn test_unordered_map_erase_blocked_while_iter_live() {
     );
 }
 
-/// A class value and a hasher of the header's own leave all three stubs
-/// with no C++ behind them.
+/// A class value leaves the insertion stubs and keeps `erase`, which
+/// destroys the entry; a hasher of the header's own leaves all three stubs.
+/// No C++ is behind a stub.
 #[test]
 fn test_unordered_map_insert_withheld_is_a_stub() {
     run_unordered_map_insert_test(
         &["make_points", "make_by_tens"],
         &["ul::Pt"],
         quote! {
-            assert_eq!(ffi::make_points().len(), 1);
+            let mut p = ffi::make_points();
+            assert_eq!(p.len(), 1);
+            assert!(!p.pin_mut().erase(&autocxx::c_int(8)));
+            assert!(p.pin_mut().erase(&autocxx::c_int(7)));
+            assert!(p.get(&autocxx::c_int(7)).is_none());
+            assert!(p.is_empty());
             assert_eq!(ffi::make_by_tens().len(), 1);
         },
         || {
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+            for method in ["try_insert", "insert_or_assign"] {
+                checks.push(Box::new(MapStubWithheld(
+                    method,
+                    "the mapped type `ul::Pt` is a class; try_insert and insert_or_assign are generated only for",
+                )));
+            }
             for method in ["try_insert", "insert_or_assign", "erase"] {
-                for reason in [
-                    "the mapped type `ul::Pt` is a class; try_insert, insert_or_assign and erase are generated only for",
+                checks.push(Box::new(MapStubWithheld(
+                    method,
                     "the hasher `ul::ByTens` is not std::hash<Key>",
-                ] {
-                    checks.push(Box::new(MapStubWithheld(method, reason)));
-                }
+                )));
             }
             checks.push(Box::new(CppLineCount(&["_autocxx_try_insert_0x"], 0)));
             checks.push(Box::new(CppLineCount(&["_autocxx_insert_or_assign_0x"], 0)));
-            checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+            checks.push(Box::new(CppLineCount(
+                &["inline bool ", "_autocxx_erase_0x"],
+                1,
+            )));
             checks
         },
     );
@@ -11746,8 +16544,9 @@ fn test_unordered_map_new_withheld_get() {
     check_map_new_withheld_get(&UMAP_NEW);
 }
 
-/// A user comparator or hasher gets a stub with the reason, no C++ behind
-/// it and no typedef for the bridge; calling it does not compile.
+/// A user comparator or hasher gets a stub with the reason and no C++ behind
+/// it; calling it does not compile. The bridge still names the map by its
+/// own typedef.
 fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
     let user = case.user;
     run_map_new_test(case, &["user_count"], quote! {}, || {
@@ -11755,10 +16554,10 @@ fn check_map_new_user_functor_is_a_stub(case: &'static MapNewCase) {
             Box::new(MapStubWithheld("new", case.user_reason)),
             Box::new(CppLineCountOf(vec![format!("{user}_autocxx_new_0x")], 0)),
             Box::new(CppLineCountOf(
-                vec![format!("{user}_autocxx_bridged_0x")],
-                0,
+                vec![format!("typedef {user} {user}_autocxx_bridged_0x")],
+                1,
             )),
-            make_string_absence_finder(vec![format!("{user}_autocxx_bridged_0x")]),
+            make_string_finder(vec![format!("# [cxx_name = \"{user}_autocxx_bridged_0x")]),
         ]
     });
     let holder = quote::format_ident!("{}", user);
@@ -11793,6 +16592,503 @@ fn test_map_new_user_comparator_is_a_stub() {
 #[test]
 fn test_unordered_map_new_user_hasher_is_a_stub() {
     check_map_new_user_functor_is_a_stub(&UMAP_NEW);
+}
+
+/// A map of maps whose inner map has a user comparator or hasher, in one of
+/// the two containers.
+struct NestedFunctorCase {
+    container: &'static str,
+    header: &'static str,
+    prefix: &'static str,
+    /// The inner map's functor.
+    functor: &'static str,
+    /// An empty inner map, which C++ cannot default-construct.
+    make_inner: &'static str,
+    /// The start of the reason the inner map's own `new` stub gives.
+    inner_reason: &'static str,
+    /// The reason the outer map over inner maps of `nn::Sealed` gives on its
+    /// `erase` stub.
+    sealed_erase: &'static str,
+}
+
+const MAP_NESTED_FUNCTOR: NestedFunctorCase = NestedFunctorCase {
+    container: "std::map",
+    header: "map",
+    prefix: "std_map_",
+    functor: "ByDesc",
+    make_inner: "Inner(ByDesc(0))",
+    inner_reason: "the comparator `nn::ByDesc` is not the standard library's default",
+    sealed_erase: "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `std::map<int, nn::Sealed, nn::ByDesc, std::allocator<std::pair<const int, nn::Sealed>>>`, so erase is not generated: destroying one destroys its `nn::Sealed` entries: autocxx found no destructor it may call",
+};
+
+const UMAP_NESTED_FUNCTOR: NestedFunctorCase = NestedFunctorCase {
+    container: "std::unordered_map",
+    header: "unordered_map",
+    prefix: UMAP,
+    functor: "ByTens",
+    make_inner: "Inner(1, ByTens(0))",
+    inner_reason: "the hasher `nn::ByTens` is not the standard library's default",
+    sealed_erase: "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `std::unordered_map<int, nn::Sealed, nn::ByTens, std::equal_to<int>, std::allocator<std::pair<const int, nn::Sealed>>>`, so erase is not generated: destroying one destroys its `nn::Sealed` entries: autocxx found no destructor it may call",
+};
+
+/// Maps of maps whose inner maps have functors without default constructors:
+/// one over a class counting its live objects, and one over a class whose
+/// destructor is private where autocxx reads the header. A real compiler
+/// sees a public one: MSVC's /W4 reports `std::pair`'s implicitly deleted
+/// destructor as C4624.
+fn map_nested_functor_fixtures(case: &NestedFunctorCase) -> String {
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <{header}>
+            namespace nn {{
+            inline int& live() {{ static int n = 0; return n; }}
+            struct Counted {{
+                explicit Counted(int value) : v(value) {{ ++live(); }}
+                Counted(const Counted& other) : v(other.v) {{ ++live(); }}
+                Counted& operator=(const Counted& other) {{ v = other.v; return *this; }}
+                ~Counted() {{ --live(); }}
+                int v;
+            }};
+            class Sealed {{
+            #ifdef BINDGEN
+                ~Sealed() = default;
+            #endif
+            public:
+                uint32_t x;
+            }};
+            struct ByDesc {{
+                explicit ByDesc(int) {{}}
+                bool operator()(int a, int b) const {{ return a > b; }}
+            }};
+            struct ByTens {{
+                explicit ByTens(int) {{}}
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a / 10); }}
+            }};
+            using Inner = {container}<int, Counted, {functor}>;
+            using Outer = {container}<int, Inner>;
+            using SealedOuter = {container}<int, {container}<int, Sealed, {functor}>>;
+            inline uint32_t live_counted() {{ return static_cast<uint32_t>(live()); }}
+            inline void add_counted(Outer& m, int outer, int key, int value) {{
+                auto found = m.find(outer);
+                if (found == m.end()) {{
+                    found = m.emplace(outer, {make_inner}).first;
+                }}
+                found->second.emplace(key, Counted(value));
+            }}
+            inline uint32_t counted_at(const Outer& m, int outer, int key) {{
+                const auto found = m.find(outer);
+                if (found == m.end()) {{
+                    return 0u;
+                }}
+                const auto inner = found->second.find(key);
+                return inner == found->second.end() ? 0u : static_cast<uint32_t>(inner->second.v);
+            }}
+            inline uint32_t sealed_count(const SealedOuter& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        header = case.header,
+        container = case.container,
+        functor = case.functor,
+        make_inner = case.make_inner,
+    )
+}
+
+/// The outer map gets `new` and `erase`: an empty outer map holds no inner
+/// map, and destroying an inner map default-constructs none of its functors.
+/// Erasing an entry and dropping the map destroy every value of the inner
+/// maps. The inner map keeps its `new` stub, as its functor has no default
+/// constructor. Over a class C++ may not destroy, the outer `new` and
+/// `erase` stay stubs naming the class.
+fn check_map_of_maps_with_inner_functor(case: &'static NestedFunctorCase) {
+    let mut checks = map_checks_for(case.prefix, &[]);
+    checks.push(Box::new(MapStubWithheld("new", case.inner_reason)));
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "dropping the map destroys its `nn::Sealed` entries, and autocxx cannot establish that C++ can destroy one: autocxx found no destructor it may call",
+    )));
+    checks.push(Box::new(MapStubWithheld("erase", case.sealed_erase)));
+    checks.push(Box::new(CppLineCount(
+        &[
+            "inline ::std::unique_ptr<",
+            "_autocxx_new_0x",
+            "() { return ::std::unique_ptr<",
+        ],
+        1,
+    )));
+    checks.push(Box::new(CppLineCount(
+        &["inline bool ", "_autocxx_erase_0x"],
+        1,
+    )));
+    run_test_ex(
+        "",
+        &map_nested_functor_fixtures(case),
+        quote! {
+            assert_eq!(ffi::nn::live_counted(), 0);
+            {
+                let mut m = ffi::nn::Outer::new();
+                assert!(m.is_empty());
+                ffi::nn::add_counted(m.pin_mut(), autocxx::c_int(1), autocxx::c_int(5), autocxx::c_int(6));
+                ffi::nn::add_counted(m.pin_mut(), autocxx::c_int(1), autocxx::c_int(7), autocxx::c_int(8));
+                ffi::nn::add_counted(m.pin_mut(), autocxx::c_int(2), autocxx::c_int(9), autocxx::c_int(10));
+                assert_eq!(m.len(), 2);
+                assert_eq!(ffi::nn::live_counted(), 3);
+                assert_eq!(ffi::nn::counted_at(&m, autocxx::c_int(1), autocxx::c_int(7)), 8);
+                assert!(m.pin_mut().erase(&autocxx::c_int(1)));
+                assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+                assert_eq!(m.len(), 1);
+                assert_eq!(ffi::nn::live_counted(), 1);
+                assert_eq!(ffi::nn::counted_at(&m, autocxx::c_int(1), autocxx::c_int(7)), 0);
+                assert_eq!(ffi::nn::counted_at(&m, autocxx::c_int(2), autocxx::c_int(9)), 10);
+            }
+            assert_eq!(ffi::nn::live_counted(), 0);
+        },
+        directives_from_lists(
+            &[
+                "nn::Counted",
+                "nn::Sealed",
+                "nn::live_counted",
+                "nn::add_counted",
+                "nn::counted_at",
+                "nn::sealed_count",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_of_maps_with_inner_comparator_gets_new_and_erase() {
+    check_map_of_maps_with_inner_functor(&MAP_NESTED_FUNCTOR);
+}
+
+#[test]
+fn test_unordered_map_of_maps_with_inner_hasher_gets_new_and_erase() {
+    check_map_of_maps_with_inner_functor(&UMAP_NESTED_FUNCTOR);
+}
+
+/// Maps of maps in `container` whose inner maps' functors or hashed keys
+/// decide whether C++ can destroy an inner map.
+struct HeldMapCase {
+    container: &'static str,
+    prefix: &'static str,
+    /// A standard library functor specialization, not the default.
+    standard: &'static str,
+    /// The role the functor class plays in the inner map.
+    role: &'static str,
+    /// The inner map over `nf::SealedFunctor`, as C++ spells it.
+    sealed_inner: &'static str,
+    /// The inner map over `nf::Blocked`, as C++ spells it.
+    blocked_inner: &'static str,
+}
+
+const MAP_HELD: HeldMapCase = HeldMapCase {
+    container: "std::map",
+    prefix: "std_map_",
+    standard: "std::less<long>",
+    role: "comparator",
+    sealed_inner:
+        "std::map<int, int, nf::SealedFunctor, std::allocator<std::pair<const int, int>>>",
+    blocked_inner: "std::map<int, int, nf::Blocked, std::allocator<std::pair<const int, int>>>",
+};
+
+const UMAP_HELD: HeldMapCase = HeldMapCase {
+    container: "std::unordered_map",
+    prefix: UMAP,
+    standard: "std::hash<long>",
+    role: "hasher",
+    sealed_inner: "std::unordered_map<int, int, nf::SealedFunctor, std::equal_to<int>, std::allocator<std::pair<const int, int>>>",
+    blocked_inner: "std::unordered_map<int, int, nf::Blocked, std::equal_to<int>, std::allocator<std::pair<const int, int>>>",
+};
+
+/// A functor class whose destructor is private where autocxx reads the
+/// header and public where a compiler does (MSVC's /W4 reports `std::pair`'s
+/// implicitly deleted destructor as C4624), one `block!` blocks, a class key
+/// with an enabled `std::hash` autocxx cannot see is enabled, and an enum
+/// key, which the standard library hashes.
+fn map_held_fixtures(case: &HeldMapCase) -> String {
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <functional>
+            #include <map>
+            #include <unordered_map>
+            namespace nf {{
+            struct Cls {{
+                int v;
+                bool operator==(const Cls& other) const {{ return v == other.v; }}
+            }};
+            enum class Colour {{ Red, Green }};
+            class SealedFunctor {{
+            #ifdef BINDGEN
+                ~SealedFunctor() = default;
+            #endif
+            public:
+                bool operator()(int a, int b) const {{ return a < b; }}
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            struct Blocked {{
+                bool operator()(int a, int b) const {{ return a < b; }}
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            }}
+            namespace std {{
+            template <> struct hash<nf::Cls> {{
+                std::size_t operator()(const nf::Cls& c) const {{ return static_cast<std::size_t>(c.v); }}
+            }};
+            }}
+            namespace nf {{
+            using Standard = {container}<int, {container}<int, int, {standard}>>;
+            using Sealed = {container}<int, {container}<int, int, SealedFunctor>>;
+            using BlockedOuter = {container}<int, {container}<int, int, Blocked>>;
+            using ClassKeyed = {container}<int, std::unordered_map<Cls, int>>;
+            using ColourKeyed = {container}<int, std::unordered_map<Colour, int>>;
+            using IntKeyed = {container}<int, std::unordered_map<int, int>>;
+            using Greater = std::map<int, std::map<int, int, std::greater<int>>>;
+            inline uint32_t standard(const Standard& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t sealed(const Sealed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t blocked(const BlockedOuter& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t class_keyed(const ClassKeyed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t colour_keyed(const ColourKeyed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t int_keyed(const IntKeyed& m) {{ return static_cast<uint32_t>(m.size()); }}
+            inline uint32_t greater(const Greater& m) {{ return static_cast<uint32_t>(m.size()); }}
+            }}
+        "},
+        container = case.container,
+        standard = case.standard,
+    )
+}
+
+/// Destroying an inner map destroys its functors and needs its hasher
+/// enabled. The outer map gets `new` and `erase` over a standard library
+/// functor specialization other than the default, and over inner `std::unordered_map`s keyed by an
+/// enum or an int. Over a functor class C++ may not destroy, a blocked one
+/// and a class key whose `std::hash` autocxx cannot see is enabled, both are
+/// stubs saying why.
+fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
+    let role = case.role;
+    let mut checks = map_checks_for(case.prefix, &[]);
+    let sealed_why = format!(
+        "destroying a `{}` destroys its {role} `nf::SealedFunctor`, and autocxx cannot establish that C++ can destroy one: autocxx found no destructor it may call",
+        case.sealed_inner
+    );
+    let blocked_why = format!(
+        "destroying a `{}` destroys its {role} `nf::Blocked`, and autocxx cannot establish that C++ can destroy one: ",
+        case.blocked_inner
+    );
+    let hash_why = "the hasher `std::hash<nf::Cls>` hashes `nf::Cls`, which the standard library does not hash; autocxx cannot establish that it is enabled";
+    // Specialization completion does not model `std::greater`: the map over
+    // one is an opaque type, with no map surface.
+    checks.push(make_string_absence_finder(vec!["std_greater".to_string()]));
+    let class_keyed_inner =
+        "std::unordered_map<nf::Cls, int, std::hash<nf::Cls>, std::equal_to<nf::Cls>, std::allocator<std::pair<const nf::Cls, int>>>";
+    for (inner, why) in [
+        (case.sealed_inner, sealed_why),
+        (case.blocked_inner, blocked_why),
+        // The doc's closing quote: not the "and default-constructible" a
+        // map's own `new` adds.
+        (class_keyed_inner, format!("{hash_why}\"]")),
+    ] {
+        checks.push(Box::new(MapStubWithheldOwned(
+            "erase",
+            format!("erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `{inner}`, so erase is not generated: {why}"),
+        )));
+        checks.push(Box::new(MapStubWithheldOwned("new", why)));
+    }
+    run_test_ex(
+        "",
+        &map_held_fixtures(case),
+        quote! {
+            let mut m = ffi::nf::Standard::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::standard(&m), 0);
+            let mut m = ffi::nf::ColourKeyed::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::colour_keyed(&m), 0);
+            let mut m = ffi::nf::IntKeyed::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::int_keyed(&m), 0);
+        },
+        directives_from_lists(
+            &[
+                "nf::standard",
+                "nf::sealed",
+                "nf::blocked",
+                "nf::class_keyed",
+                "nf::colour_keyed",
+                "nf::int_keyed",
+                "nf::greater",
+                "nf::SealedFunctor",
+                "nf::Colour",
+            ],
+            &[],
+            Some(quote! { block!("nf::Blocked") }),
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_of_maps_destroying_inner_functors_and_hashers() {
+    check_map_of_maps_destroying_inner_functors(&MAP_HELD);
+}
+
+#[test]
+fn test_unordered_map_of_maps_destroying_inner_functors_and_hashers() {
+    check_map_of_maps_destroying_inner_functors(&UMAP_HELD);
+}
+
+/// Maps of `container` whose mapped type is a `std::pair` or `const int`, and
+/// for a `std::map` one keyed by a `std::pair`; one maps a pair over a class
+/// whose destructor is private where autocxx reads the header, and public
+/// where a compiler does, as in [`map_nested_functor_fixtures`].
+fn map_pair_and_const_fixtures(container: &str, header: &str) -> String {
+    let pair_keyed = if container == "std::map" {
+        indoc! {"
+            using PairKeyed = std::map<std::pair<int, int>, int>;
+            inline void put_pair_key(PairKeyed& m, int a, int b, int value) { m.emplace(std::make_pair(a, b), value); }
+            inline uint32_t pair_key_at(const PairKeyed& m, int a, int b) {
+                const auto found = m.find(std::make_pair(a, b));
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+            }
+        "}
+    } else {
+        ""
+    };
+    format!(
+        indoc! {"
+            #include <cstddef>
+            #include <cstdint>
+            #include <{header}>
+            #include <string>
+            #include <utility>
+            namespace np {{
+            class Sealed {{
+            #ifdef BINDGEN
+                ~Sealed() = default;
+            #endif
+            public:
+                uint32_t x;
+            }};
+            using PairValued = {container}<int, std::pair<int, std::string>>;
+            using ConstValued = {container}<int, const int>;
+            using SealedPairs = {container}<int, std::pair<int, Sealed>>;
+            inline void put_pair(PairValued& m, int key, int length) {{
+                m.emplace(key, std::make_pair(length, std::string(static_cast<std::size_t>(length), 'x')));
+            }}
+            inline uint32_t pair_length(const PairValued& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second.second.size());
+            }}
+            inline void put_const(ConstValued& m, int key, int value) {{ m.emplace(key, value); }}
+            inline uint32_t const_at(const ConstValued& m, int key) {{
+                const auto found = m.find(key);
+                return found == m.end() ? 0u : static_cast<uint32_t>(found->second);
+            }}
+            inline uint32_t sealed_pairs(const SealedPairs& m) {{ return static_cast<uint32_t>(m.size()); }}
+            {pair_keyed}}}
+        "},
+        header = header,
+        container = container,
+        pair_keyed = pair_keyed,
+    )
+}
+
+/// `new` for a map whose key or mapped type is a `std::pair` or `const`:
+/// C++ destroys a pair by destroying its members and a `const int` as an
+/// `int`. The methods taking a key stay stubs over such types, `erase`
+/// among them. A pair over a class C++ may not destroy keeps the `new` stub.
+fn check_map_new_pair_and_const(container: &str, header: &str, prefix: &str) {
+    let ordered = container == "std::map";
+    let mut generate = vec![
+        "np::Sealed",
+        "np::put_pair",
+        "np::pair_length",
+        "np::put_const",
+        "np::const_at",
+        "np::sealed_pairs",
+    ];
+    let pair_keyed = if ordered {
+        generate.extend(["np::put_pair_key", "np::pair_key_at"]);
+        quote! {
+            let mut k = ffi::np::PairKeyed::new();
+            assert!(k.is_empty());
+            ffi::np::put_pair_key(k.pin_mut(), autocxx::c_int(1), autocxx::c_int(2), autocxx::c_int(3));
+            ffi::np::put_pair_key(k.pin_mut(), autocxx::c_int(2), autocxx::c_int(1), autocxx::c_int(4));
+            assert_eq!(k.len(), 2);
+            assert_eq!(ffi::np::pair_key_at(&k, autocxx::c_int(1), autocxx::c_int(2)), 3);
+            assert_eq!(ffi::np::pair_key_at(&k, autocxx::c_int(2), autocxx::c_int(1)), 4);
+        }
+    } else {
+        quote! {}
+    };
+    let mut checks = map_checks_for(prefix, &[]);
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "dropping the map destroys its `np::Sealed` entries, and autocxx cannot establish that C++ can destroy one: autocxx found no destructor it may call",
+    )));
+    checks.push(Box::new(MapStubWithheld(
+        "erase",
+        "the mapped type `const int` is not supported",
+    )));
+    checks.push(Box::new(MapStubWithheld(
+        "erase",
+        "the mapped type `std::pair<int, std::basic_string<",
+    )));
+    if ordered {
+        checks.push(Box::new(MapStubWithheld(
+            "erase",
+            "the key type `std::pair<int, int>` is not supported",
+        )));
+    }
+    checks.push(Box::new(CppLineCount(
+        &[
+            "inline ::std::unique_ptr<",
+            "_autocxx_new_0x",
+            "() { return ::std::unique_ptr<",
+        ],
+        if ordered { 3 } else { 2 },
+    )));
+    checks.push(Box::new(CppLineCount(&["_autocxx_erase_0x"], 0)));
+    run_test_ex(
+        "",
+        &map_pair_and_const_fixtures(container, header),
+        quote! {
+            let mut p = ffi::np::PairValued::new();
+            assert!(p.is_empty());
+            ffi::np::put_pair(p.pin_mut(), autocxx::c_int(1), autocxx::c_int(40));
+            assert_eq!(p.len(), 1);
+            assert_eq!(ffi::np::pair_length(&p, autocxx::c_int(1)), 40);
+            let mut c = ffi::np::ConstValued::new();
+            ffi::np::put_const(c.pin_mut(), autocxx::c_int(2), autocxx::c_int(3));
+            ffi::np::put_const(c.pin_mut(), autocxx::c_int(2), autocxx::c_int(4));
+            assert_eq!(c.len(), 1);
+            assert_eq!(ffi::np::const_at(&c, autocxx::c_int(2)), 3);
+            #pair_keyed
+        },
+        directives_from_lists(&generate, &[], None),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+#[test]
+fn test_map_new_pair_and_const_types() {
+    check_map_new_pair_and_const("std::map", "map", "std_map_");
+}
+
+#[test]
+fn test_unordered_map_new_pair_and_const_types() {
+    check_map_new_pair_and_const("std::unordered_map", "unordered_map", UMAP);
 }
 
 /// Every map `get` is withheld from has `new` but those named here, whose
@@ -12026,6 +17322,122 @@ fn test_unordered_map_new_two_bridges_link() {
     check_map_new_two_bridges_link(&UMAP_NEW);
 }
 
+/// One map with `new` and one whose `new` is a stub, each handed to both of
+/// two `include_cpp!` blocks in a `UniquePtr` by C++ functions of the block's
+/// own: each block names each map by its own typedef, so the `UniquePtr`
+/// support cxx defines for it is distinct, and both link.
+fn check_map_unique_ptr_two_bridges_link(case: &'static MapNewCase) {
+    let container = case.container;
+    let header = case.header;
+    let user = case.user_arguments;
+    let hdr = format!(
+        indoc! {"
+            #include <cstddef>
+            #include <functional>
+            #include <memory>
+            #include <{header}>
+            namespace nw {{
+            struct ByDesc {{
+                bool operator()(int a, int b) const {{ return a > b; }}
+            }};
+            struct Hasher {{
+                std::size_t operator()(int a) const {{ return static_cast<std::size_t>(a); }}
+            }};
+            inline std::unique_ptr<{container}<int, int>> plain_one() {{
+                std::unique_ptr<{container}<int, int>> m(new {container}<int, int>());
+                (*m)[1] = 2;
+                return m;
+            }}
+            inline std::unique_ptr<{container}<int, int>> plain_two() {{
+                std::unique_ptr<{container}<int, int>> m(new {container}<int, int>());
+                (*m)[3] = 4;
+                (*m)[5] = 6;
+                return m;
+            }}
+            inline std::unique_ptr<{container}<{user}>> user_one() {{
+                std::unique_ptr<{container}<{user}>> m(new {container}<{user}>());
+                (*m)[7] = 8;
+                return m;
+            }}
+            inline std::unique_ptr<{container}<{user}>> user_two() {{
+                std::unique_ptr<{container}<{user}>> m(new {container}<{user}>());
+                (*m)[9] = 10;
+                (*m)[11] = 12;
+                return m;
+            }}
+            }}
+        "},
+        header = header,
+        container = container,
+        user = user
+    );
+    let plain = quote::format_ident!("{}", case.int_int);
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("nw::plain_one")
+            generate!("nw::user_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("nw::plain_two")
+            generate!("nw::user_two")
+        }
+        fn main() {
+            let one = ffi::nw::plain_one();
+            assert_eq!(one.len(), 1);
+            assert_eq!(one.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            let two = ffi2::nw::plain_two();
+            assert_eq!(two.len(), 2);
+            assert_eq!(two.get(&autocxx::c_int(5)), Some(&autocxx::c_int(6)));
+            let made = ffi2::#plain::new();
+            assert!(made.is_empty());
+            let user_one = ffi::nw::user_one();
+            assert_eq!(user_one.len(), 1);
+            let user_two = ffi2::nw::user_two();
+            assert_eq!(user_two.len(), 2);
+            assert!(!user_two.is_empty());
+        }
+    };
+    do_run_test_manual(
+        "",
+        &hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(DistinctCppNames {
+                prefix: "typedef ",
+                parts: &["_autocxx_bridged_0x"],
+                count: 4,
+            }),
+            Box::new(CppLineCountOf(
+                vec![format!("typedef {0} {0}_autocxx_bridged_0x", case.user)],
+                2,
+            )),
+            Box::new(CppLineCountOf(
+                vec![format!("{}_autocxx_new_0x", case.user)],
+                0,
+            )),
+        ])),
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_map_unique_ptr_two_bridges_link() {
+    check_map_unique_ptr_two_bridges_link(&MAP_NEW);
+}
+
+#[test]
+fn test_unordered_map_unique_ptr_two_bridges_link() {
+    check_map_unique_ptr_two_bridges_link(&UMAP_NEW);
+}
+
 /// Under `unsafe_references_wrapped`, which withholds `get`, `new` is
 /// generated: it hands out an owner, not a reference. autocxx accepts the
 /// policy only on nightly Rust.
@@ -12066,22 +17478,17 @@ fn test_unordered_map_new_under_wrapped_references() {
 }
 
 /// The holder doc says a map with `new` is created with it, and keeps its
-/// old wording where `new` is a stub.
+/// old wording where `new` is a stub. It names only the methods the map has:
+/// every one for an int map, and only iteration beside the size where a user
+/// comparator or hasher withholds the methods taking a key.
 fn check_map_new_holder_doc(case: &'static MapNewCase) {
     let container = case.container;
-    let doc = |owned: &str| {
-        format!(
-            "A C++ `{container}`: its size, a lookup by key and iteration; values (not keys) may be changed in place with `index_mut`. Neither Send nor Sync, and {owned}."
-        )
-    };
     let with_new = format!(
-        "# [doc = \"{}\"] impl {} {{",
-        doc("created empty with `new()` or owned through a smart pointer C++ hands over"),
+        "# [doc = \"A C++ `{container}`: its size, a lookup by key and iteration. Values (not keys) may be changed in place with `index_mut`. Entries may be added with `try_insert` and `insert_or_assign` and removed with `erase`. Neither Send nor Sync, and created empty with `new()` or owned through a smart pointer C++ hands over.\"] impl {} {{",
         case.int_int
     );
     let with_stub = format!(
-        "# [doc = \"{}\"] impl {} {{",
-        doc("owned only through a smart pointer C++ hands over"),
+        "# [doc = \"A C++ `{container}`: its size and iteration. Neither Send nor Sync, and owned only through a smart pointer C++ hands over.\"] impl {} {{",
         case.user
     );
     run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
@@ -12103,8 +17510,8 @@ fn test_unordered_map_new_holder_doc() {
 }
 
 /// Wants the bridge's declaration of the map `.0` to carry a `cxx_name` of
-/// `<.0>_autocxx_bridged_0x<hash>` if `.1`, and no `cxx_name` otherwise.
-struct BridgeTypeCxxName(&'static str, bool);
+/// `<.0>_autocxx_bridged_0x<hash>`.
+struct BridgeTypeCxxName(&'static str);
 
 impl CodeCheckerFns for BridgeTypeCxxName {
     fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
@@ -12121,14 +17528,9 @@ impl CodeCheckerFns for BridgeTypeCxxName {
             .filter(|attribute| before[*attribute..].ends_with("\"] "))
             .map(|attribute| &before[attribute + "# [cxx_name = \"".len()..at - "\"] ".len()]);
         let wanted = format!("{}_autocxx_bridged_0x", self.0);
-        let ok = match named {
-            Some(name) => {
-                self.1
-                    && name.starts_with(&wanted)
-                    && name[wanted.len()..].chars().all(|c| c.is_ascii_hexdigit())
-            }
-            None => !self.1,
-        };
+        let ok = named.is_some_and(|name| {
+            name.starts_with(&wanted) && name[wanted.len()..].chars().all(|c| c.is_ascii_hexdigit())
+        });
         if ok {
             Ok(())
         } else {
@@ -12139,13 +17541,13 @@ impl CodeCheckerFns for BridgeTypeCxxName {
     }
 }
 
-/// A map with `new` is named in its bridge by its per-bridge typedef; a map
-/// whose `new` is a stub keeps its own name.
+/// A map is named in its bridge by its per-bridge typedef, whether `new` is
+/// generated or a stub.
 fn check_map_new_bridge_name(case: &'static MapNewCase) {
     run_map_new_test(case, &["int_at", "user_count"], quote! {}, || {
         vec![
-            Box::new(BridgeTypeCxxName(case.int_int, true)),
-            Box::new(BridgeTypeCxxName(case.user, false)),
+            Box::new(BridgeTypeCxxName(case.int_int)),
+            Box::new(BridgeTypeCxxName(case.user)),
         ]
     });
 }
@@ -12158,6 +17560,698 @@ fn test_map_new_bridge_name() {
 #[test]
 fn test_unordered_map_new_bridge_name() {
     check_map_new_bridge_name(&UMAP_NEW);
+}
+
+// The signature check: a static_assert in the generated C++ that each
+// parameter and return naming a bound map has the type autocxx bound it as,
+// read off the compiler with `decltype(&f)`. Made only where `&f` names one
+// function: for a free function, where C++ declares nothing else of that name
+// in that namespace; for a member function, where the class declares nothing
+// else of that name, and then through a partial specialization which applies
+// only where `&C::f` is valid.
+
+/// The checks wanted of a free function: `parts` on exactly one line.
+fn free_signature_check(parts: &'static [&'static str]) -> autocxx_integration_tests::CodeChecker {
+    Box::new(CppLineCount(parts, 1))
+}
+
+/// Wants no line of the generated C++ to contain any of `patterns`.
+fn no_signature_check(patterns: &'static [&'static str]) -> autocxx_integration_tests::CodeChecker {
+    Box::new(CppMatcher::new(&[], patterns))
+}
+
+/// Free functions taking and returning a std::map in each shape the check
+/// spells, through a typedef and directly, in a namespace.
+#[test]
+fn test_map_signature_check_free_functions() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        namespace shelf {
+        using Ints = std::map<int, int>;
+        inline std::unique_ptr<std::map<int, int>> make() {
+            auto m = std::make_unique<std::map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline std::map<int, int> copy(const Ints& m) { return m; }
+        inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        inline uint32_t count_alias(const Ints& m) { return static_cast<uint32_t>(m.size()); }
+        inline void fill(std::map<int, int>& m) { m[5] = 6; }
+        }
+    "};
+    run_map_test(
+        hdr,
+        &[
+            "shelf::make",
+            "shelf::copy",
+            "shelf::count",
+            "shelf::count_alias",
+            "shelf::fill",
+        ],
+        quote! {
+            let mut m = ffi::shelf::make();
+            ffi::shelf::fill(m.pin_mut());
+            assert_eq!(ffi::shelf::count(&m), 2);
+            assert_eq!(ffi::shelf::count_alias(&m), 2);
+            assert_eq!(ffi::shelf::copy(&m).len(), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::shelf::make)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&::shelf::copy)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::count_alias)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::shelf::fill)>(nullptr))"]),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_0x"], 6)),
+                Box::new(CppLineCount(&["struct autocxx_signature_0x"], 1)),
+            ]
+        },
+    );
+}
+
+/// Member functions, const, mutable and static, taking and returning a
+/// std::map in each shape the check spells.
+#[test]
+fn test_map_signature_check_methods() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        class Shelf {
+        public:
+            uint32_t count(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()); }
+            void fill(std::map<int, int>& m) { m[7] = 8; }
+            std::unique_ptr<std::map<int, int>> make() const {
+                auto m = std::make_unique<std::map<int, int>>();
+                (*m)[1] = 2;
+                return m;
+            }
+            std::map<int, int> copy(const std::map<int, int>& m) const { return m; }
+            static uint32_t measure(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        };
+    "};
+    run_map_test(
+        hdr,
+        &["Shelf"],
+        quote! {
+            let mut shelf = ffi::Shelf::new().within_unique_ptr();
+            let mut m = shelf.make();
+            shelf.pin_mut().fill(m.pin_mut());
+            assert_eq!(shelf.count(&m), 2);
+            assert_eq!(ffi::Shelf::measure(&m), 2);
+            assert_eq!(shelf.copy(&m).len(), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                Box::new(CppLineCount(&["decltype(void(&C::count))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::fill))",
+                    "::param_is<0, std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::make))",
+                    "::return_is<std::unique_ptr<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::copy))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::copy))",
+                    "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::copy)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["decltype(void(&C::measure))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::measure)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Shelf>::value"], 6)),
+            ]
+        },
+    );
+}
+
+/// A method of a member class, named through the class it is nested in, and
+/// free functions over a map whose value is a member class.
+#[test]
+fn test_map_signature_check_of_member_classes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ns {
+        struct Outer {
+            struct Value { int a; };
+            struct Inner {
+                uint32_t count(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+        };
+        using Values = std::map<int, Outer::Value>;
+        inline uint32_t count_values(const std::map<int, Outer::Value>& m) { return static_cast<uint32_t>(m.size()) + 2; }
+        inline void put(std::map<int, Outer::Value>& m, int k) { m[k].a = k; }
+        }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["ns::Outer::Inner", "ns::Values", "ns::count_values", "ns::put"]),
+        quote! {
+            let mut m = ffi::ns::Values::new();
+            ffi::ns::put(m.pin_mut(), autocxx::c_int(4));
+            assert_eq!(ffi::ns::count_values(&m), 3);
+            let inner = ffi::ns::Outer_Inner::new().within_unique_ptr();
+            assert_eq!(inner.count(&ffi::make_default()), 2);
+        },
+        &[
+            MAP_INT_INT_TYPEDEF,
+            "typedef std::map<int, ns::Outer::Value, std::less<int>, std::allocator<std::pair<const int, ns::Outer::Value>>>",
+        ],
+        || {
+            vec![
+                free_signature_check(&["::param_is<0, const std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::count_values)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, std_map_int_ns_Outer_Value", "AutocxxConcrete&>(static_cast<decltype(&::ns::put)>(nullptr))"]),
+                Box::new(CppLineCount(&["decltype(void(&C::count))",
+                    "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::count)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::ns::Outer::Inner>::value"], 1)),
+            ]
+        },
+    );
+}
+
+/// The same for std::unordered_map, a free function and a method.
+#[test]
+fn test_unordered_map_signature_check_free_function_and_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <unordered_map>
+        inline std::unique_ptr<std::unordered_map<int, int>> make() {
+            auto m = std::make_unique<std::unordered_map<int, int>>();
+            (*m)[1] = 2;
+            return m;
+        }
+        inline uint32_t count(const std::unordered_map<int, int>& m) {
+            return static_cast<uint32_t>(m.size());
+        }
+        struct Tally {
+            void fill(std::unordered_map<int, int>& m) const { m[3] = 4; }
+        };
+    "};
+    run_unordered_map_test(
+        "",
+        hdr,
+        &["make", "count", "Tally"],
+        quote! {
+            let mut m = ffi::make();
+            ffi::Tally::new().within_unique_ptr().fill(m.pin_mut());
+            assert_eq!(ffi::count(&m), 2);
+        },
+        &[UMAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::return_is<std::unique_ptr<std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>>(static_cast<decltype(&::make)>(nullptr))"]),
+                free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                Box::new(CppLineCount(&["decltype(void(&C::fill))",
+                    "::param_is<0, std_unordered_map_int_int_std_hash_int_std_equal_to_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&C::fill)>(nullptr))"], 1)),
+                Box::new(CppLineCount(&["static_assert(autocxx_signature_check", "<::Tally>::value"], 1)),
+            ]
+        },
+    );
+}
+
+/// A map parameter of a function whose header has no bound map in any other
+/// position, and a function with none at all: only the first is checked.
+#[test]
+fn test_map_signature_check_only_positions_naming_a_map() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        inline uint32_t count(const std::map<int, int>& m, uint32_t extra) {
+            return static_cast<uint32_t>(m.size()) + extra;
+        }
+        inline uint32_t plain(uint32_t x) { return x; }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["count", "plain"]),
+        quote! {
+            assert_eq!(ffi::count(&ffi::make_default(), 3), 4);
+            assert_eq!(ffi::plain(5), 5);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                no_signature_check(&["param_is<1,", "decltype(&::plain)"]),
+            ]
+        },
+    );
+}
+
+/// Function templates of the same name in other scopes - one in another
+/// namespace, one declared in a namespace and defined at file scope, and a
+/// member template defined out of line at file scope - are not in the root
+/// `pick`'s overload set, so it is checked.
+#[test]
+fn test_map_signature_check_beside_templates_of_other_scopes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace depot {
+            template <class T> uint32_t pick(const T&);
+        }
+        template <class T> uint32_t depot::pick(const T&) { return 100; }
+        namespace elsewhere {
+            template <class T> uint32_t pick(const T&) { return 100; }
+        }
+        struct Chooser {
+            template <class T> uint32_t pick(const T&) const;
+        };
+        template <class T> uint32_t Chooser::pick(const T&) const { return 100; }
+        inline uint32_t pick(const std::map<int, int>& m) {
+            return static_cast<uint32_t>(m.size()) + 1;
+        }
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["pick", "Chooser"]),
+        quote! {
+            assert_eq!(ffi::pick(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![free_signature_check(&["static_assert(autocxx_signature_0x", "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::pick)>(nullptr))"])]
+        },
+    );
+}
+
+/// Runs `call`, which wants 2, over a header whose `which` or `pick` C++
+/// cannot take the address of without saying which: a check of it would not
+/// compile, so wants none.
+fn run_signature_check_skipped(
+    hdr: &str,
+    generate: &[&str],
+    call: TokenStream,
+    absent: &'static [&'static str],
+) {
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(generate),
+        quote! {
+            assert_eq!(#call, 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || vec![no_signature_check(absent)],
+    );
+}
+
+/// An overloaded free function.
+#[test]
+fn test_map_signature_check_skips_an_overloaded_function() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t which(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            inline uint32_t which(uint32_t x) { return x; }
+        "},
+        &["which"],
+        quote! { ffi::which(&ffi::make_default()) },
+        &["decltype(&::which)"],
+    );
+}
+
+/// An overload bindgen does not parse: a function with hidden visibility,
+/// off Windows, where the attribute is not available. On Windows bindgen
+/// binds both overloads, and the check is left out for that reason instead.
+#[test]
+fn test_map_signature_check_skips_a_function_with_an_overload_bindgen_passes_over() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t which(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            #if defined(__GNUC__) && !defined(_WIN32)
+            __attribute__((visibility(\"hidden\")))
+            #endif
+            inline uint32_t which(uint32_t x) { return x; }
+        "},
+        &["which"],
+        quote! { ffi::which(&ffi::make_default()) },
+        &["decltype(&::which)"],
+    );
+}
+
+/// A free function beside a function template of the same name.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_function_template() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline uint32_t pick(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            template <class T> uint32_t pick(const T&) { return 100; }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &["decltype(&::pick)"],
+    );
+}
+
+/// A free function beside a function template in an inline namespace, which
+/// qualified lookup in the enclosing namespace finds.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_template_in_an_inline_namespace() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            inline namespace lib {
+                template <class T> uint32_t pick(const T&) { return 100; }
+            }
+            inline uint32_t pick(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        "},
+        &["pick"],
+        quote! { ffi::pick(&ffi::make_default()) },
+        &["decltype(&::pick)"],
+    );
+}
+
+/// A free function beside a using-declaration of the same name.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_using_declaration() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            namespace other {
+                inline uint32_t take(uint32_t x) { return x; }
+            }
+            using other::take;
+            inline uint32_t take(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        "},
+        &["take"],
+        quote! { ffi::take(&ffi::make_default()) },
+        &["decltype(&::take)"],
+    );
+}
+
+/// A free function sharing its name with one in an unnamed namespace inside
+/// its own.
+#[test]
+fn test_map_signature_check_skips_a_function_named_in_an_unnamed_namespace() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            namespace counted {
+                namespace {
+                    inline uint32_t tally(uint32_t x) { return x; }
+                }
+                inline uint32_t tally(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+                inline uint32_t use_unnamed() { return tally(2u); }
+            }
+        "},
+        &["counted::tally", "counted::use_unnamed"],
+        quote! { ffi::counted::tally(&ffi::make_default()) },
+        &["decltype(&::counted::tally)"],
+    );
+}
+
+/// One extern "C" function declared in two namespaces is one function, which
+/// both namespaces' lookup finds: `api::pick` is overloaded, whatever
+/// `first::pick` is. Off Windows, where they have hidden visibility, bindgen
+/// passes over both C declarations, and only the report of every declaration
+/// says so; elsewhere bindgen binds the C function too, and the map overload
+/// takes the next name. `call_pick` reaches the map overload either way, and
+/// the C function is defined out of line, for a binding of it to link.
+#[test]
+fn test_map_signature_check_skips_a_function_beside_a_c_function_declared_in_another_namespace() {
+    run_map_test_with_cxx(
+        indoc! {"
+            namespace first {
+                extern \"C\" uint32_t pick(uint32_t x) { return x; }
+            }
+        "},
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            #if defined(__GNUC__) && !defined(_WIN32)
+            #define HIDDEN __attribute__((visibility(\"hidden\")))
+            #else
+            #define HIDDEN
+            #endif
+            namespace first {
+                extern \"C\" HIDDEN uint32_t pick(uint32_t);
+            }
+            namespace api {
+                extern \"C\" HIDDEN uint32_t pick(uint32_t);
+                inline uint32_t pick(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+                inline uint32_t call_pick(const std::map<int, int>& m) { return pick(m); }
+            }
+        "}),
+        &with_factory_names(&["api::pick", "api::call_pick"]),
+        quote! {
+            assert_eq!(ffi::api::call_pick(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || vec![no_signature_check(&["decltype(&::api::pick)"])],
+    );
+}
+
+/// A function declared, then defined in the namespace reopened, is one
+/// function, and is checked.
+#[test]
+fn test_map_signature_check_of_a_function_redeclared_in_a_reopened_namespace() {
+    run_map_test(
+        &with_map_factories(indoc! {"
+            #include <cstdint>
+            namespace api {
+                uint32_t solo(const std::map<int, int>& m);
+            }
+            namespace api {
+                inline uint32_t solo(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+            }
+        "}),
+        &with_factory_names(&["api::solo"]),
+        quote! {
+            assert_eq!(ffi::api::solo(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![free_signature_check(&[
+                "::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::api::solo)>(nullptr))",
+            ])]
+        },
+    );
+}
+
+/// A function whose address clang forbids taking, for a parameter's
+/// `pass_object_size`, is not checked; a member function of the same shape
+/// is, through the partial specialization which then does not apply. Both
+/// return by value, which is bound through a wrapper calling them: bound
+/// directly, cxx would take the address itself. Beside them, functions whose
+/// attributes the check compiles beside are checked: one on the function -
+/// `warn_unused_result`, which GCC puts on the function's type - and one on a
+/// parameter, each written out as the compiler in use takes it at C++14, and
+/// an export macro's visibility, which libclang names whoever writes it. A
+/// deprecated function, which the check would warn on naming, is not.
+/// bindgen always parses as clang; a compiler without `pass_object_size` is
+/// given the plain declaration, whose check would be good, and is skipped all
+/// the same.
+#[test]
+fn test_map_signature_check_of_attributed_functions() {
+    run_map_test(
+        indoc! {"
+            #include <cstdint>
+            #include <map>
+            #include <memory>
+            #if defined(__clang__)
+            inline std::map<int, int> make_sized(const char* const data __attribute__((pass_object_size(0)))) {
+                return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+            }
+            struct Sized {
+                std::map<int, int> make(const char* const data __attribute__((pass_object_size(0)))) const {
+                    return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+                }
+            };
+            #else
+            inline std::map<int, int> make_sized(const char* const data) {
+                return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+            }
+            struct Sized {
+                std::map<int, int> make(const char* const data) const {
+                    return std::map<int, int>{{static_cast<int>(data[0]), 2}};
+                }
+            };
+            #endif
+            #if defined(_MSC_VER)
+            __declspec(noinline) inline uint32_t count(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+            inline uint32_t count_tagged(const std::map<int, int>& m, uint32_t tag) noexcept {
+                (void)tag;
+                return static_cast<uint32_t>(m.size());
+            }
+            #else
+            __attribute__((warn_unused_result)) inline uint32_t count(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+            inline uint32_t count_tagged(const std::map<int, int>& m, __attribute__((unused)) uint32_t tag) noexcept {
+                (void)tag;
+                return static_cast<uint32_t>(m.size());
+            }
+            #endif
+            #if defined(_WIN32)
+            #define EXPORTED
+            #else
+            #define EXPORTED __attribute__((visibility(\"default\")))
+            #endif
+            EXPORTED inline uint32_t count_exported(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+            [[deprecated(\"use count\")]] inline uint32_t count_old(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size());
+            }
+        "},
+        &[
+            "make_sized",
+            "count",
+            "count_tagged",
+            "count_exported",
+            "count_old",
+            "Sized",
+        ],
+        quote! {},
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            vec![
+                no_signature_check(&["decltype(&::make_sized)", "decltype(&::count_old)"]),
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_tagged)>(nullptr))"]),
+                free_signature_check(&["::param_is<0, const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&>(static_cast<decltype(&::count_exported)>(nullptr))"]),
+                Box::new(CppLineCount(&["decltype(void(&C::make))",
+                    "::return_is<std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete>(static_cast<decltype(&C::make)>(nullptr))"], 1)),
+            ]
+        },
+    );
+}
+
+/// A variadic member function, which is refused, and a deprecated function.
+#[test]
+fn test_map_signature_check_skips_variadic_and_deprecated_functions() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            struct Spreader {
+                uint32_t spread(const std::map<int, int>& m, ...) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+            [[deprecated(\"use count\")]] inline uint32_t old_count(const std::map<int, int>& m) {
+                return static_cast<uint32_t>(m.size()) + 1;
+            }
+            inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()) + 1; }
+        "},
+        &["Spreader", "old_count", "count"],
+        quote! { ffi::count(&ffi::make_default()) },
+        &["decltype(void(&C::spread))", "decltype(&::old_count)"],
+    );
+}
+
+/// Member functions whose name a member template, a using-declaration or
+/// another overload shares, and one inherited from a base: none is checked.
+#[test]
+fn test_map_signature_check_skips_members_sharing_their_name() {
+    run_signature_check_skipped(
+        indoc! {"
+            #include <cstdint>
+            struct Templated {
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+            struct Source {
+                template <class T> uint32_t pick(const T&) const { return 100; }
+            };
+            struct Importer : public Source {
+                using Source::pick;
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+            struct Overloaded {
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+                uint32_t pick(uint32_t x) const { return x; }
+            };
+            struct Base {
+                uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            };
+            struct Derived : public Base {};
+        "},
+        &["Templated", "Source", "Importer", "Overloaded", "Derived"],
+        quote! {
+            ffi::Templated::new().within_unique_ptr().pick(&ffi::make_default())
+                + ffi::Importer::new().within_unique_ptr().pick(&ffi::make_default())
+                + ffi::Overloaded::new().within_unique_ptr().pick(&ffi::make_default())
+                + ffi::Derived::new().within_unique_ptr().pick(&ffi::make_default())
+                - 6
+        },
+        &["decltype(void(&C::pick))"],
+    );
+}
+
+/// A member function with an overload bindgen passes over, off Windows, where
+/// it has hidden visibility: the check is made, and the partial specialization it is
+/// made through does not apply, so the build goes through.
+#[test]
+fn test_map_signature_check_of_a_member_with_an_unparsed_overload_still_builds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Hidden {
+            uint32_t pick(const std::map<int, int>& m) const { return static_cast<uint32_t>(m.size()) + 1; }
+            #if defined(__GNUC__) && !defined(_WIN32)
+            __attribute__((visibility(\"hidden\")))
+            #endif
+            uint32_t pick(uint32_t x) const { return x; }
+        };
+    "};
+    run_map_test(
+        &with_map_factories(hdr),
+        &with_factory_names(&["Hidden"]),
+        quote! {
+            assert_eq!(ffi::Hidden::new().within_unique_ptr().pick(&ffi::make_default()), 2);
+        },
+        &[MAP_INT_INT_TYPEDEF],
+        || {
+            if cfg!(windows) {
+                Vec::new()
+            } else {
+                vec![Box::new(CppLineCount(&["decltype(void(&C::pick))"], 1))]
+            }
+        },
+    );
+}
+
+/// The check has teeth: bindgen is told a define the C++ compiler is not, so
+/// clang reads `count` as taking `std::map<int, int>` and binds it so, while
+/// the compiler is building a `count` which takes `std::map<int, long>`. The
+/// assertions on the free function and the method both fail, saying which
+/// parameter and what autocxx bound it as.
+#[test]
+fn test_map_signature_check_fails_the_build_on_a_mismatch() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #if defined(AUTOCXX_TEST_BINDGEN_ONLY)
+        typedef int Value;
+        #else
+        typedef long Value;
+        #endif
+        inline uint32_t count(const std::map<int, Value>& m) { return static_cast<uint32_t>(m.size()); }
+        struct Shelf {
+            uint32_t count(const std::map<int, Value>& m) const { return static_cast<uint32_t>(m.size()); }
+        };
+    "};
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["count", "Shelf"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-DAUTOCXX_TEST_BINDGEN_ONLY"]),
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("the C++ build should have failed");
+    let reported = format!("{err:?}");
+    assert!(matches!(err, TestError::CppBuild(_)), "{reported}");
+    for expected in [
+        "autocxx bound parameter 0 of ::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+        "autocxx bound parameter 0 of ::Shelf::count as const std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete&",
+    ] {
+        assert!(reported.contains(expected), "wanted {expected:?} in {reported}");
+    }
 }
 
 /// A member returning an instantiation of a *member* template of the same class

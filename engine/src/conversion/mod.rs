@@ -29,7 +29,7 @@ pub(crate) use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::FnAnalyzer;
 use autocxx_parser::{
-    name_matches_directive, IncludeCppConfig, UnmatchedDirective, RETURNS_BORROW_FROM,
+    name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
 };
 pub(crate) use codegen_cpp::CppCodeGenerator;
 pub(crate) use convert_error::ConvertError;
@@ -145,7 +145,11 @@ impl<'a> BridgeConverter<'a> {
     ) -> Result<CodegenResults, ConvertError> {
         let analysis_items = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
-            Some((_, items)) => items_for_analysis(items),
+            Some((_, items)) => items_for_analysis(items, &|name| {
+                parse_callback_results
+                    .get_original_name(name)
+                    .map(|cpp| cpp.for_original_name_map().to_string())
+            }),
         };
         strip_specialization_markers(&mut bindgen_mod);
         match &bindgen_mod.content {
@@ -242,7 +246,11 @@ impl<'a> BridgeConverter<'a> {
                 let (analyzed_apis, bridge_type_names) = check_names(analyzed_apis);
                 // Before ignored items' dependents go, so that a mapped class
                 // which cannot be bound costs a std::map its `get` alone.
-                let analyzed_apis = analysis::map_lookup::settle_map_lookups(analyzed_apis);
+                let analyzed_apis = analysis::map_lookup::settle_map_lookups(
+                    analyzed_apis,
+                    &parse_callback_results,
+                    self.config,
+                );
                 // During parsing or subsequent processing we might have encountered
                 // items which we couldn't process due to as-yet-unsupported features.
                 // There might be other items depending on such things. Let's remove them
@@ -680,6 +688,9 @@ fn confirm_smart_pointer_directives_obeyed(
 /// real; that autocxx cannot honour it is a separate fact deserving a separate
 /// diagnostic, and saying "matched nothing" about it would be untrue.
 ///
+/// `movable!` gets its own wording too: it is asked only of a class some bound
+/// map has as its mapped type, which the shared message does not say.
+///
 /// `returns_borrow_from!` gets its own wording, because it is asked only of a
 /// function which really does return a reference: a directive naming one which
 /// returns anything else lands here, and the shared message's list of things
@@ -692,6 +703,9 @@ fn confirm_name_matching_directives_matched(
         Some(UnmatchedDirective { directive, request }) if directive == RETURNS_BORROW_FROM => Err(
             ConvertErrorFromCpp::BorrowSourceDirectiveMatchedNothing(request),
         ),
+        Some(UnmatchedDirective { directive, request }) if directive == MOVABLE => {
+            Err(ConvertErrorFromCpp::MovableDirectiveMatchedNothing(request))
+        }
         Some(UnmatchedDirective { directive, request }) => {
             Err(ConvertErrorFromCpp::DirectiveMatchedNothing { directive, request })
         }

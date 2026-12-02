@@ -2,6 +2,7 @@
 
 `autocxx` relies primarily on the [standard cxx types](https://cxx.rs/bindings.html).
 In particular you should become familiar with [`cxx::UniquePtr`](https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html) and [`cxx::CxxString`](https://docs.rs/cxx/latest/cxx/struct.CxxString.html).
+A `std::map` or `std::unordered_map` binds as a type of its own, described in [Maps](maps.md).
 
 There are a few additional integer types, such as [`c_int`](https://docs.rs/autocxx/latest/autocxx/struct.c_int.html),
 which are not yet upstreamed to `cxx`. These are to support those pesky C/C++ integer types

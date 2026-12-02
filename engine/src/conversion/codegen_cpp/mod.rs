@@ -29,6 +29,7 @@ use type_to_cpp::CppNameMap;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
+use crate::conversion::type_helpers::ptr_is_mut;
 use crate::minisyn::Ident;
 
 use super::{
@@ -37,14 +38,15 @@ use super::{
             function_wrapper::{
                 CppExceptionSpecification, CppFunction, CppFunctionBody, RECEIVER_ARG_NAME,
             },
-            FnPhase, PodAndDepAnalysis, SubclassAnalysis,
+            CheckedPosition, DeclaredType, FnPhase, PodAndDepAnalysis, Position, SignatureCheck,
+            SignatureCheckTarget, SubclassAnalysis,
         },
         pod::PodAnalysis,
     },
     api::{
-        map_bridge_alias_name, map_cursor_name, Api, ConstRefShim, CustomPtrShim, HolderSurface,
-        InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind,
-        UniquePtrShim, VectorShim, WeakPtrShim,
+        map_bridge_alias_name, map_cursor_name, Api, ConstRefShim, CustomPtrShim, EnumRepr,
+        HolderSurface, InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim,
+        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -60,11 +62,12 @@ static GENERATED_FILE_HEADER: &str =
 /// [`CppCodeGenerator::assert_wchar_t_width`].
 static WCHAR_T: &str = "wchar_t";
 
-/// What the C++ half of a layout assertion tells whoever it fails for to do.
+/// What the C++ half of a layout assertion, or a signature check, tells
+/// whoever it fails for to do.
 ///
 /// The compiler and clang read the same declarations, so where they lay a
-/// class out differently it is over something one of them was told and the
-/// other was not.
+/// class out or type a function differently it is over something one of them
+/// was told and the other was not.
 static LAYOUT_REMEDY: &str = "Both read the same declarations, so they were told \
     different things about them: check that the C++ standard, the defines, the \
     target and the standard library autocxx was given for clang are the ones \
@@ -101,6 +104,73 @@ fn silence_deprecation(code: String) -> String {
             #elif defined(__GNUC__)
             #pragma GCC diagnostic pop
             #endif"},
+    )
+}
+
+/// The class `name` whose static member functions a signature check reads a
+/// function's types with: `name::param_is<N, T>(p)` and
+/// `name::return_is<T>(p)` say whether parameter `N`, or the return type, of
+/// the function `p` points to is `T`.
+///
+/// The function's type reaches them by deduction from a null pointer of that
+/// type, never as a template argument: GCC attaches attributes such as
+/// `warn_unused_result` or `nonnull` to a function's type and warns, under
+/// `-Wall`, that it ignores them on a template argument.
+///
+/// A function type matching none of the overloads answers `true`: one
+/// declared with an explicit calling convention, say, which on 32-bit Windows
+/// makes a pointer to it a type these do not spell. What cannot be read is not
+/// asserted about.
+fn signature_traits_definition(name: &str) -> String {
+    let member_qualifiers = [
+        "",
+        " const",
+        " volatile",
+        " const volatile",
+        " &",
+        " const &",
+        " volatile &",
+        " const volatile &",
+        " &&",
+        " const &&",
+        " volatile &&",
+        " const volatile &&",
+    ];
+    let members = |noexcept: &str| {
+        member_qualifiers
+            .iter()
+            .map(|qualifiers| {
+                format!(
+                    "template <std::size_t N, class T, class R, class C, class... A> \
+                     static constexpr bool param_is(R (C::*)(A...){qualifiers}{noexcept}) {{ \
+                     return std::is_same<typename nth<N, A...>::type, T>::value; }}\n\
+                     template <class T, class R, class C, class... A> \
+                     static constexpr bool return_is(R (C::*)(A...){qualifiers}{noexcept}) {{ \
+                     return std::is_same<R, T>::value; }}"
+                )
+            })
+            .join("\n")
+    };
+    format!(
+        indoc! {"
+            struct {name} {{
+            template <std::size_t N, class... P> struct nth;
+            template <class P0, class... P> struct nth<0, P0, P...> {{ typedef P0 type; }};
+            template <std::size_t N, class P0, class... P> struct nth<N, P0, P...> : nth<N - 1, P...> {{}};
+            template <std::size_t N, class T, class F> static constexpr bool param_is(F) {{ return true; }}
+            template <class T, class F> static constexpr bool return_is(F) {{ return true; }}
+            template <std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...)) {{ return std::is_same<typename nth<N, A...>::type, T>::value; }}
+            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...)) {{ return std::is_same<R, T>::value; }}
+            {members}
+            #if defined(__cpp_noexcept_function_type)
+            template <std::size_t N, class T, class R, class... A> static constexpr bool param_is(R (*)(A...) noexcept) {{ return std::is_same<typename nth<N, A...>::type, T>::value; }}
+            template <class T, class R, class... A> static constexpr bool return_is(R (*)(A...) noexcept) {{ return std::is_same<R, T>::value; }}
+            {noexcept_members}
+            #endif
+            }};"},
+        name = name,
+        members = members(""),
+        noexcept_members = members(" noexcept"),
     )
 }
 
@@ -189,15 +259,30 @@ struct SubclassFunction<'a> {
 /// `is_empty`.
 struct MapShims {
     container: MapContainer,
-    /// `new`, and the typedef the bridge names the map by.
     new: bool,
     get: bool,
     get_str: bool,
     index_mut: bool,
     iter: bool,
-    /// `try_insert`, `insert_or_assign` and `erase`, and how the first two
-    /// take the value.
+    /// `try_insert` and `insert_or_assign`, and how they take the value.
     insertion: Option<InsertedValue>,
+    erase: bool,
+    /// The mapped class's C++ spelling, for its assertions, where
+    /// [`InsertedValue::Moved`].
+    moved: Option<String>,
+    /// Whether the key is an enum.
+    enum_key: bool,
+    /// Whether the methods taking a key are generated.
+    keyed: bool,
+    /// Whether the key is `std::string`, so each method taking one has a
+    /// `_str` shim beside it.
+    string_key: bool,
+    /// `get_copied`, and the integer it writes the enum mapped value as.
+    get_copied: Option<EnumRepr>,
+    /// The integers `next` writes an enum key and an enum mapped value as,
+    /// rather than their addresses.
+    copied_key: Option<EnumRepr>,
+    copied_value: Option<EnumRepr>,
 }
 
 impl<'a> CppCodeGenerator<'a> {
@@ -227,6 +312,7 @@ impl<'a> CppCodeGenerator<'a> {
         gen.add_needs(apis.iter().filter(|api| api.needs_cpp_codegen()))?;
         gen.generate_array_element_witnesses(apis);
         gen.generate_layout_assertions(apis);
+        gen.generate_signature_checks(apis);
         Ok(gen.generate())
     }
 
@@ -356,6 +442,14 @@ impl<'a> CppCodeGenerator<'a> {
                         }) => {
                             let policy = &self.config.unsafe_policy;
                             let (get, iter) = lookup.operations(policy);
+                            let (copied_key, copied_value) = lookup.copied();
+                            let insertion = lookup.insertion(policy).ok().map(|(_, _, form)| form);
+                            let moved = match insertion {
+                                Some(InsertedValue::Moved) => {
+                                    lookup.value_cpp().map(ToString::to_string)
+                                }
+                                _ => None,
+                            };
                             let shims = MapShims {
                                 container: *container,
                                 new: construction.new_fn().is_ok(),
@@ -363,7 +457,18 @@ impl<'a> CppCodeGenerator<'a> {
                                 get_str: lookup.get_str(policy).is_some(),
                                 index_mut: lookup.index_mut(policy).is_ok(),
                                 iter: iter.is_ok(),
-                                insertion: lookup.insertion(policy).ok().map(|(_, _, form)| form),
+                                insertion,
+                                erase: lookup.erase(policy).is_ok(),
+                                moved,
+                                enum_key: lookup.enum_key(),
+                                keyed: lookup.takes_keys(policy),
+                                string_key: lookup.string_key(),
+                                get_copied: lookup
+                                    .get_copied(policy)
+                                    .and_then(Result::ok)
+                                    .map(|(_, _, copied)| copied.repr),
+                                copied_key: copied_key.map(|copied| copied.repr),
+                                copied_value: copied_value.map(|copied| copied.repr),
                             };
                             self.generate_map_shims(api.name(), &shims)
                         }
@@ -556,6 +661,131 @@ impl<'a> CppCodeGenerator<'a> {
                 ..Default::default()
             })
         }
+    }
+
+    /// Hold each function which takes or returns a map specialization to the
+    /// declaration it binds: see [`SignatureCheck`].
+    ///
+    /// A check whose types cannot be spelled is left out rather than failing
+    /// the bindings, as is the whole lot where no function has one, so a
+    /// bridge binding no map gets nothing here.
+    fn generate_signature_checks(&mut self, apis: &ApiVec<FnPhase>) {
+        let traits = generated_names::signature_traits(self.config);
+        let mut member_checks = 0;
+        let mut checks = Vec::new();
+        for api in apis.iter() {
+            let Api::Function {
+                analysis:
+                    FnAnalysis {
+                        signature_check: Some(check),
+                        ignore_reason: Ok(_),
+                        externally_callable: true,
+                        ..
+                    },
+                ..
+            } = api
+            else {
+                continue;
+            };
+            for position in &check.positions {
+                if let Some(text) =
+                    self.signature_check(&traits, check, position, &mut member_checks)
+                {
+                    checks.push(text);
+                }
+            }
+        }
+        if checks.is_empty() {
+            return;
+        }
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(format!(
+                "{}\n{}",
+                signature_traits_definition(&traits),
+                checks.join("\n")
+            )),
+            headers: vec![Header::System("cstddef"), Header::System("type_traits")],
+            ..Default::default()
+        });
+    }
+
+    /// The C++ asserting one position of `check`.
+    ///
+    /// For a member function the assertion is the value of a class template
+    /// whose partial specialization applies only where `&Class::name` is
+    /// valid. A member bindgen did not parse can still make the name an
+    /// overload set, and taking the address of one outside a template is an
+    /// error rather than something to assert about.
+    fn signature_check(
+        &self,
+        traits: &str,
+        check: &SignatureCheck,
+        position: &CheckedPosition,
+        member_checks: &mut usize,
+    ) -> Option<String> {
+        let expected = self.declared_type_to_cpp(&position.declared)?;
+        let (function, address) = match &check.target {
+            SignatureCheckTarget::Function { ns, name } => {
+                let function = ns
+                    .iter()
+                    .chain(std::iter::once(name.as_str()))
+                    .map(|segment| format!("::{segment}"))
+                    .join("");
+                let address = format!("&{function}");
+                (function, address)
+            }
+            SignatureCheckTarget::Method { class, name } => (
+                format!("::{}::{name}", self.original_name_map.map(class)),
+                format!("&C::{name}"),
+            ),
+        };
+        let (subject, query) = match position.position {
+            Position::Param(index) => (
+                format!("parameter {index} of {function}"),
+                format!("param_is<{index}, {expected}>"),
+            ),
+            Position::Return => (
+                format!("the return type of {function}"),
+                format!("return_is<{expected}>"),
+            ),
+        };
+        let message = format!(
+            "autocxx bound {subject} as {expected}, which is what clang said it was \
+             when it read this header. This compiler gives {function} something else \
+             there. {LAYOUT_REMEDY}"
+        );
+        Some(match &check.target {
+            SignatureCheckTarget::Function { .. } => format!(
+                "static_assert({traits}::{query}(static_cast<decltype({address})>(nullptr)), \"{message}\");"
+            ),
+            SignatureCheckTarget::Method { class, .. } => {
+                let name = generated_names::member_signature_check(self.config, *member_checks);
+                *member_checks += 1;
+                let class = self.original_name_map.map(class);
+                format!(
+                    "template <class C, class = void> struct {name} : std::true_type {{}};\n\
+                     template <class C> struct {name}<C, decltype(void({address}))> \
+                     : std::integral_constant<bool, {traits}::{query}(static_cast<decltype({address})>(nullptr))> {{}};\n\
+                     static_assert({name}<::{class}>::value, \"{message}\");"
+                )
+            }
+        })
+    }
+
+    /// How C++ spells a position's declared type. `None` where it cannot.
+    fn declared_type_to_cpp(&self, declared: &DeclaredType) -> Option<String> {
+        if !declared.rvalue_reference {
+            return self.original_name_map.type_to_cpp(&declared.ty).ok();
+        }
+        let (pointee, is_mut) = match &declared.ty {
+            syn::Type::Ptr(ptr) => (&ptr.elem, ptr_is_mut(&ptr.mutability)),
+            syn::Type::Reference(reference) => (&reference.elem, reference.mutability.is_some()),
+            _ => return None,
+        };
+        self.original_name_map
+            .pointee_to_cpp(pointee, is_mut)
+            .ok()
+            .map(|pointee| format!("{pointee}&&"))
     }
 
     fn generate_pod_assertion(&mut self, name: String) {
@@ -1258,7 +1488,11 @@ impl<'a> CppCodeGenerator<'a> {
     /// mutates or copies: `get` is one `find`, answering
     /// the address of the mapped value in the map's own node, or null.
     /// `find` with `std::less` over the keys `get` is generated for cannot
-    /// throw, nor can it with `std::hash` and `std::equal_to` over them.
+    /// throw, nor can it with `std::hash` and `std::equal_to` over them. For an
+    /// enum key that rests on its `<`, or in a `std::unordered_map` its `==`,
+    /// being the built-in one, which never throws, and on `std::hash` being
+    /// the standard library's; a `static_assert` fails the build where the
+    /// operator may throw, and on libc++ and libstdc++ where the hasher may.
     /// `iter` allocates the cursor, which holds two `const_iterator`s
     /// and is all that is allocated; `next` compares, dereferences and
     /// increments one, none of which calls the comparator, hasher or key
@@ -1266,9 +1500,25 @@ impl<'a> CppCodeGenerator<'a> {
     /// `addressof`, because a class may overload `operator&`. `get_str` is
     /// `get` over a `std::string` made from the `&str`'s bytes: one
     /// allocation beyond the small-string buffer, aborting if it fails, as
-    /// cxx's thunks are `noexcept`. `index_mut` is `get` on a mutable map,
-    /// answering a `mapped_type*`: for a const `mapped_type` that is a
-    /// pointer to const, which cxx's typed function pointer refuses.
+    /// cxx's thunks are `noexcept`. Each other method taking a `std::string`
+    /// key has a `_str` shim alike, calling the one taking `key_type`, except
+    /// that insertion moves the `std::string` into the new node. A
+    /// `std::string` mapped value from a `&str` has `try_insert` and
+    /// `insert_or_assign` shims of its own, for each key form: the node's value
+    /// is constructed from the bytes, or a present key's value assigned them,
+    /// with no intermediate `std::string`. `index_mut`
+    /// is `get` on a mutable map, answering a `mapped_type*`: for a const
+    /// `mapped_type` that is a pointer to const, which cxx's typed function
+    /// pointer refuses.
+    ///
+    /// An enum mapped value, or an enum key `next` hands over, is written as
+    /// the integer of its Rust binding's `repr`, never by address; a
+    /// `static_assert` fails the build where the enum's underlying type is not
+    /// that integer's size. Signedness may differ (the compiler picks it for
+    /// an unscoped enum without a fixed type, and need not agree with the
+    /// parse): between equal sizes the conversion keeps the bits, and Rust
+    /// compares them with each variant converted to the same integer.
+    /// `get_copied` is `get` writing that integer.
     ///
     /// `try_insert` and `insert_or_assign` find the place with `lower_bound`
     /// and insert with `emplace_hint` from copies of the arguments, so a
@@ -1280,6 +1530,14 @@ impl<'a> CppCodeGenerator<'a> {
     /// across the call, which takes `Pin<&mut Self>`. A failed allocation
     /// aborts, as cxx's thunks are `noexcept`.
     ///
+    /// A class `movable!` names arrives in a `std::unique_ptr`, which Rust
+    /// checked is not null; the node is constructed, or the value assigned,
+    /// from `std::move` of the pointee, and the moved-from object is destroyed
+    /// with the `std::unique_ptr` as the shim returns. A present key moves
+    /// nothing in `try_insert`. A `static_assert` fails the build where the
+    /// move constructor, or for `insert_or_assign` the move assignment, may
+    /// throw, which would unwind into cxx's `noexcept` thunk.
+    ///
     /// `new` value-initializes a map on the heap: its comparator, hasher,
     /// key equality and allocator are the standard library's, so that runs no
     /// code of the header's, and the allocation failing aborts.
@@ -1287,47 +1545,160 @@ impl<'a> CppCodeGenerator<'a> {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = Vec::new();
-        let mut lines = Vec::new();
+        let mut lines = vec![format!(
+            "typedef {holder} {};",
+            map_bridge_alias_name(tn, self.config)
+        )];
         if which.new {
-            lines.push(format!(
-                "typedef {holder} {};",
-                map_bridge_alias_name(tn, self.config)
-            ));
             shims.push(MapShim::New);
         }
         shims.extend([MapShim::Len, MapShim::IsEmpty]);
         if which.get {
             shims.push(MapShim::Get);
         }
+        if which.get_copied.is_some() {
+            shims.push(MapShim::GetCopied);
+            if which.string_key {
+                shims.push(MapShim::GetCopiedStr);
+            }
+        }
+        let enum_key_shims = which.keyed && which.enum_key;
+        if enum_key_shims {
+            match which.container {
+                MapContainer::Ordered => lines.push(format!(
+                    "static_assert(noexcept(::std::declval<const {holder}::key_type&>() < ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator< which may throw, where autocxx found only the built-in one\");"
+                )),
+                MapContainer::Unordered => {
+                    lines.push(format!(
+                        "static_assert(noexcept(::std::declval<const {holder}::key_type&>() == ::std::declval<const {holder}::key_type&>()), \"autocxx: the map's key type has an operator== which may throw, where autocxx found only the built-in one\");"
+                    ));
+                    // libc++'s and libstdc++'s std::hash of an enum is
+                    // noexcept; the standard does not say so, and other
+                    // libraries go unchecked.
+                    lines.extend([
+                        "#if defined(_LIBCPP_VERSION) || defined(__GLIBCXX__)".to_string(),
+                        format!(
+                            "static_assert(noexcept(::std::declval<const {holder}::hasher&>()(::std::declval<const {holder}::key_type&>())), \"autocxx: the map's hasher may throw, where autocxx found only the standard library's std::hash of an enum\");"
+                        ),
+                        "#endif".to_string(),
+                    ]);
+                }
+            }
+        }
         if which.get_str {
             shims.push(MapShim::GetStr);
         }
         if which.index_mut {
             shims.push(MapShim::IndexMut);
+            if which.string_key {
+                shims.push(MapShim::IndexMutStr);
+            }
         }
         if which.insertion.is_some() {
-            shims.extend([MapShim::TryInsert, MapShim::InsertOrAssign, MapShim::Erase]);
+            shims.extend([MapShim::TryInsert, MapShim::InsertOrAssign]);
+            if which.string_key {
+                shims.extend([MapShim::TryInsertStr, MapShim::InsertOrAssignStr]);
+            }
+            if which.insertion == Some(InsertedValue::ByReference) {
+                shims.extend([MapShim::TryInsertStrValue, MapShim::InsertOrAssignStrValue]);
+                if which.string_key {
+                    shims.extend([
+                        MapShim::TryInsertStrStrValue,
+                        MapShim::InsertOrAssignStrStrValue,
+                    ]);
+                }
+            }
         }
-        let value_param = match which.insertion {
-            Some(InsertedValue::ByReference) => format!("const {holder}::mapped_type& value"),
-            _ => format!("{holder}::mapped_type value"),
+        if which.erase {
+            shims.push(MapShim::Erase);
+            if which.string_key {
+                shims.push(MapShim::EraseStr);
+            }
+        }
+        let (value_param, value_arg) = match which.insertion {
+            Some(InsertedValue::ByReference) => {
+                (format!("const {holder}::mapped_type& value"), "value")
+            }
+            Some(InsertedValue::Moved) => (
+                format!("::std::unique_ptr<{holder}::mapped_type> value"),
+                "::std::move(*value)",
+            ),
+            _ => (format!("{holder}::mapped_type value"), "value"),
         };
-        let (find_hint, insert_new) = match which.container {
+        if let (Some(cpp), Some(InsertedValue::Moved)) = (&which.moved, which.insertion) {
+            lines.push(format!(
+                "static_assert(::std::is_nothrow_move_constructible<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which try_insert and insert_or_assign move into the map, but its move constructor may throw or cannot be called\");"
+            ));
+            lines.push(format!(
+                "static_assert(::std::is_nothrow_move_assignable<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called\");"
+            ));
+        }
+        // `key` is the key to find, `node_key` what the new node's key is
+        // constructed from, and `node_value` its mapped value's arguments.
+        let insertion_body = |key: &str, node_key: &str, node_value: &str| {
+            match which.container {
             MapContainer::Ordered => (
-                "const auto autocxx_hint = self.lower_bound(key); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()(key, autocxx_hint->first);",
-                "self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true;",
+                format!("const auto autocxx_hint = self.lower_bound({key}); const bool autocxx_present = autocxx_hint != self.end() && !self.key_comp()({key}, autocxx_hint->first);"),
+                format!("self.emplace_hint(autocxx_hint, ::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({node_value})); return true;"),
             ),
             MapContainer::Unordered => (
-                "const auto autocxx_hint = self.find(key); const bool autocxx_present = autocxx_hint != self.end();",
-                "self.emplace(::std::piecewise_construct, ::std::forward_as_tuple(key), ::std::forward_as_tuple(value)); return true;",
+                format!("const auto autocxx_hint = self.find({key}); const bool autocxx_present = autocxx_hint != self.end();"),
+                format!("self.emplace(::std::piecewise_construct, ::std::forward_as_tuple({node_key}), ::std::forward_as_tuple({node_value})); return true;"),
             ),
+        }
         };
+        let (find_hint, insert_new) = insertion_body("key", "key", value_arg);
+        // A key made from bytes is moved into the new node, not copied.
+        let (str_find_hint, str_insert_new) =
+            insertion_body("autocxx_key", "::std::move(autocxx_key)", value_arg);
+        // A `std::string` value made from bytes is constructed in the node.
+        let str_value = "value.data(), value.size()";
+        let (_, str_value_insert_new) = insertion_body("key", "key", str_value);
+        let (_, str_str_value_insert_new) =
+            insertion_body("autocxx_key", "::std::move(autocxx_key)", str_value);
+        let str_value_assign = format!("autocxx_hint->second.assign({str_value});");
+        let str_key = format!("{holder}::key_type autocxx_key(key.data(), key.size());");
+        let base_name = |shim: MapShim| shim.cpp_name(tn, self.config);
+        let (copied_key, copied_value) = if which.iter {
+            (which.copied_key, which.copied_value)
+        } else {
+            (None, None)
+        };
+        let copied_value = copied_value.or(which.get_copied);
+        for (member, repr) in [("key_type", copied_key), ("mapped_type", copied_value)] {
+            if let Some(repr) = repr {
+                let integer = repr.cpp_name();
+                lines.push(format!(
+                    "static_assert(sizeof(::std::underlying_type<{holder}::{member}>::type) == sizeof({integer}), \"autocxx: the map's {member} has an underlying type of another size than its Rust binding's\");"
+                ));
+            }
+        }
         if which.iter {
             lines.push(format!(
                 "struct {cursor} {{ {holder}::const_iterator current; {holder}::const_iterator end; }};"
             ));
             shims.extend([MapShim::Iter, MapShim::Next]);
         }
+        let (key_out, key_write) = match copied_key {
+            Some(repr) => (
+                format!("{}& key", repr.cpp_name()),
+                format!("static_cast<{}>(cursor.current->first)", repr.cpp_name()),
+            ),
+            None => (
+                format!("const {holder}::key_type*& key"),
+                "::std::addressof(cursor.current->first)".to_string(),
+            ),
+        };
+        let (value_out, value_write) = match which.copied_value.filter(|_| which.iter) {
+            Some(repr) => (
+                format!("{}& value", repr.cpp_name()),
+                format!("static_cast<{}>(cursor.current->second)", repr.cpp_name()),
+            ),
+            None => (
+                format!("const {holder}::mapped_type*& value"),
+                "::std::addressof(cursor.current->second)".to_string(),
+            ),
+        };
         let declaration = shims.into_iter().map(|shim| {
                 let name = shim.cpp_name(tn, self.config);
                 match shim {
@@ -1343,6 +1714,49 @@ impl<'a> CppCodeGenerator<'a> {
                     MapShim::Get => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, const {holder}::key_type& key) {{ const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
+                    MapShim::GetCopied => {
+                        let integer = which.get_copied.map_or("", EnumRepr::cpp_name);
+                        format!(
+                            "inline bool {name}(const {holder}& self, const {holder}::key_type& key, {integer}& value) {{ const auto autocxx_found = self.find(key); if (autocxx_found == self.end()) {{ return false; }} value = static_cast<{integer}>(autocxx_found->second); return true; }}"
+                        )
+                    }
+                    MapShim::GetCopiedStr => {
+                        let integer = which.get_copied.map_or("", EnumRepr::cpp_name);
+                        let base = base_name(MapShim::GetCopied);
+                        format!(
+                            "inline bool {name}(const {holder}& self, ::rust::Str key, {integer}& value) {{ return {base}(self, {holder}::key_type(key.data(), key.size()), value); }}"
+                        )
+                    }
+                    MapShim::IndexMutStr => {
+                        let base = base_name(MapShim::IndexMut);
+                        format!(
+                            "inline {holder}::mapped_type* {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                        )
+                    }
+                    MapShim::TryInsertStr => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {str_key} {str_find_hint} if (autocxx_present) {{ return false; }} {str_insert_new} }}"
+                    ),
+                    MapShim::InsertOrAssignStr => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, {value_param}) {{ {str_key} {str_find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {str_insert_new} }}"
+                    ),
+                    MapShim::TryInsertStrValue => format!(
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ return false; }} {str_value_insert_new} }}"
+                    ),
+                    MapShim::InsertOrAssignStrValue => format!(
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, ::rust::Str value) {{ {find_hint} if (autocxx_present) {{ {str_value_assign} return false; }} {str_value_insert_new} }}"
+                    ),
+                    MapShim::TryInsertStrStrValue => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, ::rust::Str value) {{ {str_key} {str_find_hint} if (autocxx_present) {{ return false; }} {str_str_value_insert_new} }}"
+                    ),
+                    MapShim::InsertOrAssignStrStrValue => format!(
+                        "inline bool {name}({holder}& self, ::rust::Str key, ::rust::Str value) {{ {str_key} {str_find_hint} if (autocxx_present) {{ {str_value_assign} return false; }} {str_str_value_insert_new} }}"
+                    ),
+                    MapShim::EraseStr => {
+                        let base = base_name(MapShim::Erase);
+                        format!(
+                            "inline bool {name}({holder}& self, ::rust::Str key) {{ return {base}(self, {holder}::key_type(key.data(), key.size())); }}"
+                        )
+                    }
                     MapShim::GetStr => format!(
                         "inline const {holder}::mapped_type* {name}(const {holder}& self, ::rust::Str key) {{ const auto found = self.find({holder}::key_type(key.data(), key.size())); return found == self.end() ? nullptr : ::std::addressof(found->second); }}"
                     ),
@@ -1353,7 +1767,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ return false; }} {insert_new} }}"
                     ),
                     MapShim::InsertOrAssign => format!(
-                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ autocxx_hint->second = value; return false; }} {insert_new} }}"
+                        "inline bool {name}({holder}& self, const {holder}::key_type& key, {value_param}) {{ {find_hint} if (autocxx_present) {{ autocxx_hint->second = {value_arg}; return false; }} {insert_new} }}"
                     ),
                     MapShim::Erase => format!(
                         "inline bool {name}({holder}& self, const {holder}::key_type& key) {{ return self.erase(key) != 0; }}"
@@ -1362,7 +1776,7 @@ impl<'a> CppCodeGenerator<'a> {
                         "inline ::std::unique_ptr<{cursor}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{self.begin(), self.end()}}); }}"
                     ),
                     MapShim::Next => format!(
-                        "inline bool {name}({cursor}& cursor, const {holder}::key_type*& key, const {holder}::mapped_type*& value) {{ if (cursor.current == cursor.end) {{ return false; }} key = ::std::addressof(cursor.current->first); value = ::std::addressof(cursor.current->second); ++cursor.current; return true; }}"
+                        "inline bool {name}({cursor}& cursor, {key_out}, {value_out}) {{ if (cursor.current == cursor.end) {{ return false; }} key = {key_write}; value = {value_write}; ++cursor.current; return true; }}"
                     ),
                 }
             });
@@ -1372,11 +1786,22 @@ impl<'a> CppCodeGenerator<'a> {
             Header::System("memory"),
             Header::System("cstddef"),
         ];
-        if which.get_str {
+        if which.get_str
+            || (which.string_key && which.keyed)
+            || which.insertion == Some(InsertedValue::ByReference)
+        {
             headers.extend([Header::System("string"), Header::CxxH]);
         }
         if which.insertion.is_some() {
             headers.extend([Header::System("tuple"), Header::System("utility")]);
+            if which.moved.is_some() {
+                headers.push(Header::System("type_traits"));
+            }
+        } else if enum_key_shims {
+            headers.push(Header::System("utility"));
+        }
+        if copied_key.is_some() || copied_value.is_some() {
+            headers.extend([Header::System("cstdint"), Header::System("type_traits")]);
         }
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),

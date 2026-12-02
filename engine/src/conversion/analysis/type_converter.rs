@@ -9,15 +9,18 @@
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
-        analysis::map_lookup::{construction, lookup_arguments, LookupArgument, MapArguments},
+        analysis::map_lookup::{
+            construction, key_class, lookup_arguments, LookupArgument, MapArguments,
+        },
         api::{
             AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapContainer,
-            MapLookup, MapLookupRefusal, NullPhase, OpaqueTypedefReason, TypedefKind,
+            MapLookup, MapLookupRefusal, MappedClass, NullPhase, OpaqueTypedefReason, TypedefKind,
             UnanalyzedApi,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
         inner_type_traits::inner_types_required_of_params,
+        parse::cpp_name_parts,
         type_helpers::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
             mentions_cpp_array, mentions_float128, mentions_long_double, mentions_nullptr,
@@ -144,6 +147,12 @@ pub(crate) struct Annotated<T> {
 }
 
 impl<T> Annotated<T> {
+    /// A type converted to `ty`, of `kind`, with nothing else to say about it.
+    #[cfg(test)]
+    pub(crate) fn for_test(ty: T, kind: TypeKind) -> Self {
+        Self::new(ty, HashSet::new(), ApiVec::new(), kind)
+    }
+
     fn new(
         ty: T,
         types_encountered: HashSet<QualifiedName>,
@@ -1464,6 +1473,12 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
+    /// Whether `name` is a concrete type made for an identity template's
+    /// instantiation.
+    pub(crate) fn is_canonical_specialization(&self, name: &QualifiedName) -> bool {
+        self.canonical_specializations.contains_key(name)
+    }
+
     fn specialization(&self, ty: &Type) -> Option<MapContainer> {
         match ty {
             Type::Path(typ) => self
@@ -1812,8 +1827,9 @@ impl<'a> TypeConverter<'a> {
                 // Another template's instantiation is named in C++ by its
                 // arguments as bindgen wrote them, and an identity template
                 // among them is written without any: `W<std::map>` names no
-                // type.
-                if let Some(argument) = identity_template_argument_within(&typ) {
+                // type. An identity template's instantiation holds another
+                // only completed, with every argument named.
+                if let Some(argument) = identity_template_argument_within(&typ, identity) {
                     return Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
                         name: argument,
                         reason: Box::new(ConvertErrorFromCpp::UnusedTemplateParam),
@@ -1863,6 +1879,21 @@ impl<'a> TypeConverter<'a> {
                         extra_apis,
                         target.is_const,
                     );
+                }
+                // A map's specialization as the mapped type is interned as
+                // it would be anywhere, before the map whose `get` names it.
+                if identity {
+                    if let Some(inner) = self.mapped_specialization(&typ)? {
+                        let mut inner = self.convert_type(
+                            inner,
+                            ns,
+                            &TypeConversionContext::WithinReference {
+                                within_struct_field: false,
+                            },
+                        )?;
+                        extra_apis.append(&mut inner.extra_apis);
+                        deps.extend(inner.types_encountered.drain(..));
+                    }
                 }
                 let provenance = if identity {
                     ConcreteProvenance::CanonicalSpecialization
@@ -2568,8 +2599,18 @@ impl<'a> TypeConverter<'a> {
                     ConcreteProvenance::Written => None,
                     ConcreteProvenance::CanonicalSpecialization => {
                         let container = map_container(rs_definition);
+                        let lookup = self.map_lookup(rs_definition, container);
+                        let lookup = match key_class(rs_definition, container) {
+                            Some((key, key_cpp)) => MapLookup::KeyUnsettled {
+                                key,
+                                key_cpp,
+                                container,
+                                lookup: Box::new(lookup),
+                            },
+                            None => lookup,
+                        };
                         Some(HolderSurface::Map {
-                            lookup: self.map_lookup(rs_definition, container),
+                            lookup,
                             container,
                             construction: construction(rs_definition, container),
                         })
@@ -2599,6 +2640,30 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
+    /// The completed map specialization `typ`'s mapped type, where that is a
+    /// map's specialization, which C++ names by the spelling bindgen gave it
+    /// in `typ`'s arguments: refused unless that is the spelling it has as a
+    /// type of its own.
+    fn mapped_specialization(&self, typ: &TypePath) -> Result<Option<Type>, ConvertErrorFromCpp> {
+        let Some((inner, marker)) = direct_generic_args(typ)
+            .get(1)
+            .and_then(|mapped| cpp_name_parts(mapped).map(|(ty, spelling)| (ty.clone(), spelling)))
+        else {
+            return Ok(None);
+        };
+        let Type::Path(inner_path) = &inner else {
+            return Ok(None);
+        };
+        if !known_types().is_identity_template(&QualifiedName::from_type_path(inner_path)) {
+            return Ok(None);
+        }
+        let own = self.original_name_map.type_to_cpp(&inner)?;
+        if own != marker {
+            return Err(ConvertErrorFromCpp::NestedSpecializationSpelling { marker, own });
+        }
+        Ok(Some(inner))
+    }
+
     /// Whether the `container` specialization `map` gets `get` and `iter`,
     /// and with what bridge types. See `analysis::map_lookup`.
     fn map_lookup(&mut self, map: &Type, container: MapContainer) -> MapLookup {
@@ -2608,6 +2673,7 @@ impl<'a> TypeConverter<'a> {
             get_ok,
             string_key,
             value_mut,
+            value_is_map,
         } = match lookup_arguments(map, container) {
             Ok(arguments) => arguments,
             Err(refusal) => return MapLookup::Withheld(refusal),
@@ -2635,10 +2701,15 @@ impl<'a> TypeConverter<'a> {
             key: key_ty,
             value: value_ty,
             value_class: value.class,
+            value_is_map,
+            value_cpp: value.cpp,
             deps,
             get_withheld: get_ok.err(),
             string_key,
             value_mut,
+            enum_key: None,
+            value_enum: None,
+            mapped_class: Box::new(MappedClass::Unsettled),
         }
     }
 
@@ -3402,8 +3473,8 @@ fn map_container(rs_definition: &Type) -> MapContainer {
 }
 
 /// An instantiation of an identity template among the template arguments of
-/// `typ`, at any depth.
-fn identity_template_argument_within(typ: &TypePath) -> Option<QualifiedName> {
+/// `typ`, at any depth: only one written without arguments if `bare`.
+fn identity_template_argument_within(typ: &TypePath, bare: bool) -> Option<QualifiedName> {
     typ.path
         .segments
         .iter()
@@ -3424,9 +3495,11 @@ fn identity_template_argument_within(typ: &TypePath) -> Option<QualifiedName> {
                 return None;
             };
             let qn = QualifiedName::from_type_path(arg);
-            if known_types().is_identity_template(&qn) {
+            if known_types().is_identity_template(&qn)
+                && !(bare && arg.path.segments.iter().any(|s| !s.arguments.is_empty()))
+            {
                 return Some(qn);
             }
-            identity_template_argument_within(arg)
+            identity_template_argument_within(arg, bare)
         })
 }

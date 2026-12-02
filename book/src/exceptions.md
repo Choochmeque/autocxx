@@ -173,6 +173,9 @@ enclosing class flattened into the type, so `ns::Outer_Inner` - which is the
 spelling they accept. `block_functions!` and `returns_borrow_from!` name a
 function rather than a type, exactly as `throws!` does, reading the same
 spellings; `throws!` and `smart_pointer!` take the C++ spelling as well.
+`movable!` names a class in full as C++ spells it, and is a build error where
+no bound `std::map` or `std::unordered_map` has that class as its mapped
+type (see [Maps](maps.md#inserting-class-values)).
 
 ## Constructors
 

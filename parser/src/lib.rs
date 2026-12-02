@@ -26,7 +26,7 @@ pub use config::{
     ExternCppType, IncludeCppConfig, RustFun, Subclass, UnmatchedDirective, UnsafePolicy,
 };
 pub use derives::DeriveMap;
-pub use directives::RETURNS_BORROW_FROM;
+pub use directives::{MOVABLE, RETURNS_BORROW_FROM};
 pub use enum_style::EnumStyle;
 use file_locations::FileLocationStrategy;
 pub use multi_bindings::{ConflictingBindingsErr, MultiBindings, MultiBindingsErr};

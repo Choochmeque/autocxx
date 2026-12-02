@@ -58,11 +58,46 @@ pub(crate) fn make_string_function(config: &IncludeCppConfig) -> String {
     config.get_makestring_name()
 }
 
+/// The C++ class template which reads a function's parameter and return types
+/// off its type, `autocxx_signature_0x<hash>`.
+pub(crate) fn signature_traits(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_signature")
+}
+
+/// The `n`th C++ check of a member function's signature,
+/// `autocxx_signature_check<n>_0x<hash>`.
+pub(crate) fn member_signature_check(config: &IncludeCppConfig, n: usize) -> String {
+    per_bridge(config, &format!("autocxx_signature_check{n}"))
+}
+
+/// The longest name [`concrete_type`] spells out from a definition: MSVC's
+/// 2048-character identifier limit, less the 65 characters cxx's
+/// `cxxbridge1$unique_ptr$<name>_autocxx_bridged_0x<hash>$release` adds,
+/// the most any identifier derived from the name does, less a margin of 63.
+pub(crate) const CONCRETE_TYPE_NAME_CAP: usize = 1920;
+
 /// A concrete type manufactured for `cpp_definition`, a C++ type cxx cannot
 /// spell: the definition flattened to one underscore between words, then
-/// `_AutocxxConcrete`. Two definitions may flatten alike; the caller falls
-/// back to [`concrete_type_numbered`] or [`concrete_type_hashed`].
+/// `_AutocxxConcrete`, or [`concrete_type_hashed`] where that would be longer
+/// than [`CONCRETE_TYPE_NAME_CAP`]. Two definitions may flatten alike; the
+/// caller falls back to [`concrete_type_numbered`] or
+/// [`concrete_type_hashed`].
 pub(crate) fn concrete_type(cpp_definition: &str) -> String {
+    let readable = readable_concrete_type(cpp_definition);
+    if readable.len() > CONCRETE_TYPE_NAME_CAP {
+        concrete_type_hashed(cpp_definition)
+    } else {
+        readable
+    }
+}
+
+/// Whether [`concrete_type`] names `cpp_definition` by its hash, its
+/// flattened definition being too long.
+pub(crate) fn concrete_type_is_hashed_for_length(cpp_definition: &str) -> bool {
+    readable_concrete_type(cpp_definition).len() > CONCRETE_TYPE_NAME_CAP
+}
+
+fn readable_concrete_type(cpp_definition: &str) -> String {
     let ident = format!(
         "{}_AutocxxConcrete",
         cpp_definition.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
@@ -156,7 +191,31 @@ pub(crate) fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, S
 
 #[cfg(test)]
 mod tests {
-    use super::{concrete_type, holder_companion, is_reserved_for_holder_companions};
+    use super::{
+        concrete_type, concrete_type_hashed, concrete_type_is_hashed_for_length, holder_companion,
+        is_reserved_for_holder_companions, CONCRETE_TYPE_NAME_CAP,
+    };
+
+    /// A definition whose flattened name is `len` characters long.
+    fn definition_named_at(len: usize) -> String {
+        let suffix = "_AutocxxConcrete".len();
+        format!("W<{}>", "a".repeat(len - suffix - 2))
+    }
+
+    #[test]
+    fn concrete_type_names_past_the_cap_by_hash() {
+        let at_cap = definition_named_at(CONCRETE_TYPE_NAME_CAP);
+        assert_eq!(concrete_type(&at_cap).len(), CONCRETE_TYPE_NAME_CAP);
+        assert!(concrete_type(&at_cap).starts_with("W_aaa"));
+        assert!(!concrete_type_is_hashed_for_length(&at_cap));
+        let past_cap = definition_named_at(CONCRETE_TYPE_NAME_CAP + 1);
+        assert!(concrete_type_is_hashed_for_length(&past_cap));
+        assert_eq!(concrete_type(&past_cap), concrete_type_hashed(&past_cap));
+        assert!(concrete_type(&past_cap).starts_with("AutocxxConcrete_"));
+        assert_eq!(concrete_type(&past_cap), concrete_type(&past_cap.clone()));
+        let other = past_cap.replacen('a', "b", 1);
+        assert_ne!(concrete_type(&past_cap), concrete_type(&other));
+    }
 
     #[test]
     fn holder_companions_are_reserved_and_distinct() {
@@ -168,10 +227,20 @@ mod tests {
             "is_empty",
             "get",
             "get_str",
+            "get_copied",
+            "get_copied_str",
             "index_mut",
+            "index_mut_str",
             "try_insert",
+            "try_insert_str",
             "insert_or_assign",
+            "insert_or_assign_str",
+            "try_insert_str_value",
+            "insert_or_assign_str_value",
+            "try_insert_str_str_value",
+            "insert_or_assign_str_str_value",
             "erase",
+            "erase_str",
             "iter",
             "next",
             "cursor",
