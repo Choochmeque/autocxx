@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b8161923.js";
+            window.path_to_searchindex_js = "searchindex-22a93c58.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-c0f61b2c.js"></script>
+        <script src="toc-a71b79bf.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -1439,7 +1439,8 @@ every one of those cases.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="built-in-types"><a class="header" href="#built-in-types">Built-in types</a></h1>
 <p><code>autocxx</code> relies primarily on the <a href="https://cxx.rs/bindings.html">standard cxx types</a>.
-In particular you should become familiar with <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a> and <a href="https://docs.rs/cxx/latest/cxx/struct.CxxString.html"><code>cxx::CxxString</code></a>.</p>
+In particular you should become familiar with <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr</code></a> and <a href="https://docs.rs/cxx/latest/cxx/struct.CxxString.html"><code>cxx::CxxString</code></a>.
+A <code>std::map</code> or <code>std::unordered_map</code> binds as a type of its own, described in <a href="#maps">Maps</a>.</p>
 <p>There are a few additional integer types, such as <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_int.html"><code>c_int</code></a>,
 which are not yet upstreamed to <code>cxx</code>. These are to support those pesky C/C++ integer types
 which do not have a predictable number of bits on different machines.</p>
@@ -1610,13 +1611,772 @@ remember to set it in both places, e.g. <code>cc::Build::std("c++17")</code> bes
 <code>extra_clang_args(["-std=c++17"])</code>. Generated code which needs C++17 and does
 not get it says so by name.</p>
 <div style="break-before: page; page-break-before: always;"></div>
+<h1 id="maps"><a class="header" href="#maps">Maps</a></h1>
+<p>A <code>std::map</code> or <code>std::unordered_map</code> in a header you bind becomes an opaque
+Rust type owned by C++. The type comes with methods to read the map, walk it
+and change it.</p>
+<h4 id="c-header-7"><a class="header" href="#c-header-7">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+namespace shop {
+using Stock = std::map&lt;std::string, uint32_t&gt;;
+inline Stock opening_stock() {
+    Stock stock;
+    stock["apples"] = 3;
+    stock["pears"] = 5;
+    return stock;
+}
+inline uint32_t total(const Stock&amp; stock) {
+    uint32_t n = 0;
+    for (const auto&amp; entry : stock) {
+        n += entry.second;
+    }
+    return n;
+}
+}
+</code></pre>
+<h4 id="rust-7"><a class="header" href="#rust-7">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("shop::opening_stock")
+    generate!("shop::total")
+}
+
+fn main() {
+    let mut stock: UniquePtr&lt;ffi::shop::Stock&gt; = ffi::shop::opening_stock();
+    assert_eq!(stock.len(), 2);
+    assert_eq!(stock.get("apples"), Some(&amp;c_uint(3)));
+
+    // A C++ string key, built once and used twice.
+    cxx::let_cxx_string!(pears = "pears");
+    assert_eq!(stock.get(&amp;pears), Some(&amp;c_uint(5)));
+    *stock.pin_mut().index_mut(&amp;pears).unwrap() = c_uint(7);
+
+    assert!(stock.pin_mut().try_insert("plums", c_uint(2)));
+    // The key is present, so nothing changes.
+    assert!(!stock.pin_mut().try_insert("plums", c_uint(9)));
+    assert!(stock.pin_mut().erase("plums"));
+    assert_eq!(ffi::shop::total(&amp;stock), 10);
+
+    let mut names = Vec::new();
+    for (name, _) in &amp;*stock {
+        names.push(name.to_string_lossy().into_owned());
+    }
+    assert_eq!(names, ["apples", "pears"]);
+
+    let empty = ffi::shop::Stock::new();
+    assert!(empty.is_empty());
+}
+</code></pre>
+<h2 id="which-maps-bind"><a class="header" href="#which-maps-bind">Which maps bind</a></h2>
+<p>A map binds when every one of its template arguments is one of these:</p>
+<ul>
+<li>a built-in type: <code>bool</code>, the integer types, <code>char</code>, <code>signed char</code>,
+<code>unsigned char</code>, <code>float</code> or <code>double</code>;</li>
+<li>a class or enum declared in a namespace, or as a public member of a class
+which is not a template;</li>
+<li><code>std::string</code>, <code>std::vector</code> or <code>std::pair</code> over any of these;</li>
+<li>a pointer to any of these, with <code>const</code> at either level;</li>
+<li>as the mapped type, a <code>std::map</code> or <code>std::unordered_map</code> which binds by
+these same rules, at any depth (see <a href="#maps-of-maps">Maps of maps</a>);</li>
+<li>the standard library’s comparator, hasher, key equality and allocator, or a
+comparator or hasher class of your own.</li>
+</ul>
+<p>Anything else - <code>wchar_t</code>, <code>char16_t</code>, <code>char32_t</code>, <code>long double</code>, <code>__int128</code>,
+<code>std::nullptr_t</code>, <code>void*</code>, a function pointer, a pointer to a member, a smart
+pointer, a specialization of a class template of your own (an allocator
+template, for example), <code>std::hash&lt;void&gt;</code> or a map anywhere but the mapped
+type - leaves the map unbound. A function which uses such a map is refused with
+the message <code>std::map could not be generated because: bindgen did not write all of the template parameters</code>. The message names <code>std::unordered_map</code> for one of
+those.</p>
+<p>A map which binds may still lack some of the methods below, depending on its
+key, mapped type and comparator or hasher.</p>
+<h3 id="the-rust-type-and-its-name"><a class="header" href="#the-rust-type-and-its-name">The Rust type and its name</a></h3>
+<p>autocxx names each specialization after all of its template arguments,
+defaults included. <code>std::map&lt;int, int&gt;</code> is
+<code>ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete</code>.
+A <code>typedef</code> or <code>using</code> alias for the map in your header gives you a Rust type
+alias of the same name in the same namespace: <code>shop::Stock</code> above is
+<code>ffi::shop::Stock</code>. The alias comes with any function you generate which
+spells the map through it. Naming the alias in <code>generate!</code> works too.</p>
+<p>One specialization is one Rust type however the header spells it. A typedef,
+the plain <code>std::map&lt;...&gt;</code> spelling, the default arguments written out and an
+alias template all reach the same type. A different comparator, hasher,
+key equality or allocator makes a different specialization with a Rust type of
+its own: <code>std::map&lt;int, int&gt;</code> and <code>std::map&lt;int, int, std::less&lt;&gt;&gt;</code> are two
+types. <code>std::map&lt;int, int&gt;</code> and <code>std::unordered_map&lt;int, int&gt;</code> are two types as
+well.</p>
+<p>A class or enum declared inside another class keeps its usual flattened Rust
+name, such as <code>ffi::Outer_Point</code> for <code>Outer::Point</code>.</p>
+<p>A name spelled out this way can grow past what some C++ compilers accept.
+Where the full name, <code>_AutocxxConcrete</code> included, would be longer than 1920
+characters, the type is named <code>AutocxxConcrete_</code> followed by a hash of its C++
+spelling. Its documentation gives the C++ type in full. Three levels of
+<code>std::string</code> maps reach that length. A <code>typedef</code> in your header gives such a
+map a name you can write.</p>
+<h3 id="holding-a-map"><a class="header" href="#holding-a-map">Holding a map</a></h3>
+<p>The map lives in C++ memory and Rust never holds one by value. These are the
+signatures that bind:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>C++</th><th>Rust</th></tr>
+</thead>
+<tbody>
+<tr><td><code>const Map&amp;</code> parameter</td><td><code>&amp;Map</code></td></tr>
+<tr><td><code>Map&amp;</code> parameter</td><td><code>Pin&lt;&amp;mut Map&gt;</code></td></tr>
+<tr><td><code>Map&amp;&amp;</code> parameter</td><td><code>UniquePtr&lt;Map&gt;</code>, which the call consumes</td></tr>
+<tr><td><code>std::unique_ptr&lt;Map&gt;</code></td><td><code>UniquePtr&lt;Map&gt;</code></td></tr>
+<tr><td><code>Map</code> returned by value</td><td><code>UniquePtr&lt;Map&gt;</code>, or <code>Result&lt;UniquePtr&lt;Map&gt;, cxx::Exception&gt;</code> under <code>throws!</code></td></tr>
+<tr><td><code>Map*</code>, <code>const Map*</code></td><td>a raw pointer</td></tr>
+<tr><td><code>Map</code> parameter by value</td><td>refused</td></tr>
+<tr><td><code>const Map</code> returned by value</td><td>refused</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>Map::new()</code> makes an empty map on the C++ heap and hands it over as a
+<code>UniquePtr&lt;Map&gt;</code>. It exists where the comparator, hasher, key equality and
+allocator are the standard library’s and C++ can destroy the key and mapped
+types (<a href="#withheld-methods">Withheld methods</a> has the details). Otherwise the
+only maps you can have are the ones C++ hands you.</p>
+<p>A map is neither <code>Send</code> nor <code>Sync</code>.</p>
+<h2 id="methods"><a class="header" href="#methods">Methods</a></h2>
+<p><code>K</code> and <code>V</code> below are the key and mapped types as Rust sees them. A method
+taking a key takes <code>&amp;K</code>, except for a <code>std::string</code> key, described under
+<a href="#string-keys-and-values">String keys and values</a>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Method</th><th>Signature</th><th>Generated</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new</code></td><td><code>fn new() -&gt; UniquePtr&lt;Self&gt;</code></td><td>see <a href="#withheld-methods">Withheld methods</a></td></tr>
+<tr><td><code>len</code></td><td><code>fn len(&amp;self) -&gt; usize</code></td><td>always</td></tr>
+<tr><td><code>is_empty</code></td><td><code>fn is_empty(&amp;self) -&gt; bool</code></td><td>always</td></tr>
+<tr><td><code>get</code></td><td><code>fn get(&amp;self, key: &amp;K) -&gt; Option&lt;&amp;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is not an enum</td></tr>
+<tr><td><code>get_copied</code></td><td><code>fn get_copied(&amp;self, key: &amp;K) -&gt; Option&lt;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is an enum</td></tr>
+<tr><td><code>get_str</code></td><td><code>fn get_str(&amp;self, key: &amp;str) -&gt; Option&lt;&amp;V&gt;</code>, the same as <code>get</code> with a <code>&amp;str</code></td><td><code>get</code> is generated and the key is <code>std::string</code></td></tr>
+<tr><td><code>index_mut</code></td><td><code>fn index_mut(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K) -&gt; Option&lt;&amp;mut V&gt;</code> for a number or <code>bool</code>, <code>Option&lt;Pin&lt;&amp;mut V&gt;&gt;</code> for a <code>std::string</code> or class</td><td>as <code>get</code></td></tr>
+<tr><td><code>try_insert</code></td><td><code>fn try_insert(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K, value: V) -&gt; bool</code>, with <code>value: UniquePtr&lt;V&gt;</code> for a class and any <a href="#string-keys-and-values">string form</a> for a <code>std::string</code></td><td>the methods taking a key are generated and <code>V</code> is not a class, or is a class <a href="#inserting-class-values"><code>movable!</code></a> names</td></tr>
+<tr><td><code>insert_or_assign</code></td><td>as <code>try_insert</code></td><td>as <code>try_insert</code></td></tr>
+<tr><td><code>erase</code></td><td><code>fn erase(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K) -&gt; bool</code></td><td>the methods taking a key are generated and C++ can destroy <code>V</code></td></tr>
+<tr><td><code>iter</code></td><td><code>fn iter(&amp;self)</code>, returning an iterator over <code>(&amp;K, &amp;V)</code></td><td>see <a href="#iteration">Iteration</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>“The methods taking a key” are <code>get</code>, <code>get_copied</code>, <code>index_mut</code>, <code>try_insert</code>,
+<code>insert_or_assign</code> and <code>erase</code>. They need a key whose comparison or hash cannot
+throw. <a href="#withheld-methods">Withheld methods</a> lists the cases where they are
+left out.</p>
+<p>What each one does:</p>
+<ul>
+<li><code>get</code> finds the key with one <code>find</code> and hands out a reference to the value
+stored in the map, not a copy.</li>
+<li><code>get_copied</code> copies an enum value out of the map and checks it. See
+<a href="#enum-keys-and-values">Enum keys and values</a>.</li>
+<li><code>index_mut</code> hands out the stored value for changing in place. A missing key
+answers <code>None</code> and inserts nothing. It is called <code>index_mut</code> because
+<code>Pin::get_mut</code> already has the name <code>get_mut</code>.</li>
+<li><code>try_insert</code> inserts the value if no entry has the key and answers whether it
+did. Unlike Rust’s <code>HashMap::insert</code>, it leaves an existing value alone.</li>
+<li><code>insert_or_assign</code> stores the value, assigning over an existing entry’s
+value. It answers whether it inserted a new entry.</li>
+<li><code>erase</code> removes the entry under the key and answers whether there was one.</li>
+</ul>
+<p>A new entry gets its own copy of the key. C++ copies a number, <code>bool</code> or enum
+value too. A <code>std::string</code> value is copied from a C++ string, which is left
+unchanged, or built in the entry from a Rust string’s bytes. A class value is
+moved in, as <a href="#inserting-class-values">Inserting class values</a> describes.</p>
+<h3 id="string-keys-and-values"><a class="header" href="#string-keys-and-values">String keys and values</a></h3>
+<p>On a map keyed by <code>std::string</code>, every method taking a key takes any
+<a href="https://docs.rs/autocxx/latest/autocxx/trait.StringParam.html"><code>autocxx::StringParam</code></a>:
+a <code>&amp;str</code>, a <code>&amp;String</code>, a <code>&amp;CxxString</code>, <code>&amp;key</code> for a <code>key</code> from
+<a href="https://docs.rs/cxx/latest/cxx/macro.let_cxx_string.html"><code>cxx::let_cxx_string!</code></a>,
+a <code>&amp;UniquePtr&lt;CxxString&gt;</code> or a <code>&amp;SharedPtr&lt;CxxString&gt;</code>. A value of your own
+type which dereferences to a <code>CxxString</code> goes in as <code>&amp;*value</code>. On a map whose
+mapped type is <code>std::string</code>, <code>try_insert</code> and <code>insert_or_assign</code> take the
+value in the same forms, whatever the key.</p>
+<h4 id="c-header-1-4"><a class="header" href="#c-header-1-4">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+inline std::unique_ptr&lt;std::map&lt;std::string, std::string&gt;&gt; ripeness() {
+    return std::make_unique&lt;std::map&lt;std::string, std::string&gt;&gt;();
+}
+</code></pre>
+<h4 id="rust-1-4"><a class="header" href="#rust-1-4">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("ripeness")
+}
+
+fn main() {
+    let mut ripeness = ffi::ripeness();
+    assert!(ripeness.pin_mut().try_insert("plums", "ripe"));
+    cxx::let_cxx_string!(soft = "soft");
+    assert!(!ripeness.pin_mut().insert_or_assign("plums", &amp;soft));
+    assert_eq!(ripeness.get("plums").unwrap().to_str(), Ok("soft"));
+    assert_eq!(soft.to_str(), Ok("soft"));
+}
+</code></pre>
+<p>A C++ string is looked up as it is. A Rust string has one C++ <code>std::string</code>
+built from its bytes on every call, NUL bytes included. That allocates when the
+key is longer than the small-string buffer (15 bytes on libstdc++, 22 on
+libc++); if the allocation fails the process aborts. A Rust string value is
+built in the new entry from its bytes the same way. A key used for several
+calls, as in a loop, is best built once with <code>let_cxx_string!</code> so that no call
+allocates. A key C++ stored which is not UTF-8 is reachable only with a C++
+string.</p>
+<h2 id="key-and-mapped-types"><a class="header" href="#key-and-mapped-types">Key and mapped types</a></h2>
+<p>Rust sees the specialization’s canonical arguments, which can differ from the
+spelling in the header. A <code>uint32_t</code> key or value is <code>unsigned int</code> there, so it
+appears as <code>autocxx::c_uint</code>. A <code>uint32_t</code> parameter of an ordinary function is
+still a <code>u32</code>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>C++</th><th>Rust</th></tr>
+</thead>
+<tbody>
+<tr><td><code>int</code>, <code>unsigned int</code> and the other integer types</td><td><code>autocxx::c_int</code>, <code>autocxx::c_uint</code> and so on</td></tr>
+<tr><td><code>bool</code></td><td><code>bool</code></td></tr>
+<tr><td><code>float</code>, <code>double</code></td><td><code>f32</code>, <code>f64</code></td></tr>
+<tr><td><code>std::string</code></td><td><code>cxx::CxxString</code></td></tr>
+<tr><td>an enum</td><td>the Rust enum autocxx generates for it</td></tr>
+<tr><td>a class</td><td>the type autocxx generates for it</td></tr>
+</tbody>
+</table>
+</div>
+<p>A class used as a mapped type is generated for the map even when nothing else
+names it. Use <a href="#pod-and-non-pod"><code>generate_pod!</code></a> on it if you want
+its fields as plain Rust fields.</p>
+<p>What each kind of key gets:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Key</th><th><code>std::map</code></th><th><code>std::unordered_map</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>bool</code>, an integer type, <code>signed char</code>, <code>unsigned char</code></td><td>the methods taking a key and <code>iter</code></td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td><code>std::string</code></td><td>the methods taking a key, in any <a href="#string-keys-and-values">string form</a>, <code>get_str</code> and <code>iter</code></td><td>the same</td></tr>
+<tr><td>an enum</td><td>the methods taking a key and <code>iter</code>; <code>iter</code> alone where the enum’s <code>operator&lt;</code> or <code>std::less</code> is replaced</td><td>the methods taking a key and <code>iter</code>; <code>iter</code> alone where the enum’s <code>operator==</code>, <code>std::hash</code> or <code>std::equal_to</code> is replaced</td></tr>
+<tr><td><code>char</code>, <code>float</code>, <code>double</code>, a pointer, a class, <code>std::vector</code>, <code>std::pair</code></td><td>neither</td><td>neither</td></tr>
+</tbody>
+</table>
+</div>
+<p>What each kind of mapped type gets, given a key with the methods taking a key:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Mapped type</th><th><code>get</code>, <code>iter</code></th><th><code>index_mut</code></th><th><code>try_insert</code>, <code>insert_or_assign</code></th><th><code>erase</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>bool</code>, an integer type, <code>float</code>, <code>double</code></td><td><code>&amp;V</code></td><td><code>&amp;mut V</code></td><td>by value</td><td>yes</td></tr>
+<tr><td><code>std::string</code></td><td><code>&amp;CxxString</code></td><td><code>Pin&lt;&amp;mut CxxString&gt;</code></td><td>from any <a href="#string-keys-and-values">string form</a></td><td>yes</td></tr>
+<tr><td>an enum</td><td><code>get_copied</code> and <code>iter</code>, by value</td><td>no</td><td>by value</td><td>yes</td></tr>
+<tr><td>a class, POD or not</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>from <code>UniquePtr&lt;V&gt;</code>, for a class <a href="#inserting-class-values"><code>movable!</code></a> names</td><td>unless the class is abstract or has no destructor autocxx may call</td></tr>
+<tr><td>a map which binds</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>no</td><td>where C++ can destroy the inner map</td></tr>
+<tr><td><code>char</code>, a pointer, <code>std::vector</code>, <code>std::pair</code>, a <code>const</code> type</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+<tr><td>a class autocxx cannot bind, or one you <a href="https://docs.rs/autocxx/latest/autocxx/macro.block.html"><code>block!</code></a></td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every map has <code>len</code> and <code>is_empty</code>. Whether it has <code>new</code> is listed under
+<a href="#withheld-methods">Withheld methods</a>. A class with a deleted or private
+destructor still binds by reference, as a key or a mapped type.</p>
+<h3 id="class-values"><a class="header" href="#class-values">Class values</a></h3>
+<h4 id="c-header-2-3"><a class="header" href="#c-header-2-3">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+struct Point { int x; int y; };
+inline std::unique_ptr&lt;std::map&lt;std::string, Point&gt;&gt; landmarks() {
+    auto m = std::make_unique&lt;std::map&lt;std::string, Point&gt;&gt;();
+    (*m)["well"] = Point{1, 2};
+    return m;
+}
+inline int east_of_well(const std::map&lt;std::string, Point&gt;&amp; m) {
+    return m.at("well").x;
+}
+</code></pre>
+<h4 id="rust-2-3"><a class="header" href="#rust-2-3">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("landmarks")
+    generate!("east_of_well")
+    generate_pod!("Point")
+}
+
+fn main() {
+    let mut m = ffi::landmarks();
+    let well: &amp;ffi::Point = m.get("well").unwrap();
+    assert_eq!((well.x, well.y), (1, 2));
+
+    m.pin_mut().index_mut("well").unwrap().x = 10;
+    assert_eq!(ffi::east_of_well(&amp;m), c_int(10));
+}
+</code></pre>
+<h4 id="inserting-class-values"><a class="header" href="#inserting-class-values">Inserting class values</a></h4>
+<p>autocxx cannot tell from a header whether a class can be moved into a map
+without throwing. So a class mapped type has no <code>try_insert</code> or
+<code>insert_or_assign</code> unless the
+<a href="https://docs.rs/autocxx/latest/autocxx/macro.movable.html"><code>movable!</code></a>
+directive names it:</p>
+<h4 id="c-header-3-1"><a class="header" href="#c-header-3-1">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+namespace pad {
+struct Note { std::string text; };
+inline std::unique_ptr&lt;std::map&lt;uint32_t, Note&gt;&gt; notes() {
+    return std::unique_ptr&lt;std::map&lt;uint32_t, Note&gt;&gt;(new std::map&lt;uint32_t, Note&gt;());
+}
+inline std::unique_ptr&lt;Note&gt; make_note(std::string text) {
+    return std::unique_ptr&lt;Note&gt;(new Note{text});
+}
+inline std::string text_at(const std::map&lt;uint32_t, Note&gt;&amp; m, uint32_t key) {
+    const auto found = m.find(key);
+    return found == m.end() ? std::string() : found-&gt;second.text;
+}
+}
+</code></pre>
+<h4 id="rust-3-1"><a class="header" href="#rust-3-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("pad::notes")
+    generate!("pad::make_note")
+    generate!("pad::text_at")
+    movable!("pad::Note")
+}
+
+fn main() {
+    let mut notes = ffi::pad::notes();
+    assert!(notes.pin_mut().try_insert(&amp;c_uint(1), ffi::pad::make_note("milk")));
+    // The key is present, so the map keeps "milk".
+    assert!(!notes.pin_mut().try_insert(&amp;c_uint(1), ffi::pad::make_note("eggs")));
+    assert_eq!(ffi::pad::text_at(&amp;notes, 1).to_str(), Ok("milk"));
+
+    assert!(!notes.pin_mut().insert_or_assign(&amp;c_uint(1), ffi::pad::make_note("bread")));
+    assert_eq!(ffi::pad::text_at(&amp;notes, 1).to_str(), Ok("bread"));
+
+    assert!(notes.pin_mut().erase(&amp;c_uint(1)));
+    assert!(notes.is_empty());
+}
+</code></pre>
+<p>With the directive, <code>try_insert</code> and <code>insert_or_assign</code> take the value as a
+<code>UniquePtr&lt;V&gt;</code>. C++ moves the object out of it into a new entry. For
+<code>insert_or_assign</code> on a key already present, C++ move-assigns it over the
+stored value. The moved-from object is destroyed before the call returns.
+<code>try_insert</code> on a key already present moves nothing: the value is destroyed as
+it was handed in. A null <code>UniquePtr</code> panics before anything reaches C++, with a
+message such as <code>try_insert was handed a null UniquePtr&lt;pad::Note&gt;, so there is no value to move into the map</code>.</p>
+<p><code>movable!</code> states that the class is nothrow move-constructible and nothrow
+move-assignable. The generated C++ <code>static_assert</code>s both, so a false statement
+fails the C++ build with a message naming the class, for example
+<code>autocxx: movable! names pad::Note, which try_insert and insert_or_assign move into the map, but its move constructor may throw or cannot be called</code>. A class
+whose moves the compiler declares, such as one holding a <code>std::string</code>, a
+<code>std::vector</code> or plain data, passes. A class which declares its own move
+constructor or move assignment without <code>noexcept</code> fails.</p>
+<p>Name the class in full as C++ spells it, enclosing classes included:
+<code>movable!("ns::Outer::Value")</code>, not the flattened <code>ns::Outer_Value</code>. A
+<code>movable!</code> is a build error unless some bound map has the class as its mapped
+type. Where that map’s methods taking a key are withheld, for its key or its
+comparator or hasher, the directive is accepted and the insertion stubs give
+that reason. An abstract class, or one with no destructor autocxx may call,
+keeps the stubs, which say why.</p>
+<h3 id="maps-of-maps"><a class="header" href="#maps-of-maps">Maps of maps</a></h3>
+<p>A map whose mapped type is another map hands out the inner map: <code>get</code> and
+<code>iter</code> give <code>&amp;Inner</code> and <code>index_mut</code> gives <code>Pin&lt;&amp;mut Inner&gt;</code>. The inner map
+is the same Rust type as that specialization anywhere else, with all of its own
+methods. A typedef of the inner map is a Rust alias of that type, as <code>Titles</code> is
+here:</p>
+<h4 id="c-header-4-1"><a class="header" href="#c-header-4-1">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+using Titles = std::map&lt;std::string, int&gt;;
+using Shelves = std::map&lt;std::string, Titles&gt;;
+inline std::unique_ptr&lt;Shelves&gt; library() {
+    auto shelves = std::make_unique&lt;Shelves&gt;();
+    (*shelves)["fiction"]["dune"] = 2;
+    (*shelves)["fiction"]["emma"] = 1;
+    (*shelves)["poetry"]["odes"] = 4;
+    return shelves;
+}
+inline int copies(const Titles&amp; titles) {
+    int n = 0;
+    for (const auto&amp; entry : titles) {
+        n += entry.second;
+    }
+    return n;
+}
+</code></pre>
+<h4 id="rust-4-1"><a class="header" href="#rust-4-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("library")
+    generate!("copies")
+    generate!("Titles")
+    generate!("Shelves")
+}
+
+fn main() {
+    let mut shelves = ffi::library();
+    let fiction: &amp;ffi::Titles = shelves.get("fiction").unwrap();
+    assert_eq!(fiction.get("dune"), Some(&amp;c_int(2)));
+    assert_eq!(ffi::copies(fiction), c_int(3));
+
+    let mut poems = shelves.pin_mut().index_mut("poetry").unwrap();
+    assert!(poems.as_mut().try_insert("sonnets", c_int(3)));
+    assert_eq!(poems.len(), 2);
+
+    let mut total = 0;
+    for (_, titles) in &amp;*shelves {
+        for (_, n) in titles {
+            total += n.0;
+        }
+    }
+    assert_eq!(total, 10);
+
+    assert!(shelves.pin_mut().erase("poetry"));
+    assert_eq!(shelves.len(), 1);
+}
+</code></pre>
+<p>The outer map has no <code>try_insert</code> or <code>insert_or_assign</code>: a whole map cannot be
+inserted. Fill an inner map in place through <code>index_mut</code> instead. A <code>movable!</code>
+naming the class an inner map holds gives that inner map its insertion
+methods.</p>
+<p>The outer map has <code>erase</code> and <code>new</code> wherever C++ can destroy the inner map,
+whatever comparator or hasher the inner map has. Destroying the inner map
+destroys its keys, values, comparator or hasher, key equality and allocator, at
+every depth. So the outer <code>erase</code> and <code>new</code> are withheld only where autocxx
+cannot show C++ may destroy one of those, or where an inner map hashes a key
+<code>std::hash</code> may not be enabled for.</p>
+<p>A map as a key, a map inside a comparator, hasher or key equality and a map
+inside a class template of your own all leave the map holding them unbound. So
+does an inner map which does not bind itself.</p>
+<h3 id="enum-keys-and-values"><a class="header" href="#enum-keys-and-values">Enum keys and values</a></h3>
+<p>An enum key is taken as <code>&amp;Enum</code> by every method taking a key, in a <code>std::map</code>
+or a <code>std::unordered_map</code>. An enum value is never handed out by reference. A
+Rust enum may only hold one of its variants, while C++ may store any value of
+the enum’s underlying type. So <code>get</code> and <code>index_mut</code> are withheld for an enum
+mapped type. <code>get_copied</code> takes their place: C++ hands over the stored value as
+an integer and Rust matches it against the enum’s variants. Insertion takes the
+enum by value.</p>
+<h4 id="c-header-5-1"><a class="header" href="#c-header-5-1">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;unordered_map&gt;
+enum class Colour { Red, Green, Blue };
+inline std::unique_ptr&lt;std::map&lt;Colour, int&gt;&gt; paint_tins() {
+    auto m = std::make_unique&lt;std::map&lt;Colour, int&gt;&gt;();
+    (*m)[Colour::Red] = 4;
+    (*m)[Colour::Blue] = 1;
+    return m;
+}
+inline std::unique_ptr&lt;std::map&lt;int, Colour&gt;&gt; lockers() {
+    auto m = std::make_unique&lt;std::map&lt;int, Colour&gt;&gt;();
+    (*m)[1] = Colour::Green;
+    return m;
+}
+inline std::unique_ptr&lt;std::unordered_map&lt;Colour, int&gt;&gt; shop_tins() {
+    auto m = std::make_unique&lt;std::unordered_map&lt;Colour, int&gt;&gt;();
+    (*m)[Colour::Green] = 6;
+    return m;
+}
+</code></pre>
+<h4 id="rust-5-1"><a class="header" href="#rust-5-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("paint_tins")
+    generate!("lockers")
+    generate!("shop_tins")
+    generate!("Colour")
+}
+
+fn main() {
+    use ffi::Colour;
+
+    let tins = ffi::paint_tins();
+    assert_eq!(tins.get(&amp;Colour::Red), Some(&amp;c_int(4)));
+    assert_eq!(tins.get(&amp;Colour::Green), None);
+    let counts: Vec&lt;(Colour, i32)&gt; = tins.iter().map(|(colour, n)| (colour, n.0)).collect();
+    assert!(counts == vec![(Colour::Red, 4), (Colour::Blue, 1)]);
+
+    let mut lockers = ffi::lockers();
+    assert!(lockers.get_copied(&amp;c_int(1)) == Some(Colour::Green));
+    assert!(lockers.pin_mut().try_insert(&amp;c_int(2), Colour::Blue));
+    let all: Vec&lt;(i32, Colour)&gt; = lockers.iter().map(|(n, colour)| (n.0, colour)).collect();
+    assert!(all == vec![(1, Colour::Green), (2, Colour::Blue)]);
+
+    let mut shop = ffi::shop_tins();
+    assert_eq!(shop.get(&amp;Colour::Green), Some(&amp;c_int(6)));
+    assert!(shop.pin_mut().try_insert(&amp;Colour::Red, c_int(3)));
+    assert_eq!(shop.iter().len(), 2);
+}
+</code></pre>
+<p><code>get_copied</code> panics if C++ stored a value which is none of the enum’s
+enumerators. So does the iterator on reaching such an entry. The message
+names the value and the enum, for example
+<code>C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators</code>.</p>
+<p>An enumerator which repeats an earlier one’s value reads back as the earlier
+one’s variant, since that is the variant the Rust enum has for the value.</p>
+<h2 id="iteration"><a class="header" href="#iteration">Iteration</a></h2>
+<p><code>iter</code> walks every entry. A <code>std::map</code> yields them in its comparator’s order.
+A <code>std::unordered_map</code> yields them in the hash table’s order, which is
+unspecified and may change when you insert.</p>
+<p>Items are <code>(&amp;K, &amp;V)</code>: references to the key and value stored in the map, with
+nothing copied. An enum key or enum value is the exception. It is copied out
+and checked as <code>get_copied</code> does, so the item is <code>(Enum, &amp;V)</code>, <code>(&amp;K, Enum)</code> or
+<code>(Enum, Enum)</code>.</p>
+<p>The iterator is an <code>ExactSizeIterator</code> and a <code>FusedIterator</code>. Each call to
+<code>iter</code> makes one C++ allocation for the cursor. Items borrow the map rather
+than the iterator, so an item may outlive the iterator it came from. The
+iterator may not outlive the map, nor may an item holding a reference. Where
+both the key and the value are enums, items are plain copies which may outlive
+the map too. The iterator is not <code>Send</code>.</p>
+<p><code>for (key, value) in &amp;map</code> yields the same items. <code>&amp;Map</code> implements
+<code>IntoIterator</code> exactly where <code>iter</code> exists. Through a <code>UniquePtr</code>, write
+<code>&amp;*map</code> or <code>map.as_ref().unwrap()</code>.</p>
+<p><code>iter</code> is withheld for the same key and mapped types as the methods taking a
+key. It stays where only the comparator, hasher or key equality withholds those
+methods, since walking a map compares no keys. An enum key whose ordering,
+hashing or equality the program replaces keeps <code>iter</code> for the same reason.</p>
+<h2 id="withheld-methods"><a class="header" href="#withheld-methods">Withheld methods</a></h2>
+<p>When autocxx cannot generate a method it puts a stub with the same name in its
+place. The documentation of the map type itself lists the methods it does
+have. The stub is a private associated function taking an
+<code>autocxx::BindingGenerationFailure</code> argument. Its documentation says why the
+method is missing. Calling <code>m.get(&amp;k)</code> on such a map fails to compile with
+error <code>E0599</code> (no method named <code>get</code>). Calling a withheld <code>Map::new()</code> fails
+with <code>E0061</code>. The map itself still binds, along with the functions which take
+it.</p>
+<p>To read the reason, look at the generated bindings in your IDE or run
+<code>cargo doc --document-private-items</code> (see <a href="#how-can-i-see-what-bindings-autocxx-has-generated">Workflow</a>).
+A stub reads like this:</p>
+<pre><code class="language-rust ignore">/// autocxx bindings couldn't be generated: the comparator `ByDesc` is not
+/// std::less&lt;Key&gt;; autocxx cannot establish that it does not throw or how it
+/// orders keys, so the methods taking a key are generated only for the default
+/// comparator
+fn get(_uhoh: autocxx::BindingGenerationFailure) {}</code></pre>
+<p><code>get_str</code> and <code>get_copied</code> are different. Where they do not apply there is no
+stub at all: <code>get_str</code> exists only for a <code>std::string</code> key and <code>get_copied</code>
+only for an enum mapped type.</p>
+<p>These are the reasons you will meet for the methods other than <code>new</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Reason</th><th>What it withholds</th></tr>
+</thead>
+<tbody>
+<tr><td>A comparator other than <code>std::less&lt;Key&gt;</code>, or the transparent <code>std::less&lt;&gt;</code></td><td>the methods taking a key</td></tr>
+<tr><td>A hasher other than <code>std::hash&lt;Key&gt;</code>, including <code>std::hash</code> of another type</td><td>the methods taking a key</td></tr>
+<tr><td>A key equality other than <code>std::equal_to&lt;Key&gt;</code>, or the transparent <code>std::equal_to&lt;&gt;</code></td><td>the methods taking a key</td></tr>
+<tr><td>An enum key of a <code>std::map</code> with an <code>operator&lt;</code> or <code>operator&lt;=&gt;</code> of its own, or a <code>std::less</code> specialization the program declares for it</td><td>the methods taking a key</td></tr>
+<tr><td>An enum key of a <code>std::unordered_map</code> with an <code>operator==</code> of its own, or a <code>std::hash</code> or <code>std::equal_to</code> specialization the program declares for it</td><td>the methods taking a key</td></tr>
+<tr><td>A partial specialization of <code>std::less</code>, <code>std::hash</code> or <code>std::equal_to</code>, or one over a type autocxx cannot read</td><td>the methods taking a key, for every enum key it might apply to</td></tr>
+<tr><td>A <code>float</code>, <code>double</code>, <code>char</code>, pointer, class, <code>std::vector</code> or <code>std::pair</code> key</td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td>An enum mapped type</td><td><code>get</code> and <code>index_mut</code>; use <code>get_copied</code></td></tr>
+<tr><td>A class mapped type no <code>movable!</code> names</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
+<tr><td>An abstract mapped class, or one with no destructor autocxx may call</td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
+<tr><td>A map as the mapped type</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
+<tr><td>An inner map C++ cannot destroy</td><td><code>erase</code></td></tr>
+<tr><td>A <code>char</code>, pointer, <code>std::vector</code>, <code>std::pair</code> or <code>const</code> mapped type</td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td>A mapped class autocxx does not bind, or one you <code>block!</code></td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td>The <code>unsafe_references_wrapped</code> safety policy</td><td>the methods taking a key; <code>iter</code> too, unless the key and mapped type are both enums</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>new</code> has reasons of its own. It is withheld for:</p>
+<ul>
+<li>the map’s own comparator, hasher or key equality other than the standard
+library’s default (<code>std::less&lt;&gt;</code> and <code>std::equal_to&lt;&gt;</code> count as defaults
+here);</li>
+<li>a class key of a <code>std::unordered_map</code>, since <code>std::hash</code> may not be enabled
+for the class;</li>
+<li>an enum key for which the program declares a specialization of <code>std::less</code>,
+<code>std::hash</code> or <code>std::equal_to</code>, or might through a partial specialization,
+since autocxx cannot tell whether it can be default-constructed;</li>
+<li>a key or mapped type autocxx cannot show C++ can destroy: a class with no
+usable destructor or a class autocxx does not bind, alone or inside a
+<code>std::pair</code>, a <code>const</code> type, a <code>std::vector</code> or an inner map;</li>
+<li>an inner map holding a functor or allocator class autocxx cannot show C++
+can destroy, or hashing a key <code>std::hash</code> may not be enabled for.</li>
+</ul>
+<p>A <code>std::pair</code> or <code>const</code> mapped type, or a <code>std::pair</code> key of a <code>std::map</code>,
+does not withhold <code>new</code> by itself: C++ destroys it as it destroys the types
+inside it.</p>
+<p>A comparator or hasher of your own may throw, which a method taking a key
+cannot allow, so those methods are left out while <code>iter</code> stays. <code>new</code> is left
+out because autocxx cannot tell whether your comparator or hasher can be
+default-constructed.</p>
+<p>A <code>std::map</code> orders an enum key with the built-in <code>&lt;</code>. A <code>std::unordered_map</code>
+hashes it with the standard library’s <code>std::hash</code> and compares it with the
+built-in <code>==</code>. The built-in operators never throw. The program can replace them
+for an enum:</p>
+<ul>
+<li>with a user-declared <code>operator&lt;</code> (or, from C++20, <code>operator&lt;=&gt;</code>), for a
+<code>std::map</code>;</li>
+<li>with a user-declared <code>operator==</code>, for a <code>std::unordered_map</code>;</li>
+<li>with a specialization of <code>std::less</code>, <code>std::hash</code> or <code>std::equal_to</code> it
+declares for the enum.</li>
+</ul>
+<p>A replacement may treat keys differently or throw, so the methods taking a key
+are withheld.</p>
+<p>If such an operator is hidden from autocxx’s parse, the C++ build fails at a
+<code>static_assert</code> where it may throw, with the message <code>autocxx: the map's key type has an operator&lt; which may throw</code> (or <code>operator==</code>). On libc++ and
+libstdc++ a hidden <code>std::hash</code> specialization which may throw fails the build
+the same way, with <code>autocxx: the map's hasher may throw</code>. A hidden
+specialization of <code>std::less</code> or <code>std::equal_to</code> is not caught.</p>
+<h2 id="stdunordered_map"><a class="header" href="#stdunordered_map"><code>std::unordered_map</code></a></h2>
+<p>A <code>std::unordered_map</code> binds like a <code>std::map</code> with the same methods. These
+are the differences:</p>
+<ul>
+<li><code>iter</code> yields entries in an unspecified order, which inserting may change.</li>
+<li>An enum key loses the methods taking a key to a replaced <code>operator==</code>,
+<code>std::hash</code> or <code>std::equal_to</code> rather than <code>operator&lt;</code> or <code>std::less</code>.</li>
+<li>A class key gets no <code>new</code>, since autocxx cannot tell whether <code>std::hash</code> of
+the class is enabled.</li>
+<li>The hasher and key equality play the part of the comparator. Anything other
+than <code>std::hash&lt;Key&gt;</code> and <code>std::equal_to&lt;Key&gt;</code> withholds the methods
+taking a key; <code>std::equal_to&lt;&gt;</code> still gets <code>new</code>.</li>
+</ul>
+<h4 id="c-header-6-1"><a class="header" href="#c-header-6-1">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;unordered_map&gt;
+inline std::unique_ptr&lt;std::unordered_map&lt;std::string, double&gt;&gt; prices() {
+    auto m = std::make_unique&lt;std::unordered_map&lt;std::string, double&gt;&gt;();
+    (*m)["tea"] = 2.5;
+    (*m)["milk"] = 1.25;
+    return m;
+}
+</code></pre>
+<h4 id="rust-6-1"><a class="header" href="#rust-6-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("prices")
+}
+
+fn main() {
+    let mut prices = ffi::prices();
+    assert_eq!(prices.get("tea"), Some(&amp;2.5));
+
+    assert!(prices.pin_mut().insert_or_assign("bread", 3.0));
+    *prices.pin_mut().index_mut("bread").unwrap() += 0.5;
+
+    let mut all: Vec&lt;(String, f64)&gt; = prices
+        .iter()
+        .map(|(name, price)| (name.to_string_lossy().into_owned(), *price))
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&amp;b.0));
+    assert_eq!(
+        all,
+        [
+            ("bread".to_string(), 3.5),
+            ("milk".to_string(), 1.25),
+            ("tea".to_string(), 2.5),
+        ]
+    );
+}
+</code></pre>
+<h2 id="behaviour-to-know-about"><a class="header" href="#behaviour-to-know-about">Behaviour to know about</a></h2>
+<h3 id="borrows"><a class="header" href="#borrows">Borrows</a></h3>
+<p><code>get</code>, <code>get_str</code>, <code>index_mut</code> and <code>iter</code> hand out references into the map’s
+own nodes. Each reference borrows the map, so Rust will not let you drop the
+map, pass it to C++ as <code>Pin&lt;&amp;mut&gt;</code> or call a mutating method while one is
+live. What <code>get</code> and <code>iter</code> hand out is read-only. Two results of <code>index_mut</code>
+cannot be live at once.</p>
+<p>C++ is outside the borrow checker. While a reference is live, C++ must not
+change or destroy the map behind it.</p>
+<h3 id="exceptions-and-allocation-failure"><a class="header" href="#exceptions-and-allocation-failure">Exceptions and allocation failure</a></h3>
+<p>The C++ behind the map methods does not throw, apart from allocating. The
+methods taking a key exist only where finding a key cannot throw, as
+<a href="#withheld-methods">above</a>. Where C++ has to allocate - <code>new</code>, <code>iter</code>’s
+cursor, the <code>std::string</code> built from a Rust string key and the entries
+<code>try_insert</code> and <code>insert_or_assign</code> make - a failed allocation aborts the
+process.</p>
+<p>A C++ function which returns a map by value and is marked
+<a href="#c-exceptions"><code>throws!</code></a> hands back <code>Result&lt;UniquePtr&lt;Map&gt;, cxx::Exception&gt;</code>.</p>
+<h3 id="map-types-in-signatures-are-checked"><a class="header" href="#map-types-in-signatures-are-checked">Map types in signatures are checked</a></h3>
+<p>autocxx reads your header with clang. The compiler which builds the generated
+C++ may read it differently: another compiler, other macros or another
+standard library can give a parameter a different map type. Where a bound
+function or method takes or returns a map, the generated C++ asserts that each
+such parameter and return has the map type autocxx bound. A mismatch fails the
+C++ build with a message naming the function and the position, for example
+<code>autocxx bound parameter 0 of ::count as const std_map_int_int_..._AutocxxConcrete&amp;</code>.
+You need do nothing to get this.</p>
+<p>The check needs the function’s name to denote that one function. It is left
+out, with no message, for:</p>
+<ul>
+<li>an overloaded function, or one sharing its name with a function template or
+a using-declaration;</li>
+<li>a function in an unnamed namespace, or sharing its name with one there;</li>
+<li>a variadic or deprecated function;</li>
+<li>a function with an attribute which may stop C++ taking its address;</li>
+<li>a method sharing its name with another member, or inherited from a base.</li>
+</ul>
+<h3 id="two-include_cpp-blocks"><a class="header" href="#two-include_cpp-blocks">Two <code>include_cpp!</code> blocks</a></h3>
+<p>Two <code>include_cpp!</code> blocks may bind the same map specialization, each owning
+it in a <code>UniquePtr</code> if it likes. Each block declares its own Rust type for it,
+so <code>ffi::Map</code> and <code>ffi2::Map</code> are distinct types, each with methods of its own.</p>
+<p>A class generated in two blocks is another matter. Its <code>UniquePtr</code> support is
+then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
+one C++ function bound in two blocks. So keep a class mapped value, with its
+<code>movable!</code>, in one block, or refer to it from the others as
+<a href="#structuring-a-large-codebase">Large codebases</a> describes.</p>
+<h3 id="concrete"><a class="header" href="#concrete"><code>concrete!</code></a></h3>
+<p>autocxx names map specializations itself and does not read
+<a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a> for
+them. <code>concrete!("std::map&lt;int, int&gt;", MapIntInt)</code> is an error which says so.
+Use the generated type, or a C++ <code>typedef</code> for the name you want.</p>
+<h3 id="unsafe_references_wrapped"><a class="header" href="#unsafe_references_wrapped"><code>unsafe_references_wrapped</code></a></h3>
+<p>Under <code>safety!(unsafe_references_wrapped)</code> C++ references pass between Rust and
+C++ as <code>CppRef</code>. The methods taking a key take the key as a plain Rust
+reference. <code>iter</code> hands out plain references into the map. So every method but
+<code>len</code>, <code>is_empty</code> and <code>new</code> is withheld under this policy, each stub saying
+which of these applies. The exception is <code>iter</code> over a map whose key and mapped
+type are both enums: it copies both out, so it exists. <code>get_str</code> is absent with
+no stub. Functions which take the map still bind and take it as a <code>CppRef</code>.</p>
+<div style="break-before: page; page-break-before: always;"></div>
 <h1 id="naming"><a class="header" href="#naming">Naming</a></h1>
 <h2 id="namespaces"><a class="header" href="#namespaces">Namespaces</a></h2>
 <p>The C++ namespace structure is reflected in mods within the generated
 ffi mod. However, at present there is an internal limitation that
 autocxx can’t handle multiple types with the same identifier, even
 if they’re in different namespaces. This will be fixed in future.</p>
-<h4 id="c-header-7"><a class="header" href="#c-header-7">C++ header:</a></h4>
+<h4 id="c-header-8"><a class="header" href="#c-header-8">C++ header:</a></h4>
 <pre><code class="language-cpp">
 namespace generations {
   void hey_boomer();
@@ -1626,7 +2386,7 @@ namespace submarines {
 }
 
 </code></pre>
-<h4 id="rust-7"><a class="header" href="#rust-7">Rust:</a></h4>
+<h4 id="rust-8"><a class="header" href="#rust-8">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1646,7 +2406,7 @@ fn main() {
 <p>There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type <code>A::B</code> will be given the Rust name
 <code>A_B</code> in the same module as its enclosing namespace.</p>
-<h4 id="c-header-1-4"><a class="header" href="#c-header-1-4">C++ header:</a></h4>
+<h4 id="c-header-1-5"><a class="header" href="#c-header-1-5">C++ header:</a></h4>
 <pre><code class="language-cpp">
 struct Turkey {
     struct Duck {
@@ -1657,7 +2417,7 @@ struct Turkey {
 };
 
 </code></pre>
-<h4 id="rust-1-4"><a class="header" href="#rust-1-4">Rust:</a></h4>
+<h4 id="rust-1-5"><a class="header" href="#rust-1-5">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1680,7 +2440,7 @@ fn main() {
 <p>Functions taking <a href="#c-structs-enums-and-classes">non-POD</a> value parameters can take a <code>cxx::UniquePtr&lt;T&gt;</code>
 or a <code>&amp;T</code>. This gives you the choice of Rust semantics - where a parameter
 is absorbed and destroyed - or C++ semantics where the parameter is copied.</p>
-<h4 id="c-header-8"><a class="header" href="#c-header-8">C++ header:</a></h4>
+<h4 id="c-header-9"><a class="header" href="#c-header-9">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Goat {
@@ -1691,7 +2451,7 @@ struct Goat {
 void feed_goat(Goat g); // takes goat by value
 
 </code></pre>
-<h4 id="rust-8"><a class="header" href="#rust-8">Rust:</a></h4>
+<h4 id="rust-9"><a class="header" href="#rust-9">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1716,7 +2476,7 @@ fn main() {
 </code></pre>
 <p>Specifically, you can pass anything which implements <a href="https://docs.rs/autocxx/latest/autocxx/trait.ValueParam.html"><code>ValueParam&lt;T&gt;</code></a>.</p>
 <p>If you’re keeping non-POD values on the Rust stack, you need to explicitly use <a href="https://docs.rs/autocxx/latest/autocxx/prelude/fn.as_mov.html"><code>as_mov</code></a> to indicate that you want to consume the object using move semantics:</p>
-<h4 id="c-header-1-5"><a class="header" href="#c-header-1-5">C++ header:</a></h4>
+<h4 id="c-header-1-6"><a class="header" href="#c-header-1-6">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Blimp {
@@ -1728,7 +2488,7 @@ void burst(Blimp b); // consumes blimp,
     // but because C++ is amazing, may copy the blimp first.
 
 </code></pre>
-<h4 id="rust-1-5"><a class="header" href="#rust-1-5">Rust:</a></h4>
+<h4 id="rust-1-6"><a class="header" href="#rust-1-6">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1750,7 +2510,7 @@ fn main() {
 </code></pre>
 <p>RValue parameters are a little simpler, because (as you’d hope) they consume
 the object you’re passing in.</p>
-<h4 id="c-header-2-3"><a class="header" href="#c-header-2-3">C++ header:</a></h4>
+<h4 id="c-header-2-4"><a class="header" href="#c-header-2-4">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Cake {
@@ -1761,7 +2521,7 @@ struct Cake {
 void eat(Cake&amp;&amp; c); // consumes the cake. You can't have your cake and eat it.
 
 </code></pre>
-<h4 id="rust-2-3"><a class="header" href="#rust-2-3">Rust:</a></h4>
+<h4 id="rust-2-4"><a class="header" href="#rust-2-4">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1806,7 +2566,7 @@ order <code>autocxx</code> met the declarations, which is usually the header’s
 not guaranteed to be - a member function template, for one, is met after every
 ordinary method. The same note names the C++ function behind a name Rust would
 not accept as an identifier, where <code>type</code> reaches you as <code>type_</code>.</p>
-<h4 id="c-header-3-1"><a class="header" href="#c-header-3-1">C++ header:</a></h4>
+<h4 id="c-header-3-2"><a class="header" href="#c-header-3-2">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;string&gt;
 struct View {
@@ -1821,7 +2581,7 @@ void saw(const View&amp;);
 void saw(const Tree&amp;);
 
 </code></pre>
-<h4 id="rust-3-1"><a class="header" href="#rust-3-1">Rust:</a></h4>
+<h4 id="rust-3-2"><a class="header" href="#rust-3-2">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1845,9 +2605,9 @@ fn main() {
 <p>It’s fairly likely we’ll change the model here in the future, such that
 we can pass tuples of different parameter types into a single function
 implementation.</p>
-<h2 id="methods"><a class="header" href="#methods">Methods</a></h2>
+<h2 id="methods-1"><a class="header" href="#methods-1">Methods</a></h2>
 <p>Calling a <em>const</em> method is simple:</p>
-<h4 id="c-header-4-1"><a class="header" href="#c-header-4-1">C++ header:</a></h4>
+<h4 id="c-header-4-2"><a class="header" href="#c-header-4-2">C++ header:</a></h4>
 <pre><code class="language-cpp">
 class Sloth {
 public:
@@ -1855,7 +2615,7 @@ public:
 };
 
 </code></pre>
-<h4 id="rust-4-1"><a class="header" href="#rust-4-1">Rust:</a></h4>
+<h4 id="rust-4-2"><a class="header" href="#rust-4-2">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1875,7 +2635,7 @@ fn main() {
 references to C++ objects must be <a href="https://doc.rust-lang.org/std/pin/">pinned</a>.
 In practice, this means you must call <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html#method.pin_mut"><code>.pin_mut()</code></a>
 every time you call a method:</p>
-<h4 id="c-header-5-1"><a class="header" href="#c-header-5-1">C++ header:</a></h4>
+<h4 id="c-header-5-2"><a class="header" href="#c-header-5-2">C++ header:</a></h4>
 <pre><code class="language-cpp">
 class Sloth {
 public:
@@ -1884,7 +2644,7 @@ public:
 };
 
 </code></pre>
-<h4 id="rust-5-1"><a class="header" href="#rust-5-1">Rust:</a></h4>
+<h4 id="rust-5-2"><a class="header" href="#rust-5-2">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1904,7 +2664,7 @@ fn main() {
 <p>A method qualified with <code>&amp;</code> is called just like any other method - autocxx
 always has an lvalue to call it on, so the qualifier makes no difference to
 how you use it.</p>
-<h4 id="c-header-6-1"><a class="header" href="#c-header-6-1">C++ header:</a></h4>
+<h4 id="c-header-6-2"><a class="header" href="#c-header-6-2">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;cstdint&gt;
 class Sloth {
@@ -1913,7 +2673,7 @@ public:
 };
 
 </code></pre>
-<h4 id="rust-6-1"><a class="header" href="#rust-6-1">Rust:</a></h4>
+<h4 id="rust-6-2"><a class="header" href="#rust-6-2">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1974,13 +2734,13 @@ allowing you to handle C++ exceptions that propagate across the FFI boundary.
 Constructors take a slightly different shape, for reasons the
 <a href="#constructors">Constructors</a> section explains.</p>
 <h2 id="basic-usage"><a class="header" href="#basic-usage">Basic usage</a></h2>
-<h4 id="c-header-9"><a class="header" href="#c-header-9">C++ header:</a></h4>
+<h4 id="c-header-10"><a class="header" href="#c-header-10">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 void do_risky_thing();
 
 </code></pre>
-<h4 id="rust-9"><a class="header" href="#rust-9">Rust:</a></h4>
+<h4 id="rust-10"><a class="header" href="#rust-10">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2001,14 +2761,14 @@ fn main() {
 <h2 id="functions-with-return-values"><a class="header" href="#functions-with-return-values">Functions with return values</a></h2>
 <p>Functions that return values work the same way - the return type becomes
 <code>Result&lt;T, cxx::Exception&gt;</code>:</p>
-<h4 id="c-header-1-6"><a class="header" href="#c-header-1-6">C++ header:</a></h4>
+<h4 id="c-header-1-7"><a class="header" href="#c-header-1-7">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
 uint32_t parse_number(const char* s);
 
 </code></pre>
-<h4 id="rust-1-6"><a class="header" href="#rust-1-6">Rust:</a></h4>
+<h4 id="rust-1-7"><a class="header" href="#rust-1-7">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2061,7 +2821,7 @@ namespace. For example, <code>throws!("do_something")</code> will match both a t
 <code>do_something</code> and <code>my_namespace::do_something</code> - and, since what is dropped
 there is the whole qualification rather than the class alone, a
 <code>MyClass::do_something</code> as well.</p>
-<h4 id="c-header-2-4"><a class="header" href="#c-header-2-4">C++ header:</a></h4>
+<h4 id="c-header-2-5"><a class="header" href="#c-header-2-5">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 namespace utils {
@@ -2069,7 +2829,7 @@ namespace utils {
 }
 
 </code></pre>
-<h4 id="rust-2-4"><a class="header" href="#rust-2-4">Rust:</a></h4>
+<h4 id="rust-2-5"><a class="header" href="#rust-2-5">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2105,10 +2865,13 @@ neither is refused. Write those three as <code>bindgen</code> does - namespaces,
 enclosing class flattened into the type, so <code>ns::Outer_Inner</code> - which is the
 spelling they accept. <code>block_functions!</code> and <code>returns_borrow_from!</code> name a
 function rather than a type, exactly as <code>throws!</code> does, reading the same
-spellings; <code>throws!</code> and <code>smart_pointer!</code> take the C++ spelling as well.</p>
+spellings; <code>throws!</code> and <code>smart_pointer!</code> take the C++ spelling as well.
+<code>movable!</code> names a class in full as C++ spells it, and is a build error where
+no bound <code>std::map</code> or <code>std::unordered_map</code> has that class as its mapped
+type (see <a href="#inserting-class-values">Maps</a>).</p>
 <h2 id="constructors"><a class="header" href="#constructors">Constructors</a></h2>
 <p>A constructor is named in <code>throws!</code> the way C++ names it - <code>Class::Class</code>:</p>
-<h4 id="c-header-3-2"><a class="header" href="#c-header-3-2">C++ header:</a></h4>
+<h4 id="c-header-3-3"><a class="header" href="#c-header-3-3">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -2124,7 +2887,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-3-2"><a class="header" href="#rust-3-2">Rust:</a></h4>
+<h4 id="rust-3-3"><a class="header" href="#rust-3-3">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2170,7 +2933,7 @@ names differ rather than just the return types.</p>
 which leaves nowhere for a failure to go. So the two halves are written
 separately, and the half which can fail is an ordinary expression which takes
 <code>?</code>:</p>
-<h4 id="c-header-4-2"><a class="header" href="#c-header-4-2">C++ header:</a></h4>
+<h4 id="c-header-4-3"><a class="header" href="#c-header-4-3">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -2186,7 +2949,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-4-2"><a class="header" href="#rust-4-2">Rust:</a></h4>
+<h4 id="rust-4-3"><a class="header" href="#rust-4-3">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2332,7 +3095,7 @@ C++ classes. (Yes, even more experimental than all the rest of this!)
 See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a> for information about how you do this.
 This is useful primarily if you want to listen out for messages broadcast
 using the C++ observer/listener pattern.</p>
-<h4 id="c-header-10"><a class="header" href="#c-header-10">C++ header:</a></h4>
+<h4 id="c-header-11"><a class="header" href="#c-header-11">C++ header:</a></h4>
 <pre><code class="language-cpp">class GoatObserver {
 public:
     virtual void goat_full() const = 0;
@@ -2344,7 +3107,7 @@ void deregister_observer();
 void feed_goat();
 
 </code></pre>
-<h4 id="rust-10"><a class="header" href="#rust-10">Rust:</a></h4>
+<h4 id="rust-11"><a class="header" href="#rust-11">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::subclass::*;
@@ -2435,7 +3198,7 @@ Only C++ can allocate a peer.</p>
 <p>Each subclass also implements a trait called <code>&lt;superclass name&gt;_supers</code> which
 includes all superclass methods. You can call methods on that, and if you
 don’t implement a particular method, that will be used as the default.</p>
-<h4 id="c-header-1-7"><a class="header" href="#c-header-1-7">C++ header:</a></h4>
+<h4 id="c-header-1-8"><a class="header" href="#c-header-1-8">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;iostream&gt;
 class Dinosaur {
@@ -2449,7 +3212,7 @@ public:
 
 
 </code></pre>
-<h4 id="rust-1-7"><a class="header" href="#rust-1-7">Rust:</a></h4>
+<h4 id="rust-1-8"><a class="header" href="#rust-1-8">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::subclass::*;
@@ -2516,7 +3279,7 @@ appears as a Rust <code>const</code>, so you can use it anywhere.</p>
 <p>A variable which instead lives at some address, such as one of
 <a href="#c-structs-enums-and-classes">POD</a> struct type, appears as a Rust <code>static</code>. Reading it is
 <code>unsafe</code>, because C++ may be changing it at the same time:</p>
-<h4 id="c-header-11"><a class="header" href="#c-header-11">C++ header:</a></h4>
+<h4 id="c-header-12"><a class="header" href="#c-header-12">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Point {
@@ -2527,7 +3290,7 @@ struct Point {
 extern const Point ORIGIN;
 
 </code></pre>
-<h4 id="rust-11"><a class="header" href="#rust-11">Rust:</a></h4>
+<h4 id="rust-12"><a class="header" href="#rust-12">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2788,11 +3551,11 @@ explanation.</p>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/macro.safety.html"><code>safety!</code></a> in the documentation for more details.</p>
 <h2 id="examples-with-and-without-safetyunsafe"><a class="header" href="#examples-with-and-without-safetyunsafe">Examples with and without <code>safety!(unsafe)</code></a></h2>
 <p>Without a <code>safety!</code> directive:</p>
-<h4 id="c-header-12"><a class="header" href="#c-header-12">C++ header:</a></h4>
+<h4 id="c-header-13"><a class="header" href="#c-header-13">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-12"><a class="header" href="#rust-12">Rust:</a></h4>
+<h4 id="rust-13"><a class="header" href="#rust-13">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2806,11 +3569,11 @@ fn main() {
 }
 </code></pre>
 <p>With a <code>safety!</code> directive:</p>
-<h4 id="c-header-1-8"><a class="header" href="#c-header-1-8">C++ header:</a></h4>
+<h4 id="c-header-1-9"><a class="header" href="#c-header-1-9">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-1-8"><a class="header" href="#rust-1-8">Rust:</a></h4>
+<h4 id="rust-1-9"><a class="header" href="#rust-1-9">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2903,7 +3666,7 @@ impl SendMyType {
 <h1 id="structuring-a-large-codebase"><a class="header" href="#structuring-a-large-codebase">Structuring a large codebase</a></h1>
 <p>If you have multiple modules, it may be inconvenient to generate all bindings in one <code>include_cpp!</code> invocation.
 There is <em>limited</em> support to refer from one set of bindings to another, using the <code>extern_cpp_type!</code> directive.</p>
-<h4 id="c-header-13"><a class="header" href="#c-header-13">C++ header:</a></h4>
+<h4 id="c-header-14"><a class="header" href="#c-header-14">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct A {
     A() : a(0) {}
@@ -2916,7 +3679,7 @@ void handle_a(const A&amp; a);
 A create_a(B);
 
 </code></pre>
-<h4 id="rust-13"><a class="header" href="#rust-13">Rust:</a></h4>
+<h4 id="rust-14"><a class="header" href="#rust-14">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 

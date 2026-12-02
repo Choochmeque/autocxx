@@ -1,0 +1,997 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Maps - Rust ♡ Existing C++</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="autocxx — safe interop between Rust and existing C++">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="favicon-8114d1fc.png">
+        <link rel="stylesheet" href="css/variables-8adf115d.css">
+        <link rel="stylesheet" href="css/general-2459343d.css">
+        <link rel="stylesheet" href="css/chrome-ae938929.css">
+        <link rel="stylesheet" href="css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "";
+            const default_light_theme = "light";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "searchindex-22a93c58.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="toc-a71b79bf.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('light')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Rust ♡ Existing C++</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+                        <a href="https://github.com/Choochmeque/autocxx" title="Git repository" aria-label="Git repository">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="maps"><a class="header" href="#maps">Maps</a></h1>
+<p>A <code>std::map</code> or <code>std::unordered_map</code> in a header you bind becomes an opaque
+Rust type owned by C++. The type comes with methods to read the map, walk it
+and change it.</p>
+<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;map&gt;
+#include &lt;string&gt;
+namespace shop {
+using Stock = std::map&lt;std::string, uint32_t&gt;;
+inline Stock opening_stock() {
+    Stock stock;
+    stock["apples"] = 3;
+    stock["pears"] = 5;
+    return stock;
+}
+inline uint32_t total(const Stock&amp; stock) {
+    uint32_t n = 0;
+    for (const auto&amp; entry : stock) {
+        n += entry.second;
+    }
+    return n;
+}
+}
+</code></pre>
+<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("shop::opening_stock")
+    generate!("shop::total")
+}
+
+fn main() {
+    let mut stock: UniquePtr&lt;ffi::shop::Stock&gt; = ffi::shop::opening_stock();
+    assert_eq!(stock.len(), 2);
+    assert_eq!(stock.get("apples"), Some(&amp;c_uint(3)));
+
+    // A C++ string key, built once and used twice.
+    cxx::let_cxx_string!(pears = "pears");
+    assert_eq!(stock.get(&amp;pears), Some(&amp;c_uint(5)));
+    *stock.pin_mut().index_mut(&amp;pears).unwrap() = c_uint(7);
+
+    assert!(stock.pin_mut().try_insert("plums", c_uint(2)));
+    // The key is present, so nothing changes.
+    assert!(!stock.pin_mut().try_insert("plums", c_uint(9)));
+    assert!(stock.pin_mut().erase("plums"));
+    assert_eq!(ffi::shop::total(&amp;stock), 10);
+
+    let mut names = Vec::new();
+    for (name, _) in &amp;*stock {
+        names.push(name.to_string_lossy().into_owned());
+    }
+    assert_eq!(names, ["apples", "pears"]);
+
+    let empty = ffi::shop::Stock::new();
+    assert!(empty.is_empty());
+}
+</code></pre>
+<h2 id="which-maps-bind"><a class="header" href="#which-maps-bind">Which maps bind</a></h2>
+<p>A map binds when every one of its template arguments is one of these:</p>
+<ul>
+<li>a built-in type: <code>bool</code>, the integer types, <code>char</code>, <code>signed char</code>,
+<code>unsigned char</code>, <code>float</code> or <code>double</code>;</li>
+<li>a class or enum declared in a namespace, or as a public member of a class
+which is not a template;</li>
+<li><code>std::string</code>, <code>std::vector</code> or <code>std::pair</code> over any of these;</li>
+<li>a pointer to any of these, with <code>const</code> at either level;</li>
+<li>as the mapped type, a <code>std::map</code> or <code>std::unordered_map</code> which binds by
+these same rules, at any depth (see <a href="#maps-of-maps">Maps of maps</a>);</li>
+<li>the standard library’s comparator, hasher, key equality and allocator, or a
+comparator or hasher class of your own.</li>
+</ul>
+<p>Anything else - <code>wchar_t</code>, <code>char16_t</code>, <code>char32_t</code>, <code>long double</code>, <code>__int128</code>,
+<code>std::nullptr_t</code>, <code>void*</code>, a function pointer, a pointer to a member, a smart
+pointer, a specialization of a class template of your own (an allocator
+template, for example), <code>std::hash&lt;void&gt;</code> or a map anywhere but the mapped
+type - leaves the map unbound. A function which uses such a map is refused with
+the message <code>std::map could not be generated because: bindgen did not write all of the template parameters</code>. The message names <code>std::unordered_map</code> for one of
+those.</p>
+<p>A map which binds may still lack some of the methods below, depending on its
+key, mapped type and comparator or hasher.</p>
+<h3 id="the-rust-type-and-its-name"><a class="header" href="#the-rust-type-and-its-name">The Rust type and its name</a></h3>
+<p>autocxx names each specialization after all of its template arguments,
+defaults included. <code>std::map&lt;int, int&gt;</code> is
+<code>ffi::std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete</code>.
+A <code>typedef</code> or <code>using</code> alias for the map in your header gives you a Rust type
+alias of the same name in the same namespace: <code>shop::Stock</code> above is
+<code>ffi::shop::Stock</code>. The alias comes with any function you generate which
+spells the map through it. Naming the alias in <code>generate!</code> works too.</p>
+<p>One specialization is one Rust type however the header spells it. A typedef,
+the plain <code>std::map&lt;...&gt;</code> spelling, the default arguments written out and an
+alias template all reach the same type. A different comparator, hasher,
+key equality or allocator makes a different specialization with a Rust type of
+its own: <code>std::map&lt;int, int&gt;</code> and <code>std::map&lt;int, int, std::less&lt;&gt;&gt;</code> are two
+types. <code>std::map&lt;int, int&gt;</code> and <code>std::unordered_map&lt;int, int&gt;</code> are two types as
+well.</p>
+<p>A class or enum declared inside another class keeps its usual flattened Rust
+name, such as <code>ffi::Outer_Point</code> for <code>Outer::Point</code>.</p>
+<p>A name spelled out this way can grow past what some C++ compilers accept.
+Where the full name, <code>_AutocxxConcrete</code> included, would be longer than 1920
+characters, the type is named <code>AutocxxConcrete_</code> followed by a hash of its C++
+spelling. Its documentation gives the C++ type in full. Three levels of
+<code>std::string</code> maps reach that length. A <code>typedef</code> in your header gives such a
+map a name you can write.</p>
+<h3 id="holding-a-map"><a class="header" href="#holding-a-map">Holding a map</a></h3>
+<p>The map lives in C++ memory and Rust never holds one by value. These are the
+signatures that bind:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>C++</th><th>Rust</th></tr>
+</thead>
+<tbody>
+<tr><td><code>const Map&amp;</code> parameter</td><td><code>&amp;Map</code></td></tr>
+<tr><td><code>Map&amp;</code> parameter</td><td><code>Pin&lt;&amp;mut Map&gt;</code></td></tr>
+<tr><td><code>Map&amp;&amp;</code> parameter</td><td><code>UniquePtr&lt;Map&gt;</code>, which the call consumes</td></tr>
+<tr><td><code>std::unique_ptr&lt;Map&gt;</code></td><td><code>UniquePtr&lt;Map&gt;</code></td></tr>
+<tr><td><code>Map</code> returned by value</td><td><code>UniquePtr&lt;Map&gt;</code>, or <code>Result&lt;UniquePtr&lt;Map&gt;, cxx::Exception&gt;</code> under <code>throws!</code></td></tr>
+<tr><td><code>Map*</code>, <code>const Map*</code></td><td>a raw pointer</td></tr>
+<tr><td><code>Map</code> parameter by value</td><td>refused</td></tr>
+<tr><td><code>const Map</code> returned by value</td><td>refused</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>Map::new()</code> makes an empty map on the C++ heap and hands it over as a
+<code>UniquePtr&lt;Map&gt;</code>. It exists where the comparator, hasher, key equality and
+allocator are the standard library’s and C++ can destroy the key and mapped
+types (<a href="#withheld-methods">Withheld methods</a> has the details). Otherwise the
+only maps you can have are the ones C++ hands you.</p>
+<p>A map is neither <code>Send</code> nor <code>Sync</code>.</p>
+<h2 id="methods"><a class="header" href="#methods">Methods</a></h2>
+<p><code>K</code> and <code>V</code> below are the key and mapped types as Rust sees them. A method
+taking a key takes <code>&amp;K</code>, except for a <code>std::string</code> key, described under
+<a href="#string-keys-and-values">String keys and values</a>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Method</th><th>Signature</th><th>Generated</th></tr>
+</thead>
+<tbody>
+<tr><td><code>new</code></td><td><code>fn new() -&gt; UniquePtr&lt;Self&gt;</code></td><td>see <a href="#withheld-methods">Withheld methods</a></td></tr>
+<tr><td><code>len</code></td><td><code>fn len(&amp;self) -&gt; usize</code></td><td>always</td></tr>
+<tr><td><code>is_empty</code></td><td><code>fn is_empty(&amp;self) -&gt; bool</code></td><td>always</td></tr>
+<tr><td><code>get</code></td><td><code>fn get(&amp;self, key: &amp;K) -&gt; Option&lt;&amp;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is not an enum</td></tr>
+<tr><td><code>get_copied</code></td><td><code>fn get_copied(&amp;self, key: &amp;K) -&gt; Option&lt;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is an enum</td></tr>
+<tr><td><code>get_str</code></td><td><code>fn get_str(&amp;self, key: &amp;str) -&gt; Option&lt;&amp;V&gt;</code>, the same as <code>get</code> with a <code>&amp;str</code></td><td><code>get</code> is generated and the key is <code>std::string</code></td></tr>
+<tr><td><code>index_mut</code></td><td><code>fn index_mut(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K) -&gt; Option&lt;&amp;mut V&gt;</code> for a number or <code>bool</code>, <code>Option&lt;Pin&lt;&amp;mut V&gt;&gt;</code> for a <code>std::string</code> or class</td><td>as <code>get</code></td></tr>
+<tr><td><code>try_insert</code></td><td><code>fn try_insert(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K, value: V) -&gt; bool</code>, with <code>value: UniquePtr&lt;V&gt;</code> for a class and any <a href="#string-keys-and-values">string form</a> for a <code>std::string</code></td><td>the methods taking a key are generated and <code>V</code> is not a class, or is a class <a href="#inserting-class-values"><code>movable!</code></a> names</td></tr>
+<tr><td><code>insert_or_assign</code></td><td>as <code>try_insert</code></td><td>as <code>try_insert</code></td></tr>
+<tr><td><code>erase</code></td><td><code>fn erase(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K) -&gt; bool</code></td><td>the methods taking a key are generated and C++ can destroy <code>V</code></td></tr>
+<tr><td><code>iter</code></td><td><code>fn iter(&amp;self)</code>, returning an iterator over <code>(&amp;K, &amp;V)</code></td><td>see <a href="#iteration">Iteration</a></td></tr>
+</tbody>
+</table>
+</div>
+<p>“The methods taking a key” are <code>get</code>, <code>get_copied</code>, <code>index_mut</code>, <code>try_insert</code>,
+<code>insert_or_assign</code> and <code>erase</code>. They need a key whose comparison or hash cannot
+throw. <a href="#withheld-methods">Withheld methods</a> lists the cases where they are
+left out.</p>
+<p>What each one does:</p>
+<ul>
+<li><code>get</code> finds the key with one <code>find</code> and hands out a reference to the value
+stored in the map, not a copy.</li>
+<li><code>get_copied</code> copies an enum value out of the map and checks it. See
+<a href="#enum-keys-and-values">Enum keys and values</a>.</li>
+<li><code>index_mut</code> hands out the stored value for changing in place. A missing key
+answers <code>None</code> and inserts nothing. It is called <code>index_mut</code> because
+<code>Pin::get_mut</code> already has the name <code>get_mut</code>.</li>
+<li><code>try_insert</code> inserts the value if no entry has the key and answers whether it
+did. Unlike Rust’s <code>HashMap::insert</code>, it leaves an existing value alone.</li>
+<li><code>insert_or_assign</code> stores the value, assigning over an existing entry’s
+value. It answers whether it inserted a new entry.</li>
+<li><code>erase</code> removes the entry under the key and answers whether there was one.</li>
+</ul>
+<p>A new entry gets its own copy of the key. C++ copies a number, <code>bool</code> or enum
+value too. A <code>std::string</code> value is copied from a C++ string, which is left
+unchanged, or built in the entry from a Rust string’s bytes. A class value is
+moved in, as <a href="#inserting-class-values">Inserting class values</a> describes.</p>
+<h3 id="string-keys-and-values"><a class="header" href="#string-keys-and-values">String keys and values</a></h3>
+<p>On a map keyed by <code>std::string</code>, every method taking a key takes any
+<a href="https://docs.rs/autocxx/latest/autocxx/trait.StringParam.html"><code>autocxx::StringParam</code></a>:
+a <code>&amp;str</code>, a <code>&amp;String</code>, a <code>&amp;CxxString</code>, <code>&amp;key</code> for a <code>key</code> from
+<a href="https://docs.rs/cxx/latest/cxx/macro.let_cxx_string.html"><code>cxx::let_cxx_string!</code></a>,
+a <code>&amp;UniquePtr&lt;CxxString&gt;</code> or a <code>&amp;SharedPtr&lt;CxxString&gt;</code>. A value of your own
+type which dereferences to a <code>CxxString</code> goes in as <code>&amp;*value</code>. On a map whose
+mapped type is <code>std::string</code>, <code>try_insert</code> and <code>insert_or_assign</code> take the
+value in the same forms, whatever the key.</p>
+<h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+inline std::unique_ptr&lt;std::map&lt;std::string, std::string&gt;&gt; ripeness() {
+    return std::make_unique&lt;std::map&lt;std::string, std::string&gt;&gt;();
+}
+</code></pre>
+<h4 id="rust-1"><a class="header" href="#rust-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("ripeness")
+}
+
+fn main() {
+    let mut ripeness = ffi::ripeness();
+    assert!(ripeness.pin_mut().try_insert("plums", "ripe"));
+    cxx::let_cxx_string!(soft = "soft");
+    assert!(!ripeness.pin_mut().insert_or_assign("plums", &amp;soft));
+    assert_eq!(ripeness.get("plums").unwrap().to_str(), Ok("soft"));
+    assert_eq!(soft.to_str(), Ok("soft"));
+}
+</code></pre>
+<p>A C++ string is looked up as it is. A Rust string has one C++ <code>std::string</code>
+built from its bytes on every call, NUL bytes included. That allocates when the
+key is longer than the small-string buffer (15 bytes on libstdc++, 22 on
+libc++); if the allocation fails the process aborts. A Rust string value is
+built in the new entry from its bytes the same way. A key used for several
+calls, as in a loop, is best built once with <code>let_cxx_string!</code> so that no call
+allocates. A key C++ stored which is not UTF-8 is reachable only with a C++
+string.</p>
+<h2 id="key-and-mapped-types"><a class="header" href="#key-and-mapped-types">Key and mapped types</a></h2>
+<p>Rust sees the specialization’s canonical arguments, which can differ from the
+spelling in the header. A <code>uint32_t</code> key or value is <code>unsigned int</code> there, so it
+appears as <code>autocxx::c_uint</code>. A <code>uint32_t</code> parameter of an ordinary function is
+still a <code>u32</code>.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>C++</th><th>Rust</th></tr>
+</thead>
+<tbody>
+<tr><td><code>int</code>, <code>unsigned int</code> and the other integer types</td><td><code>autocxx::c_int</code>, <code>autocxx::c_uint</code> and so on</td></tr>
+<tr><td><code>bool</code></td><td><code>bool</code></td></tr>
+<tr><td><code>float</code>, <code>double</code></td><td><code>f32</code>, <code>f64</code></td></tr>
+<tr><td><code>std::string</code></td><td><code>cxx::CxxString</code></td></tr>
+<tr><td>an enum</td><td>the Rust enum autocxx generates for it</td></tr>
+<tr><td>a class</td><td>the type autocxx generates for it</td></tr>
+</tbody>
+</table>
+</div>
+<p>A class used as a mapped type is generated for the map even when nothing else
+names it. Use <a href="cpp_types.html#pod-and-non-pod"><code>generate_pod!</code></a> on it if you want
+its fields as plain Rust fields.</p>
+<p>What each kind of key gets:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Key</th><th><code>std::map</code></th><th><code>std::unordered_map</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>bool</code>, an integer type, <code>signed char</code>, <code>unsigned char</code></td><td>the methods taking a key and <code>iter</code></td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td><code>std::string</code></td><td>the methods taking a key, in any <a href="#string-keys-and-values">string form</a>, <code>get_str</code> and <code>iter</code></td><td>the same</td></tr>
+<tr><td>an enum</td><td>the methods taking a key and <code>iter</code>; <code>iter</code> alone where the enum’s <code>operator&lt;</code> or <code>std::less</code> is replaced</td><td>the methods taking a key and <code>iter</code>; <code>iter</code> alone where the enum’s <code>operator==</code>, <code>std::hash</code> or <code>std::equal_to</code> is replaced</td></tr>
+<tr><td><code>char</code>, <code>float</code>, <code>double</code>, a pointer, a class, <code>std::vector</code>, <code>std::pair</code></td><td>neither</td><td>neither</td></tr>
+</tbody>
+</table>
+</div>
+<p>What each kind of mapped type gets, given a key with the methods taking a key:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Mapped type</th><th><code>get</code>, <code>iter</code></th><th><code>index_mut</code></th><th><code>try_insert</code>, <code>insert_or_assign</code></th><th><code>erase</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>bool</code>, an integer type, <code>float</code>, <code>double</code></td><td><code>&amp;V</code></td><td><code>&amp;mut V</code></td><td>by value</td><td>yes</td></tr>
+<tr><td><code>std::string</code></td><td><code>&amp;CxxString</code></td><td><code>Pin&lt;&amp;mut CxxString&gt;</code></td><td>from any <a href="#string-keys-and-values">string form</a></td><td>yes</td></tr>
+<tr><td>an enum</td><td><code>get_copied</code> and <code>iter</code>, by value</td><td>no</td><td>by value</td><td>yes</td></tr>
+<tr><td>a class, POD or not</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>from <code>UniquePtr&lt;V&gt;</code>, for a class <a href="#inserting-class-values"><code>movable!</code></a> names</td><td>unless the class is abstract or has no destructor autocxx may call</td></tr>
+<tr><td>a map which binds</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>no</td><td>where C++ can destroy the inner map</td></tr>
+<tr><td><code>char</code>, a pointer, <code>std::vector</code>, <code>std::pair</code>, a <code>const</code> type</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+<tr><td>a class autocxx cannot bind, or one you <a href="https://docs.rs/autocxx/latest/autocxx/macro.block.html"><code>block!</code></a></td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every map has <code>len</code> and <code>is_empty</code>. Whether it has <code>new</code> is listed under
+<a href="#withheld-methods">Withheld methods</a>. A class with a deleted or private
+destructor still binds by reference, as a key or a mapped type.</p>
+<h3 id="class-values"><a class="header" href="#class-values">Class values</a></h3>
+<h4 id="c-header-2"><a class="header" href="#c-header-2">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+struct Point { int x; int y; };
+inline std::unique_ptr&lt;std::map&lt;std::string, Point&gt;&gt; landmarks() {
+    auto m = std::make_unique&lt;std::map&lt;std::string, Point&gt;&gt;();
+    (*m)["well"] = Point{1, 2};
+    return m;
+}
+inline int east_of_well(const std::map&lt;std::string, Point&gt;&amp; m) {
+    return m.at("well").x;
+}
+</code></pre>
+<h4 id="rust-2"><a class="header" href="#rust-2">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("landmarks")
+    generate!("east_of_well")
+    generate_pod!("Point")
+}
+
+fn main() {
+    let mut m = ffi::landmarks();
+    let well: &amp;ffi::Point = m.get("well").unwrap();
+    assert_eq!((well.x, well.y), (1, 2));
+
+    m.pin_mut().index_mut("well").unwrap().x = 10;
+    assert_eq!(ffi::east_of_well(&amp;m), c_int(10));
+}
+</code></pre>
+<h4 id="inserting-class-values"><a class="header" href="#inserting-class-values">Inserting class values</a></h4>
+<p>autocxx cannot tell from a header whether a class can be moved into a map
+without throwing. So a class mapped type has no <code>try_insert</code> or
+<code>insert_or_assign</code> unless the
+<a href="https://docs.rs/autocxx/latest/autocxx/macro.movable.html"><code>movable!</code></a>
+directive names it:</p>
+<h4 id="c-header-3"><a class="header" href="#c-header-3">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+namespace pad {
+struct Note { std::string text; };
+inline std::unique_ptr&lt;std::map&lt;uint32_t, Note&gt;&gt; notes() {
+    return std::unique_ptr&lt;std::map&lt;uint32_t, Note&gt;&gt;(new std::map&lt;uint32_t, Note&gt;());
+}
+inline std::unique_ptr&lt;Note&gt; make_note(std::string text) {
+    return std::unique_ptr&lt;Note&gt;(new Note{text});
+}
+inline std::string text_at(const std::map&lt;uint32_t, Note&gt;&amp; m, uint32_t key) {
+    const auto found = m.find(key);
+    return found == m.end() ? std::string() : found-&gt;second.text;
+}
+}
+</code></pre>
+<h4 id="rust-3"><a class="header" href="#rust-3">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("pad::notes")
+    generate!("pad::make_note")
+    generate!("pad::text_at")
+    movable!("pad::Note")
+}
+
+fn main() {
+    let mut notes = ffi::pad::notes();
+    assert!(notes.pin_mut().try_insert(&amp;c_uint(1), ffi::pad::make_note("milk")));
+    // The key is present, so the map keeps "milk".
+    assert!(!notes.pin_mut().try_insert(&amp;c_uint(1), ffi::pad::make_note("eggs")));
+    assert_eq!(ffi::pad::text_at(&amp;notes, 1).to_str(), Ok("milk"));
+
+    assert!(!notes.pin_mut().insert_or_assign(&amp;c_uint(1), ffi::pad::make_note("bread")));
+    assert_eq!(ffi::pad::text_at(&amp;notes, 1).to_str(), Ok("bread"));
+
+    assert!(notes.pin_mut().erase(&amp;c_uint(1)));
+    assert!(notes.is_empty());
+}
+</code></pre>
+<p>With the directive, <code>try_insert</code> and <code>insert_or_assign</code> take the value as a
+<code>UniquePtr&lt;V&gt;</code>. C++ moves the object out of it into a new entry. For
+<code>insert_or_assign</code> on a key already present, C++ move-assigns it over the
+stored value. The moved-from object is destroyed before the call returns.
+<code>try_insert</code> on a key already present moves nothing: the value is destroyed as
+it was handed in. A null <code>UniquePtr</code> panics before anything reaches C++, with a
+message such as <code>try_insert was handed a null UniquePtr&lt;pad::Note&gt;, so there is no value to move into the map</code>.</p>
+<p><code>movable!</code> states that the class is nothrow move-constructible and nothrow
+move-assignable. The generated C++ <code>static_assert</code>s both, so a false statement
+fails the C++ build with a message naming the class, for example
+<code>autocxx: movable! names pad::Note, which try_insert and insert_or_assign move into the map, but its move constructor may throw or cannot be called</code>. A class
+whose moves the compiler declares, such as one holding a <code>std::string</code>, a
+<code>std::vector</code> or plain data, passes. A class which declares its own move
+constructor or move assignment without <code>noexcept</code> fails.</p>
+<p>Name the class in full as C++ spells it, enclosing classes included:
+<code>movable!("ns::Outer::Value")</code>, not the flattened <code>ns::Outer_Value</code>. A
+<code>movable!</code> is a build error unless some bound map has the class as its mapped
+type. Where that map’s methods taking a key are withheld, for its key or its
+comparator or hasher, the directive is accepted and the insertion stubs give
+that reason. An abstract class, or one with no destructor autocxx may call,
+keeps the stubs, which say why.</p>
+<h3 id="maps-of-maps"><a class="header" href="#maps-of-maps">Maps of maps</a></h3>
+<p>A map whose mapped type is another map hands out the inner map: <code>get</code> and
+<code>iter</code> give <code>&amp;Inner</code> and <code>index_mut</code> gives <code>Pin&lt;&amp;mut Inner&gt;</code>. The inner map
+is the same Rust type as that specialization anywhere else, with all of its own
+methods. A typedef of the inner map is a Rust alias of that type, as <code>Titles</code> is
+here:</p>
+<h4 id="c-header-4"><a class="header" href="#c-header-4">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+using Titles = std::map&lt;std::string, int&gt;;
+using Shelves = std::map&lt;std::string, Titles&gt;;
+inline std::unique_ptr&lt;Shelves&gt; library() {
+    auto shelves = std::make_unique&lt;Shelves&gt;();
+    (*shelves)["fiction"]["dune"] = 2;
+    (*shelves)["fiction"]["emma"] = 1;
+    (*shelves)["poetry"]["odes"] = 4;
+    return shelves;
+}
+inline int copies(const Titles&amp; titles) {
+    int n = 0;
+    for (const auto&amp; entry : titles) {
+        n += entry.second;
+    }
+    return n;
+}
+</code></pre>
+<h4 id="rust-4"><a class="header" href="#rust-4">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("library")
+    generate!("copies")
+    generate!("Titles")
+    generate!("Shelves")
+}
+
+fn main() {
+    let mut shelves = ffi::library();
+    let fiction: &amp;ffi::Titles = shelves.get("fiction").unwrap();
+    assert_eq!(fiction.get("dune"), Some(&amp;c_int(2)));
+    assert_eq!(ffi::copies(fiction), c_int(3));
+
+    let mut poems = shelves.pin_mut().index_mut("poetry").unwrap();
+    assert!(poems.as_mut().try_insert("sonnets", c_int(3)));
+    assert_eq!(poems.len(), 2);
+
+    let mut total = 0;
+    for (_, titles) in &amp;*shelves {
+        for (_, n) in titles {
+            total += n.0;
+        }
+    }
+    assert_eq!(total, 10);
+
+    assert!(shelves.pin_mut().erase("poetry"));
+    assert_eq!(shelves.len(), 1);
+}
+</code></pre>
+<p>The outer map has no <code>try_insert</code> or <code>insert_or_assign</code>: a whole map cannot be
+inserted. Fill an inner map in place through <code>index_mut</code> instead. A <code>movable!</code>
+naming the class an inner map holds gives that inner map its insertion
+methods.</p>
+<p>The outer map has <code>erase</code> and <code>new</code> wherever C++ can destroy the inner map,
+whatever comparator or hasher the inner map has. Destroying the inner map
+destroys its keys, values, comparator or hasher, key equality and allocator, at
+every depth. So the outer <code>erase</code> and <code>new</code> are withheld only where autocxx
+cannot show C++ may destroy one of those, or where an inner map hashes a key
+<code>std::hash</code> may not be enabled for.</p>
+<p>A map as a key, a map inside a comparator, hasher or key equality and a map
+inside a class template of your own all leave the map holding them unbound. So
+does an inner map which does not bind itself.</p>
+<h3 id="enum-keys-and-values"><a class="header" href="#enum-keys-and-values">Enum keys and values</a></h3>
+<p>An enum key is taken as <code>&amp;Enum</code> by every method taking a key, in a <code>std::map</code>
+or a <code>std::unordered_map</code>. An enum value is never handed out by reference. A
+Rust enum may only hold one of its variants, while C++ may store any value of
+the enum’s underlying type. So <code>get</code> and <code>index_mut</code> are withheld for an enum
+mapped type. <code>get_copied</code> takes their place: C++ hands over the stored value as
+an integer and Rust matches it against the enum’s variants. Insertion takes the
+enum by value.</p>
+<h4 id="c-header-5"><a class="header" href="#c-header-5">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;memory&gt;
+#include &lt;unordered_map&gt;
+enum class Colour { Red, Green, Blue };
+inline std::unique_ptr&lt;std::map&lt;Colour, int&gt;&gt; paint_tins() {
+    auto m = std::make_unique&lt;std::map&lt;Colour, int&gt;&gt;();
+    (*m)[Colour::Red] = 4;
+    (*m)[Colour::Blue] = 1;
+    return m;
+}
+inline std::unique_ptr&lt;std::map&lt;int, Colour&gt;&gt; lockers() {
+    auto m = std::make_unique&lt;std::map&lt;int, Colour&gt;&gt;();
+    (*m)[1] = Colour::Green;
+    return m;
+}
+inline std::unique_ptr&lt;std::unordered_map&lt;Colour, int&gt;&gt; shop_tins() {
+    auto m = std::make_unique&lt;std::unordered_map&lt;Colour, int&gt;&gt;();
+    (*m)[Colour::Green] = 6;
+    return m;
+}
+</code></pre>
+<h4 id="rust-5"><a class="header" href="#rust-5">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("paint_tins")
+    generate!("lockers")
+    generate!("shop_tins")
+    generate!("Colour")
+}
+
+fn main() {
+    use ffi::Colour;
+
+    let tins = ffi::paint_tins();
+    assert_eq!(tins.get(&amp;Colour::Red), Some(&amp;c_int(4)));
+    assert_eq!(tins.get(&amp;Colour::Green), None);
+    let counts: Vec&lt;(Colour, i32)&gt; = tins.iter().map(|(colour, n)| (colour, n.0)).collect();
+    assert!(counts == vec![(Colour::Red, 4), (Colour::Blue, 1)]);
+
+    let mut lockers = ffi::lockers();
+    assert!(lockers.get_copied(&amp;c_int(1)) == Some(Colour::Green));
+    assert!(lockers.pin_mut().try_insert(&amp;c_int(2), Colour::Blue));
+    let all: Vec&lt;(i32, Colour)&gt; = lockers.iter().map(|(n, colour)| (n.0, colour)).collect();
+    assert!(all == vec![(1, Colour::Green), (2, Colour::Blue)]);
+
+    let mut shop = ffi::shop_tins();
+    assert_eq!(shop.get(&amp;Colour::Green), Some(&amp;c_int(6)));
+    assert!(shop.pin_mut().try_insert(&amp;Colour::Red, c_int(3)));
+    assert_eq!(shop.iter().len(), 2);
+}
+</code></pre>
+<p><code>get_copied</code> panics if C++ stored a value which is none of the enum’s
+enumerators. So does the iterator on reaching such an entry. The message
+names the value and the enum, for example
+<code>C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators</code>.</p>
+<p>An enumerator which repeats an earlier one’s value reads back as the earlier
+one’s variant, since that is the variant the Rust enum has for the value.</p>
+<h2 id="iteration"><a class="header" href="#iteration">Iteration</a></h2>
+<p><code>iter</code> walks every entry. A <code>std::map</code> yields them in its comparator’s order.
+A <code>std::unordered_map</code> yields them in the hash table’s order, which is
+unspecified and may change when you insert.</p>
+<p>Items are <code>(&amp;K, &amp;V)</code>: references to the key and value stored in the map, with
+nothing copied. An enum key or enum value is the exception. It is copied out
+and checked as <code>get_copied</code> does, so the item is <code>(Enum, &amp;V)</code>, <code>(&amp;K, Enum)</code> or
+<code>(Enum, Enum)</code>.</p>
+<p>The iterator is an <code>ExactSizeIterator</code> and a <code>FusedIterator</code>. Each call to
+<code>iter</code> makes one C++ allocation for the cursor. Items borrow the map rather
+than the iterator, so an item may outlive the iterator it came from. The
+iterator may not outlive the map, nor may an item holding a reference. Where
+both the key and the value are enums, items are plain copies which may outlive
+the map too. The iterator is not <code>Send</code>.</p>
+<p><code>for (key, value) in &amp;map</code> yields the same items. <code>&amp;Map</code> implements
+<code>IntoIterator</code> exactly where <code>iter</code> exists. Through a <code>UniquePtr</code>, write
+<code>&amp;*map</code> or <code>map.as_ref().unwrap()</code>.</p>
+<p><code>iter</code> is withheld for the same key and mapped types as the methods taking a
+key. It stays where only the comparator, hasher or key equality withholds those
+methods, since walking a map compares no keys. An enum key whose ordering,
+hashing or equality the program replaces keeps <code>iter</code> for the same reason.</p>
+<h2 id="withheld-methods"><a class="header" href="#withheld-methods">Withheld methods</a></h2>
+<p>When autocxx cannot generate a method it puts a stub with the same name in its
+place. The documentation of the map type itself lists the methods it does
+have. The stub is a private associated function taking an
+<code>autocxx::BindingGenerationFailure</code> argument. Its documentation says why the
+method is missing. Calling <code>m.get(&amp;k)</code> on such a map fails to compile with
+error <code>E0599</code> (no method named <code>get</code>). Calling a withheld <code>Map::new()</code> fails
+with <code>E0061</code>. The map itself still binds, along with the functions which take
+it.</p>
+<p>To read the reason, look at the generated bindings in your IDE or run
+<code>cargo doc --document-private-items</code> (see <a href="workflow.html#how-can-i-see-what-bindings-autocxx-has-generated">Workflow</a>).
+A stub reads like this:</p>
+<pre><code class="language-rust ignore">/// autocxx bindings couldn't be generated: the comparator `ByDesc` is not
+/// std::less&lt;Key&gt;; autocxx cannot establish that it does not throw or how it
+/// orders keys, so the methods taking a key are generated only for the default
+/// comparator
+fn get(_uhoh: autocxx::BindingGenerationFailure) {}</code></pre>
+<p><code>get_str</code> and <code>get_copied</code> are different. Where they do not apply there is no
+stub at all: <code>get_str</code> exists only for a <code>std::string</code> key and <code>get_copied</code>
+only for an enum mapped type.</p>
+<p>These are the reasons you will meet for the methods other than <code>new</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Reason</th><th>What it withholds</th></tr>
+</thead>
+<tbody>
+<tr><td>A comparator other than <code>std::less&lt;Key&gt;</code>, or the transparent <code>std::less&lt;&gt;</code></td><td>the methods taking a key</td></tr>
+<tr><td>A hasher other than <code>std::hash&lt;Key&gt;</code>, including <code>std::hash</code> of another type</td><td>the methods taking a key</td></tr>
+<tr><td>A key equality other than <code>std::equal_to&lt;Key&gt;</code>, or the transparent <code>std::equal_to&lt;&gt;</code></td><td>the methods taking a key</td></tr>
+<tr><td>An enum key of a <code>std::map</code> with an <code>operator&lt;</code> or <code>operator&lt;=&gt;</code> of its own, or a <code>std::less</code> specialization the program declares for it</td><td>the methods taking a key</td></tr>
+<tr><td>An enum key of a <code>std::unordered_map</code> with an <code>operator==</code> of its own, or a <code>std::hash</code> or <code>std::equal_to</code> specialization the program declares for it</td><td>the methods taking a key</td></tr>
+<tr><td>A partial specialization of <code>std::less</code>, <code>std::hash</code> or <code>std::equal_to</code>, or one over a type autocxx cannot read</td><td>the methods taking a key, for every enum key it might apply to</td></tr>
+<tr><td>A <code>float</code>, <code>double</code>, <code>char</code>, pointer, class, <code>std::vector</code> or <code>std::pair</code> key</td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td>An enum mapped type</td><td><code>get</code> and <code>index_mut</code>; use <code>get_copied</code></td></tr>
+<tr><td>A class mapped type no <code>movable!</code> names</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
+<tr><td>An abstract mapped class, or one with no destructor autocxx may call</td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
+<tr><td>A map as the mapped type</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
+<tr><td>An inner map C++ cannot destroy</td><td><code>erase</code></td></tr>
+<tr><td>A <code>char</code>, pointer, <code>std::vector</code>, <code>std::pair</code> or <code>const</code> mapped type</td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td>A mapped class autocxx does not bind, or one you <code>block!</code></td><td>the methods taking a key and <code>iter</code></td></tr>
+<tr><td>The <code>unsafe_references_wrapped</code> safety policy</td><td>the methods taking a key; <code>iter</code> too, unless the key and mapped type are both enums</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>new</code> has reasons of its own. It is withheld for:</p>
+<ul>
+<li>the map’s own comparator, hasher or key equality other than the standard
+library’s default (<code>std::less&lt;&gt;</code> and <code>std::equal_to&lt;&gt;</code> count as defaults
+here);</li>
+<li>a class key of a <code>std::unordered_map</code>, since <code>std::hash</code> may not be enabled
+for the class;</li>
+<li>an enum key for which the program declares a specialization of <code>std::less</code>,
+<code>std::hash</code> or <code>std::equal_to</code>, or might through a partial specialization,
+since autocxx cannot tell whether it can be default-constructed;</li>
+<li>a key or mapped type autocxx cannot show C++ can destroy: a class with no
+usable destructor or a class autocxx does not bind, alone or inside a
+<code>std::pair</code>, a <code>const</code> type, a <code>std::vector</code> or an inner map;</li>
+<li>an inner map holding a functor or allocator class autocxx cannot show C++
+can destroy, or hashing a key <code>std::hash</code> may not be enabled for.</li>
+</ul>
+<p>A <code>std::pair</code> or <code>const</code> mapped type, or a <code>std::pair</code> key of a <code>std::map</code>,
+does not withhold <code>new</code> by itself: C++ destroys it as it destroys the types
+inside it.</p>
+<p>A comparator or hasher of your own may throw, which a method taking a key
+cannot allow, so those methods are left out while <code>iter</code> stays. <code>new</code> is left
+out because autocxx cannot tell whether your comparator or hasher can be
+default-constructed.</p>
+<p>A <code>std::map</code> orders an enum key with the built-in <code>&lt;</code>. A <code>std::unordered_map</code>
+hashes it with the standard library’s <code>std::hash</code> and compares it with the
+built-in <code>==</code>. The built-in operators never throw. The program can replace them
+for an enum:</p>
+<ul>
+<li>with a user-declared <code>operator&lt;</code> (or, from C++20, <code>operator&lt;=&gt;</code>), for a
+<code>std::map</code>;</li>
+<li>with a user-declared <code>operator==</code>, for a <code>std::unordered_map</code>;</li>
+<li>with a specialization of <code>std::less</code>, <code>std::hash</code> or <code>std::equal_to</code> it
+declares for the enum.</li>
+</ul>
+<p>A replacement may treat keys differently or throw, so the methods taking a key
+are withheld.</p>
+<p>If such an operator is hidden from autocxx’s parse, the C++ build fails at a
+<code>static_assert</code> where it may throw, with the message <code>autocxx: the map's key type has an operator&lt; which may throw</code> (or <code>operator==</code>). On libc++ and
+libstdc++ a hidden <code>std::hash</code> specialization which may throw fails the build
+the same way, with <code>autocxx: the map's hasher may throw</code>. A hidden
+specialization of <code>std::less</code> or <code>std::equal_to</code> is not caught.</p>
+<h2 id="stdunordered_map"><a class="header" href="#stdunordered_map"><code>std::unordered_map</code></a></h2>
+<p>A <code>std::unordered_map</code> binds like a <code>std::map</code> with the same methods. These
+are the differences:</p>
+<ul>
+<li><code>iter</code> yields entries in an unspecified order, which inserting may change.</li>
+<li>An enum key loses the methods taking a key to a replaced <code>operator==</code>,
+<code>std::hash</code> or <code>std::equal_to</code> rather than <code>operator&lt;</code> or <code>std::less</code>.</li>
+<li>A class key gets no <code>new</code>, since autocxx cannot tell whether <code>std::hash</code> of
+the class is enabled.</li>
+<li>The hasher and key equality play the part of the comparator. Anything other
+than <code>std::hash&lt;Key&gt;</code> and <code>std::equal_to&lt;Key&gt;</code> withholds the methods
+taking a key; <code>std::equal_to&lt;&gt;</code> still gets <code>new</code>.</li>
+</ul>
+<h4 id="c-header-6"><a class="header" href="#c-header-6">C++ header:</a></h4>
+<pre><code class="language-cpp">#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;unordered_map&gt;
+inline std::unique_ptr&lt;std::unordered_map&lt;std::string, double&gt;&gt; prices() {
+    auto m = std::make_unique&lt;std::unordered_map&lt;std::string, double&gt;&gt;();
+    (*m)["tea"] = 2.5;
+    (*m)["milk"] = 1.25;
+    return m;
+}
+</code></pre>
+<h4 id="rust-6"><a class="header" href="#rust-6">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("prices")
+}
+
+fn main() {
+    let mut prices = ffi::prices();
+    assert_eq!(prices.get("tea"), Some(&amp;2.5));
+
+    assert!(prices.pin_mut().insert_or_assign("bread", 3.0));
+    *prices.pin_mut().index_mut("bread").unwrap() += 0.5;
+
+    let mut all: Vec&lt;(String, f64)&gt; = prices
+        .iter()
+        .map(|(name, price)| (name.to_string_lossy().into_owned(), *price))
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&amp;b.0));
+    assert_eq!(
+        all,
+        [
+            ("bread".to_string(), 3.5),
+            ("milk".to_string(), 1.25),
+            ("tea".to_string(), 2.5),
+        ]
+    );
+}
+</code></pre>
+<h2 id="behaviour-to-know-about"><a class="header" href="#behaviour-to-know-about">Behaviour to know about</a></h2>
+<h3 id="borrows"><a class="header" href="#borrows">Borrows</a></h3>
+<p><code>get</code>, <code>get_str</code>, <code>index_mut</code> and <code>iter</code> hand out references into the map’s
+own nodes. Each reference borrows the map, so Rust will not let you drop the
+map, pass it to C++ as <code>Pin&lt;&amp;mut&gt;</code> or call a mutating method while one is
+live. What <code>get</code> and <code>iter</code> hand out is read-only. Two results of <code>index_mut</code>
+cannot be live at once.</p>
+<p>C++ is outside the borrow checker. While a reference is live, C++ must not
+change or destroy the map behind it.</p>
+<h3 id="exceptions-and-allocation-failure"><a class="header" href="#exceptions-and-allocation-failure">Exceptions and allocation failure</a></h3>
+<p>The C++ behind the map methods does not throw, apart from allocating. The
+methods taking a key exist only where finding a key cannot throw, as
+<a href="#withheld-methods">above</a>. Where C++ has to allocate - <code>new</code>, <code>iter</code>’s
+cursor, the <code>std::string</code> built from a Rust string key and the entries
+<code>try_insert</code> and <code>insert_or_assign</code> make - a failed allocation aborts the
+process.</p>
+<p>A C++ function which returns a map by value and is marked
+<a href="exceptions.html"><code>throws!</code></a> hands back <code>Result&lt;UniquePtr&lt;Map&gt;, cxx::Exception&gt;</code>.</p>
+<h3 id="map-types-in-signatures-are-checked"><a class="header" href="#map-types-in-signatures-are-checked">Map types in signatures are checked</a></h3>
+<p>autocxx reads your header with clang. The compiler which builds the generated
+C++ may read it differently: another compiler, other macros or another
+standard library can give a parameter a different map type. Where a bound
+function or method takes or returns a map, the generated C++ asserts that each
+such parameter and return has the map type autocxx bound. A mismatch fails the
+C++ build with a message naming the function and the position, for example
+<code>autocxx bound parameter 0 of ::count as const std_map_int_int_..._AutocxxConcrete&amp;</code>.
+You need do nothing to get this.</p>
+<p>The check needs the function’s name to denote that one function. It is left
+out, with no message, for:</p>
+<ul>
+<li>an overloaded function, or one sharing its name with a function template or
+a using-declaration;</li>
+<li>a function in an unnamed namespace, or sharing its name with one there;</li>
+<li>a variadic or deprecated function;</li>
+<li>a function with an attribute which may stop C++ taking its address;</li>
+<li>a method sharing its name with another member, or inherited from a base.</li>
+</ul>
+<h3 id="two-include_cpp-blocks"><a class="header" href="#two-include_cpp-blocks">Two <code>include_cpp!</code> blocks</a></h3>
+<p>Two <code>include_cpp!</code> blocks may bind the same map specialization, each owning
+it in a <code>UniquePtr</code> if it likes. Each block declares its own Rust type for it,
+so <code>ffi::Map</code> and <code>ffi2::Map</code> are distinct types, each with methods of its own.</p>
+<p>A class generated in two blocks is another matter. Its <code>UniquePtr</code> support is
+then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
+one C++ function bound in two blocks. So keep a class mapped value, with its
+<code>movable!</code>, in one block, or refer to it from the others as
+<a href="large_codebase.html">Large codebases</a> describes.</p>
+<h3 id="concrete"><a class="header" href="#concrete"><code>concrete!</code></a></h3>
+<p>autocxx names map specializations itself and does not read
+<a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a> for
+them. <code>concrete!("std::map&lt;int, int&gt;", MapIntInt)</code> is an error which says so.
+Use the generated type, or a C++ <code>typedef</code> for the name you want.</p>
+<h3 id="unsafe_references_wrapped"><a class="header" href="#unsafe_references_wrapped"><code>unsafe_references_wrapped</code></a></h3>
+<p>Under <code>safety!(unsafe_references_wrapped)</code> C++ references pass between Rust and
+C++ as <code>CppRef</code>. The methods taking a key take the key as a plain Rust
+reference. <code>iter</code> hands out plain references into the map. So every method but
+<code>len</code>, <code>is_empty</code> and <code>new</code> is withheld under this policy, each stub saying
+which of these applies. The exception is <code>iter</code> over a map whose key and mapped
+type are both enums: it copies both out, so it exists. <code>get_str</code> is absent with
+no stub. Functions which take the map still bind and take it as a <code>CppRef</code>.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="primitives.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="naming.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="primitives.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="naming.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr-ef4e11c1.min.js"></script>
+        <script src="mark-09e88c2c.min.js"></script>
+        <script src="searcher-c2a407aa.js"></script>
+
+        <script src="clipboard-1626706a.min.js"></script>
+        <script src="highlight-abc7f01d.js"></script>
+        <script src="book-a0b12cfe.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="mermaid-cc85ecea.min.js"></script>
+        <script src="mermaid-init-4533fb11.js"></script>
+
+
+
+    </div>
+    </body>
+</html>
