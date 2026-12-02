@@ -165,7 +165,8 @@ impl<'a> BridgeConverter<'a> {
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
-                let apis = parser.parse_items(&analysis_items, source_file_contents)?;
+                let (apis, blocked_enums) =
+                    parser.parse_items(&analysis_items, source_file_contents)?;
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
@@ -250,6 +251,7 @@ impl<'a> BridgeConverter<'a> {
                     analyzed_apis,
                     &parse_callback_results,
                     self.config,
+                    &blocked_enums,
                 );
                 // During parsing or subsequent processing we might have encountered
                 // items which we couldn't process due to as-yet-unsupported features.

@@ -18,6 +18,7 @@
 
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
+use indexmap::set::IndexSet as HashSet;
 use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 
 use crate::conversion::{
@@ -881,7 +882,8 @@ fn template_arguments(ty: &Type) -> Vec<&Type> {
 
 /// Withholds `get` and `iter` from every map whose mapped class did not come
 /// through analysis as a class autocxx generates, settles every map's `new`,
-/// and moves a mapped class `movable!` names into the map.
+/// and moves a mapped class `movable!` names into the map. `blocked_enums`
+/// are the enums `block!` kept out of `apis`.
 ///
 /// Run before ignored items' dependents are removed, so that a mapped class
 /// which cannot be bound costs the map its `get` and `iter` and not the map
@@ -890,8 +892,9 @@ pub(crate) fn settle_map_lookups(
     apis: ApiVec<FnPhase>,
     parse_callback_results: &ParseCallbackResults,
     config: &IncludeCppConfig,
+    blocked_enums: &HashSet<QualifiedName>,
 ) -> ApiVec<FnPhase> {
-    note_movable_mapped_classes(&apis, config);
+    note_movable_mapped_classes(&apis, config, blocked_enums);
     let apis = settle_keys(apis, parse_callback_results);
     let constructions: HashMap<QualifiedName, MapConstruction> = apis
         .iter()
@@ -921,7 +924,10 @@ pub(crate) fn settle_map_lookups(
             _ => None,
         })
         .collect();
-    let mut apis = settle_map_values(settle_lookups(apis, config), parse_callback_results);
+    let mut apis = settle_map_values(
+        settle_lookups(apis, config, blocked_enums),
+        parse_callback_results,
+    );
     if !constructions.is_empty() {
         apis = apis
             .into_iter()
@@ -946,8 +952,12 @@ pub(crate) fn settle_map_lookups(
 /// Asks `movable!` about the class mapped by every bound map, the maps whose
 /// methods taking a key are withheld included: a directive naming one is
 /// matched, and the map's insertion stubs give the reason they are withheld.
-/// It is not asked about an enum, which it cannot be meant for.
-fn note_movable_mapped_classes(apis: &ApiVec<FnPhase>, config: &IncludeCppConfig) {
+/// It is not asked about an enum, blocked or not, which it cannot be meant for.
+fn note_movable_mapped_classes(
+    apis: &ApiVec<FnPhase>,
+    config: &IncludeCppConfig,
+    blocked_enums: &HashSet<QualifiedName>,
+) {
     for api in apis.iter() {
         let Api::ConcreteType {
             rs_definition: Some(rs_definition),
@@ -965,14 +975,23 @@ fn note_movable_mapped_classes(apis: &ApiVec<FnPhase>, config: &IncludeCppConfig
             continue;
         };
         if let Kind::Class(class) = kind(value, &spelling) {
-            if !apis
-                .iter()
-                .any(|api| api.name() == &class && matches!(api, Api::Enum { .. }))
-            {
+            if !is_enum(apis, blocked_enums, &class) {
                 config.is_movable(&spelling);
             }
         }
     }
+}
+
+/// Whether `class` is an enum in `apis` or one of `blocked_enums`.
+fn is_enum(
+    apis: &ApiVec<FnPhase>,
+    blocked_enums: &HashSet<QualifiedName>,
+    class: &QualifiedName,
+) -> bool {
+    blocked_enums.contains(class)
+        || apis
+            .iter()
+            .any(|api| api.name() == class && matches!(api, Api::Enum { .. }))
 }
 
 /// Settles, for every map whose mapped type is a map, whether C++ may
@@ -1318,7 +1337,11 @@ fn spelled_as(
     }
 }
 
-fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVec<FnPhase> {
+fn settle_lookups(
+    mut apis: ApiVec<FnPhase>,
+    config: &IncludeCppConfig,
+    blocked_enums: &HashSet<QualifiedName>,
+) -> ApiVec<FnPhase> {
     let classes: HashMap<(QualifiedName, String), ValueSettlement> = apis
         .iter()
         .filter_map(|api| match api {
@@ -1338,7 +1361,7 @@ fn settle_lookups(mut apis: ApiVec<FnPhase>, config: &IncludeCppConfig) -> ApiVe
             _ => None,
         })
         .map(|(class, value_cpp)| {
-            let settlement = settle_value_class(&apis, &class, &value_cpp, config);
+            let settlement = settle_value_class(&apis, &class, &value_cpp, config, blocked_enums);
             ((class, value_cpp), settlement)
         })
         .collect();
@@ -1399,15 +1422,16 @@ enum ValueSettlement {
 /// `movable!` is asked about every class here, not only those it can act on,
 /// so that one naming a class the map withholds its lookups over is not
 /// reported as naming nothing; the stubs say why instead. It is not asked
-/// about an enum, which it cannot be meant for.
+/// about an enum, blocked or not, which it cannot be meant for.
 fn settle_value_class(
     apis: &ApiVec<FnPhase>,
     class: &QualifiedName,
     value: &str,
     config: &IncludeCppConfig,
+    blocked_enums: &HashSet<QualifiedName>,
 ) -> ValueSettlement {
     let found = apis.iter().find(|api| api.name() == class);
-    let movable = !matches!(found, Some(Api::Enum { .. })) && config.is_movable(value);
+    let movable = !is_enum(apis, blocked_enums, class) && config.is_movable(value);
     let value = value.to_string();
     let why = match found {
         Some(Api::Struct { analysis, .. }) => {

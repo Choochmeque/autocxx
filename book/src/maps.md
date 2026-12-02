@@ -793,6 +793,17 @@ out, with no message, for:
 * a function with an attribute which may stop C++ taking its address;
 * a method sharing its name with another member, or inherited from a base.
 
+### MSVC and mapped classes it cannot destroy
+
+A map whose mapped class has a private or deleted destructor still binds, with
+the methods the [table above](#withheld-methods) leaves it. MSVC warns about
+such a map wherever C++ uses it, in your own code as in the code autocxx
+generates: warning C4624 says the destructor of the map's
+`std::pair<const Key, V>` was implicitly defined as deleted. autocxx cannot
+avoid it, since any call on the map makes the compiler look at that pair. If
+your build treats warnings as errors, disable C4624 for the file which compiles
+the generated C++.
+
 ### Two `include_cpp!` blocks
 
 Two `include_cpp!` blocks may bind the same map specialization, each owning

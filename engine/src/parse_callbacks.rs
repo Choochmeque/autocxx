@@ -1284,7 +1284,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                 .entry(id)
                 .or_default()
                 .push(specialization.functor),
-            SpecializedArgument::NotAnEnumeration => {}
+            // A specialization for `const E` is not the `std::less<E>`,
+            // `std::hash<E>` or `std::equal_to<E>` a map keyed by `E` uses.
+            SpecializedArgument::NotAnEnumeration
+            | SpecializedArgument::QualifiedEnumeration(_) => {}
             _ => results
                 .unruled_out_functor_specializations
                 .push(specialization.functor),
@@ -1517,8 +1520,8 @@ mod tests {
     }
 
     /// A specialization reported for an enum applies to it alone, each once;
-    /// one over no enumeration to none; one over an unknown type to every
-    /// enum.
+    /// one over no enumeration, or over the enum cv-qualified, to none; one
+    /// over an unknown type to every enum.
     #[test]
     fn enum_functor_specializations_keep_those_which_may_apply() {
         let of_e = SpecializedArgument::Enumeration(DiscoveredItemId::new(1));
@@ -1532,6 +1535,10 @@ mod tests {
             (StandardFunctor::Hash, of_e),
             (StandardFunctor::Hash, of_e),
             (StandardFunctor::Less, SpecializedArgument::NotAnEnumeration),
+            (
+                StandardFunctor::Less,
+                SpecializedArgument::QualifiedEnumeration(DiscoveredItemId::new(1)),
+            ),
         ]);
         assert_eq!(
             results.enum_functor_specializations(&e),
