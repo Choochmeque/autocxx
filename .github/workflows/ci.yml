@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
   # Labels choose which jobs a pull request runs (see .github/ci/plan.py), so
-  # adding or removing one starts a new run.
+  # adding or removing one starts a new run. That run starts only what has not
+  # already passed on the same commit.
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
   schedule: [cron: "40 1 * * *"]
@@ -75,9 +76,11 @@ jobs:
     name: Plan
     runs-on: ubuntu-latest
     # pull-requests: read lists the changed files and the pull requests based on
-    # this one. A pull request from a fork gets a read-only token, which is
-    # still enough for both.
+    # this one; actions: read lists the jobs earlier runs on the same commit
+    # passed. A pull request from a fork gets a read-only token, which is still
+    # enough for all three.
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -89,6 +92,7 @@ jobs:
       run_examples: ${{ steps.plan.outputs.run_examples }}
       examples_matrix: ${{ steps.plan.outputs.examples_matrix }}
       run_sanitizer: ${{ steps.plan.outputs.run_sanitizer }}
+      sanitizer_matrix: ${{ steps.plan.outputs.sanitizer_matrix }}
       run_force_wrapper_generation: ${{ steps.plan.outputs.run_force_wrapper_generation }}
       run_clippy: ${{ steps.plan.outputs.run_clippy }}
       run_outdated: ${{ steps.plan.outputs.run_outdated }}
@@ -342,13 +346,11 @@ jobs:
     needs: plan
     if: needs.plan.outputs.run_sanitizer == 'true'
     runs-on: ubuntu-latest
-    # The slowest job by far, so its tests are split four ways by
-    # .github/ci/test-shard.sh.
+    # Its tests are split by .github/ci/test-shard.sh into as many shards as
+    # .github/ci/plan.py says.
     strategy:
       fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-        shards: [4]
+      matrix: ${{ fromJSON(needs.plan.outputs.sanitizer_matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:

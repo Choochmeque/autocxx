@@ -49,8 +49,12 @@ Labels add to that:
 | `ci:full` | every job |
 | `ci:minimal` | nothing: for work in progress, it cuts the default set down to the checks that run no tests, plus a check that fails until the label is removed |
 
-Adding or removing a label runs the pull request's checks again with the new
-set. The "Plan" job's summary lists what ran and why. Pushes to main and the
+Adding or removing a label starts a new run with the new set, less whatever
+already passed on the same commit: adding `ci:macos` to a pull request whose
+default set is green runs only the macOS jobs. The rest show as skipped in that
+run. A label changed while a run is still going stops that run, so whatever it
+had not finished runs again. The "Plan" job's summary lists what ran, what
+passed in an earlier run and why. Pushes to main and the
 nightly run start every job; Actions → CI → Run workflow starts any combination
 of the groups above on any branch.
 

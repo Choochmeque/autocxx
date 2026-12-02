@@ -27,6 +27,8 @@ import subprocess
 import sys
 import urllib.parse
 
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+
 # One unit per job, or per leg of a matrix job. A leg's "matrix" is that leg's
 # entry in the job's `include`, unchanged; ci.yml's steps read these keys. A
 # leg with "shards" becomes that many entries, each running its share of the
@@ -72,7 +74,8 @@ UNITS = [
      "matrix": {"name": "Windows (msvc)",
                 "rust": "nightly-x86_64-pc-windows-msvc", "os": "windows",
                 "flags": "/EHsc"}},
-    {"id": "sanitizer", "job": "sanitizer"},
+    # The slowest job by far.
+    {"id": "sanitizer", "job": "sanitizer", "shards": 4, "matrix": {}},
     {"id": "force-wrapper-generation", "job": "force-wrapper-generation"},
     {"id": "clippy", "job": "clippy"},
     {"id": "outdated", "job": "outdated"},
@@ -144,13 +147,25 @@ def is_docs_path(path):
     return any(fnmatch.fnmatchcase(path, p) for p in DOCS_PATHS)
 
 
+# Pull request activity that leaves the head commit as it was, so whatever
+# already passed on it need not run again.
+CARRY_ACTIONS = ("labeled", "unlabeled")
+
+
 class Facts:
     """Everything the decision depends on. None means "could not be found out"."""
 
     def __init__(self, event, changed_files=None, changed_files_error=None, labels=(),
                  base_ref="main", default_branch="main", same_repo=True,
-                 children=(), children_error=None):
+                 children=(), children_error=None, action=None,
+                 passed=None, passed_error=None):
         self.event = event
+        # The pull_request event's activity type.
+        self.action = action
+        # Units that passed on this head commit in earlier runs, as
+        # passed_units() finds them; only gathered for CARRY_ACTIONS.
+        self.passed = None if passed is None else set(passed)
+        self.passed_error = passed_error
         self.changed_files = changed_files
         self.changed_files_error = changed_files_error
         # A pull request's labels, or the labels a manual run's inputs stand for.
@@ -167,6 +182,8 @@ class Facts:
 class Plan:
     def __init__(self):
         self.selected = set()
+        # Selected, but already passed on this commit, so not started.
+        self.carried = set()
         self.reasons = []
         self.warnings = []
 
@@ -205,12 +222,37 @@ def decide(facts):
             base = CORE
         elif any(fnmatch.fnmatchcase(f, p) for f in code for p in CI_PATHS):
             plan.select(ALL, "The CI definition changed, so everything runs.")
-            return plan
+            return carry_over(plan, facts)
         else:
             plan.note("Code changed ({} of {} changed files, first `{}`).".format(
                 len(code), len(facts.changed_files), code[0]))
             base = CORE
-    return decide_labels(plan, facts.labels, "labels", base, stack_top(plan, facts))
+    return carry_over(decide_labels(plan, facts.labels, "labels", base, stack_top(plan, facts)),
+                      facts)
+
+
+def carry_over(plan, facts):
+    """Drops what already passed on this commit when the run's trigger left
+    the commit alone. A job whose outcome depends on the labels is always
+    decided afresh."""
+    if facts.action not in CARRY_ACTIONS:
+        return plan
+    if facts.passed is None:
+        plan.note("Could not read the results of earlier runs on this commit ({}), so the "
+                  "whole selected set runs.".format(facts.passed_error or "no reason given"))
+        return plan
+    notices = {u["id"] for u in UNITS if u.get("notice")}
+    carried = (plan.selected & facts.passed) - notices
+    if not carried:
+        plan.note("Nothing selected has passed on this commit yet, so the whole selected "
+                  "set runs.")
+        return plan
+    plan.selected -= carried
+    plan.carried = carried
+    plan.note("`{}` left the commit unchanged, so what already passed on it in an earlier "
+              "run is not run again: {}.".format(facts.action, ", ".join(
+                  "`{}`".format(uid) for uid in UNIT_IDS if uid in carried)))
+    return plan
 
 
 def stack_top(plan, facts):
@@ -288,8 +330,150 @@ def summary(plan):
     lines += ["- " + r for r in plan.reasons]
     lines += ["", "| Job | Runs |", "| --- | --- |"]
     for uid in UNIT_IDS:
-        lines.append("| `{}` | {} |".format(uid, "yes" if uid in plan.selected else "skipped"))
+        lines.append("| `{}` | {} |".format(
+            uid, "yes" if uid in plan.selected else
+            "passed in an earlier run" if uid in plan.carried else "skipped"))
     return "\n".join(lines) + "\n"
+
+
+# --- Job names --------------------------------------------------------------
+
+def job_blocks(text):
+    """ci.yml's jobs, each as the text of its block, by job id."""
+    blocks = re.split(r"^  (?=[a-z][\w-]*:\s*$)", text.split("\njobs:\n", 1)[1], flags=re.M)
+    return {block.split(":", 1)[0]: block for block in blocks}
+
+
+def name_templates(text):
+    """Each job's `name:` as ci.yml writes it."""
+    templates = {}
+    for job, block in job_blocks(text).items():
+        found = re.search(r"^    name: (.+?)\s*$", block, re.M)
+        if found:
+            templates[job] = found.group(1)
+    return templates
+
+
+def read_name_templates():
+    with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
+        return name_templates(f.read())
+
+
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}")
+TOKEN = re.compile(r"\s*(?:(\|\||&&|[(),])|'((?:[^']|'')*)'|(\d+)|([A-Za-z_][\w.-]*))")
+
+
+def render_name(template, matrix):
+    """A job's name as GitHub shows it, which is also its check run's name.
+    Knows only the expression syntax ci.yml's names use; anything else is a
+    ValueError, which the self-test reports."""
+    return EXPRESSION.sub(lambda m: as_string(evaluate(m.group(1), matrix)), template)
+
+
+def as_string(value):
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def truthy(value):
+    return not (value is None or value is False or value == "" or
+                (not isinstance(value, bool) and value == 0))
+
+
+def evaluate(expr, matrix):
+    tokens, pos, expr = [], 0, expr.strip()
+    while pos < len(expr):
+        found = TOKEN.match(expr, pos)
+        if not found or found.end() == pos:
+            raise ValueError("cannot parse `{}`".format(expr))
+        op, string, number, name = found.groups()
+        if op:
+            tokens.append(("op", op))
+        elif string is not None:
+            tokens.append(("value", string.replace("''", "'")))
+        elif number:
+            tokens.append(("value", int(number)))
+        else:
+            tokens.append(("name", name))
+        pos = found.end()
+
+    def expect(i, op):
+        if i >= len(tokens) or tokens[i] != ("op", op):
+            raise ValueError("expected `{}` in `{}`".format(op, expr))
+        return i + 1
+
+    def primary(i):
+        if i >= len(tokens):
+            raise ValueError("`{}` ends early".format(expr))
+        kind, value = tokens[i]
+        if kind == "value":
+            return value, i + 1
+        if tokens[i] == ("op", "("):
+            value, i = either(i + 1)
+            return value, expect(i, ")")
+        if tokens[i] == ("name", "format"):
+            i = expect(i + 1, "(")
+            args = []
+            while True:
+                arg, i = either(i)
+                args.append(arg)
+                if i < len(tokens) and tokens[i] == ("op", ","):
+                    i += 1
+                    continue
+                return format_string(args), expect(i, ")")
+        if kind == "name" and value.startswith("matrix."):
+            return matrix.get(value[len("matrix."):]), i + 1
+        raise ValueError("unsupported `{}` in `{}`".format(value, expr))
+
+    def both(i):
+        value, i = primary(i)
+        while i < len(tokens) and tokens[i] == ("op", "&&"):
+            right, i = primary(i + 1)
+            value = right if truthy(value) else value
+        return value, i
+
+    def either(i):
+        value, i = both(i)
+        while i < len(tokens) and tokens[i] == ("op", "||"):
+            right, i = both(i + 1)
+            value = value if truthy(value) else right
+        return value, i
+
+    value, end = either(0)
+    if end != len(tokens):
+        raise ValueError("trailing tokens in `{}`".format(expr))
+    return value
+
+
+def format_string(args):
+    def replace(m):
+        if m.group(0) in ("{{", "}}"):
+            return m.group(0)[0]
+        return as_string(args[1 + int(m.group(1))])
+    return re.sub(r"\{\{|\}\}|\{(\d+)\}", replace, as_string(args[0]))
+
+
+def unit_names(unit, templates):
+    """The names of the jobs a unit starts."""
+    template = templates.get(unit["job"], unit["job"])
+    return [render_name(template, leg) for leg in (legs(unit) if "matrix" in unit else [{}])]
+
+
+def passed_units(jobs, templates):
+    """Units every job of which passed, judged by its latest result. `jobs`
+    are (order, name, status, conclusion) from earlier runs on the same
+    commit. A skipped job says nothing about the code, so it is passed over;
+    anything else, a job still running included, replaces what came before."""
+    latest = {}
+    for _, name, status, conclusion in sorted(jobs):
+        if conclusion == "skipped":
+            continue
+        latest[name] = conclusion if status == "completed" else status
+    return {u["id"] for u in UNITS
+            if all(latest.get(name) == "success" for name in unit_names(u, templates))}
 
 
 # --- Gathering facts on a runner -------------------------------------------
@@ -339,7 +523,8 @@ def gather_facts(env):
                   labels=[label["name"] for label in pr.get("labels", [])],
                   base_ref=pr["base"]["ref"],
                   default_branch=payload["repository"]["default_branch"],
-                  same_repo=head_repo == repo)
+                  same_repo=head_repo == repo,
+                  action=payload.get("action"))
     try:
         facts.changed_files = pr_changed_files(repo, pr)
     except RuntimeError as err:
@@ -349,7 +534,79 @@ def gather_facts(env):
             facts.children = pr_children(repo, pr["head"]["ref"])
         except RuntimeError as err:
             facts.children, facts.children_error = None, str(err)
+    if facts.action in CARRY_ACTIONS:
+        try:
+            jobs = earlier_jobs(repo, workflow_file(env), pr, int(env["GITHUB_RUN_ID"]),
+                                int(env.get("GITHUB_RUN_ATTEMPT") or 1))
+            facts.passed = passed_units(jobs, read_name_templates())
+        except (RuntimeError, ValueError, OSError) as err:
+            facts.passed, facts.passed_error = None, str(err)
     return facts
+
+
+def workflow_file(env):
+    """This workflow's file name, from GITHUB_WORKFLOW_REF
+    (`owner/repo/.github/workflows/ci.yml@refs/...`)."""
+    return os.path.basename(env["GITHUB_WORKFLOW_REF"].split("@", 1)[0])
+
+
+def pr_runs(repo, workflow, pr):
+    """This workflow's pull_request runs on the pull request's head commit that
+    are its own, newest first, as (id, status, conclusion)."""
+    rows = gh_lines([
+        "api", "--paginate",
+        "repos/{}/actions/workflows/{}/runs?event=pull_request&per_page=100&head_sha={}".format(
+            repo, urllib.parse.quote(workflow, safe=""), pr["head"]["sha"]),
+        "--jq", ".workflow_runs[] | [.id, .status, (.conclusion // \"\"), "
+                "([.pull_requests[]?.number | tostring] | join(\",\")), "
+                "(.head_branch // \"\"), (.head_repository.full_name // \"\")] | @tsv"])
+    runs = []
+    for row in rows:
+        run_id, status, conclusion, numbers, branch, head_repo = (row.split("\t") + [""] * 6)[:6]
+        if run_of(pr, [n for n in numbers.split(",") if n], branch, head_repo):
+            runs.append((int(run_id), status, conclusion))
+    return sorted(runs, reverse=True)
+
+
+def run_of(pr, numbers, branch, head_repo):
+    """Whether a run on this pull request's head commit came from its own
+    head branch. Another pull request from another branch or fork can share
+    the commit but not the merge it tests. The pull requests the API lists
+    for a run need not be the ones that started it, so they only rule out."""
+    own_repo = (pr["head"].get("repo") or {}).get("full_name")
+    if not own_repo or branch != pr["head"]["ref"] or head_repo != own_repo:
+        return False
+    return not numbers or str(pr["number"]) in [str(n) for n in numbers]
+
+
+def run_jobs(repo, run_id, attempts):
+    """A run's jobs as (order, name, status, conclusion, attempt); `attempts`
+    is "latest" or "all"."""
+    rows = gh_lines([
+        "api", "--paginate",
+        "repos/{}/actions/runs/{}/jobs?filter={}&per_page=100".format(repo, run_id, attempts),
+        "--jq", ".jobs[] | [.created_at, .id, .name, .status, (.conclusion // \"\"), "
+                "(.run_attempt // 1)] | @tsv"])
+    jobs = []
+    for row in rows:
+        created, job_id, name, status, conclusion, attempt = (row.split("\t") + [""] * 6)[:6]
+        jobs.append(((created, int(job_id)), name, status, conclusion, int(attempt or 1)))
+    return jobs
+
+
+def earlier_jobs(repo, workflow, pr, this_run, this_attempt):
+    """Every attempt's jobs of this workflow's runs for this pull request on
+    its head commit, up to the attempt now running."""
+    jobs = []
+    for run_id, _, _ in pr_runs(repo, workflow, pr):
+        jobs += before_attempt(run_jobs(repo, run_id, "all"), run_id == this_run, this_attempt)
+    return jobs
+
+
+def before_attempt(jobs, own_run, this_attempt):
+    """Drops the attempt now running, whose jobs are what is being planned.
+    A re-run keeps its run's id, so its earlier attempts' failures count."""
+    return [job[:4] for job in jobs if not own_run or job[4] < this_attempt]
 
 
 def pr_children(repo, head_ref):
@@ -394,7 +651,26 @@ def facts_from_args(args):
                  same_repo=not args.fork,
                  children=None if args.children == "unknown" else
                  [int(n) for n in args.children.split(",") if n],
-                 children_error="--children unknown" if args.children == "unknown" else None)
+                 children_error="--children unknown" if args.children == "unknown" else None,
+                 action=args.action,
+                 passed=None if args.passed == "unknown" else unit_list(args.passed),
+                 passed_error="--passed unknown" if args.passed == "unknown" else None)
+
+
+def unit_list(text):
+    """Comma-separated unit ids; `@core`, `@minimal`, `@docs` and `@all` stand
+    for those sets."""
+    named = {"@core": CORE, "@minimal": MINIMAL, "@docs": DOCS, "@all": ALL}
+    units = set()
+    for item in (i.strip() for i in text.split(",")):
+        if item in named:
+            units |= named[item]
+        elif item in UNIT_IDS:
+            units.add(item)
+        elif item:
+            raise SystemExit("unknown unit `{}`; the units are {}".format(
+                item, ", ".join(UNIT_IDS)))
+    return units
 
 
 def pr(files=("engine/src/lib.rs",), labels=(), **stack):
@@ -453,6 +729,95 @@ CASES = [
     ("fork based on another branch", pr(base_ref="map-b", same_repo=False), CORE),
     ("repository whose default branch is not main",
      pr(base_ref="trunk", default_branch="trunk", children=[]), CORE),
+    ("label added after a green default run",
+     pr(labels=["ci:macos"], action="labeled", passed=CORE), LABELS["ci:macos"][2]),
+    ("label added after a partly green run",
+     pr(labels=["ci:sanitizer"], action="labeled", passed={"clippy", "fmt", "test:beta"}),
+     (CORE - {"clippy", "fmt"}) | {"sanitizer"}),
+    ("label added while the first run was cancelled with nothing passed",
+     pr(labels=["ci:macos"], action="labeled", passed=set()), CORE | LABELS["ci:macos"][2]),
+    ("label added, earlier results unreadable",
+     pr(labels=["ci:macos"], action="labeled", passed=None, passed_error="HTTP 403"),
+     CORE | LABELS["ci:macos"][2]),
+    ("label removed, the rest already passed",
+     pr(action="unlabeled", passed=CORE | LABELS["ci:macos"][2]), set()),
+    ("ci:minimal added after a green default run",
+     pr(labels=["ci:minimal"], action="labeled", passed=CORE), NOTICE),
+    ("ci:minimal added again after its notice failed",
+     pr(labels=["ci:minimal"], action="labeled", passed=MINIMAL | NOTICE), NOTICE),
+    ("ci:minimal removed after a reduced run",
+     pr(action="unlabeled", passed=MINIMAL), CORE - MINIMAL),
+    ("ci:full added on a stack top that already ran everything",
+     pr(labels=["ci:full"], action="labeled", base_ref="map-b", children=[], passed=ALL), set()),
+    ("label added on a CI change",
+     pr([".github/ci/plan.py"], ["ci:macos"], action="labeled", passed=CORE), ALL - CORE),
+    ("a push never carries anything over",
+     pr(action="synchronize", passed=CORE), CORE),
+]
+
+# The test job's name as ci.yml spelt it when these names were read off a run.
+TEST_NAME = ("Test ${{matrix.name || format('Rust {0}', matrix.rust)}}${{matrix.shards && "
+             "format(' ({0}/{1})', matrix.shard, matrix.shards) || ''}}")
+
+NAME_CASES = [
+    # (template, matrix, the name GitHub gave that job)
+    (TEST_NAME, {"rust": "stable"}, "Test Rust stable"),
+    (TEST_NAME, {"name": "Windows (msvc)", "rust": "nightly-x86_64-pc-windows-msvc",
+                 "os": "windows", "flags": "/EHsc", "shard": 2, "shards": 3},
+     "Test Windows (msvc) (2/3)"),
+    ("Test libclang ${{matrix.libclang}}", {"libclang": 19}, "Test libclang 19"),
+    ("Address Sanitizer (${{matrix.shard}}/${{matrix.shards}})", {"shard": 4, "shards": 4},
+     "Address Sanitizer (4/4)"),
+    ("MSRV", {}, "MSRV"),
+]
+
+
+def job(order, name, conclusion, status="completed"):
+    return (("2026-12-02T00:00:00Z", order), name, status, conclusion)
+
+
+MSVC = ["Test Windows (msvc) ({}/3)".format(k) for k in (1, 2, 3)]
+
+PASSED_CASES = [
+    # (description, jobs from earlier runs, units expected among the passed)
+    ("every shard passed", [job(i, n, "success") for i, n in enumerate(MSVC)],
+     {"test:windows-msvc"}),
+    ("a shard never ran", [job(i, n, "success") for i, n in enumerate(MSVC[:2])], set()),
+    ("a shard passed only in another run",
+     [job(1, MSVC[0], "success"), job(2, MSVC[1], "success"), job(9, MSVC[2], "success")],
+     {"test:windows-msvc"}),
+    ("passed, then failed", [job(1, "Clippy", "success"), job(2, "Clippy", "failure")], set()),
+    ("failed, then passed", [job(1, "Clippy", "failure"), job(2, "Clippy", "success")],
+     {"clippy"}),
+    ("passed, then skipped", [job(1, "Clippy", "success"), job(2, "Clippy", "skipped")],
+     {"clippy"}),
+    ("passed, then cancelled", [job(1, "Clippy", "success"), job(2, "Clippy", "cancelled")],
+     set()),
+    ("passed, then running again",
+     [job(1, "Clippy", "success"), job(2, "Clippy", "", "in_progress")], set()),
+    ("the ci:minimal notice never counts", [job(1, "Reduced by ci:minimal", "failure")], set()),
+]
+
+
+OWN_PR = {"number": 343, "head": {"ref": "map-b", "repo": {"full_name": "o/autocxx"}}}
+
+ATTEMPT_CASES = [
+    # (description, whether the jobs are this run's, attempts kept while
+    # attempt 2 is planned)
+    ("another run keeps every attempt", False, [1, 2]),
+    ("this run keeps only the attempts before this one", True, [1]),
+]
+
+RUN_OF_CASES = [
+    # (description, run_of() arguments after the pull request, expected)
+    ("its own run", ([343], "map-b", "o/autocxx"), True),
+    ("its own run, listed with another pull request", ([343, 350], "map-b", "o/autocxx"), True),
+    ("its own branch, no pull request listed", ([], "map-b", "o/autocxx"), True),
+    ("another pull request's run on the same commit", ([350], "map-c", "o/autocxx"), False),
+    ("another branch, no pull request listed", ([], "map-c", "o/autocxx"), False),
+    ("a fork's run on the same commit", ([], "map-b", "someone/autocxx"), False),
+    ("its branch but listed only for another pull request", ([350], "map-b", "o/autocxx"),
+     False),
 ]
 
 
@@ -505,54 +870,91 @@ def check_workflow(path):
         problems.append("ci.yml reads needs.plan.outputs.{}, which is never written".format(key))
     for key in sorted(emitted - consumed):
         problems.append("output `{}` is written but nothing reads it".format(key))
-    blocks = re.split(r"^  (?=[a-z][\w-]*:\s*$)", text.split("\njobs:\n", 1)[1], flags=re.M)
-    for block in blocks:
-        job = block.split(":", 1)[0]
+    blocks = job_blocks(text)
+    for job, block in blocks.items():
         if job not in JOBS:
             continue
         gate = "if: needs.plan.outputs.run_{} == 'true'".format(job.replace("-", "_"))
         if "needs: plan" not in block or gate not in block:
             problems.append("job `{}` lacks `needs: plan` or `{}`".format(job, gate))
+    # A job passed in an earlier run is skipped, which would skip whatever
+    # needed it.
+    for needs in re.findall(r"^\s+needs:\s*(.*?)\s*$", text, re.M):
+        if needs != "plan":
+            problems.append("`needs: {}`: only the plan job may be needed".format(needs))
     inputs = re.search(r"^  workflow_dispatch:\n    inputs:\n((?:      .*\n|\s*\n)+)", text, re.M)
     names = set(re.findall(r"^      ([\w-]+):", inputs.group(1), re.M)) if inputs else set()
     if names != {name[len("ci:"):] for name in LABELS}:
         problems.append("workflow_dispatch inputs {} do not match the labels {}".format(
             sorted(names), sorted(LABELS)))
-    found = {b.split(":", 1)[0] for b in blocks}
     for job in JOBS:
-        if job not in found:
+        if job not in blocks:
             problems.append("job `{}` is planned but not in ci.yml".format(job))
     return problems
 
 
+def check_names(text):
+    """Every unit's jobs have names, which tell the units apart."""
+    templates = name_templates(text)
+    problems, owner = [], {}
+    for unit in UNITS:
+        if unit["job"] not in templates:
+            problems.append("job `{}` has no name".format(unit["job"]))
+            continue
+        try:
+            names = unit_names(unit, templates)
+        except (ValueError, IndexError) as err:
+            problems.append("job `{}`: {}".format(unit["job"], err))
+            continue
+        for name in names:
+            if name in owner:
+                problems.append("`{}` and `{}` both start a job named `{}`".format(
+                    owner[name], unit["id"], name))
+            owner[name] = unit["id"]
+    return problems
+
+
+def compare(got, expected):
+    return [] if got == expected else ["got {!r}, expected {!r}".format(got, expected)]
+
+
 def self_test():
-    failures = 0
+    rows = []
     for description, facts, expected in CASES:
         got = decide(facts).selected
-        status = "ok  " if got == set(expected) else "FAIL"
-        if got != set(expected):
-            failures += 1
-        print("{} {}".format(status, description))
-        if got != set(expected):
-            print("     missing: {}".format(sorted(set(expected) - got)))
-            print("     extra:   {}".format(sorted(got - set(expected))))
-    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-    checks = [
+        problems = [] if got == set(expected) else [
+            "missing {}; extra {}".format(sorted(set(expected) - got), sorted(got - set(expected)))]
+        rows.append((description, problems))
+    for template, matrix, expected in NAME_CASES:
+        rows.append(("job name `{}`".format(expected),
+                     compare(render_name(template, matrix), expected)))
+    workflow = os.path.join(ROOT, ".github", "workflows", "ci.yml")
+    with open(workflow, encoding="utf-8") as f:
+        text = f.read()
+    for description, args, expected in RUN_OF_CASES:
+        rows.append(("own run: " + description, compare(run_of(OWN_PR, *args), expected)))
+    for description, own_run, expected in ATTEMPT_CASES:
+        kept = before_attempt([job(k, "Clippy", "failure") + (k,) for k in (1, 2)], own_run, 2)
+        rows.append(("attempts: " + description, compare([j[0][1] for j in kept], expected)))
+    for description, jobs, expected in PASSED_CASES:
+        rows.append(("passed: " + description, compare(
+            sorted(passed_units(jobs, name_templates(text))), sorted(expected))))
+    rows += [
         ("the label sets are consistent", check_sets()),
-        ("ci.yml consumes exactly the plan's outputs",
-         check_workflow(os.path.join(root, ".github", "workflows", "ci.yml"))),
+        ("ci.yml consumes exactly the plan's outputs", check_workflow(workflow)),
+        ("job names map back to units", check_names(text)),
         ("the book documents every label",
-         check_book(os.path.join(root, "book", "src", "contributing.md"))),
+         check_book(os.path.join(ROOT, "book", "src", "contributing.md"))),
     ]
-    for description, problems in checks:
+    failures = 0
+    for description, problems in rows:
         for problem in problems:
             print("FAIL {}: {}".format(description, problem))
         if not problems:
             print("ok   " + description)
         failures += 1 if problems else 0
-    total = len(CASES) + len(checks)
-    print("{} of {} checks failed".format(failures, total) if failures
-          else "all {} checks passed".format(total))
+    print("{} of {} checks failed".format(failures, len(rows)) if failures
+          else "all {} checks passed".format(len(rows)))
     return 1 if failures else 0
 
 
@@ -572,6 +974,9 @@ def main():
     what_if.add_argument("--fork", action="store_true", help="the head branch is in a fork")
     what_if.add_argument("--children", default="", metavar="N,N|unknown",
                          help="open pull requests based on this one's head branch")
+    what_if.add_argument("--action", help="the pull_request activity type, e.g. labeled")
+    what_if.add_argument("--passed", default="", metavar="UNIT,UNIT|unknown",
+                         help="units already passed on the head commit (@core, @all, ...)")
     args = parser.parse_args()
     if args.command == "self-test":
         return self_test()
