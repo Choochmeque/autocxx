@@ -698,6 +698,15 @@ macro_rules! smart_pointer {
 /// constructor, whose Rust shape has nowhere to put a `Result` - counts as
 /// matched.
 ///
+/// # What arrives as `Err`
+///
+/// Whatever the designated function throws. A `std::exception` keeps its own
+/// `what()`. Anything else, an `int` or a class deriving from nothing, arrives
+/// with the message `C++ threw an exception which is not a std::exception` and
+/// the value thrown is not kept. A function nobody designated still terminates
+/// the process when it throws, as do a copy or move constructor, a destructor
+/// and a function which throws in spite of its own `noexcept`.
+///
 /// # Constructors
 ///
 /// A constructor is named the way C++ names it - `throws!("MyClass::MyClass")` -
