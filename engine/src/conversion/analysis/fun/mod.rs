@@ -4117,6 +4117,9 @@ impl<'a> FnAnalyzer<'a> {
             // not anybody calls it, which is the complaint in the first place.
             // google/autocxx#1403.
             _ if fun.deprecation.is_some() => true,
+            // cxx reports a throw as its own error, which the wrapper converts
+            // to `autocxx::Exception`.
+            _ if may_throw => true,
             _ if self.force_wrapper_generation => true,
             _ => false,
         };
