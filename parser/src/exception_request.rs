@@ -26,10 +26,11 @@ pub enum ExceptionRequest<'a> {
 pub enum ThrownText {
     /// `std::string`.
     StdString,
-    /// `const char*`, which a C++ `catch` also matches to a thrown `char*`.
+    /// `const char*` or `char*`: a C string. Both are caught as `const
+    /// char*`, which a C++ `catch` also matches to a thrown `char*`. Some
+    /// compilers match a `catch (char*)` to a thrown `const char*` and others
+    /// do not, so the two spellings are not kept apart.
     ConstCharPointer,
-    /// `char*`.
-    CharPointer,
 }
 
 /// Each scalar spelling `exception!` accepts, and the one it stands for.
@@ -125,8 +126,7 @@ impl<'a> ExceptionRequest<'a> {
         }
         if let Some(text) = match spelling {
             "std::string" => Some(ThrownText::StdString),
-            "const char*" | "char const*" => Some(ThrownText::ConstCharPointer),
-            "char*" => Some(ThrownText::CharPointer),
+            "const char*" | "char const*" | "char*" => Some(ThrownText::ConstCharPointer),
             _ => None,
         } {
             return Ok(Self::Text(text));
@@ -193,7 +193,10 @@ mod tests {
                 "char const*",
                 ExceptionRequest::Text(ThrownText::ConstCharPointer),
             ),
-            ("char*", ExceptionRequest::Text(ThrownText::CharPointer)),
+            (
+                "char*",
+                ExceptionRequest::Text(ThrownText::ConstCharPointer),
+            ),
             ("int", ExceptionRequest::Scalar("int")),
             ("signed int", ExceptionRequest::Scalar("int")),
             ("unsigned", ExceptionRequest::Scalar("unsigned int")),

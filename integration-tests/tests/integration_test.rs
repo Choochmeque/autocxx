@@ -70387,13 +70387,13 @@ fn test_exception_value_string_kinds_registered_separately() {
         None,
         None,
     );
-    // A literal is a `const char*`, which a `catch (char*)` does not match.
+    // `char*` registers a C string as `const char*` does, so a literal is kept.
     run_test_ex(
         "",
         VALUE_EXCEPTION_HDR,
         quote! {
             let mut e = ffi::tv_throw_literal().err().unwrap();
-            assert!(e.take_as::<cxx::CxxString>().is_none());
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv literal");
             let mut e = ffi::tv_throw_mutable().err().unwrap();
             assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv mutable");
         },
@@ -70428,8 +70428,8 @@ fn test_exception_value_both_string_kinds() {
     });
 }
 
-/// A thrown `char*` matches both `catch (const char*)` and `catch (char*)`;
-/// registering both still keeps one copy.
+/// `char*` and `const char*` register the same thing; naming both keeps one
+/// copy of a thrown `char*`.
 #[test]
 fn test_exception_value_char_pointer_under_both_pointer_kinds() {
     run_test_ex(

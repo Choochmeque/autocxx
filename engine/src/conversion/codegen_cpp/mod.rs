@@ -482,9 +482,6 @@ impl<'a> CppCodeGenerator<'a> {
                                 "const char* thrown",
                                 format!("thrown != nullptr && ({unfilled})"),
                             ),
-                            ThrownText::CharPointer => {
-                                ("char* thrown", format!("thrown != nullptr && ({unfilled})"))
-                            }
                         };
                         captures.push(format!(
                             "try {{ throw; }} catch ({handler}) {{ try {{ \

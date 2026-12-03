@@ -877,10 +877,10 @@ macro_rules! throws {
 ///   `cxx::UniquePtr<cxx::CxxString>`. A thrown `const char*` or `char*` is
 ///   copied into a `std::string` where it is caught, so the text no longer
 ///   depends on the pointer once the call returns; a null pointer gives no
-///   copy. What the pointer must point at is part of the promise below. As in C++,
-///   `const char*` also catches a thrown `char*`, while `char*` alone does
-///   not catch a string literal. `take_as::<CxxString>()` gives the text of
-///   a thrown string of any kind the block registers.
+///   copy. What the pointer must point at is part of the promise below.
+///   `const char*` and `char*` mean the same here: either keeps a thrown
+///   string literal as well as a thrown `char*`. `take_as::<CxxString>()`
+///   gives the text of a thrown string of any kind the block registers.
 /// * A C++ enum, scoped or not, named like a class: the Rust enum autocxx
 ///   generates for it, by value. Registering it generates it. A thrown value
 ///   which is none of its enumerators is not handed over.

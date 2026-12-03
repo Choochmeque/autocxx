@@ -37,8 +37,7 @@ pub(crate) enum ExceptionEntry {
     Scalar { cpp: &'static str, rust: TypePath },
     /// A thrown string of each kind listed, copied into a `std::string`
     /// allocated with `new`. One entry for every kind: a thrown object is at
-    /// most one of them, apart from a `char*`, which both `const char*` and
-    /// `char*` catch; the first to catch it fills the entry.
+    /// most one of them.
     Text(Vec<ThrownText>),
 }
 

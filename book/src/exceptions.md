@@ -897,11 +897,11 @@ A few things work as C++'s own `catch` does:
 
 * A number is matched by the exact type thrown, with no conversion: `throw 5;`
   throws an `int`, which `exception!("long")` does not keep.
-* A string literal is a `const char*`. `catch (const char*)` also matches a
-  thrown `char*`, so `exception!("const char*")` keeps both, while
-  `exception!("char*")` keeps only a `char*`. `exception!("std::string")` keeps
-  neither. `take_as::<CxxString>()` gives the text of a thrown string of any
-  kind the block registers.
+* A string literal is a `const char*`. `exception!("const char*")` and
+  `exception!("char*")` mean the same: either keeps a thrown string literal as
+  well as a thrown `char*`. `exception!("std::string")` keeps neither.
+  `take_as::<CxxString>()` gives the text of a thrown string of any kind the
+  block registers.
 * The text is copied into a `std::string` where it is caught, so it no longer
   depends on the pointer once the call returns. A null pointer gives no copy.
   What a pointer must point at is
