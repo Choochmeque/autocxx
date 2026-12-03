@@ -1,7 +1,7 @@
 [book]
-title = "Rust ♡ Existing C++"
+title = "autocxx: Rust and C++ interop"
 authors = ["Adrian Taylor"]
-description = "autocxx — safe interop between Rust and existing C++"
+description = "autocxx generates Rust bindings from existing C++ headers, combining the automation of bindgen with the safety model of cxx."
 
 [rust]
 edition = "2018"

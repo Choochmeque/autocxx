@@ -1,5 +1,3 @@
-> **Note:** This is the actively maintained continuation of [google/autocxx](https://github.com/google/autocxx), which is no longer maintained by Google (see [google/autocxx#1507](https://github.com/google/autocxx/issues/1507)). Bug reports, feature requests and pull requests are welcome here.
-
 # autocxx — automatic safe interop between Rust and C++
 
 Welcome to `autocxx` and thank you for reading!
@@ -9,6 +7,8 @@ Use `autocxx` if you have a large existing C++ codebase and you want to use its 
 `autocxx` is like `bindgen`, in that it enables you to use C++ functions and types from within Rust. But it automates a lot of the fiddly things you need to do with `bindgen` bindings: calling destructors, converting strings, unsafely handling raw pointers. C++ functions and types within `autocxx` bindings should behave naturally and ergonomically, _almost_ as if they were safe Rust functions and types themselves. These ergonomics and safety improvements come from the [`cxx`](https://cxx.rs) project - hence the name of this tool, `autocxx`.
 
 `autocxx` combines the safety and ergonomics of `cxx` with the automatic bindings generation of `bindgen`. It stands on the shoulders of those giants!
+
+> **Note:** This is the actively maintained continuation of [google/autocxx](https://github.com/google/autocxx), which is no longer maintained by Google (see [google/autocxx#1507](https://github.com/google/autocxx/issues/1507)). Bug reports, feature requests and pull requests are welcome here.
 
 ## When is `autocxx` the right tool?
 

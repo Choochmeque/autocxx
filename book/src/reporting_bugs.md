@@ -1,5 +1,4 @@
-
-## Reporting bugs
+# Reporting bugs
 
 If you've found a problem, and you're reading this, *thank you*! Your diligence
 in reporting the bug is much appreciated and will make `autocxx` better.
