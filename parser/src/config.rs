@@ -1181,7 +1181,7 @@ impl ToTokens for IncludeCppConfig {
 
 #[cfg(test)]
 mod parse_tests {
-    use crate::config::{BorrowSourceMatch, UnsafePolicy};
+    use crate::config::{BorrowSourceMatch, ThrowsDesignation, UnsafePolicy};
     use crate::{BorrowSource, ConfigHash, EnumStyle, IncludeCppConfig};
     use syn::parse_quote;
 
@@ -1843,6 +1843,68 @@ mod parse_tests {
         };
         assert!(config.is_on_throws_list("Goat::bleat"));
         assert!(config.unmatched_directives().is_empty());
+    }
+
+    /// A designation says whether a request names the function or only
+    /// wildcards cover it, and records every request which matched either way.
+    #[test]
+    fn test_throws_designation_kind() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("*")
+            throws!("Goat::*")
+            throws!("bleat")
+            throws!("Goat::bleat")
+        };
+        assert_eq!(
+            config.throws_designation("Goat::bleat"),
+            Some(ThrowsDesignation::Named("bleat".to_string()))
+        );
+        assert!(config.unmatched_directives().is_empty());
+        assert_eq!(
+            config.throws_designation("Goat::kid"),
+            Some(ThrowsDesignation::Wildcard)
+        );
+        assert_eq!(
+            config.throws_designation("f"),
+            Some(ThrowsDesignation::Wildcard)
+        );
+
+        let narrow: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::*")
+        };
+        assert_eq!(narrow.throws_designation("Sheep::bleat"), None);
+        assert!(!narrow.unmatched_directives().is_empty());
+        assert_eq!(
+            narrow.throws_designation("Goat::bleat"),
+            Some(ThrowsDesignation::Wildcard)
+        );
+        assert!(narrow.unmatched_directives().is_empty());
+    }
+
+    /// A name asked about under several spellings is named if any spelling is.
+    #[test]
+    fn test_throws_designation_strongest() {
+        use ThrowsDesignation::{Named, Wildcard};
+        let named = || Some(Named("Goat::bleat".to_string()));
+        assert_eq!(ThrowsDesignation::strongest(None, None), None);
+        assert_eq!(
+            ThrowsDesignation::strongest(None, Some(Wildcard)),
+            Some(Wildcard)
+        );
+        assert_eq!(
+            ThrowsDesignation::strongest(Some(Wildcard), named()),
+            named()
+        );
+        assert_eq!(
+            ThrowsDesignation::strongest(named(), Some(Wildcard)),
+            named()
+        );
+        assert_eq!(
+            ThrowsDesignation::strongest(named(), Some(Named("bleat".to_string()))),
+            named()
+        );
     }
 
     /// A wildcard nothing answered to is reported, like any other request.

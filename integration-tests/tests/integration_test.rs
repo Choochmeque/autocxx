@@ -51445,6 +51445,313 @@ fn test_throws_wildcard_on_a_superclass_leaves_the_peer_constructor() {
     );
 }
 
+const WS_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    #include <string>
+    inline void ws_maybe_throw(uint32_t kind) {
+        if (kind == 1u) throw std::runtime_error(\"ws error\");
+    }
+    class ws_Root {
+    public:
+        virtual ~ws_Root() {}
+        virtual uint32_t inherited(uint32_t kind) const { ws_maybe_throw(kind); return 60u; }
+    };
+    class ws_Base : public ws_Root {
+    public:
+        ws_Base() : label_(\"ws\") {}
+        virtual uint32_t virt(uint32_t kind) const { ws_maybe_throw(kind); return 61u; }
+        virtual uint32_t pure(uint32_t kind) const = 0;
+        virtual void poke(uint32_t kind) { ws_maybe_throw(kind); }
+        uint32_t plain(uint32_t kind) const { ws_maybe_throw(kind); return 62u; }
+        virtual const std::string& label() const { return label_; }
+    private:
+        std::string label_;
+    };
+    inline uint32_t ws_free(uint32_t kind) { ws_maybe_throw(kind); return 63u; }
+    inline uint32_t ws_call_virt(const ws_Base& b, uint32_t kind) { return b.virt(kind); }
+    inline uint32_t ws_call_pure(const ws_Base& b, uint32_t kind) { return b.pure(kind); }
+    inline uint32_t ws_call_inherited(const ws_Base& b, uint32_t kind) {
+        return b.inherited(kind);
+    }
+    class ws_Other {
+    public:
+        ws_Other() {}
+        virtual ~ws_Other() {}
+        virtual uint32_t speak(uint32_t kind) const { ws_maybe_throw(kind); return 64u; }
+    };
+    struct ws_Holder {
+        ws_Holder() : count(65u), name(\"ws\") {}
+        uint32_t count;
+        std::string name;
+        uint32_t get(uint32_t kind) const { ws_maybe_throw(kind); return count; }
+    };
+    extern ws_Holder WS_GLOBAL;
+    namespace ws_gns {
+        extern ws_Holder WS_NS_GLOBAL;
+    }
+"};
+
+const WS_CXX: &str = indoc! {"
+    ws_Holder WS_GLOBAL;
+    namespace ws_gns {
+        ws_Holder WS_NS_GLOBAL;
+    }
+"};
+
+/// A Rust subclass of `ws_Base` which overrides its pure virtual and one of
+/// its virtuals and keeps the superclass's `poke`. With `designated_peer` the
+/// peer constructor hands back a `Result`, so the author writes the
+/// `CppPeerConstructor` impl.
+fn ws_subclass(designated_peer: bool) -> TokenStream {
+    let peer = designated_peer.then(|| {
+        quote! {
+            impl CppPeerConstructor<ffi::WsSubCpp> for WsSub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::WsSubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("ws_Base's constructor does not throw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::WsSubCpp>, cxx::Exception> {
+                    ffi::WsSubCpp::new(peer_holder)
+                }
+            }
+        }
+    });
+    quote! {
+        use autocxx::subclass::prelude::*;
+
+        #[subclass]
+        #[derive(Default)]
+        pub struct WsSub;
+
+        impl ffi::ws_Base_methods for WsSub {
+            fn virt(&self, kind: u32) -> u32 {
+                70 + kind
+            }
+            fn pure(&self, kind: u32) -> u32 {
+                80 + kind
+            }
+        }
+
+        #peer
+    }
+}
+
+/// `throws!("*")` in a block with `subclass!` leaves the virtual methods of
+/// the subclassed class undesignated, since the Rust subclass overrides them
+/// through traits whose methods return plain values, and designates the rest.
+/// That includes the peer constructor, which `*` reaches as
+/// `throws!("WsSubCpp::*")` does, so the author writes the
+/// `CppPeerConstructor` impl. A virtual method of a class nobody subclasses
+/// from Rust is designated as usual.
+#[test]
+fn test_throws_wildcard_beside_a_subclass() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let sub = WsSub::try_new_rust_owned(WsSub { cpp_peer: Default::default() })
+                .ok()
+                .expect("ws_Base's constructor does not throw");
+            let sub = sub.borrow();
+            let base: &ffi::ws_Base = sub.as_ref();
+            assert_eq!(ffi::ws_call_virt(base, 3).unwrap(), 73);
+            assert_eq!(ffi::ws_call_pure(base, 4).unwrap(), 84);
+            assert_eq!(ffi::ws_call_inherited(base, 0).unwrap(), 60);
+            assert!(ffi::ws_call_inherited(base, 1).is_err());
+            let virt: u32 = base.virt(5);
+            assert_eq!(virt, 75);
+            assert_eq!(base.plain(0).unwrap(), 62);
+            assert_eq!(base.plain(1).unwrap_err().what(), "ws error");
+            // No Rust subclass may override a virtual which returns a
+            // reference, so it is designated like any other method.
+            assert_eq!(base.label().unwrap().to_str().unwrap(), "ws");
+            assert_eq!(ffi::ws_free(0).unwrap(), 63);
+            assert!(ffi::ws_free(1).is_err());
+
+            let other = ffi::ws_Other::new().try_within_unique_ptr().ok().unwrap();
+            assert_eq!(other.speak(0).unwrap(), 64);
+            assert_eq!(other.speak(1).unwrap_err().what(), "ws error");
+        },
+        quote! {
+            generate!("ws_Base")
+            generate!("ws_free")
+            generate!("ws_call_virt")
+            generate!("ws_call_pure")
+            generate!("ws_call_inherited")
+            generate!("ws_Other")
+            subclass!("ws_Base",WsSub)
+            throws!("*")
+        },
+        None,
+        None,
+        Some(ws_subclass(true)),
+    );
+}
+
+/// A wildcard over a subclassed class designates its non-virtual methods and
+/// leaves its virtual ones, which the Rust subclass overrides.
+#[test]
+fn test_throws_wildcard_on_a_subclassed_class() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let sub = WsSub::new_rust_owned(WsSub { cpp_peer: Default::default() });
+            let sub = sub.borrow();
+            let base: &ffi::ws_Base = sub.as_ref();
+            assert_eq!(base.plain(0).unwrap(), 62);
+            assert!(base.plain(1).is_err());
+            let virt: u32 = base.virt(2);
+            assert_eq!(virt, 72);
+            let pure: u32 = base.pure(3);
+            assert_eq!(pure, 83);
+            let called: u32 = ffi::ws_call_virt(base, 4);
+            assert_eq!(called, 74);
+            assert_eq!(base.label().unwrap().to_str().unwrap(), "ws");
+        },
+        quote! {
+            generate!("ws_Base")
+            generate!("ws_call_virt")
+            subclass!("ws_Base",WsSub)
+            throws!("ws_Base::*")
+        },
+        None,
+        None,
+        Some(ws_subclass(false)),
+    );
+}
+
+/// Naming a virtual method of a subclassed class which no Rust subclass may
+/// override still designates it.
+#[test]
+fn test_throws_on_a_subclassed_virtual_nothing_overrides() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let sub = WsSub::new_rust_owned(WsSub { cpp_peer: Default::default() });
+            let sub = sub.borrow();
+            let base: &ffi::ws_Base = sub.as_ref();
+            assert_eq!(base.label().unwrap().to_str().unwrap(), "ws");
+        },
+        quote! {
+            generate!("ws_Base")
+            subclass!("ws_Base",WsSub)
+            throws!("ws_Base::label")
+        },
+        None,
+        None,
+        Some(ws_subclass(false)),
+    );
+}
+
+/// Naming a virtual method of a subclassed class is refused with a reason,
+/// whether or not a wildcard covers it too.
+#[test]
+fn test_throws_on_a_subclassed_virtual_refused() {
+    for (exact, wildcard) in [
+        ("ws_Base::virt", None),
+        ("ws_Base::pure", None),
+        ("ws_Base::virt", Some("*")),
+    ] {
+        let designated_peer = wildcard.is_some();
+        let wildcard = wildcard.map(|wildcard| quote! { throws!(#wildcard) });
+        run_test_expect_fail_with_errors_ex(
+            WS_CXX,
+            WS_HDR,
+            quote! {},
+            quote! {
+                generate!("ws_Base")
+                subclass!("ws_Base",WsSub)
+                throws!(#exact)
+                #wildcard
+            },
+            Some(ws_subclass(designated_peer)),
+            &[exact, "subclass!", "ws_Base"],
+        );
+    }
+}
+
+/// A wildcard leaves the accessors autocxx generates for data members and
+/// for global variables infallible, since reading one runs no code which
+/// could throw. Naming one still designates it.
+#[test]
+fn test_throws_wildcard_leaves_accessors() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let holder = ffi::ws_Holder::new().try_within_unique_ptr().ok().unwrap();
+            let count: u32 = holder.count();
+            assert_eq!(count, 65);
+            let name: &cxx::CxxString = holder.name();
+            assert_eq!(name.to_str().unwrap(), "ws");
+            assert_eq!(holder.get(0).unwrap(), 65);
+            assert!(holder.get(1).is_err());
+            let global: cxx::UniquePtr<_> = ffi::WS_GLOBAL();
+            assert!(!global.is_null());
+        },
+        quote! {
+            generate!("ws_Holder")
+            generate!("WS_GLOBAL")
+            throws!("*")
+        },
+        None,
+        None,
+        None,
+    );
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let holder = ffi::ws_Holder::new().within_unique_ptr();
+            assert_eq!(holder.count().unwrap(), 65);
+            let name: &cxx::CxxString = holder.name();
+            assert_eq!(name.to_str().unwrap(), "ws");
+            let global: cxx::UniquePtr<_> = ffi::WS_GLOBAL().unwrap();
+            assert!(!global.is_null());
+        },
+        quote! {
+            generate!("ws_Holder")
+            generate!("WS_GLOBAL")
+            throws!("ws_Holder::count")
+            throws!("WS_GLOBAL")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard whose every match it leaves undesignated still matched
+/// something, so it is not refused as matching nothing.
+#[test]
+fn test_throws_wildcard_matching_only_what_it_leaves() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let global: cxx::UniquePtr<_> = ffi::ws_gns::WS_NS_GLOBAL();
+            assert!(!global.is_null());
+        },
+        quote! {
+            generate!("ws_gns::WS_NS_GLOBAL")
+            throws!("ws_gns::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// Guards the harness itself rather than autocxx: when the generated Rust fails
 /// to compile, the resulting `TestError` must carry rustc's diagnostics. It used
 /// to carry nothing at all, so a Rust build failure that only reproduced on one
