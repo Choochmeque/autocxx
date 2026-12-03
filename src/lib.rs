@@ -750,7 +750,7 @@ macro_rules! smart_pointer {
 /// Whatever the designated function throws. A `std::exception` keeps its own
 /// `what()`. Anything else, an `int` or a class deriving from nothing, arrives
 /// with the message `C++ threw an exception which is not a std::exception`.
-/// The value thrown is not kept, unless it is a class registered with
+/// The value thrown is not kept, unless its type is registered with
 /// [`exception!`]: then the [`Exception`] holds a copy, which
 /// [`Exception::take_as`] hands over. A function nobody designated still terminates
 /// the process when it throws, as do a copy or move constructor, a destructor
@@ -786,12 +786,13 @@ macro_rules! throws {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Registers a C++ class which a [`throws!`] function may throw, so that the
+/// Registers a C++ type which a [`throws!`] function may throw, so that the
 /// [`Exception`] the function returns can hand over a copy of the thrown
-/// object.
+/// object: a class, a string, a scalar or an enum.
 ///
 /// The syntax is:
-/// `exception!("ns::ParseError")`
+/// `exception!("ns::ParseError")`, `exception!("std::string")`,
+/// `exception!("int")`
 ///
 /// ```ignore
 /// include_cpp! {
@@ -843,7 +844,64 @@ macro_rules! throws {
 /// a successful call allocates nothing: copies are only made on the error
 /// path.
 ///
+/// # Strings, scalars and enums
+///
+/// A thrown string, number or enum value is registered and read the same
+/// way. [`Exception::what`] never carries a thrown string: its message is
+/// the fixed one for anything which is not a `std::exception`.
+///
+/// ```ignore
+/// include_cpp! {
+///     #include "valve.h"
+///     safety!(unsafe_ffi)
+///     generate!("open_valve")
+///     throws!("open_valve")
+///     exception!("const char*")
+///     exception!("int")
+///     exception!("ValveState")
+/// }
+///
+/// let mut e = ffi::open_valve().unwrap_err();
+/// if let Some(text) = e.take_as::<cxx::CxxString>() {
+///     eprintln!("{}", text.to_string_lossy());
+/// } else if let Some(code) = e.take_as::<autocxx::c_int>() {
+///     eprintln!("error {}", code.0);
+/// } else if let Some(ffi::ValveState::Stuck) = e.take_as::<ffi::ValveState>() {
+///     eprintln!("the valve is stuck");
+/// }
+/// ```
+///
+/// What it accepts, and what [`Exception::take_as`] hands over for each:
+///
+/// * `std::string`, `const char*` and `char*`: a
+///   `cxx::UniquePtr<cxx::CxxString>`. A thrown `const char*` or `char*` is
+///   copied into a `std::string` where it is caught, since the pointer may
+///   not outlive the throw; a null pointer gives no copy. As in C++,
+///   `const char*` also catches a thrown `char*`, while `char*` alone does
+///   not catch a string literal. `take_as::<CxxString>()` gives the text of
+///   a thrown string of any kind the block registers.
+/// * A C++ enum, scoped or not, named like a class: the Rust enum autocxx
+///   generates for it, by value. Registering it generates it. A thrown value
+///   which is none of its enumerators is not kept.
+/// * `bool`, `char`, the sized integer typedefs from `int8_t` to `uint64_t`,
+///   `signed char`, `unsigned char`, `short`, `int`, `long`, `long long` and
+///   their `unsigned` forms, `size_t`, `float` and `double`: the value, as
+///   the Rust type autocxx gives that C++ type in a function signature. `int`
+///   is [`c_int`], `int32_t` is `i32`, `size_t` is `usize`, `char` is
+///   [`std::os::raw::c_char`] and `double` is `f64`.
+///
+/// A scalar is matched by the exact C++ type thrown, as a C++ `catch` matches
+/// it, with no conversion: `throw 5;` throws an `int`, which
+/// `exception!("long")` does not keep. Two spellings of one C++ type, `int`
+/// and `int32_t` say, each keep the value under the Rust type of that
+/// spelling. References, other pointers, arrays, `void`, wide and Unicode
+/// strings and characters, `std::string_view`, `long double` and typedefs
+/// are refused.
+///
 /// # This is an unchecked promise
+///
+/// The promise below is about classes: a string, a scalar or an enum asks
+/// none of you.
 ///
 /// The copies live in the [`Exception`], which is `Send` and `Sync` and so may
 /// travel to another thread, be taken there and be destroyed there. autocxx

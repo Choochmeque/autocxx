@@ -94,7 +94,9 @@ function throws arrives as an `Err`: a `std::exception` keeps its own `what()`
 while anything else, here an `int`, says only that it was not a
 `std::exception`. A class registered with `exception!` also arrives as a copy,
 whether or not it derives from `std::exception`, as
-[Exception classes](#exception-classes) describes.
+[Exception classes](#exception-classes) describes, and a registered string,
+number or enum arrives as its value, as
+[Thrown strings and values](#thrown-strings-and-values) describes.
 
 ```rust,ignore,autocxx
 autocxx_integration_tests::doctest(
@@ -621,8 +623,9 @@ Name the class as C++ spells it, with its namespaces and any enclosing classes:
 A name which matches nothing is a build error, as for other directives. So is a
 class no copy can be made of: an abstract one, one whose copy constructor or
 destructor is deleted or private, one the included headers only declare and
-one Rust cannot own through a `cxx::UniquePtr`. An enum, a typedef or a
-template instantiation is refused too: name the class itself.
+one Rust cannot own through a `cxx::UniquePtr`. A typedef or a template
+instantiation is refused too: name the class itself. An enum registers as
+[Thrown strings and values](#thrown-strings-and-values) describes.
 
 ### What `None` means
 
@@ -775,12 +778,140 @@ three. One holding a pointer into the object which threw it, or relying on
 thread-local state, does not. Safe Rust holding its copy may then reach freed
 memory or race, with no `unsafe` block anywhere near the call.
 
+The promise is about classes: registering a string type, a scalar or an enum
+asks nothing of you.
+
 ### What it costs
 
 Nothing for a block which uses no `exception!`: its bindings are exactly what
 they are without the directive. Where a block does use one, a successful call
 allocates nothing and copies nothing. On the error path the thrown object is
 copied once for each registered class it is, while it is being caught.
+
+## Thrown strings and values
+
+C++ code also throws strings, numbers and enum values. The message of such an
+error is the fixed `C++ threw an exception which is not a std::exception`,
+whatever was thrown: `what()` never carries a thrown string. Register the type
+with `exception!` and the error keeps what was thrown, read with the same `is`
+and `take_as` as a class.
+
+A thrown string is taken as a `cxx::CxxString`. Register `std::string` for a
+thrown `std::string` and `const char*` for a string literal:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <string>
+inline void open_door(int code) {
+    if (code == 0) throw \"the door is jammed\";
+    if (code == 1) throw std::string(\"the door is locked\");
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("open_door")
+    throws!("open_door")
+    exception!("const char*")
+    exception!("std::string")
+}
+
+fn main() {
+    let mut e = ffi::open_door(autocxx::c_int(0)).unwrap_err();
+    assert_eq!(e.what(), "C++ threw an exception which is not a std::exception");
+    let text = e.take_as::<cxx::CxxString>().unwrap();
+    assert_eq!(text.to_str().unwrap(), "the door is jammed");
+
+    let mut e = ffi::open_door(autocxx::c_int(1)).unwrap_err();
+    assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "the door is locked");
+}
+}
+)
+```
+
+A number or an enum value is taken by value, as the Rust type `autocxx` gives
+that C++ type everywhere else: `int` is `autocxx::c_int`, `int32_t` is `i32`
+and an enum is the Rust enum `autocxx` generates for it. Registering an enum
+generates it, as registering a class does.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+enum class Fault : uint8_t { overheated = 1, unplugged = 2 };
+inline void boil(int32_t step) {
+    if (step == 0) throw 5;
+    if (step == 1) throw Fault::unplugged;
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("boil")
+    throws!("boil")
+    exception!("int")
+    exception!("Fault")
+}
+
+fn main() {
+    let mut e = ffi::boil(0).unwrap_err();
+    assert!(e.is::<autocxx::c_int>());
+    assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(5)));
+
+    let mut e = ffi::boil(1).unwrap_err();
+    assert!(matches!(e.take_as::<ffi::Fault>(), Some(ffi::Fault::unplugged)));
+}
+}
+)
+```
+
+What `exception!` registers besides classes, and what each is taken as:
+
+| `exception!` | `take_as::<T>()` gives |
+|---|---|
+| `"std::string"`, `"const char*"`, `"char*"` | `Option<cxx::UniquePtr<cxx::CxxString>>` |
+| an enum, such as `"ns::Fault"` | `Option<ffi::ns::Fault>` |
+| `"bool"` | `Option<bool>` |
+| `"char"` | `Option<std::os::raw::c_char>` |
+| `"int8_t"` to `"uint64_t"`, also as `"std::int8_t"` and so on | `Option<i8>` to `Option<u64>` |
+| `"signed char"`, `"unsigned char"` | `Option<i8>`, `Option<u8>` |
+| `"short"`, `"int"`, `"long"`, `"long long"` and their `unsigned` forms | `Option<autocxx::c_short>` ... `Option<autocxx::c_ulonglong>` |
+| `"size_t"` | `Option<usize>` |
+| `"float"`, `"double"` | `Option<f32>`, `Option<f64>` |
+
+A few things work as C++'s own `catch` does:
+
+* A number is matched by the exact type thrown, with no conversion: `throw 5;`
+  throws an `int`, which `exception!("long")` does not keep.
+* A string literal is a `const char*`. `catch (const char*)` also matches a
+  thrown `char*`, so `exception!("const char*")` keeps both, while
+  `exception!("char*")` keeps only a `char*`. `exception!("std::string")` keeps
+  neither. `take_as::<CxxString>()` gives the text of a thrown string of any
+  kind the block registers.
+* The text is copied into a `std::string` where it is caught, since the
+  pointer thrown may not outlive the throw. A null pointer gives no copy.
+* A `CxxString` holds the bytes C++ threw. `to_str()` fails on bytes which are
+  not UTF-8, where `to_string_lossy()` still reads them.
+* Two spellings of one C++ type, `int` and `int32_t` say, each keep the value,
+  as the Rust type of that spelling: `take_as::<autocxx::c_int>()` and
+  `take_as::<i32>()` both give it.
+* A thrown enum value which is none of the enum's enumerators has no Rust enum
+  value to stand for it, so it is not kept: `is` answers `false` and `take_as`
+  answers `None`.
+
+References, pointers other than `const char*` and `char*`, arrays, `void`,
+wide and Unicode strings and characters, `std::string_view`, `long double` and
+typedefs are refused at build time, with a message listing what `exception!`
+accepts.
 
 ## How it works
 
@@ -800,12 +931,13 @@ Rust.
 What this covers is an exception thrown by the designated function. The
 limitations below list what still terminates the process.
 
-Where the `include_cpp!` block registers classes with `exception!`, each
+Where the `include_cpp!` block registers types with `exception!`, each
 wrapper's handler first rethrows the exception being handled once per
-registered class, inside a `try` which catches it as `const T&`. Where it
-matches, `T`'s copy constructor copies it. The copies go to Rust through a
-hidden parameter of the wrapper. The `autocxx::Exception` owns them from then
-on. Nothing of the exception itself is kept.
+registered type, inside a `try` which catches it as that type. Where a class
+matches, its copy constructor copies it. A string is copied into a
+`std::string` and a number or an enum value is kept as it is. The copies go to
+Rust through a hidden parameter of the wrapper. The `autocxx::Exception` owns
+them from then on. Nothing of the exception itself is kept.
 
 The Rust function you call wraps that bridge declaration. It converts the
 `cxx::Exception` cxx reports into an `autocxx::Exception`, which provides:
@@ -819,7 +951,8 @@ The Rust function you call wraps that bridge declaration. It converts the
   function declared to return either of the two. The conversion to a
   `cxx::Exception` destroys any copies the error held.
 - `is` and `take_as`, for the copies described in
-  [Exception classes](#exception-classes)
+  [Exception classes](#exception-classes) and
+  [Thrown strings and values](#thrown-strings-and-values)
 
 ## Upgrading from `cxx::Exception`
 
@@ -864,11 +997,13 @@ fn run() -> Result<u32, autocxx::Exception> {
   literal or a class of your own which derives from nothing arrives as an
   `Err` like any other. Its message is always
   `C++ threw an exception which is not a std::exception`. The value thrown is
-  not kept unless it is a class registered with `exception!`.
+  not kept unless its type is registered with `exception!`.
 
-* **Only classes are copied**: `exception!` registers a class. An `int` or a
-  string literal thrown is not kept. An exception nested with
-  `std::throw_with_nested` is copied only as the outer class.
+* **What is not kept**: a thrown string or value is kept only as a type
+  `exception!` registers, matched exactly. Wide and Unicode strings and
+  characters, `std::string_view` and `long double` cannot be registered. An
+  exception nested with `std::throw_with_nested` is copied only as the outer
+  class.
 
 * **Undesignated throwing functions**: if C++ throws out of a function no
   `throws!` names, the process terminates whatever the exception's type. That
