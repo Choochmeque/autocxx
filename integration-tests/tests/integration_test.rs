@@ -26403,6 +26403,126 @@ fn test_inherited_method_honours_a_throws_designation_on_the_base() {
     );
 }
 
+const USING_DECLARED_THROWER_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    class ud_Base {
+    public:
+        uint32_t boom(uint32_t x) const {
+            if (x == 0u) {
+                throw std::runtime_error(\"using-declared error\");
+            }
+            return x;
+        }
+    };
+    class ud_Derived : private ud_Base {
+    public:
+        using ud_Base::boom;
+    };
+"};
+
+/// A member re-exported by `using Base::foo;` is the base's member, so a
+/// designation naming it on the base reaches the re-export too, exactly as it
+/// reaches a member the derived class inherits.
+#[test]
+fn test_using_declared_method_honours_a_throws_designation_on_the_base() {
+    run_test_ex(
+        "",
+        USING_DECLARED_THROWER_HDR,
+        quote! {
+            let d = ffi::ud_Derived::new().within_unique_ptr();
+            assert!(d.boom(0).is_err());
+            assert_eq!(d.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("ud_Derived")
+            throws!("ud_Base::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The class which wrote the using-declaration may designate the member under
+/// its own name as well.
+#[test]
+fn test_using_declared_method_honours_a_throws_designation_on_the_importer() {
+    run_test_ex(
+        "",
+        USING_DECLARED_THROWER_HDR,
+        quote! {
+            let d = ffi::ud_Derived::new().within_unique_ptr();
+            assert!(d.boom(0).is_err());
+            assert_eq!(d.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("ud_Derived")
+            throws!("ud_Derived::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const USING_DECLARED_NAMESPACED_THROWER_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    namespace ud_ns {
+        class ud_NsBase {
+        public:
+            uint32_t boom(uint32_t x) const {
+                if (x == 0u) {
+                    throw std::runtime_error(\"using-declared error\");
+                }
+                return x;
+            }
+        };
+    }
+    class ud_NsDerived : private ud_ns::ud_NsBase {
+    public:
+        using ud_ns::ud_NsBase::boom;
+    };
+"};
+
+/// A base in a namespace is designated with its namespace.
+#[test]
+fn test_using_declared_method_honours_a_throws_designation_on_a_namespaced_base() {
+    run_test_ex(
+        "",
+        USING_DECLARED_NAMESPACED_THROWER_HDR,
+        quote! {
+            let d = ffi::ud_NsDerived::new().within_unique_ptr();
+            assert!(d.boom(0).is_err());
+        },
+        quote! {
+            generate!("ud_NsDerived")
+            throws!("ud_ns::ud_NsBase::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Asking about the base's name must not make a designation which names no
+/// member of it look as though it matched the re-export.
+#[test]
+fn test_throws_naming_no_member_of_a_using_declared_base_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        USING_DECLARED_THROWER_HDR,
+        quote! {},
+        quote! {
+            generate!("ud_Derived")
+            throws!("ud_Base::bom")
+        },
+        None,
+        &["DirectiveMatchedNothing", "throws", "ud_Base::bom"],
+    );
+}
+
 /// A nested enum says which class it belongs to by a C++ name which carries
 /// the enclosing classes and not the enclosing namespaces, so two namespaces
 /// may each hold a `inh_D` reporting the same one.
@@ -63662,6 +63782,219 @@ fn test_packed_non_pod_member_agrees_or_fails_the_build() {
             "expected the layout assertion to be what failed, but it was: {reported}"
         );
     }
+}
+
+const ALIASED_INSTANTIATION_THROWER_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    template<typename T>
+    class tal_Ctor {
+    public:
+        tal_Ctor() {
+            throw std::runtime_error(\"instantiation constructor error\");
+        }
+    private:
+        T a[2];
+    };
+    template<typename T>
+    class tal_Meth {
+    public:
+        uint32_t boom(uint32_t x) const {
+            if (x == 0u) {
+                throw std::runtime_error(\"instantiation method error\");
+            }
+            return x;
+        }
+    private:
+        T a[2];
+    };
+    typedef tal_Ctor<uint32_t> tal_CtorAlias;
+    typedef tal_Meth<uint32_t> tal_MethAlias;
+    typedef tal_MethAlias tal_MethAgain;
+    namespace tal_ns {
+        typedef tal_Meth<uint32_t> tal_NsAlias;
+    }
+    struct tal_Outer {
+        typedef tal_Ctor<uint8_t> tal_Inner;
+    };
+"};
+
+/// A constructor or member of a template instantiation reached through a
+/// typedef is designated under the alias, which is the name the C++ author
+/// wrote for the instantiation.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_the_alias_name() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_CtorAlias::new().is_err());
+            let m = ffi::tal_MethAlias::new();
+            assert!(m.boom(0).is_err());
+            assert_eq!(m.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("tal_CtorAlias")
+            generate!("tal_MethAlias")
+            instantiable!("tal_CtorAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_CtorAlias::tal_CtorAlias")
+            throws!("tal_MethAlias::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Every alias of the instantiation answers, not only the one generated:
+/// two aliases of one instantiation are one Rust type.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_another_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            let m = ffi::tal_MethAgain::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_MethAgain")
+            instantiable!("tal_MethAgain")
+            throws!("tal_MethAlias::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An alias declared in a namespace is designated with its namespace.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_a_namespaced_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            let m = ffi::tal_ns::tal_NsAlias::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_ns::tal_NsAlias")
+            instantiable!("tal_ns::tal_NsAlias")
+            throws!("tal_ns::tal_NsAlias::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An alias declared in a class is designated with the class in front, as C++
+/// spells it or as bindgen flattens it, and its constructor is named after the
+/// alias as C++ declares it.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_a_nested_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_Outer_tal_Inner::new().is_err());
+        },
+        quote! {
+            generate!("tal_Outer::tal_Inner")
+            instantiable!("tal_Outer::tal_Inner")
+            throws!("tal_Outer::tal_Inner::tal_Inner")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_a_flattened_nested_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_Outer_tal_Inner::new().is_err());
+        },
+        quote! {
+            generate!("tal_Outer::tal_Inner")
+            instantiable!("tal_Outer::tal_Inner")
+            throws!("tal_Outer_tal_Inner::tal_Inner")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The name autocxx generates for the instantiation still answers.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_the_generated_name() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            let m = ffi::tal_MethAlias::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_MethAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_Meth_uint32_t_AutocxxConcrete::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `concrete!` instantiation still answers to the identifier the directive
+/// gives it.
+#[test]
+fn test_throws_on_a_concrete_instantiation_by_its_identifier() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_CtorConc::new().is_err());
+            let m = ffi::tal_MethConc::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_MethAlias")
+            concrete!("tal_Ctor<uint16_t>", tal_CtorConc)
+            concrete!("tal_Meth<uint16_t>", tal_MethConc)
+            instantiable!("tal_CtorConc")
+            instantiable!("tal_MethConc")
+            throws!("tal_CtorConc::tal_CtorConc")
+            throws!("tal_MethConc::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A designation naming no member of the aliased instantiation is still
+/// refused, however many names the instantiation answers to.
+#[test]
+fn test_throws_naming_no_member_of_an_aliased_instantiation_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {},
+        quote! {
+            generate!("tal_MethAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_MethAlias::bom")
+        },
+        None,
+        &["DirectiveMatchedNothing", "throws", "tal_MethAlias::bom"],
+    );
 }
 
 // --- Confirmation that a name-matching directive matched something ---------
