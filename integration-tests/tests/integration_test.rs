@@ -22941,6 +22941,113 @@ fn test_nested_with_destructor() {
     run_test("", hdr, rs, &["A", "A_B"], &[]);
 }
 
+/// Every way of writing a class which changes how its destructor would have to
+/// be spelled - no name of its own, nested inside another class, inside a
+/// namespace or both - runs that destructor exactly once when Rust drops it.
+#[test]
+fn test_destructor_runs_for_each_spelling_of_the_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        uint32_t& dtor_count();
+        struct Counted {
+            Counted() {}
+            ~Counted() { dtor_count()++; }
+        };
+        typedef struct {
+            Counted c;
+        } Unnamed;
+        struct Outer {
+            struct Inner {
+                Counted c;
+            };
+        };
+        namespace ns {
+            struct Named {
+                Counted c;
+            };
+            typedef struct {
+                Counted c;
+            } Unnamed;
+            struct Outer {
+                struct Inner {
+                    Counted c;
+                };
+            };
+        }
+        inline uint32_t dtors() { return dtor_count(); }
+    "};
+    let cxx = indoc! {"
+        uint32_t& dtor_count() {
+            static uint32_t count = 0;
+            return count;
+        }
+    "};
+    let rs = quote! {
+        {
+            moveit! { let _a = ffi::Unnamed::new(); }
+        }
+        assert_eq!(ffi::dtors(), 1);
+        {
+            moveit! { let _a = ffi::Outer_Inner::new(); }
+        }
+        assert_eq!(ffi::dtors(), 2);
+        {
+            moveit! { let _a = ffi::ns::Named::new(); }
+        }
+        assert_eq!(ffi::dtors(), 3);
+        {
+            moveit! { let _a = ffi::ns::Unnamed::new(); }
+        }
+        assert_eq!(ffi::dtors(), 4);
+        {
+            moveit! { let _a = ffi::ns::Outer_Inner::new(); }
+        }
+        assert_eq!(ffi::dtors(), 5);
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &[
+            "Unnamed",
+            "Outer_Inner",
+            "ns::Named",
+            "ns::Unnamed",
+            "ns::Outer_Inner",
+            "dtors",
+        ],
+        &[],
+    );
+}
+
+/// A deprecated destructor is run when Rust drops one, and the generated C++
+/// which calls it builds where warnings are errors.
+#[test]
+fn test_deprecated_destructor_runs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        uint32_t& old_dtor_count();
+        struct Old {
+            Old() {}
+            [[deprecated(\"use New\")]] ~Old() { old_dtor_count()++; }
+        };
+        inline uint32_t old_dtors() { return old_dtor_count(); }
+    "};
+    let cxx = indoc! {"
+        uint32_t& old_dtor_count() {
+            static uint32_t count = 0;
+            return count;
+        }
+    "};
+    let rs = quote! {
+        {
+            moveit! { let _a = ffi::Old::new(); }
+        }
+        assert_eq!(ffi::old_dtors(), 1);
+    };
+    run_test(cxx, hdr, rs, &["Old", "old_dtors"], &[]);
+}
+
 // Even without a `safety!`, we still need to generate a safe `fn drop`.
 #[test]
 fn test_destructor_no_safety() {
@@ -53058,7 +53165,7 @@ fn test_defaulted_destructor_which_is_deleted() {
             Box::new(CppMatcher::new(
                 &[],
                 &[
-                    "arg0->DefaultedButDeletedDtor::~DefaultedButDeletedDtor()",
+                    "::autocxx_destroyer::destroy(",
                     "new_appropriately<DefaultedButDeletedDtor>()",
                 ],
             )),
