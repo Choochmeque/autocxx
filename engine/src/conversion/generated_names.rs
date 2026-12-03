@@ -134,6 +134,49 @@ pub(crate) fn member_item(owner: &str, member: &str) -> String {
     format!("{owner}_{member}")
 }
 
+/// The C++ class holding the copies a `throws!` function's wrapper made of
+/// a thrown object, one entry per `exception!` class,
+/// `autocxx_exception_copies_0x<hash>`.
+pub(crate) fn exception_copies(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_exception_copies")
+}
+
+/// The C++ function a `throws!` function's wrapper calls from its handlers
+/// to copy the thrown object, `autocxx_exception_capture_0x<hash>`.
+pub(crate) fn exception_capture(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_exception_capture")
+}
+
+/// The C++ function destroying an [`exception_copies`] and every copy left in
+/// it, `autocxx_exception_destroy_0x<hash>`.
+pub(crate) fn exception_destroy(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_exception_destroy")
+}
+
+/// The hidden parameter of a `throws!` function's C++ wrapper through which
+/// the wrapper hands back an [`exception_copies`]. Never forwarded to the
+/// function the wrapper calls. The wrapper's other parameters are `arg<n>`
+/// and the receiver, so it meets none of them.
+pub(crate) const EXCEPTION_SLOT: &str = "autocxx_exception_slot";
+
+/// The bridge's name for the parameter [`EXCEPTION_SLOT`] names in C++, and
+/// the Rust wrapper's for the local holding it: `autocxx_exception_slot`,
+/// with `_` appended while `taken` says a parameter of the function already
+/// has that name.
+pub(crate) fn exception_slot_param(taken: impl Fn(&str) -> bool) -> String {
+    let mut name = EXCEPTION_SLOT.to_string();
+    while taken(&name) {
+        name.push('_');
+    }
+    name
+}
+
+/// The Rust static describing a block's [`exception_copies`], which an
+/// `autocxx::Exception` compares to tell the blocks' copies apart. Lives in
+/// the block's `ffi` module beside the items C++ names. C++ reserves every
+/// name containing `__`, so none of those is spelled this way.
+pub(crate) const EXCEPTION_CLASSES_STATIC: &str = "__AUTOCXX_EXCEPTION_CLASSES";
+
 /// The C++ wrapper around `cxxbridge_name`,
 /// `<name>[_]autocxx_wrapper_0x<hash>`: no second underscore after a name
 /// ending in one, which cxx would refuse.

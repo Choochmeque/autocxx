@@ -161,6 +161,20 @@ pub enum ConvertErrorFromCpp {
     DidNotGenerateAnything(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any usable code being generated, because autocxx couldn't generate bindings for it: {1}")]
     DidNotGenerateAnythingUsable(String, Box<ConvertErrorFromCpp>),
+    #[error("exception!(\"{0}\") names nothing autocxx found. Name the class as C++ spells it, with its namespaces and any enclosing classes, as in exception!(\"ns::Outer::Error\").")]
+    ExceptionClassNotFound(String),
+    #[error("exception!(\"{0}\") names a class autocxx could not generate bindings for: {1}")]
+    ExceptionClassNotGenerated(String, Box<ConvertErrorFromCpp>),
+    #[error("exception!(\"{0}\") names something other than a class. It registers a class whose thrown objects autocxx copies: name the class itself rather than a typedef, an enum or a template instantiation.")]
+    ExceptionClassNotAClass(String),
+    #[error("exception!(\"{0}\") names a class this block takes from another through extern_cpp_type!. Register it in the include_cpp! block which generates it.")]
+    ExceptionClassFromAnotherBlock(String),
+    #[error("exception!(\"{0}\") names a class which is abstract, so no copy of it can be made. Register the concrete classes derived from it instead.")]
+    ExceptionClassAbstract(String),
+    #[error("exception!(\"{0}\") names a class which the headers this include_cpp! block includes declare but do not define. A copy can only be made of a class whose definition is visible. Include the header which defines it.")]
+    ExceptionClassIncomplete(String),
+    #[error("exception!(\"{0}\") names a class Rust cannot own through a cxx::UniquePtr, which is how take_as hands over a copy: {1}.")]
+    ExceptionClassNotOwnable(String, &'static str),
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the pure virtual method {method}, which C++ requires a subclass to override before an object of it can be created, and autocxx cannot generate that override: {err}", .superclass.to_cpp_name())]
     SubclassCannotOverridePureVirtual {
         subclass: String,
