@@ -17,11 +17,16 @@ front page keeps the book's description and is titled with the book's title
 alone. Pages that are not chapters are marked noindex. A sitemap.xml and a
 robots.txt naming it are written next to the pages.
 
+Every chapter also gets the Open Graph and Twitter tags a link preview is
+built from, showing SOCIAL_CARD, and the front page says in JSON-LD what the
+site and the project are.
+
 The site's address is `output.html.cname` in BOOK_TOML. Anything in mdBook's
 output that is not as expected is an error, never a page left as it was.
 """
 
 import html
+import json
 import re
 import sys
 import tomllib
@@ -34,6 +39,9 @@ DESCRIPTION_MAX = 160
 # A shorter opening paragraph is joined with the ones after it.
 DESCRIPTION_MIN = 80
 NOINDEX = '<meta name="robots" content="noindex">'
+# In book/src, so mdBook copies it next to the pages. 1200x630.
+SOCIAL_CARD = "social-card.png"
+SOCIAL_CARD_ALT = "autocxx: Rust and C++ interop"
 
 
 class Fail(Exception):
@@ -106,12 +114,48 @@ def add_to_head(page, tags, name):
     )
 
 
+def social_tags(url, title, description, image, front_page):
+    properties = {
+        "og:type": "website" if front_page else "article",
+        "og:site_name": "autocxx",
+        "og:title": title,
+        "og:description": description,
+        "og:url": url,
+        "og:image": image,
+        "og:image:width": "1200",
+        "og:image:height": "630",
+        "og:image:alt": SOCIAL_CARD_ALT,
+    }
+    tags = [f'<meta property="{k}" content="{html.escape(v)}">' for k, v in properties.items()]
+    tags.append('<meta name="twitter:card" content="summary_large_image">')
+    return tags
+
+
+def structured_data(site, description, repository):
+    graph = [
+        {"@type": "WebSite", "name": "autocxx", "url": site},
+        {
+            "@type": "SoftwareSourceCode",
+            "name": "autocxx",
+            "description": description,
+            "url": site,
+            "codeRepository": repository,
+            "programmingLanguage": ["Rust", "C++"],
+        },
+    ]
+    data = json.dumps({"@context": "https://schema.org", "@graph": graph})
+    # Nothing in the data may close the script element early.
+    return f'<script type="application/ld+json">{data.replace("</", "<\\/")}</script>'
+
+
 def main(book_toml, html_dir):
     with open(book_toml, "rb") as f:
         config = tomllib.load(f)
     try:
         site = f"https://{config['output']['html']['cname']}/"
         title = config["book"]["title"]
+        book_description = config["book"]["description"]
+        repository = config["output"]["html"]["git-repository-url"]
     except KeyError as missing:
         raise Fail(f"{book_toml}: no {missing}") from None
 
@@ -119,6 +163,8 @@ def main(book_toml, html_dir):
     names = sorted(p.relative_to(html_dir).as_posix() for p in html_dir.rglob("*.html"))
     if "index.html" not in names or not NOT_CHAPTERS <= set(names):
         raise Fail(f"{html_dir}: not a book mdBook has built")
+    if not (html_dir / SOCIAL_CARD).is_file():
+        raise Fail(f"{html_dir}: no {SOCIAL_CARD}")
 
     urls = []
     for name in names:
@@ -136,22 +182,31 @@ def main(book_toml, html_dir):
             raise Fail(f"{name}: already has a canonical URL")
 
         url = site + ("" if name == "index.html" else name)
+        tags = [f'<link rel="canonical" href="{html.escape(url)}">']
         if name == "index.html":
+            description = book_description
             page = replace_once(
                 page, r"<title>.*?</title>", f"<title>{html.escape(title)}</title>", name, "<title>"
             )
+            tags.append(structured_data(site, description, repository))
         else:
             description = describe(page)
             if description is None:
                 raise Fail(f"{name}: no opening paragraph to describe it by")
-            page = replace_once(
-                page,
-                r'<meta name="description" content="[^"]*">',
-                f'<meta name="description" content="{html.escape(description)}">',
-                name,
-                "description",
-            )
-        page = add_to_head(page, [f'<link rel="canonical" href="{html.escape(url)}">'], name)
+        page = replace_once(
+            page,
+            r'<meta name="description" content="[^"]*">',
+            f'<meta name="description" content="{html.escape(description)}">',
+            name,
+            "description",
+        )
+        page_title = re.search(r"<title>(.*?)</title>", page)
+        if page_title is None:
+            raise Fail(f"{name}: no <title>")
+        tags += social_tags(
+            url, html.unescape(page_title[1]), description, site + SOCIAL_CARD, name == "index.html"
+        )
+        page = add_to_head(page, tags, name)
         path.write_text(page, encoding="utf-8")
         urls.append(url)
 
