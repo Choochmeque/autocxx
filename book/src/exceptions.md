@@ -311,13 +311,16 @@ function, which keep the shape they have without it:
   named (see [What a designation covers](#what-a-designation-covers)). So do
   the casts and the storage allocation functions `autocxx` generates.
 * The accessors `autocxx` generates for public data members and for global
-  variables stay infallible, since reading a field or a variable runs no code
-  which could throw. Naming one, as in `throws!("MyStruct::field")`, still
-  makes it fallible.
+  variables stay infallible. Reading a field runs no code which could throw. A
+  global variable's getter only allocates the small object it hands back,
+  which fails only when memory runs out. Naming an accessor, as in
+  `throws!("MyStruct::field")`, still makes it fallible.
 * A virtual method your Rust subclass can override, of a class named in
   `subclass!`, stays undesignated. The subclass overrides it through a trait
   whose methods return plain values, so an exception thrown from one still ends
-  the process. Naming such a method in `throws!` is a build error.
+  the process. Naming such a method in `throws!` is a build error, unless the
+  class has a virtual method `autocxx` gives no binding, such as a protected
+  one, in which case the method becomes fallible as named.
 
 A wildcard which matches no function is a build error, like any other
 `throws!` which matches nothing. A `*` anywhere else - `foo*`, `*::f`,
@@ -541,8 +544,8 @@ The `cxx::Exception` type provides:
 
 * **Virtual methods of a class named in `subclass!`**: `autocxx` forwards these
   through traits whose methods return plain values, so an exception thrown from
-  one terminates the process. A wildcard passes over them and naming one in
-  `throws!` is a build error.
+  one terminates the process. A wildcard passes over them. Naming one in
+  `throws!` is a build error, except as [Wildcards](#wildcards) describes.
 
 * **A function which throws in spite of its own `noexcept`**: C++ itself calls
   `std::terminate` as the exception leaves such a function, before anything

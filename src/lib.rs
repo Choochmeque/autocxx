@@ -726,12 +726,14 @@ macro_rules! smart_pointer {
 /// * copy and move constructors and destructors, as when named, as well as the
 ///   casts and storage allocation functions autocxx generates
 /// * the accessors autocxx generates for public data members and global
-///   variables, since reading one runs no code which could throw; naming one
-///   still makes it fallible
+///   variables. Reading a field runs no code which could throw. A variable's
+///   getter only allocates what it hands back. Naming one still makes it
+///   fallible.
 /// * a virtual method a Rust subclass can override, of a class named in
 ///   [`subclass!`], since the subclass overrides it through a trait whose
 ///   methods return plain values. An exception thrown from one still ends the
-///   process. Naming one in `throws!` is a build error.
+///   process. Naming one in `throws!` is a build error, unless the class has
+///   a virtual method autocxx gives no binding, such as a protected one.
 ///
 /// A wildcard which matches no function is a build error. A `*` anywhere else
 /// in a `throws!` is refused, and no other directive takes wildcards.
