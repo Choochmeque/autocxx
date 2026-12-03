@@ -46,6 +46,9 @@ jobs:
       - run: mdbook build
         working-directory: book
 
+      - name: Add search engine metadata
+        run: python3 .github/ci/book-seo.py book/book.toml book/build/html
+
       - name: Check fragment links
         # linkcheck2 verifies that link targets exist but not that their
         # #fragment anchors do; lychee resolves fragments against the ids
