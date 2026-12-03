@@ -659,6 +659,7 @@ impl IncludeCppEngine {
                     .allowlist_function(format!("{a}_bindgen_original"))
                     .allowlist_var(&a);
             }
+            builder = builder.allowlist_var(cpp_standard::PARSE_STANDARD_PROBE);
         }
 
         // Per-enum overrides of `default_enum_style` above, from `enum_style!`.
@@ -806,12 +807,18 @@ impl IncludeCppEngine {
             )));
         let header_contents = self.build_header();
         self.dump_header_if_so_configured(&header_contents, &inc_dirs, extra_clang_args);
-        let header_and_prelude = format!("{}\n\n{}", known_types().get_prelude(), header_contents);
+        let header_and_prelude = format!(
+            "{}\n\n{}\n\n{}",
+            known_types().get_prelude(),
+            header_contents,
+            cpp_standard::parse_standard_probe()
+        );
         log::info!("Header and prelude for bindgen:\n{}", header_and_prelude);
         builder = builder.header_contents("example.hpp", &header_and_prelude);
 
         let bindings = builder.generate().map_err(Error::Bindgen)?;
-        let bindings = self.parse_bindings(bindings)?;
+        let mut bindings = self.parse_bindings(bindings)?;
+        let parse_cplusplus = cpp_standard::take_parse_standard(&mut bindings);
         let parse_callback_results = parse_callback_results.take();
         log::info!("Parse callback results: {:?}", parse_callback_results);
 
@@ -827,13 +834,14 @@ impl IncludeCppEngine {
             &self.config.inclusions,
             &self.config,
             clang_target::expected_wchar_t_size(extra_clang_args),
+            parse_cplusplus,
         );
 
         let conversion = converter
             .convert(
                 bindings,
                 parse_callback_results.index(
-                    cpp_standard::exception_specifications_are_part_of_the_type(extra_clang_args),
+                    cpp_standard::exception_specifications_are_part_of_the_type(parse_cplusplus),
                 ),
                 self.config.unsafe_policy.clone(),
                 header_contents,

@@ -502,24 +502,15 @@ impl UnindexedParseCallbackResults {
 
     pub(crate) fn index(
         self,
-        arguments_say_specifications_are_part_of_the_type: bool,
+        parse_standard_puts_specifications_in_the_type: bool,
     ) -> ParseCallbackResults {
-        // What the arguments said, unless the parse itself contradicts them.
-        //
-        // `cpp_standard` reads an argument vector rather than running clang's
-        // own parse of it, so it can conclude C++17 of a parse which was not -
-        // an `-std=` reaching clang by a spelling it does not know, or a driver
-        // mode it cannot account for. Believing C++17 wrongly is the direction
-        // which matters, because it answers a `noexcept(expr)` from a canonical
-        // type which carries no specification and so reads every one of them as
-        // "may throw".
-        //
-        // The parse says which it was. An unconditional non-throwing
-        // specification is in the canonical type from C++17 and absent from it
-        // before, whichever of the three ways C++ spelled it, so one that the
-        // canonical type dropped is proof the parse predates C++17. The
-        // converse is not proof of anything, which is why this can only ever
-        // take the answer away.
+        // What clang reported its standard to be, unless the declarations it
+        // reported contradict it. An unconditional non-throwing specification
+        // is in the canonical type from C++17 and absent from it before,
+        // whichever of the three ways C++ spelled it, so one that the canonical
+        // type dropped is proof the parse predates C++17. The converse is not
+        // proof of anything, which is why this can only ever take the answer
+        // away.
         let specification_was_dropped =
             self.exception_specifications
                 .values()
@@ -532,7 +523,7 @@ impl UnindexedParseCallbackResults {
                     ) && specifications.canonical == ExceptionSpecification::None
                 });
         let exception_specifications_are_part_of_the_type =
-            arguments_say_specifications_are_part_of_the_type && !specification_was_dropped;
+            parse_standard_puts_specifications_in_the_type && !specification_was_dropped;
         let index = self
             .mods_for_items
             .iter()
@@ -1571,11 +1562,10 @@ mod tests {
     }
 
     #[test]
-    fn a_dropped_specification_overrules_the_arguments() {
-        // The backstop for an `-std=` the argument scan could not read. A
-        // `noexcept` function whose canonical type has no specification can only
-        // have come from a parse before C++17, so the resolution is withdrawn
-        // however the arguments read.
+    fn a_dropped_specification_overrules_the_reported_standard() {
+        // A `noexcept` function whose canonical type has no specification can
+        // only have come from a parse before C++17, so the resolution is
+        // withdrawn whatever the reported standard said.
         for declared in [
             ExceptionSpecification::BasicNoexcept,
             ExceptionSpecification::DynamicNone,
@@ -1588,7 +1578,7 @@ mod tests {
             .index(true);
             assert!(
                 !results.exception_specifications_are_part_of_the_type,
-                "{declared:?} dropped by the canonical type did not overrule the arguments"
+                "{declared:?} dropped by the canonical type did not overrule the reported standard"
             );
         }
     }
@@ -1605,7 +1595,7 @@ mod tests {
 
     #[test]
     fn the_backstop_only_ever_takes_the_answer_away() {
-        // It cannot conclude C++17 of a parse the arguments said was older:
+        // It cannot conclude C++17 of a parse clang said was older:
         // a canonical type which kept a specification is not proof of anything
         // this needs, and the escape hatch has to stay an escape.
         let results = results_reporting(ExceptionSpecifications {

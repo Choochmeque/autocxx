@@ -10,6 +10,7 @@ mod destroy_prelude;
 mod function_wrapper_cpp;
 mod move_or_copy_prelude;
 mod new_and_delete_prelude;
+mod standard_check;
 mod string_view_prelude;
 pub(crate) mod type_to_cpp;
 
@@ -266,6 +267,8 @@ pub(crate) struct CppCodeGenerator<'a> {
     cxxgen_header_name: &'a str,
     /// See [`Self::assert_wchar_t_width`].
     wchar_t_size: u32,
+    /// See [`crate::cpp_standard`].
+    parse_cplusplus: Option<u32>,
     /// The classes whose thrown objects each `throws!` function's wrapper
     /// copies. See [`Self::generate_exception_capture`].
     exception_classes: &'a ExceptionClasses,
@@ -324,6 +327,7 @@ impl<'a> CppCodeGenerator<'a> {
             cpp_codegen_options,
             cxxgen_header_name,
             wchar_t_size: inputs.wchar_t_size,
+            parse_cplusplus: inputs.parse_cplusplus,
             exception_classes: inputs.exception_classes,
         };
         // These have to come first: everything else may refer to them, and the
@@ -711,9 +715,20 @@ impl<'a> CppCodeGenerator<'a> {
             let cpp_headers = self.collect_headers(|additional_need| &additional_need.cpp_headers);
             let type_definitions = self.concat_additional_items(|x| x.type_definition.as_ref());
             let declarations = self.concat_additional_items(|x| x.declaration.as_ref());
+            // After the inclusions, so that a header can define the macro which
+            // silences it.
+            let standard_check = self
+                .parse_cplusplus
+                .map(standard_check::standard_check)
+                .unwrap_or_default();
             let declarations = format!(
-                "{}\n#ifndef __AUTOCXXGEN_H__\n#define __AUTOCXXGEN_H__\n\n{}\n{}\n{}\n{}#endif // __AUTOCXXGEN_H__\n",
-                GENERATED_FILE_HEADER, headers, self.inclusions, type_definitions, declarations
+                "{}\n#ifndef __AUTOCXXGEN_H__\n#define __AUTOCXXGEN_H__\n\n{}\n{}\n{}{}\n{}#endif // __AUTOCXXGEN_H__\n",
+                GENERATED_FILE_HEADER,
+                headers,
+                self.inclusions,
+                standard_check,
+                type_definitions,
+                declarations
             );
             log::info!("Additional C++ decls:\n{}", declarations);
             let header_name = self

@@ -95,6 +95,9 @@ pub(crate) struct BridgeConverter<'a> {
     /// because an explicit `--target` is part of the answer. See
     /// [`crate::clang_target::expected_wchar_t_size`].
     wchar_t_size: u32,
+    /// `__cplusplus` as clang had it while parsing, where it was reported. See
+    /// [`crate::cpp_standard`].
+    parse_cplusplus: Option<u32>,
 }
 
 /// C++ and Rust code generation output.
@@ -109,11 +112,13 @@ impl<'a> BridgeConverter<'a> {
         include_list: &'a [String],
         config: &'a IncludeCppConfig,
         wchar_t_size: u32,
+        parse_cplusplus: Option<u32>,
     ) -> Self {
         Self {
             include_list,
             config,
             wchar_t_size,
+            parse_cplusplus,
         }
     }
 
@@ -322,6 +327,7 @@ impl<'a> BridgeConverter<'a> {
                     &CppCodegenInputs {
                         shadowed_types: &parse_observations.shadowed_types,
                         wchar_t_size: self.wchar_t_size,
+                        parse_cplusplus: self.parse_cplusplus,
                         exception_classes: &exception_classes,
                     },
                 )
@@ -369,6 +375,8 @@ pub(crate) struct CppCodegenInputs<'a> {
     pub(crate) shadowed_types: &'a HashSet<QualifiedName>,
     /// The width of `wchar_t` the bindings were generated for.
     pub(crate) wchar_t_size: u32,
+    /// `__cplusplus` as clang had it while parsing. See [`crate::cpp_standard`].
+    pub(crate) parse_cplusplus: Option<u32>,
     /// See [`ExceptionClasses`].
     pub(crate) exception_classes: &'a ExceptionClasses,
 }
