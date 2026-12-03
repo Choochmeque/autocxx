@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://autocxx.dev/allowlist.html</loc></url>
+  <url><loc>https://autocxx.dev/building.html</loc></url>
+  <url><loc>https://autocxx.dev/code-of-conduct.html</loc></url>
+  <url><loc>https://autocxx.dev/contributing.html</loc></url>
+  <url><loc>https://autocxx.dev/cpp_functions.html</loc></url>
+  <url><loc>https://autocxx.dev/cpp_types.html</loc></url>
+  <url><loc>https://autocxx.dev/credits.html</loc></url>
+  <url><loc>https://autocxx.dev/examples.html</loc></url>
+  <url><loc>https://autocxx.dev/exceptions.html</loc></url>
+  <url><loc>https://autocxx.dev/</loc></url>
+  <url><loc>https://autocxx.dev/large_codebase.html</loc></url>
+  <url><loc>https://autocxx.dev/maps.html</loc></url>
+  <url><loc>https://autocxx.dev/naming.html</loc></url>
+  <url><loc>https://autocxx.dev/other_features.html</loc></url>
+  <url><loc>https://autocxx.dev/primitives.html</loc></url>
+  <url><loc>https://autocxx.dev/references_etc.html</loc></url>
+  <url><loc>https://autocxx.dev/reporting_bugs.html</loc></url>
+  <url><loc>https://autocxx.dev/rust_calls.html</loc></url>
+  <url><loc>https://autocxx.dev/rustic.html</loc></url>
+  <url><loc>https://autocxx.dev/safety.html</loc></url>
+  <url><loc>https://autocxx.dev/storage.html</loc></url>
+  <url><loc>https://autocxx.dev/tutorial.html</loc></url>
+  <url><loc>https://autocxx.dev/workflow.html</loc></url>
+</urlset>

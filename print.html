@@ -3,13 +3,13 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>Rust ♡ Existing C++</title>
+        <title>autocxx: Rust and C++ interop</title>
         <meta name="robots" content="noindex">
 
 
         <!-- Custom HTML head -->
 
-        <meta name="description" content="autocxx — safe interop between Rust and existing C++">
+        <meta name="description" content="autocxx generates Rust bindings from existing C++ headers, combining the automation of bindgen with the safety model of cxx.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
@@ -36,10 +36,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-6f61728b.js";
+            window.path_to_searchindex_js = "searchindex-3a43999a.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a71b79bf.js"></script>
+        <script src="toc-108c20ae.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -138,7 +138,7 @@
                         </button>
                     </div>
 
-                    <h1 class="menu-title">Rust ♡ Existing C++</h1>
+                    <h1 class="menu-title">autocxx: Rust and C++ interop</h1>
 
                     <div class="right-buttons">
                         <a href="print.html" title="Print this book" aria-label="Print this book">
@@ -178,14 +178,14 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <blockquote>
-<p><strong>Note:</strong> This is the actively maintained continuation of <a href="https://github.com/google/autocxx">google/autocxx</a>, which is no longer maintained by Google (see <a href="https://github.com/google/autocxx/issues/1507">google/autocxx#1507</a>). Bug reports, feature requests and pull requests are welcome here.</p>
-</blockquote>
-<h1 id="autocxx--automatic-safe-interop-between-rust-and-c"><a class="header" href="#autocxx--automatic-safe-interop-between-rust-and-c">autocxx — automatic safe interop between Rust and C++</a></h1>
+                        <h1 id="autocxx--automatic-safe-interop-between-rust-and-c"><a class="header" href="#autocxx--automatic-safe-interop-between-rust-and-c">autocxx — automatic safe interop between Rust and C++</a></h1>
 <p>Welcome to <code>autocxx</code> and thank you for reading!</p>
 <p>Use <code>autocxx</code> if you have a large existing C++ codebase and you want to use its types and functions from Rust with maximal safety and minimal fuss.</p>
 <p><code>autocxx</code> is like <code>bindgen</code>, in that it enables you to use C++ functions and types from within Rust. But it automates a lot of the fiddly things you need to do with <code>bindgen</code> bindings: calling destructors, converting strings, unsafely handling raw pointers. C++ functions and types within <code>autocxx</code> bindings should behave naturally and ergonomically, <em>almost</em> as if they were safe Rust functions and types themselves. These ergonomics and safety improvements come from the <a href="https://cxx.rs"><code>cxx</code></a> project - hence the name of this tool, <code>autocxx</code>.</p>
 <p><code>autocxx</code> combines the safety and ergonomics of <code>cxx</code> with the automatic bindings generation of <code>bindgen</code>. It stands on the shoulders of those giants!</p>
+<blockquote>
+<p><strong>Note:</strong> This is the actively maintained continuation of <a href="https://github.com/google/autocxx">google/autocxx</a>, which is no longer maintained by Google (see <a href="https://github.com/google/autocxx/issues/1507">google/autocxx#1507</a>). Bug reports, feature requests and pull requests are welcome here.</p>
+</blockquote>
 <h2 id="when-is-autocxx-the-right-tool"><a class="header" href="#when-is-autocxx-the-right-tool">When is <code>autocxx</code> the right tool?</a></h2>
 <p>Not always:</p>
 <ul>
@@ -699,7 +699,7 @@ compiler has, with
 <li>The generated Rust has the same check against the Rust type. It fails when <code>autocxx</code> wrote a Rust
 type of the wrong size or alignment, and the error names the class and both numbers:
 <code>the Rust type autocxx generated for `Goldfish` is ... bytes and the C++ type is ...</code>. That is a
-bug in <code>autocxx</code>, not in your code. Please <a href="#reporting-bugs-2">report it</a> with the declaration of
+bug in <code>autocxx</code>, not in your code. Please <a href="#reporting-bugs">report it</a> with the declaration of
 the class. Until it is fixed, <a href="https://docs.rs/autocxx/latest/autocxx/macro.block.html"><code>block!</code></a>
 keeps the class out of your bindings; functions which name a blocked class are not generated
 either.</li>
@@ -3930,6 +3930,7 @@ fn main() {
 </code></pre>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="examples"><a class="header" href="#examples">Examples</a></h1>
+<p>Complete projects in the repository that use <code>autocxx</code>, from a minimal demo to bindings for parts of LLVM and the S2 geometry library.</p>
 <ul>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/demo">Demo</a> - simplest possible demo</li>
 <li><a href="https://github.com/Choochmeque/autocxx/tree/main/examples/pod">POD example</a> - plain-old-data types, passed by value</li>
@@ -3956,8 +3957,7 @@ stack. They can! He also draws nifty cartoons.</p>
 <p>Thanks to all the other contributors to cxx, bindgen and autocxx.</p>
 <p>And thanks to <a href="https://www.chromium.org/Home/chromium-security/memory-safety/rust-and-c-interoperability/">all in the Chromium community for inspiring this tool</a>.</p>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="reporting-bugs-2"><a href="#reporting-bugs-2" class="header">Reporting bugs</a></h1>
-<h2 id="reporting-bugs"><a class="header" href="#reporting-bugs">Reporting bugs</a></h2>
+<h1 id="reporting-bugs"><a class="header" href="#reporting-bugs">Reporting bugs</a></h1>
 <p>If you’ve found a problem, and you’re reading this, <em>thank you</em>! Your diligence
 in reporting the bug is much appreciated and will make <code>autocxx</code> better.</p>
 <p>However, we get a lot of incoming bugs, and we are limited by our ability
@@ -4091,7 +4091,7 @@ prints a line per test, so searching each shard’s log for a test’s name find
 the shard that ran it. A failing shard lists its failed tests again at the end
 of its log, as error annotations and in the job summary.</p>
 <h2 id="reporting-bugs-1"><a class="header" href="#reporting-bugs-1">Reporting bugs</a></h2>
-<p>Moved to <a href="#reporting-bugs-2">its own document</a>.</p>
+<p>Moved to <a href="#reporting-bugs">its own document</a>.</p>
 <h2 id="how-to-contribute-to-this-manual"><a class="header" href="#how-to-contribute-to-this-manual">How to contribute to this manual</a></h2>
 <p>More examples in this manual are <em>very</em> welcome!</p>
 <p>Because <code>autocxx</code> examples require both Rust and C++ code to be linked together,
@@ -4110,7 +4110,7 @@ bound, bugs get fixed, and the existing bindings are kept working as Rust,
 </ul>
 <p>Here’s what to do. If issues are reported, encourage the reporter
 to raise a PR with a minimized test case by pointing them at the
-<a href="#reporting-bugs-2">“reporting bugs”</a> page. This resolves all concerns about
+<a href="#reporting-bugs">“reporting bugs”</a> page. This resolves all concerns about
 reproducibility: autocxx is quite sensitive to the environment in which it
 runs, e.g. standard library header files in use, and it’s rare to be able
 to reproduce a reporter’s bug without them raising a reproducible test case

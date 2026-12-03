@@ -3,12 +3,12 @@
     <head>
         <!-- Book generated using mdBook -->
         <meta charset="UTF-8">
-        <title>Rust ❤️  pre-existing C++ - Rust ♡ Existing C++</title>
+        <title>autocxx: Rust and C++ interop</title>
 
 
         <!-- Custom HTML head -->
 
-        <meta name="description" content="autocxx — safe interop between Rust and existing C++">
+        <meta name="description" content="autocxx generates Rust bindings from existing C++ headers, combining the automation of bindgen with the safety model of cxx.">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
@@ -35,10 +35,22 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-6f61728b.js";
+            window.path_to_searchindex_js = "searchindex-3a43999a.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-a71b79bf.js"></script>
+        <script src="toc-108c20ae.js"></script>
+        <link rel="canonical" href="https://autocxx.dev/">
+        <script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "WebSite", "name": "autocxx", "url": "https://autocxx.dev/"}, {"@type": "SoftwareSourceCode", "name": "autocxx", "description": "autocxx generates Rust bindings from existing C++ headers, combining the automation of bindgen with the safety model of cxx.", "url": "https://autocxx.dev/", "codeRepository": "https://github.com/Choochmeque/autocxx", "programmingLanguage": ["Rust", "C++"]}]}</script>
+        <meta property="og:type" content="website">
+        <meta property="og:site_name" content="autocxx">
+        <meta property="og:title" content="autocxx: Rust and C++ interop">
+        <meta property="og:description" content="autocxx generates Rust bindings from existing C++ headers, combining the automation of bindgen with the safety model of cxx.">
+        <meta property="og:url" content="https://autocxx.dev/">
+        <meta property="og:image" content="https://autocxx.dev/social-card.png">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="autocxx: Rust and C++ interop">
+        <meta name="twitter:card" content="summary_large_image">
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -137,7 +149,7 @@
                         </button>
                     </div>
 
-                    <h1 class="menu-title">Rust ♡ Existing C++</h1>
+                    <h1 class="menu-title">autocxx: Rust and C++ interop</h1>
 
                     <div class="right-buttons">
                         <a href="print.html" title="Print this book" aria-label="Print this book">
@@ -177,14 +189,14 @@
 
                 <div id="mdbook-content" class="content">
                     <main>
-                        <blockquote>
-<p><strong>Note:</strong> This is the actively maintained continuation of <a href="https://github.com/google/autocxx">google/autocxx</a>, which is no longer maintained by Google (see <a href="https://github.com/google/autocxx/issues/1507">google/autocxx#1507</a>). Bug reports, feature requests and pull requests are welcome here.</p>
-</blockquote>
-<h1 id="autocxx--automatic-safe-interop-between-rust-and-c"><a class="header" href="#autocxx--automatic-safe-interop-between-rust-and-c">autocxx — automatic safe interop between Rust and C++</a></h1>
+                        <h1 id="autocxx--automatic-safe-interop-between-rust-and-c"><a class="header" href="#autocxx--automatic-safe-interop-between-rust-and-c">autocxx — automatic safe interop between Rust and C++</a></h1>
 <p>Welcome to <code>autocxx</code> and thank you for reading!</p>
 <p>Use <code>autocxx</code> if you have a large existing C++ codebase and you want to use its types and functions from Rust with maximal safety and minimal fuss.</p>
 <p><code>autocxx</code> is like <code>bindgen</code>, in that it enables you to use C++ functions and types from within Rust. But it automates a lot of the fiddly things you need to do with <code>bindgen</code> bindings: calling destructors, converting strings, unsafely handling raw pointers. C++ functions and types within <code>autocxx</code> bindings should behave naturally and ergonomically, <em>almost</em> as if they were safe Rust functions and types themselves. These ergonomics and safety improvements come from the <a href="https://cxx.rs"><code>cxx</code></a> project - hence the name of this tool, <code>autocxx</code>.</p>
 <p><code>autocxx</code> combines the safety and ergonomics of <code>cxx</code> with the automatic bindings generation of <code>bindgen</code>. It stands on the shoulders of those giants!</p>
+<blockquote>
+<p><strong>Note:</strong> This is the actively maintained continuation of <a href="https://github.com/google/autocxx">google/autocxx</a>, which is no longer maintained by Google (see <a href="https://github.com/google/autocxx/issues/1507">google/autocxx#1507</a>). Bug reports, feature requests and pull requests are welcome here.</p>
+</blockquote>
 <h2 id="when-is-autocxx-the-right-tool"><a class="header" href="#when-is-autocxx-the-right-tool">When is <code>autocxx</code> the right tool?</a></h2>
 <p>Not always:</p>
 <ul>
@@ -303,8 +315,6 @@ sometimes extra steps are required to handle cases like null pointers or convert
         <script src="book-a0b12cfe.js"></script>
 
         <!-- Custom JS scripts -->
-        <script src="mermaid-cc85ecea.min.js"></script>
-        <script src="mermaid-init-4533fb11.js"></script>
 
 
 
