@@ -1,6 +1,6 @@
 [book]
 title = "autocxx: Rust and C++ interop"
-authors = ["Adrian Taylor"]
+authors = ["Adrian Taylor", "Vladimir Pankratov"]
 description = "autocxx generates Rust bindings from existing C++ headers, combining the automation of bindgen with the safety model of cxx."
 
 [rust]
