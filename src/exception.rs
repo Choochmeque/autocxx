@@ -85,7 +85,8 @@ impl Exception {
     /// answers `true` for the class thrown and for each registered class it
     /// derives from. For a string, a scalar or an enum it answers `true` when
     /// a registered type autocxx maps to `T` was thrown, matched exactly as a
-    /// C++ `catch` matches it. It touches no C++ object.
+    /// C++ `catch` matches it. It touches no C++ object: for an enum it reads
+    /// the value kept.
     pub fn is<T: ExceptionType>(&self) -> bool {
         self.find::<T>().is_some()
     }
@@ -235,7 +236,8 @@ pub unsafe trait ExceptionType: Sized {
     fn __autocxx_exception_entry(classes: &'static ExceptionClasses, index: usize) -> bool;
 
     /// Whether `copy`, the non-null content of an entry for `Self`, is
-    /// something `Self` can stand for.
+    /// something `Self` can stand for. It only reads, and may be called on
+    /// several threads at once.
     ///
     /// # Safety
     ///

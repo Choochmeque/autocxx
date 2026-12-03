@@ -4064,6 +4064,7 @@ fn exception_enum_impl(
     classes_static: &Ident,
 ) -> Item {
     let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+    let variants = &copied.variants;
     let arms = copied.variants.iter().map(|variant| {
         quote! {
             raw if raw == Self::#variant as ::core::primitive::#repr => {
@@ -4087,8 +4088,12 @@ fn exception_enum_impl(
             unsafe fn __autocxx_exception_holds(
                 copy: ::core::ptr::NonNull<::core::ffi::c_void>,
             ) -> bool {
-                // SAFETY: taking reads the value and takes nothing.
-                unsafe { Self::__autocxx_exception_take(copy) }.is_some()
+                // SAFETY: `copy` points at the thrown value, which the holder
+                // need not align as Rust would. Reading it changes nothing.
+                let raw = unsafe {
+                    copy.as_ptr().cast::<::core::primitive::#repr>().read_unaligned()
+                };
+                false #(|| raw == Self::#variants as ::core::primitive::#repr)*
             }
             unsafe fn __autocxx_exception_take(
                 copy: ::core::ptr::NonNull<::core::ffi::c_void>,
@@ -4643,7 +4648,11 @@ mod map_surface_tests {
                 && items[1].contains("index == 2usize")
                 && items[1].contains("raw if raw == Self :: first as :: core :: primitive :: i16")
                 && items[1].contains("raw if raw == Self :: second as :: core :: primitive :: i16")
-                && items[1].contains("_ => :: core :: option :: Option :: None"),
+                && items[1].contains("_ => :: core :: option :: Option :: None")
+                && items[1].contains(
+                    "false || raw == Self :: first as :: core :: primitive :: i16 \
+                     || raw == Self :: second as :: core :: primitive :: i16"
+                ),
             "{items:#?}"
         );
         assert!(
