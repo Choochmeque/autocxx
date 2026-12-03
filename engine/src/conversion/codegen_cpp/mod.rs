@@ -12,7 +12,7 @@ mod new_and_delete_prelude;
 mod string_view_prelude;
 pub(crate) mod type_to_cpp;
 
-use crate::conversion::exception_classes::ExceptionClasses;
+use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::{
     conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
@@ -20,6 +20,7 @@ use crate::{
     CppCodegenOptions, CppFilePair,
 };
 use autocxx_parser::IncludeCppConfig;
+use autocxx_parser::ThrownText;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use indoc::indoc;
@@ -180,6 +181,13 @@ fn signature_traits_definition(name: &str) -> String {
         members = members(""),
         noexcept_members = members(" noexcept"),
     )
+}
+
+/// Adds `header` to `headers` unless it is there already.
+fn add_header(headers: &mut Vec<Header>, header: Header) {
+    if !headers.contains(&header) {
+        headers.push(header);
+    }
 }
 
 #[derive(Ord, PartialOrd, Eq, PartialEq, Clone, Hash)]
@@ -385,17 +393,22 @@ impl<'a> CppCodeGenerator<'a> {
     }
 
     /// The C++ through which `throws!` functions hand Rust copies of the
-    /// objects they throw, for the classes `exception!` registers: a holder
-    /// with one entry per class, the function each wrapper's handlers call to
-    /// fill one and the function which destroys one. Nothing where no class
+    /// objects they throw, for what `exception!` registers: a holder with one
+    /// entry per registered type, the function each wrapper's handlers call
+    /// to fill one and the function which destroys one. Nothing where nothing
     /// is registered.
     ///
     /// The capture function runs inside a wrapper's handler, so `throw;`
-    /// rethrows what is being handled. Each class gets its own nested `try`: the copy is what a `catch (const T&)` would see, sliced to `T`,
-    /// made by `T`'s copy constructor. It keeps nothing of the exception
-    /// itself and allocates nothing unless some class matches. A copy which
-    /// throws, or an allocation which fails, leaves that entry empty: the copy
-    /// is owned by a `std::unique_ptr` until the holder takes it.
+    /// rethrows what is being handled. Each registered type gets its own
+    /// nested `try`, so no two handlers of one `try` name one type however
+    /// the spellings registered resolve. A class's copy is what a
+    /// `catch (const T&)` would see, sliced to `T`, made by `T`'s copy
+    /// constructor. A string is copied into a `std::string`. Both are owned
+    /// by a `std::unique_ptr` until the holder takes them. A scalar or an enum
+    /// is kept in a member of the holder, which the entry points at. It keeps
+    /// nothing of the exception itself and allocates nothing unless some
+    /// type matches. A copy which throws, or an allocation which fails,
+    /// leaves that entry empty.
     fn generate_exception_capture(&mut self) {
         if self.exception_classes.is_empty() {
             return;
@@ -404,60 +417,122 @@ impl<'a> CppCodeGenerator<'a> {
         let capture = generated_names::exception_capture(self.config);
         let destroy = generated_names::exception_destroy(self.config);
         let slot = generated_names::EXCEPTION_SLOT;
-        let spellings: Vec<String> = self
-            .exception_classes
-            .iter()
-            .map(|name| self.original_name_map.map(name))
-            .collect();
         // From the global namespace: a class named like one of the helpers'
         // own locals would otherwise be hidden by it.
-        let classes: Vec<String> = spellings
-            .iter()
-            .map(|spelling| format!("::{spelling}"))
-            .collect();
-        let assertions = classes
-            .iter()
-            .zip(&spellings)
-            .map(|(class, spelling)| {
-                let directive =
-                    format!("exception!(\\\"{spelling}\\\") registers {spelling}");
-                format!(
-                    "static_assert(sizeof({class}) > 0, \"{directive}, which must be a complete type.\");\n\
-                     static_assert(!::std::is_abstract<{class}>::value, \"{directive}, which is abstract, so no copy of it can be made.\");\n\
-                     static_assert(::std::is_copy_constructible<{class}>::value, \"{directive}, which autocxx copies when it is thrown: {spelling} has no accessible copy constructor.\");\n\
-                     static_assert(::std::is_destructible<{class}>::value, \"{directive}, which autocxx copies when it is thrown: {spelling} has no accessible destructor.\");"
-                )
-            })
-            .join("\n");
-        let captures = classes
-            .iter()
-            .enumerate()
-            .map(|(index, class)| {
-                format!(
-                    "try {{ throw; }} catch (const {class}& thrown) {{ try {{ \
-                     ::std::unique_ptr<{class}> copy(new {class}(thrown)); \
-                     if (*{slot} == nullptr) {{ *{slot} = new {copies}(); }} \
-                     (*{slot})->copies[{index}] = copy.release(); \
-                     }} catch (...) {{}} }} catch (...) {{}}"
-                )
-            })
-            .join("\n");
-        let destroys = classes
-            .iter()
-            .enumerate()
-            .map(|(index, class)| format!("delete static_cast<{class}*>(copies->copies[{index}]);"))
-            .join("\n");
-        let count = classes.len();
+        let global = |name: &QualifiedName| format!("::{}", self.original_name_map.map(name));
+        let mut assertions = Vec::new();
+        let mut members = String::new();
+        let mut captures = Vec::new();
+        let mut destroys = Vec::new();
+        let mut headers = vec![Header::System("memory"), Header::System("type_traits")];
+        for (index, entry) in self.exception_classes.iter().enumerate() {
+            match entry {
+                ExceptionEntry::Class(name) => {
+                    let spelling = self.original_name_map.map(name);
+                    let class = global(name);
+                    let directive = format!("exception!(\\\"{spelling}\\\") registers {spelling}");
+                    assertions.push(format!(
+                        "static_assert(sizeof({class}) > 0, \"{directive}, which must be a complete type.\");\n\
+                         static_assert(!::std::is_abstract<{class}>::value, \"{directive}, which is abstract, so no copy of it can be made.\");\n\
+                         static_assert(::std::is_copy_constructible<{class}>::value, \"{directive}, which autocxx copies when it is thrown: {spelling} has no accessible copy constructor.\");\n\
+                         static_assert(::std::is_destructible<{class}>::value, \"{directive}, which autocxx copies when it is thrown: {spelling} has no accessible destructor.\");"
+                    ));
+                    captures.push(format!(
+                        "try {{ throw; }} catch (const {class}& thrown) {{ try {{ \
+                         ::std::unique_ptr<{class}> copy(new {class}(thrown)); \
+                         if (*{slot} == nullptr) {{ *{slot} = new {copies}(); }} \
+                         (*{slot})->copies[{index}] = copy.release(); \
+                         }} catch (...) {{}} }} catch (...) {{}}"
+                    ));
+                    destroys.push(format!(
+                        "delete static_cast<{class}*>(copies->copies[{index}]);"
+                    ));
+                }
+                ExceptionEntry::Enum(name, copied) => {
+                    let spelling = self.original_name_map.map(name);
+                    let ty = global(name);
+                    let repr = copied.repr.cpp_name();
+                    add_header(&mut headers, Header::System("cstdint"));
+                    assertions.push(format!(
+                        "static_assert(sizeof({ty}) == sizeof({repr}), \"exception!(\\\"{spelling}\\\") registers {spelling}, which Rust reads as a {repr}.\");"
+                    ));
+                    members.push_str(&format!(" {ty} value{index};"));
+                    captures.push(Self::exception_value_capture(&ty, index, &copies));
+                }
+                ExceptionEntry::Scalar { cpp, .. } => {
+                    let ty = if cpp.ends_with("_t") {
+                        add_header(&mut headers, Header::System("cstddef"));
+                        add_header(&mut headers, Header::System("cstdint"));
+                        format!("::std::{cpp}")
+                    } else {
+                        cpp.to_string()
+                    };
+                    members.push_str(&format!(" {ty} value{index};"));
+                    captures.push(Self::exception_value_capture(&ty, index, &copies));
+                }
+                ExceptionEntry::Text(kinds) => {
+                    add_header(&mut headers, Header::System("string"));
+                    for kind in kinds {
+                        let unfilled =
+                            format!("*{slot} == nullptr || (*{slot})->copies[{index}] == nullptr");
+                        // A null pointer has no text to copy.
+                        let (handler, condition) = match kind {
+                            ThrownText::StdString => ("const ::std::string& thrown", unfilled),
+                            ThrownText::ConstCharPointer => (
+                                "const char* thrown",
+                                format!("thrown != nullptr && ({unfilled})"),
+                            ),
+                            ThrownText::CharPointer => {
+                                ("char* thrown", format!("thrown != nullptr && ({unfilled})"))
+                            }
+                        };
+                        captures.push(format!(
+                            "try {{ throw; }} catch ({handler}) {{ try {{ \
+                             if ({condition}) {{ \
+                             ::std::unique_ptr<::std::string> copy(new ::std::string(thrown)); \
+                             if (*{slot} == nullptr) {{ *{slot} = new {copies}(); }} \
+                             (*{slot})->copies[{index}] = copy.release(); \
+                             }} }} catch (...) {{}} }} catch (...) {{}}"
+                        ));
+                    }
+                    destroys.push(format!(
+                        "delete static_cast<::std::string*>(copies->copies[{index}]);"
+                    ));
+                }
+            }
+        }
+        let count = self.exception_classes.iter().count();
+        let assertions = assertions.join("\n");
+        let captures = captures.join("\n");
+        let destroys = destroys.join("\n");
+        let destroys = if destroys.is_empty() {
+            String::new()
+        } else {
+            format!("{destroys}\n")
+        };
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!(
-                "struct {copies} {{ void* copies[{count}]; }};\n\
+                "struct {copies} {{ void* copies[{count}];{members} }};\n\
                  {assertions}\n\
                  inline void {capture}({copies}** {slot}) noexcept {{\n{captures}\n}}\n\
-                 inline void {destroy}({copies}* copies) noexcept {{\n{destroys}\ndelete copies;\n}}"
+                 inline void {destroy}({copies}* copies) noexcept {{\n{destroys}delete copies;\n}}"
             )),
-            headers: vec![Header::System("memory"), Header::System("type_traits")],
+            headers,
             ..Default::default()
         });
+    }
+
+    /// The handler keeping a thrown `ty`, a scalar or an enum, in member
+    /// `value{index}` of the holder, which entry `index` then points at.
+    fn exception_value_capture(ty: &str, index: usize, copies: &str) -> String {
+        let slot = generated_names::EXCEPTION_SLOT;
+        format!(
+            "try {{ throw; }} catch (const {ty}& thrown) {{ try {{ \
+             if (*{slot} == nullptr) {{ *{slot} = new {copies}(); }} \
+             (*{slot})->value{index} = thrown; \
+             (*{slot})->copies[{index}] = &(*{slot})->value{index}; \
+             }} catch (...) {{}} }} catch (...) {{}}"
+        )
     }
 
     // It's important to keep this in sync with Api::needs_cpp_codegen.

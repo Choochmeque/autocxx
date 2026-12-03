@@ -16,7 +16,7 @@ mod non_pod_struct;
 pub(crate) mod unqualify;
 mod utils;
 
-use crate::conversion::exception_classes::ExceptionClasses;
+use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -496,10 +496,12 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     /// The bridge declarations and the items an `autocxx::Exception` needs to
-    /// hand over the copies of this block's `exception!` classes: the
-    /// holder's type and its destroy function, the static which describes
-    /// the holder and identifies the block and an `ExceptionClass` impl per
-    /// class naming its entry. Nothing where no class is registered.
+    /// hand over what this block's `exception!` registers: the holder's type
+    /// and its destroy function, the static which describes the holder and
+    /// identifies the block, an `ExceptionClass` impl per class naming its
+    /// entry and an `ExceptionType` impl per enum. Strings and scalars use
+    /// autocxx's own impls, finding their entries in the static. Nothing
+    /// where nothing is registered.
     fn generate_exception_classes(&self) -> (Vec<ForeignItem>, Vec<Item>) {
         let Some(copies) = self.exception_copies() else {
             return (Vec::new(), Vec::new());
@@ -517,6 +519,40 @@ impl<'a> RsCodeGenerator<'a> {
                 pub unsafe fn #destroy(copies: *mut #copies);
             },
         ];
+        let values: Vec<TokenStream> = self
+            .exception_classes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entry)| match entry {
+                ExceptionEntry::Scalar { rust, .. } => Some(quote! {
+                    autocxx::ExceptionValue::new::<#rust>(#index)
+                }),
+                ExceptionEntry::Text(_) => Some(quote! {
+                    autocxx::ExceptionValue::new::<cxx::CxxString>(#index)
+                }),
+                ExceptionEntry::Class(_) | ExceptionEntry::Enum(..) => None,
+            })
+            .collect();
+        let classes = if values.is_empty() {
+            quote! {
+                // SAFETY: the C++ destroy function deletes each of the
+                // `#count` entries as the class it was copied as, then the
+                // holder.
+                unsafe { autocxx::ExceptionClasses::new(#count, destroy) }
+            }
+        } else {
+            quote! {
+                // SAFETY: the C++ destroy function deletes each class and
+                // string entry of the `#count` as what it was copied as, then
+                // the holder. Each listed entry is null or holds what the
+                // Rust type reads: a `std::string` allocated with `new` for
+                // `CxxString`, else a value of the C++ type autocxx maps to
+                // that Rust type, kept in the holder.
+                unsafe {
+                    autocxx::ExceptionClasses::with_values(#count, destroy, &[#(#values),*])
+                }
+            }
+        };
         let mut items: Vec<Item> = vec![parse_quote! {
             #[doc(hidden)]
             static #classes_static: autocxx::ExceptionClasses = {
@@ -526,19 +562,15 @@ impl<'a> RsCodeGenerator<'a> {
                     // handed and what the C++ function destroys.
                     unsafe { cxxbridge::#destroy(copies.cast()) }
                 }
-                // SAFETY: the C++ destroy function deletes each of the
-                // `#count` entries as the class it was copied as, then the
-                // holder.
-                unsafe { autocxx::ExceptionClasses::new(#count, destroy) }
+                #classes
             };
         }];
-        items.extend(
-            self.exception_classes
-                .iter()
-                .enumerate()
-                .map(|(index, name)| {
+        items
+            .extend(self.exception_classes.iter().enumerate().filter_map(
+            |(index, entry)| match entry {
+                ExceptionEntry::Class(name) => {
                     let id = self.bridge_type_names.get(name);
-                    let item: Item = parse_quote! {
+                    Some(parse_quote! {
                         // SAFETY: entry `#index` of this block's holder is filled by
                         // the capture function with a `new` copy of this class.
                         // `exception!` promises the copy may move between threads.
@@ -550,10 +582,15 @@ impl<'a> RsCodeGenerator<'a> {
                                 #index
                             }
                         }
-                    };
-                    item
-                }),
-        );
+                    })
+                }
+                ExceptionEntry::Enum(name, copied) => {
+                    let id = self.bridge_type_names.get(name);
+                    Some(exception_enum_impl(&id, copied, index, &classes_static))
+                }
+                ExceptionEntry::Scalar { .. } | ExceptionEntry::Text(_) => None,
+            },
+        ));
         (bridge_items, items)
     }
 
@@ -4016,6 +4053,60 @@ fn map_iter_copied_doc(container: MapContainer, copied: &str) -> String {
     )
 }
 
+/// The `ExceptionType` impl of an enum `exception!` registers, kept in entry
+/// `index` of the holders `classes_static` describes. The holder keeps the
+/// value C++ threw, which is checked against each variant before it is read
+/// as the enum: a value which is none of them is not handed over.
+fn exception_enum_impl(
+    id: &Ident,
+    copied: &CopiedEnum,
+    index: usize,
+    classes_static: &Ident,
+) -> Item {
+    let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+    let arms = copied.variants.iter().map(|variant| {
+        quote! {
+            raw if raw == Self::#variant as ::core::primitive::#repr => {
+                ::core::option::Option::Some(Self::#variant)
+            }
+        }
+    });
+    parse_quote! {
+        // SAFETY: entry `#index` of this block's holder is null or points at
+        // the thrown value, kept in the holder as the C++ enum, whose size is
+        // that of `#repr`. It is only read as the enum after it is matched to
+        // a variant, and needs no destroying.
+        unsafe impl autocxx::ExceptionType for cxxbridge::#id {
+            type Taken = Self;
+            fn __autocxx_exception_entry(
+                classes: &'static autocxx::ExceptionClasses,
+                index: usize,
+            ) -> bool {
+                ::core::ptr::eq(classes, &#classes_static) && index == #index
+            }
+            unsafe fn __autocxx_exception_holds(
+                copy: ::core::ptr::NonNull<::core::ffi::c_void>,
+            ) -> bool {
+                // SAFETY: taking reads the value and takes nothing.
+                unsafe { Self::__autocxx_exception_take(copy) }.is_some()
+            }
+            unsafe fn __autocxx_exception_take(
+                copy: ::core::ptr::NonNull<::core::ffi::c_void>,
+            ) -> ::core::option::Option<Self> {
+                // SAFETY: `copy` points at the thrown value, which the holder
+                // need not align as Rust would.
+                let raw = unsafe {
+                    copy.as_ptr().cast::<::core::primitive::#repr>().read_unaligned()
+                };
+                match raw {
+                    #(#arms)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+        }
+    }
+}
+
 /// `raw`, an integer C++ wrote an enum `ty` as, as that Rust enum, or a panic
 /// naming the value. Matched against each variant cast back, so nothing
 /// reads the integer as the enum unchecked.
@@ -4259,8 +4350,9 @@ mod map_surface_tests {
     use crate::conversion::apivec::ApiVec;
     use crate::conversion::codegen_cpp::type_to_cpp::CppNameMap;
     use crate::conversion::{
-        analysis::bridge_type_names::BridgeTypeNames, derives::DeriveRequests,
-        exception_classes::ExceptionClasses,
+        analysis::bridge_type_names::BridgeTypeNames,
+        derives::DeriveRequests,
+        exception_classes::{ExceptionClasses, ExceptionEntry},
     };
     use crate::types::{make_ident, Namespace, QualifiedName};
     use autocxx_parser::{IncludeCppConfig, UnsafePolicy};
@@ -4447,8 +4539,8 @@ mod map_surface_tests {
         assert!(bridge.is_empty() && items.is_empty());
 
         let two = ExceptionClasses::for_test(vec![
-            QualifiedName::new_from_cpp_name("ParseError"),
-            QualifiedName::new_from_cpp_name("ns::IoError"),
+            ExceptionEntry::Class(QualifiedName::new_from_cpp_name("ParseError")),
+            ExceptionEntry::Class(QualifiedName::new_from_cpp_name("ns::IoError")),
         ]);
         let (bridge, items) = generator(&two).generate_exception_classes();
         let bridge: Vec<String> = bridge
@@ -4488,5 +4580,76 @@ mod map_surface_tests {
                 "{item}"
             );
         }
+    }
+
+    /// Strings and scalars are listed in the block's static with the Rust
+    /// type each is taken as, and get no impl of their own; an enum gets an
+    /// `ExceptionType` impl checking each variant; a class keeps its impl.
+    #[test]
+    fn test_exception_value_items() {
+        let config = IncludeCppConfig::default();
+        let apis = ApiVec::new();
+        let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
+        let derive_requests = DeriveRequests::new();
+        let duplicated = HashSet::new();
+        let policy = UnsafePolicy::AllFunctionsUnsafe;
+        let entries = ExceptionClasses::for_test(vec![
+            ExceptionEntry::Text(vec![
+                autocxx_parser::ThrownText::StdString,
+                autocxx_parser::ThrownText::ConstCharPointer,
+            ]),
+            ExceptionEntry::Scalar {
+                cpp: "int",
+                rust: parse_quote! { autocxx::c_int },
+            },
+            ExceptionEntry::Enum(
+                QualifiedName::new_from_cpp_name("Kind"),
+                CopiedEnum {
+                    cpp: "Kind".into(),
+                    repr: EnumRepr::I16,
+                    variants: vec![parse_quote! { first }, parse_quote! { second }],
+                },
+            ),
+            ExceptionEntry::Class(QualifiedName::new_from_cpp_name("ParseError")),
+        ]);
+        let generator = RsCodeGenerator {
+            unsafe_policy: &policy,
+            include_list: &[],
+            bindgen_mod: parse_quote! { mod bindgen {} },
+            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new()),
+            config: &config,
+            header_name: None,
+            names_duplicated_by_bindgen: &duplicated,
+            bridge_type_names: &bridge_type_names,
+            derive_requests: &derive_requests,
+            exception_classes: &entries,
+        };
+        let (_, items) = generator.generate_exception_classes();
+        let items: Vec<String> = items
+            .iter()
+            .map(|item| item.to_token_stream().to_string())
+            .collect();
+        assert_eq!(items.len(), 3, "{items:#?}");
+        assert!(
+            items[0].contains(
+                "ExceptionClasses :: with_values (4usize , destroy , & \
+                 [autocxx :: ExceptionValue :: new :: < cxx :: CxxString > (0usize) , \
+                 autocxx :: ExceptionValue :: new :: < autocxx :: c_int > (1usize)])"
+            ),
+            "{items:#?}"
+        );
+        assert!(
+            items[1].contains("unsafe impl autocxx :: ExceptionType for cxxbridge :: Kind")
+                && items[1].contains("index == 2usize")
+                && items[1].contains("raw if raw == Self :: first as :: core :: primitive :: i16")
+                && items[1].contains("raw if raw == Self :: second as :: core :: primitive :: i16")
+                && items[1].contains("_ => :: core :: option :: Option :: None"),
+            "{items:#?}"
+        );
+        assert!(
+            items[2].contains("unsafe impl autocxx :: ExceptionClass for cxxbridge :: ParseError")
+                && items[2].contains("{ 3usize }"),
+            "{items:#?}"
+        );
     }
 }
