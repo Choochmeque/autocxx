@@ -714,15 +714,24 @@ macro_rules! smart_pointer {
 ///
 /// A function is designated when any `throws!` matches it, by name or by
 /// wildcard. Every function a wildcard covers becomes fallible, including those
-/// which never throw, whose `Result` is always `Ok`; that includes the
-/// accessors autocxx generates for public data members and global variables.
-/// Copy and move constructors and destructors stay infallible, as they do when
-/// named. Scopes follow the same names as above: an inherited or
-/// using-declared member falls under the base which declares it, a member of a
-/// class template instantiation under any typedef for it, and a subclass's peer
-/// constructor under the peer class, `throws!("MySubclassCpp::*")`, not under
-/// the superclass. A virtual method of a class named in [`subclass!`] cannot be
-/// designated yet, so a wildcard reaching one fails to build.
+/// which never throw, whose `Result` is always `Ok`. Scopes follow the same
+/// names as above: an inherited or using-declared member falls under the base
+/// which declares it, a member of a class template instantiation under any
+/// typedef for it, and a subclass's peer constructor under the peer class,
+/// `throws!("MySubclassCpp::*")`, not under the superclass. `throws!("*")`
+/// reaches the peer constructor too.
+///
+/// A wildcard passes over some functions, which keep the shape they have
+/// without it:
+/// * copy and move constructors and destructors, as when named, as well as the
+///   casts and storage allocation functions autocxx generates
+/// * the accessors autocxx generates for public data members and global
+///   variables, since reading one runs no code which could throw; naming one
+///   still makes it fallible
+/// * a virtual method a Rust subclass can override, of a class named in
+///   [`subclass!`], since the subclass overrides it through a trait whose
+///   methods return plain values. An exception thrown from one still ends the
+///   process. Naming one in `throws!` is a build error.
 ///
 /// A wildcard which matches no function is a build error. A `*` anywhere else
 /// in a `throws!` is refused, and no other directive takes wildcards.

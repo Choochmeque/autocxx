@@ -256,9 +256,8 @@ A scope names classes and namespaces the way a name does. A member inherited
 from a base, or re-exported with `using Base::method;`, falls under the base:
 `throws!("Base::*")`. A member of a class template instantiation falls under
 any typedef for it. A subclass's peer constructor falls under the peer class,
-`throws!("MySubclassCpp::*")`, not under the superclass. The accessors autocxx
-generates for public data members and for global variables are named after
-the member or variable, so a wildcard covering them makes them fallible too.
+`throws!("MySubclassCpp::*")`, not under the superclass. `throws!("*")` reaches
+it too, so implement `try_make_peer` as [Subclasses](#subclasses) describes.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -305,9 +304,20 @@ fn main() {
 ```
 
 Every function a wildcard covers becomes fallible, including those which never
-throw; their `Result` is always `Ok`. Copy and move constructors and
-destructors stay infallible, as they do when named (see
-[What a designation covers](#what-a-designation-covers)).
+throw; their `Result` is always `Ok`. A wildcard passes over a few kinds of
+function, which keep the shape they have without it:
+
+* Copy and move constructors and destructors stay infallible, as they do when
+  named (see [What a designation covers](#what-a-designation-covers)). So do
+  the casts and the storage allocation functions `autocxx` generates.
+* The accessors `autocxx` generates for public data members and for global
+  variables stay infallible, since reading a field or a variable runs no code
+  which could throw. Naming one, as in `throws!("MyStruct::field")`, still
+  makes it fallible.
+* A virtual method your Rust subclass can override, of a class named in
+  `subclass!`, stays undesignated. The subclass overrides it through a trait
+  whose methods return plain values, so an exception thrown from one still ends
+  the process. Naming such a method in `throws!` is a build error.
 
 A wildcard which matches no function is a build error, like any other
 `throws!` which matches nothing. A `*` anywhere else - `foo*`, `*::f`,
@@ -530,10 +540,9 @@ The `cxx::Exception` type provides:
   explains, so one which throws terminates the process.
 
 * **Virtual methods of a class named in `subclass!`**: `autocxx` forwards these
-  through traits whose methods return plain values, so a designation reaching
-  one fails to build. That holds for the method's own name, for a wildcard
-  over its class and for `throws!("*")` in a block with `subclass!`. Name the
-  other functions individually there.
+  through traits whose methods return plain values, so an exception thrown from
+  one terminates the process. A wildcard passes over them and naming one in
+  `throws!` is a build error.
 
 * **A function which throws in spite of its own `noexcept`**: C++ itself calls
   `std::terminate` as the exception leaves such a function, before anything
