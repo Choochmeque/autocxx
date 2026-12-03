@@ -35,9 +35,9 @@ mod value_param;
 mod volatile;
 
 pub use argv::{ArgvError, ArgvHolder};
-pub use exception::{Exception, ExceptionClass};
+pub use exception::{Exception, ExceptionClass, ExceptionType};
 #[doc(hidden)]
-pub use exception::{ExceptionClasses, ExceptionSlot};
+pub use exception::{ExceptionClasses, ExceptionSlot, ExceptionValue};
 pub use fallible::{StackSlot, TryWithinBox, TryWithinUniquePtr};
 pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,
