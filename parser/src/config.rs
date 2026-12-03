@@ -174,6 +174,60 @@ fn function_name_matches_directive(cpp_name: &str, directive: &str) -> bool {
     cpp_name == directive || cpp_name.ends_with(&format!("::{directive}"))
 }
 
+/// Whether a `throws!` request claims the function autocxx knows by
+/// `cpp_name`.
+///
+/// `*` claims every function. `Scope::*` claims every name in which the
+/// components of `Scope` appear in a row with at least one component after
+/// them, wherever in the name they begin - the same latitude a name written
+/// without its namespaces has. Anything else is a name, matched as
+/// [`function_name_matches_directive`] matches one.
+fn throws_request_matches(cpp_name: &str, request: &str) -> bool {
+    if request == THROWS_ALL {
+        return true;
+    }
+    match request.strip_suffix(THROWS_SCOPE_SUFFIX) {
+        Some(scope) => {
+            let scope: Vec<&str> = scope.split("::").collect();
+            let name: Vec<&str> = cpp_name.split("::").collect();
+            // `windows` over all but the last component, so that something
+            // is left after the scope.
+            name.last().is_some_and(|last| !last.is_empty())
+                && name[..name.len() - 1]
+                    .windows(scope.len())
+                    .any(|window| window == scope.as_slice())
+        }
+        None => function_name_matches_directive(cpp_name, request),
+    }
+}
+
+const THROWS_ALL: &str = "*";
+const THROWS_SCOPE_SUFFIX: &str = "::*";
+
+/// Refuses a `throws!` request with a `*` anywhere but in the two places
+/// [`throws_request_matches`] reads one.
+pub(crate) fn check_throws_request(request: &str) -> Result<(), String> {
+    let well_formed = !request.contains('*')
+        || request == THROWS_ALL
+        || request
+            .strip_suffix(THROWS_SCOPE_SUFFIX)
+            .is_some_and(|scope| {
+                scope
+                    .split("::")
+                    .all(|component| !component.is_empty() && !component.contains([':', '*']))
+            });
+    if well_formed {
+        Ok(())
+    } else {
+        Err(format!(
+            "throws!(\"{request}\") has a `*` where throws! does not accept one. A wildcard \
+             is either \"{THROWS_ALL}\", which designates every function, or a scope \
+             followed by a final `{THROWS_SCOPE_SUFFIX}`, as in \"ns::MyClass::*\", which \
+             designates every function in that scope."
+        ))
+    }
+}
+
 /// The names one name-matching directive asked about, and which of them
 /// matched something.
 ///
@@ -784,10 +838,11 @@ impl IncludeCppConfig {
     /// terms as [`Self::is_on_function_blocklist`]: a method is asked about
     /// under each spelling of the class which declares it and never under its
     /// class-less name, and a caller asks about every spelling so that each
-    /// records its own match.
+    /// records its own match. A wildcard request answers for every name
+    /// under its scope: `"ns::*"` answers for `ns::f` and `other::ns::C::f`.
     pub fn is_on_throws_list(&self, cpp_name: &str) -> bool {
         self.throws_list
-            .matches(|entry| function_name_matches_directive(cpp_name, entry))
+            .matches(|entry| throws_request_matches(cpp_name, entry))
     }
 
     /// Whether a `movable!` directive names this class, which is the user

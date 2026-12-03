@@ -24,7 +24,7 @@ use crate::config::AllowlistErr;
 #[cfg(feature = "reproduction_case")]
 use crate::config::Allowlist;
 
-use crate::config::DirectiveList;
+use crate::config::{check_throws_request, DirectiveList};
 use crate::derives::DeriveError;
 use crate::directive_names::{EXTERN_RUST_FUN, EXTERN_RUST_TYPE, SUBCLASS};
 use crate::enum_style::{EnumStyle, EnumStyleError};
@@ -113,13 +113,7 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
                 |config| &config.smart_pointers,
             )),
         );
-        need_exclamation.insert(
-            "throws".into(),
-            Box::new(StringList(
-                |config| &mut config.throws_list,
-                |config| &config.throws_list,
-            )),
-        );
+        need_exclamation.insert("throws".into(), Box::new(Throws));
         need_exclamation.insert(
             MOVABLE.into(),
             Box::new(StringList(
@@ -390,6 +384,36 @@ where
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         Box::new(self.1(config).iter().map(|val| {
+            quote! {
+                #val
+            }
+        }))
+    }
+}
+
+/// `throws!`, which is a [`StringList`] except that it refuses a `*` anywhere
+/// it would not be read as a wildcard.
+struct Throws;
+
+impl Directive for Throws {
+    fn parse(
+        &self,
+        args: ParseStream,
+        config: &mut IncludeCppConfig,
+        _ident_span: &Span,
+    ) -> ParseResult<()> {
+        let val: syn::LitStr = args.parse()?;
+        check_throws_request(&val.value()).map_err(|msg| syn::Error::new(val.span(), msg))?;
+        config.throws_list.push(val.value());
+        Ok(())
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    fn output<'a>(
+        &self,
+        config: &'a IncludeCppConfig,
+    ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
+        Box::new(config.throws_list.iter().map(|val| {
             quote! {
                 #val
             }
