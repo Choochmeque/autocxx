@@ -35,7 +35,9 @@ mod value_param;
 mod volatile;
 
 pub use argv::{ArgvError, ArgvHolder};
-pub use exception::Exception;
+pub use exception::{Exception, ExceptionClass};
+#[doc(hidden)]
+pub use exception::{ExceptionClasses, ExceptionSlot};
 pub use fallible::{StackSlot, TryWithinBox, TryWithinUniquePtr};
 pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,
@@ -778,6 +780,87 @@ macro_rules! smart_pointer {
 /// [include_cpp] - see [include_cpp] for general information.
 #[macro_export]
 macro_rules! throws {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
+/// Registers a C++ class which a [`throws!`] function may throw, so that the
+/// [`Exception`] the function returns can hand over a copy of the thrown
+/// object.
+///
+/// The syntax is:
+/// `exception!("ns::ParseError")`
+///
+/// ```ignore
+/// include_cpp! {
+///     #include "parser.h"
+///     safety!(unsafe_ffi)
+///     generate!("parse")
+///     throws!("parse")
+///     exception!("ParseError")
+/// }
+///
+/// match ffi::parse(input) {
+///     Ok(v) => v,
+///     Err(mut e) => match e.take_as::<ffi::ParseError>() {
+///         Some(pe) => report(pe.line(), pe.column()),
+///         None => eprintln!("{e}"),
+///     },
+/// }
+/// ```
+///
+/// Name the class as C++ spells it, with its namespaces and any enclosing
+/// classes: `exception!("ns::Outer::Error")`, or `ns::Outer_Error` as
+/// [`generate`] names a nested class. Registering a class also generates it,
+/// with its methods, exactly as [`generate`] would, so the copy has the
+/// ordinary bindings; naming it in [`generate`] as well, or using
+/// [`generate_all`], changes nothing. A name which matches no class is a build
+/// error, as are a class which is abstract, one C++ cannot copy and one Rust
+/// cannot own through a [`cxx::UniquePtr`]. The definition of the class must
+/// be visible to the headers the block includes.
+///
+/// # What is copied
+///
+/// When a `throws!` function of the block throws, autocxx copies what was
+/// thrown once for each registered class it is, while the exception is being
+/// caught: the class thrown and each registered class it derives from.
+/// Each copy is what a C++ `catch (const T&)` would see, made by `T`'s copy
+/// constructor, so a copy as a base class is sliced and its virtual methods
+/// run the base's versions. [`Exception::is`] tells the classes apart and
+/// [`Exception::take_as`] hands a copy over; a class nobody registered can
+/// only be recognised as the nearest registered class it derives from. A copy
+/// constructor which throws leaves no copy. The error still arrives.
+///
+/// Each `include_cpp!` block answers for the classes it registers: an error
+/// from one block's function holds no copy for a class only another block
+/// registers.
+///
+/// Nothing changes for a block which uses no `exception!`. Where one does,
+/// a successful call allocates nothing: copies are only made on the error
+/// path.
+///
+/// # This is an unchecked promise
+///
+/// The copies live in the [`Exception`], which is `Send` and `Sync` and so may
+/// travel to another thread, be taken there and be destroyed there. autocxx
+/// cannot see what a class's copy constructor and destructor do, so
+/// registering a class is your word that:
+///
+/// 1. copying an object of it is safe even while the same exception object is
+///    being caught and copied on two threads at once;
+/// 2. a copy stays valid after the original exception and the call's
+///    arguments are gone, so it holds no pointer or reference into either;
+/// 3. a copy may be used and destroyed on a thread other than the one which
+///    made it.
+///
+/// An ordinary exception class holding a message and some numbers keeps all
+/// three. One holding a pointer back into the object which threw it, or
+/// relying on thread-local state, does not. Safe Rust holding its copy may then
+/// reach freed memory or race, with no `unsafe` block anywhere near the call.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! exception {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
