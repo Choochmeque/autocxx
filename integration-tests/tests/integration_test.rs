@@ -50993,6 +50993,458 @@ fn test_throws_overloads_by_value_and_by_const_reference() {
     );
 }
 
+const WC_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    inline void wc_maybe_throw(uint32_t kind) {
+        if (kind == 1u) throw std::runtime_error(\"wc error\");
+        if (kind == 2u) throw 42;
+    }
+    class wc_Goat {
+    public:
+        explicit wc_Goat(uint32_t kind) : value(5u) { wc_maybe_throw(kind); }
+        uint32_t bleat(uint32_t kind) { wc_maybe_throw(kind); return value + 1u; }
+        uint32_t look(uint32_t kind) const { wc_maybe_throw(kind); return value + 2u; }
+        static uint32_t count(uint32_t kind) { wc_maybe_throw(kind); return 3u; }
+        class wc_Kid {
+        public:
+            wc_Kid() {}
+            uint32_t bleat(uint32_t kind) const { wc_maybe_throw(kind); return 4u; }
+        };
+    private:
+        uint32_t value;
+    };
+    inline uint32_t wc_outside(uint32_t kind) { return kind + 10u; }
+    namespace wc_ns {
+        inline uint32_t wc_free(uint32_t kind) { wc_maybe_throw(kind); return 20u; }
+        class wc_NsThing {
+        public:
+            wc_NsThing() {}
+            uint32_t act(uint32_t kind) const { wc_maybe_throw(kind); return 21u; }
+        };
+    }
+    namespace xwc_ns {
+        inline uint32_t wc_free(uint32_t kind) { return kind + 30u; }
+        class wc_NsThing {
+        public:
+            wc_NsThing() {}
+            uint32_t act(uint32_t kind) const { return kind + 31u; }
+        };
+    }
+    class wc_Base {
+    public:
+        uint32_t boom(uint32_t kind) const { wc_maybe_throw(kind); return 40u; }
+    };
+    class wc_Derived : public wc_Base {
+    public:
+        wc_Derived() {}
+    };
+    class wc_UsingDerived : private wc_Base {
+    public:
+        wc_UsingDerived() {}
+        using wc_Base::boom;
+    };
+    class wc_Copyable {
+    public:
+        explicit wc_Copyable(uint32_t kind) : value(50u) { wc_maybe_throw(kind); }
+        wc_Copyable(const wc_Copyable& other) : value(other.value + 1u) {}
+        uint32_t get() const { return value; }
+    private:
+        uint32_t value;
+    };
+"};
+
+/// `Class::*` designates every function of the class - constructors, methods,
+/// `const` methods, static methods and the members of a class nested in it -
+/// and nothing outside it.
+#[test]
+fn test_throws_wildcard_on_a_class() {
+    let rs = quote! {
+        let goat = ffi::wc_Goat::new(0).try_within_unique_ptr().ok().unwrap();
+        let err = ffi::wc_Goat::new(1).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), "wc error");
+        let mut goat = goat;
+        assert_eq!(goat.pin_mut().bleat(0).unwrap(), 6);
+        assert_eq!(goat.pin_mut().bleat(1).unwrap_err().what(), "wc error");
+        assert_eq!(goat.look(0).unwrap(), 7);
+        assert!(goat.look(2).is_err());
+        assert_eq!(ffi::wc_Goat::count(0).unwrap(), 3);
+        assert!(ffi::wc_Goat::count(1).is_err());
+
+        let kid = ffi::wc_Goat_wc_Kid::new().try_within_unique_ptr().ok().unwrap();
+        assert_eq!(kid.bleat(0).unwrap(), 4);
+        assert!(kid.bleat(1).is_err());
+
+        // Outside the class, so not designated.
+        let outside: u32 = ffi::wc_outside(1);
+        assert_eq!(outside, 11);
+    };
+    run_test_ex(
+        "",
+        WC_HDR,
+        rs,
+        quote! {
+            generate!("wc_Goat")
+            generate!("wc_Goat::wc_Kid")
+            generate!("wc_outside")
+            throws!("wc_Goat::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `ns::*` designates the free functions of a namespace and the members of its
+/// classes. A namespace whose name merely ends the same way is another scope.
+#[test]
+fn test_throws_wildcard_on_a_namespace() {
+    let rs = quote! {
+        assert_eq!(ffi::wc_ns::wc_free(0).unwrap(), 20);
+        assert_eq!(ffi::wc_ns::wc_free(1).unwrap_err().what(), "wc error");
+        let thing = ffi::wc_ns::wc_NsThing::new().try_within_unique_ptr().ok().unwrap();
+        assert_eq!(thing.act(0).unwrap(), 21);
+        assert!(thing.act(2).is_err());
+
+        let other: u32 = ffi::xwc_ns::wc_free(1);
+        assert_eq!(other, 31);
+        let other_thing = ffi::xwc_ns::wc_NsThing::new().within_unique_ptr();
+        let acted: u32 = other_thing.act(1);
+        assert_eq!(acted, 32);
+    };
+    run_test_ex(
+        "",
+        WC_HDR,
+        rs,
+        quote! {
+            generate!("wc_ns::wc_free")
+            generate!("wc_ns::wc_NsThing")
+            generate!("xwc_ns::wc_free")
+            generate!("xwc_ns::wc_NsThing")
+            throws!("wc_ns::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `*` designates every function, including ones which never throw, and an
+/// exception of any type then arrives as `Err`.
+#[test]
+fn test_throws_wildcard_on_everything() {
+    let rs = quote! {
+        assert_eq!(ffi::xw_calm(3).unwrap(), 4);
+        assert_eq!(ffi::xw_undesignated(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_undesignated(3).unwrap_err().what(), "xw_undesignated std");
+        assert_eq!(ffi::xw_ns::xw_nested(2).unwrap_err().what(), #XW_FOREIGN);
+
+        let mut thing = ffi::xw_Thing::new().try_within_unique_ptr().ok().unwrap();
+        assert_eq!(thing.pin_mut().mutate(0).unwrap(), 31);
+        assert_eq!(thing.inspect(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_Thing::make_number(2).unwrap_err().what(), #XW_FOREIGN);
+
+        let base = ffi::xw_make_derived().unwrap();
+        assert_eq!(base.speak(1).unwrap_err().what(), #XW_FOREIGN);
+
+        let err = ffi::xw_Built::new(2).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_build(1).try_within_box().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+    };
+    run_test_ex(
+        XW_CXX,
+        XW_HDR,
+        rs,
+        quote! {
+            generate!("xw_compute")
+            generate!("xw_act")
+            generate!("xw_calm")
+            generate!("xw_undesignated")
+            generate!("xw_install_terminate_marker")
+            generate!("xw_ns::xw_nested")
+            generate!("xw_Thing")
+            generate!("xw_Base")
+            generate!("xw_make_derived")
+            generate!("xw_Built")
+            generate!("xw_build")
+            throws!("*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A member inherited from a base, or brought in by a using-declaration, is
+/// designated by a wildcard over the base, which is the class that declares
+/// it. The derived class's own constructor is not under the base's scope.
+#[test]
+fn test_throws_wildcard_on_a_base() {
+    let rs = quote! {
+        let derived = ffi::wc_Derived::new().within_unique_ptr();
+        assert_eq!(derived.boom(0).unwrap(), 40);
+        assert_eq!(derived.boom(1).unwrap_err().what(), "wc error");
+        let using = ffi::wc_UsingDerived::new().within_unique_ptr();
+        assert_eq!(using.boom(0).unwrap(), 40);
+        assert!(using.boom(2).is_err());
+    };
+    run_test_ex(
+        "",
+        WC_HDR,
+        rs,
+        quote! {
+            generate!("wc_Derived")
+            generate!("wc_UsingDerived")
+            throws!("wc_Base::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard over a typedef of a template instantiation designates the
+/// instantiation's members, as naming each of them under the typedef does.
+#[test]
+fn test_throws_wildcard_on_an_aliased_instantiation() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_CtorAlias::new().is_err());
+            let m = ffi::tal_MethAlias::new().unwrap();
+            assert!(m.boom(0).is_err());
+            assert_eq!(m.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("tal_CtorAlias")
+            generate!("tal_MethAlias")
+            instantiable!("tal_CtorAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_CtorAlias::*")
+            throws!("tal_MethAlias::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A function reached both by a wildcard and by its own name satisfies both:
+/// neither is reported as matching nothing.
+#[test]
+fn test_throws_wildcard_beside_an_exact_name() {
+    run_test_ex(
+        "",
+        WC_HDR,
+        quote! {
+            assert!(ffi::wc_Goat::count(1).is_err());
+        },
+        quote! {
+            generate!("wc_Goat")
+            throws!("wc_Goat::*")
+            throws!("wc_Goat::count")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard naming a scope nothing generated lives in is refused like any
+/// other `throws!` which matched nothing.
+#[test]
+fn test_throws_wildcard_matching_nothing_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        WC_HDR,
+        quote! {},
+        quote! {
+            generate!("wc_outside")
+            throws!("wc_Sheep::*")
+        },
+        None,
+        &["DirectiveMatchedNothing", "throws", "wc_Sheep::*"],
+    );
+}
+
+/// Only `*` and a final `::*` are wildcards; anything else with a `*` in it is
+/// refused before any C++ is read.
+#[test]
+fn test_throws_misplaced_wildcard_refused() {
+    for request in ["foo*", "*::f", "a::*::b", "**", "wc_Goat::*::x", "::*"] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            WC_HDR,
+            quote! {},
+            quote! {
+                generate!("wc_outside")
+                throws!(#request)
+            },
+            None,
+            &[request, "\"*\"", "::*"],
+        );
+    }
+}
+
+/// A class's own copy constructor stays infallible under `Class::*`, as it
+/// does when named: `moveit`'s copy has nowhere to put an error.
+#[test]
+fn test_throws_wildcard_over_a_copy_constructor() {
+    run_test_ex(
+        "",
+        WC_HDR,
+        quote! {
+            let original = ffi::wc_Copyable::new(0).try_within_unique_ptr().ok().unwrap();
+            assert_eq!(original.get().unwrap(), 50);
+            assert!(ffi::wc_Copyable::new(1).try_within_unique_ptr().is_err());
+            autocxx::moveit::moveit! {
+                let copy = autocxx::moveit::new::copy(&*original);
+            }
+            assert_eq!(copy.get().unwrap(), 51);
+        },
+        quote! {
+            generate!("wc_Copyable")
+            throws!("wc_Copyable::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard over the peer class reaches the peer constructor, as
+/// `throws!("MySubCpp::MySubCpp")` does: it hands back a `Result`, so the
+/// author writes the `CppPeerConstructor` impl. Free functions are outside
+/// the peer class's scope.
+#[test]
+fn test_throws_wildcard_on_a_peer_class() {
+    let cxx = indoc! {"
+        static bool wc_armed = false;
+        void wc_arm() { wc_armed = true; }
+        void wc_disarm() { wc_armed = false; }
+        wc_Risky::wc_Risky() {
+            if (wc_armed) throw std::runtime_error(\"wc superclass objected\");
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        void wc_arm();
+        void wc_disarm();
+        class wc_Risky {
+        public:
+            wc_Risky();
+            virtual uint32_t foo() const = 0;
+            virtual ~wc_Risky() {}
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            ffi::wc_disarm();
+            let rust_owned = MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() })
+                .ok()
+                .expect("the superclass constructor was disarmed");
+            assert_eq!(rust_owned.borrow().foo(), 7);
+            ffi::wc_arm();
+            let err = MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() })
+                .err()
+                .expect("the superclass constructor threw");
+            assert_eq!(err.what(), "wc superclass objected");
+            ffi::wc_disarm();
+        },
+        quote! {
+            subclass!("wc_Risky",MySub)
+            generate!("wc_arm")
+            generate!("wc_disarm")
+            throws!("MySubCpp::*")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::wc_Risky_methods;
+
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+
+            impl wc_Risky_methods for MySub {
+                fn foo(&self) -> u32 { 7 }
+            }
+
+            impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("the superclass constructor threw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, cxx::Exception> {
+                    ffi::MySubCpp::new(peer_holder)
+                }
+            }
+        }),
+    );
+}
+
+/// A wildcard over the superclass does not reach the peer constructor, which
+/// stays infallible, so autocxx still writes the `CppPeerConstructor` impl.
+#[test]
+fn test_throws_wildcard_on_a_superclass_leaves_the_peer_constructor() {
+    let cxx = indoc! {"
+        wc_Calm::wc_Calm() {}
+        uint32_t wc_Calm::bar(uint32_t kind) const {
+            if (kind == 1u) throw std::runtime_error(\"wc bar\");
+            return 9u;
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class wc_Calm {
+        public:
+            wc_Calm();
+            uint32_t bar(uint32_t kind) const;
+            virtual ~wc_Calm() {}
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            let owned = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            let peer = owned.borrow();
+            let superclass: &ffi::wc_Calm = peer.as_ref();
+            assert_eq!(superclass.bar(0).unwrap(), 9);
+            assert!(superclass.bar(1).is_err());
+        },
+        quote! {
+            subclass!("wc_Calm",MySub)
+            throws!("wc_Calm::*")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+
+            impl ffi::wc_Calm_methods for MySub {}
+        }),
+    );
+}
+
 /// Guards the harness itself rather than autocxx: when the generated Rust fails
 /// to compile, the resulting `TestError` must carry rustc's diagnostics. It used
 /// to carry nothing at all, so a Rust build failure that only reproduced on one

@@ -1731,4 +1731,163 @@ mod parse_tests {
         assert!(config.unmatched_directives().is_empty());
         assert_eq!(config.get_hash(), before);
     }
+
+    /// `*` names every function, and `Scope::*` every function a name places
+    /// under `Scope::`, wherever in the name `Scope` begins - but only at a
+    /// `::`, and with something after it.
+    #[test]
+    fn test_throws_wildcard_matching() {
+        let all: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("*")
+        };
+        for name in ["f", "ns::f", "Goat::Goat", "ns::Goat::bleat"] {
+            assert!(all.is_on_throws_list(name), "{name}");
+        }
+        let scoped = |scope: &str, name: &str| {
+            let request = format!("{scope}::*");
+            let config: IncludeCppConfig = parse_quote! {
+                generate_all!()
+                throws!(#request)
+            };
+            config.is_on_throws_list(name)
+        };
+        for (scope, name) in [
+            ("ns", "ns::f"),
+            ("ns", "ns::C::f"),
+            ("ns", "other::ns::C::f"),
+            ("Goat", "Goat::Goat"),
+            ("Goat", "Goat::bleat"),
+            ("Goat", "farm::Goat::bleat"),
+            ("Goat", "Goat::Kid::bleat"),
+            ("ns::Goat", "ns::Goat::bleat"),
+            ("ns::Goat", "outer::ns::Goat::bleat"),
+            ("Outer::Inner", "Outer::Inner::f"),
+            ("Outer_Inner", "Outer_Inner::f"),
+        ] {
+            assert!(scoped(scope, name), "{scope}::* should match {name}");
+        }
+        for (scope, name) in [
+            ("ns", "otherns::f"),
+            ("ns", "nsx::f"),
+            ("ns", "ns"),
+            ("ns", "f"),
+            ("ns", "other::ns"),
+            ("ns", "ns::"),
+            ("ns", "other::ns::"),
+            ("Goat", "Goats::bleat"),
+            ("Goat", "MyGoat::bleat"),
+            ("Goat", "farm::Goat"),
+            ("ns::Goat", "Goat::bleat"),
+            ("ns::Goat", "ns::Goats::bleat"),
+            ("ns::Goat", "other::Goat::bleat"),
+            ("Outer::Inner", "Outer_Inner::f"),
+        ] {
+            assert!(!scoped(scope, name), "{scope}::* should not match {name}");
+        }
+    }
+
+    /// A function a wildcard and an exact name both reach counts as a match
+    /// for each of them.
+    #[test]
+    fn test_throws_wildcard_and_exact_name_both_matched() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::*")
+            throws!("Goat::bleat")
+            throws!("*")
+        };
+        assert!(config.is_on_throws_list("Goat::bleat"));
+        assert!(config.unmatched_directives().is_empty());
+    }
+
+    /// A wildcard nothing answered to is reported, like any other request.
+    #[test]
+    fn test_unmatched_throws_wildcard_reported() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Sheep::*")
+        };
+        assert!(!config.is_on_throws_list("Goat::bleat"));
+        assert!(!config.is_on_throws_list("Sheep"));
+        let unmatched = config.unmatched_directives();
+        assert_eq!(unmatched.len(), 1);
+        assert_eq!(unmatched[0].directive, "throws");
+        assert_eq!(unmatched[0].request, "Sheep::*");
+    }
+
+    /// Every other place a `*` could go is refused where it is written, with
+    /// the two forms which are accepted.
+    #[test]
+    fn test_throws_misplaced_wildcard_rejected() {
+        for request in [
+            "foo*",
+            "*::f",
+            "a::*::b",
+            "**",
+            "Goat::*::x",
+            "::*",
+            "*::*",
+            "ns::**",
+            "ns::*x",
+            "a::::*",
+            "::ns::*",
+            "ns:*",
+            "ns::Go*",
+        ] {
+            let err = syn::parse2::<IncludeCppConfig>(quote::quote! {
+                generate_all!()
+                throws!(#request)
+            })
+            .expect_err(request)
+            .to_string();
+            assert!(
+                err.contains(request) && err.contains("\"*\"") && err.contains("::*"),
+                "unhelpful error for {request}: {err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_throws_wildcard_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("ns::Goat::*")
+            throws!("*")
+            throws!("Goat::bleat")
+        };
+        let reparsed: IncludeCppConfig =
+            syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
+        assert!(reparsed.is_on_throws_list("ns::Goat::kid"));
+        assert_eq!(reparsed.get_hash(), config.get_hash());
+    }
+
+    /// `*` means something to `throws!` only.
+    #[test]
+    fn test_wildcard_only_in_throws() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            block_functions!("*")
+            block_functions!("ns::*")
+        };
+        assert!(!config.is_on_function_blocklist("f"));
+        assert!(!config.is_on_function_blocklist("ns::f"));
+        assert_eq!(config.unmatched_directives().len(), 2);
+    }
+
+    /// A wildcard is part of the block as written, so it moves the hash; the
+    /// pinned literals above show a block without one keeps its own.
+    #[test]
+    fn test_config_hash_moves_with_throws_wildcard() {
+        let exact: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::bleat")
+        };
+        let wildcard: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::*")
+        };
+        assert_ne!(exact.get_hash(), wildcard.get_hash());
+    }
 }
