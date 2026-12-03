@@ -1,5 +1,7 @@
 # Examples
 
+Complete projects in the repository that use `autocxx`, from a minimal demo to bindings for parts of LLVM and the S2 geometry library.
+
 * [Demo](https://github.com/Choochmeque/autocxx/tree/main/demo) - simplest possible demo
 * [POD example](https://github.com/Choochmeque/autocxx/tree/main/examples/pod) - plain-old-data types, passed by value
 * [Non-trivial type on the stack](https://github.com/Choochmeque/autocxx/tree/main/examples/non-trivial-type-on-stack) - `moveit!` and C++ objects on the Rust stack
