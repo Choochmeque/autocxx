@@ -24,6 +24,9 @@ site and the project are.
 Pages without a diagram lose the mermaid scripts mdBook adds to every page:
 they are over a megabyte that only a page with a diagram uses.
 
+The book's title in the bar above every page stops being an <h1>, which
+leaves each chapter's own heading as the only one on its page.
+
 The site's address is `output.html.cname` in BOOK_TOML. Anything in mdBook's
 output that is not as expected is an error, never a page left as it was.
 """
@@ -48,6 +51,8 @@ SOCIAL_CARD_ALT = "autocxx: Rust and C++ interop"
 # How mdbook-mermaid marks a diagram, and the scripts (book.toml's
 # additional-js, with mdBook's content hash in the name) that draw it.
 MERMAID_DIAGRAM = '<pre class="mermaid">'
+# The book's title in the menu bar. mdBook styles and scripts it by its class.
+MENU_TITLE = r'<h1 class="menu-title">(.*?)</h1>'
 MERMAID_SCRIPT = r'[ \t]*<script src="(?:\.\./)*mermaid[^"/]*\.js"></script>\n'
 
 
@@ -183,6 +188,11 @@ def main(book_toml, html_dir):
         else:
             page, removed = re.subn(MERMAID_SCRIPT, "", page)
             mermaid_scripts += removed
+        # toc.html, the sidebar for browsers without scripts, has no menu bar.
+        if name != "toc.html":
+            page, count = re.subn(MENU_TITLE, r'<div class="menu-title">\1</div>', page)
+            if count != 1:
+                raise Fail(f"{name}: expected one menu bar title, found {count}")
         if "</head>" not in page:
             # A redirect stub or the like: nothing to describe.
             raise Fail(f"{name}: no <head>")
