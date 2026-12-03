@@ -3784,7 +3784,7 @@ impl<'a> FnAnalyzer<'a> {
         // C++ API and we need to create a C++ wrapper function which is more cxx-compliant.
         // That wrapper function is included in the cxx::bridge, and calls through to the
         // original function.
-        let wrapper_function_needed = match kind {
+        let wrapper_needed_for_cxx = match kind {
             FnKind::Method {
                 method_kind:
                     MethodKind::Static
@@ -3848,9 +3848,17 @@ impl<'a> FnAnalyzer<'a> {
             _ if fun.deprecation.is_some() => true,
             _ if cpp_name_incompatible_with_cxx => true,
             _ if fun.synthetic_cpp.is_some() => true,
-            _ if self.force_wrapper_generation => true,
             _ => false,
         };
+        // cxx's shim turns only a `std::exception` into an `Err`, and anything
+        // else thrown through it meets `noexcept` and terminates. Our wrapper
+        // catches the rest.
+        let wrapper_function_needed =
+            wrapper_needed_for_cxx || may_throw || self.force_wrapper_generation;
+        // A wrapper which exists only to catch calls its target as cxx would
+        // have: through a pointer typed with the target's signature, which
+        // picks the same overload a call by name may find ambiguous.
+        let call_through_typed_pointer = may_throw && !wrapper_needed_for_cxx;
 
         let cpp_wrapper = if wrapper_function_needed {
             // Generate a new layer of C++ code to wrap/unwrap parameters
@@ -3883,6 +3891,34 @@ impl<'a> FnAnalyzer<'a> {
                         CppFunctionBody::Destructor(ns.clone(), impl_for.get_final_ident()),
                         CppFunctionKind::Function,
                     ),
+                    FnKind::Function if call_through_typed_pointer => (
+                        CppFunctionBody::FunctionPointerCall(
+                            ns.clone(),
+                            underlying_cpp_function_name,
+                        ),
+                        CppFunctionKind::Function,
+                    ),
+                    // No receiver only where converting it failed, which
+                    // has already refused the function.
+                    FnKind::Method { .. } if call_through_typed_pointer => {
+                        match param_details.iter().find_map(|pd| pd.self_type.clone()) {
+                            Some((class, receiver_mutability)) => (
+                                CppFunctionBody::MemberPointerCall {
+                                    class,
+                                    method: underlying_cpp_function_name,
+                                    receiver_mutability,
+                                },
+                                CppFunctionKind::Method,
+                            ),
+                            None => (
+                                CppFunctionBody::FunctionCall(
+                                    ns.clone(),
+                                    underlying_cpp_function_name,
+                                ),
+                                CppFunctionKind::Method,
+                            ),
+                        }
+                    }
                     FnKind::Method {
                         ref impl_for,
                         method_kind: MethodKind::Static,
@@ -3957,6 +3993,7 @@ impl<'a> FnAnalyzer<'a> {
                 exception_specification: CppExceptionSpecification::None,
                 is_virtual_override: false,
                 calls_deprecated: fun.deprecation.is_some(),
+                catches_exceptions: may_throw,
             })
         } else {
             None

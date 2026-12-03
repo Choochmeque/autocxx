@@ -713,6 +713,20 @@ fn unique_ptr_of(innerty: &crate::minisyn::Type) -> Type {
 #[derive(Clone, Debug)]
 pub(crate) enum CppFunctionBody {
     FunctionCall(Namespace, CppEffectiveName),
+    /// A call through a pointer to function whose type is the callee's own
+    /// signature, the way cxx calls a function it binds directly. The pointer's
+    /// type selects the overload, so a set a call by name finds ambiguous,
+    /// `f(int)` beside `f(const int&)`, is no obstacle.
+    FunctionPointerCall(Namespace, CppEffectiveName),
+    /// As [`CppFunctionBody::FunctionPointerCall`], through a pointer to member
+    /// function called on the receiver, which keeps virtual dispatch. The
+    /// class is the receiver's; its [`ReceiverMutability`] decides whether the
+    /// pointer's type is `const`.
+    MemberPointerCall {
+        class: QualifiedName,
+        method: CppEffectiveName,
+        receiver_mutability: ReceiverMutability,
+    },
     /// A call to a member the receiver's class inherits from a base, made on
     /// the receiver cast to that base so that nothing the receiver's own class
     /// declares can decide which member is called.
@@ -846,6 +860,11 @@ pub(crate) struct CppFunction {
     /// method it overrides. Nothing else autocxx generates overrides anything,
     /// so nothing else is constrained.
     pub(crate) exception_specification: CppExceptionSpecification,
+    /// Whether the body runs inside handlers which pass a `std::exception` on
+    /// and replace anything else with a `std::runtime_error`, for a function
+    /// designated by `throws!`. cxx turns only a `std::exception` into an
+    /// `Err`; anything else would meet its `noexcept` shim and terminate.
+    pub(crate) catches_exceptions: bool,
 }
 
 /// Every combination of conversions which the rest of autocxx builds, and what

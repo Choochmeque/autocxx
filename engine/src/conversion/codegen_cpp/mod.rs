@@ -107,6 +107,13 @@ fn silence_deprecation(code: String) -> String {
     )
 }
 
+/// What a `throws!` function's wrapper throws in place of an exception which
+/// is not a `std::exception`, and so what Rust's `Err` says for one.
+static FOREIGN_EXCEPTION_MESSAGE: &str = "C++ threw an exception which is not a std::exception";
+
+/// The local a wrapper which calls through a typed pointer keeps it in.
+static TYPED_CALLEE: &str = "autocxx_callee";
+
 /// The class `name` whose static member functions a signature check reads a
 /// function's types with: `name::param_is<N, T>(p)` and
 /// `name::return_is<T>(p)` say whether parameter `N`, or the return type, of
@@ -1026,6 +1033,22 @@ impl<'a> CppCodeGenerator<'a> {
         // Whether we emit a global placement new, and therefore need <new> for
         // its declaration.
         let mut need_placement_new = false;
+        // The declaration of the typed pointer a call goes through, for the
+        // bodies which make one.
+        let callee_type = || -> Result<(String, String), ConvertErrorFromCpp> {
+            let ret = match &details.return_conversion {
+                Some(ret) => ret.unconverted_type(&self.original_name_map)?,
+                None => "void".to_string(),
+            };
+            let params: Result<Vec<_>, _> = details
+                .argument_conversion
+                .iter()
+                .skip(usize::from(is_a_method))
+                .map(|conv| conv.converted_type(&self.original_name_map))
+                .collect();
+            Ok((ret, params?.join(", ")))
+        };
+        let mut callee_declaration = String::new();
         let (mut underlying_function_call, field_assignments, need_allocators) = match &details
             .payload
         {
@@ -1100,6 +1123,41 @@ impl<'a> CppCodeGenerator<'a> {
                     )
                 }
             },
+            CppFunctionBody::FunctionPointerCall(ns, id) => {
+                let (ret, params) = callee_type()?;
+                let target = ns
+                    .into_iter()
+                    .cloned()
+                    .chain(std::iter::once(
+                        id.to_string_for_cpp_generation().to_string(),
+                    ))
+                    .map(|segment| format!("::{segment}"))
+                    .join("");
+                callee_declaration = format!("{ret} (*{TYPED_CALLEE})({params}) = {target}; ");
+                (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
+            }
+            CppFunctionBody::MemberPointerCall {
+                class,
+                method,
+                receiver_mutability,
+            } => {
+                let receiver = receiver.expect("a member function call with no receiver");
+                let (ret, params) = callee_type()?;
+                let class = self.namespaced_name(class);
+                let constness = match receiver_mutability {
+                    ReceiverMutability::Const => " const",
+                    ReceiverMutability::Mutable => "",
+                };
+                callee_declaration = format!(
+                    "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
+                    method.to_string_for_cpp_generation()
+                );
+                (
+                    format!("(({receiver}).*{TYPED_CALLEE})({arg_list})"),
+                    "".to_string(),
+                    false,
+                )
+            }
             CppFunctionBody::BaseClassMethodCall {
                 base_cpp_spelling: base,
                 method: id,
@@ -1211,6 +1269,16 @@ impl<'a> CppCodeGenerator<'a> {
         if !underlying_function_call.is_empty() {
             underlying_function_call = format!("{underlying_function_call};");
         }
+        // Everything the call and its conversions throw. A `std::exception`
+        // goes on to cxx as it is; anything else would terminate there.
+        if details.catches_exceptions {
+            underlying_function_call = format!(
+                "try {{ {underlying_function_call} }} \
+                 catch (const ::std::exception&) {{ throw; }} \
+                 catch (...) {{ throw ::std::runtime_error(\"{FOREIGN_EXCEPTION_MESSAGE}\"); }}"
+            );
+        }
+        let underlying_function_call = format!("{callee_declaration}{underlying_function_call}");
         let field_assignments =
             if let CppFunctionBody::ConstructSuperclass(superclass_name) = &details.payload {
                 let superclass_assignments = if field_assignments.is_empty() {
@@ -1245,6 +1313,10 @@ impl<'a> CppCodeGenerator<'a> {
         let mut headers = vec![Header::System("memory")];
         if need_placement_new {
             headers.push(Header::System("new"));
+        }
+        if details.catches_exceptions {
+            headers.push(Header::System("exception"));
+            headers.push(Header::System("stdexcept"));
         }
         if need_allocators {
             // `cstddef` for `std::size_t` and `std::max_align_t`, `new` for
