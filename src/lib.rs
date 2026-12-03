@@ -698,6 +698,35 @@ macro_rules! smart_pointer {
 /// constructor, whose Rust shape has nowhere to put a `Result` - counts as
 /// matched.
 ///
+/// # Wildcards
+///
+/// Two forms designate many functions at once, as if each had been named:
+/// * `throws!("*")` - every function
+/// * `throws!("Scope::*")` - every function under `Scope`, a namespace or a
+///   class: its free functions, methods, static methods and constructors, and
+///   those of the classes and namespaces nested in it
+///
+/// `Scope::*` matches a name containing `Scope::` as whole components with
+/// something after it. `throws!("ns::*")` matches `ns::f` and `ns::Goat::bleat`
+/// but not `otherns::f`. Like a name written without its namespaces, the scope
+/// may start anywhere in the name: `throws!("Goat::*")` matches `Goat::Goat`,
+/// `Goat::Kid::bleat` and `farm::Goat::bleat`.
+///
+/// A function is designated when any `throws!` matches it, by name or by
+/// wildcard. Every function a wildcard covers becomes fallible, including those
+/// which never throw, whose `Result` is always `Ok`; that includes the
+/// accessors autocxx generates for public data members and global variables.
+/// Copy and move constructors and destructors stay infallible, as they do when
+/// named. Scopes follow the same names as above: an inherited or
+/// using-declared member falls under the base which declares it, a member of a
+/// class template instantiation under any typedef for it, and a subclass's peer
+/// constructor under the peer class, `throws!("MySubclassCpp::*")`, not under
+/// the superclass. A virtual method of a class named in [`subclass!`] cannot be
+/// designated yet, so a wildcard reaching one fails to build.
+///
+/// A wildcard which matches no function is a build error. A `*` anywhere else
+/// in a `throws!` is refused, and no other directive takes wildcards.
+///
 /// # What arrives as `Err`
 ///
 /// Whatever the designated function throws. A `std::exception` keeps its own

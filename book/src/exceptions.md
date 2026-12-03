@@ -135,6 +135,9 @@ functions are marked as throwing:
 | `throws!("ns::do_something")` | Free function `do_something` in namespace `ns` |
 | `throws!("ns::MyClass::method")` | Method on a namespaced class |
 | `throws!("Outer::Inner::method")` | Method on a nested class |
+| `throws!("MyClass::*")` | Every function of `MyClass`, see [Wildcards](#wildcards) |
+| `throws!("ns::*")` | Every function in namespace `ns` |
+| `throws!("*")` | Every function |
 
 A nested class may also be named by the flattened `Outer_Inner` spelling
 autocxx knows it by, exactly as in `generate!`.
@@ -221,6 +224,94 @@ spellings; `throws!` and `smart_pointer!` take the C++ spelling as well.
 `movable!` names a class in full as C++ spells it, and is a build error where
 no bound `std::map` or `std::unordered_map` has that class as its mapped
 type (see [Maps](maps.md#inserting-class-values)).
+
+## Wildcards
+
+Two forms of `throws!` designate many functions at once:
+
+| Pattern | Matches |
+|---------|---------|
+| `throws!("*")` | Every function |
+| `throws!("Scope::*")` | Every function under `Scope`, a namespace or a class |
+
+A wildcard is shorthand for naming every function it covers. A function is
+designated when any `throws!` matches it, whether by name or by wildcard, so
+the two can be mixed freely.
+
+`Scope::*` matches a function whose full name contains `Scope::` as whole
+components with something after it. It reaches free functions, methods, static
+methods and constructors, the members of classes nested in the scope and the
+members of classes in nested namespaces:
+
+* `throws!("ns::*")` matches `ns::f` and `ns::Goat::bleat`. It does not match
+  `otherns::f`, since `otherns` is not `ns`.
+* `throws!("Goat::*")` matches `Goat::Goat`, `Goat::bleat` and
+  `Goat::Kid::bleat`.
+* Like a name written without its namespaces, a scope may start anywhere in the
+  name: `throws!("Goat::*")` also matches `farm::Goat::bleat`, and
+  `throws!("ns::*")` also matches `other::ns::f`. Write more of the scope,
+  `throws!("farm::Goat::*")`, to narrow it.
+
+A scope names classes and namespaces the way a name does. A member inherited
+from a base, or re-exported with `using Base::method;`, falls under the base:
+`throws!("Base::*")`. A member of a class template instantiation falls under
+any typedef for it. A subclass's peer constructor falls under the peer class,
+`throws!("MySubclassCpp::*")`, not under the superclass. The accessors autocxx
+generates for public data members and for global variables are named after
+the member or variable, so a wildcard covering them makes them fallible too.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <stdexcept>
+#include <cstdint>
+class Goat {
+public:
+    Goat(uint32_t horns) {
+        if (horns > 2) throw std::runtime_error(\"too many horns\");
+        horns_ = horns;
+    }
+    uint32_t horns() const { return horns_; }
+    void bleat(uint32_t times) const {
+        if (times == 0) throw std::runtime_error(\"silent goat\");
+    }
+private:
+    uint32_t horns_;
+};
+inline uint32_t count_goats() { return 3; }
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Goat")
+    generate!("count_goats")
+    throws!("Goat::*")
+}
+
+fn main() {
+    let goat = ffi::Goat::new(2).try_within_unique_ptr().ok().unwrap();
+    // Never throws, but is under Goat:: so it hands back a Result anyway.
+    assert_eq!(goat.horns().unwrap(), 2);
+    assert!(goat.bleat(0).is_err());
+    // Not under Goat::, so not designated.
+    assert_eq!(ffi::count_goats(), 3);
+}
+}
+)
+```
+
+Every function a wildcard covers becomes fallible, including those which never
+throw; their `Result` is always `Ok`. Copy and move constructors and
+destructors stay infallible, as they do when named (see
+[What a designation covers](#what-a-designation-covers)).
+
+A wildcard which matches no function is a build error, like any other
+`throws!` which matches nothing. A `*` anywhere else - `foo*`, `*::f`,
+`ns::*::f` - is refused where it is written. Only `throws!` takes wildcards.
 
 ## Constructors
 
@@ -437,6 +528,12 @@ The `cxx::Exception` type provides:
 * **Copy and move constructors and destructors**: these stay infallible
   whatever `throws!` says, as [What a designation covers](#what-a-designation-covers)
   explains, so one which throws terminates the process.
+
+* **Virtual methods of a class named in `subclass!`**: `autocxx` forwards these
+  through traits whose methods return plain values, so a designation reaching
+  one fails to build. That holds for the method's own name, for a wildcard
+  over its class and for `throws!("*")` in a block with `subclass!`. Name the
+  other functions individually there.
 
 * **A function which throws in spite of its own `noexcept`**: C++ itself calls
   `std::terminate` as the exception leaves such a function, before anything
