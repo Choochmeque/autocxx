@@ -28,6 +28,7 @@ use thiserror::Error;
 use crate::borrow_source::BorrowSource;
 use crate::derives::DeriveMap;
 use crate::enum_style::{EnumStyle, EnumStyleMap};
+use crate::exception_request::ExceptionRequest;
 use crate::stable_hash::stable_hash;
 use crate::{
     directives::{get_directives, BLOCK_FUNCTIONS, EXCEPTION, MOVABLE, RETURNS_BORROW_FROM},
@@ -749,7 +750,7 @@ impl IncludeCppConfig {
                     .chain(
                         self.pod_requests
                             .iter()
-                            .chain(self.exception_classes.0.iter())
+                            .chain(self.exception_classes())
                             .map(ToString::to_string)
                             .flat_map(bindgen_spellings),
                     )
@@ -920,12 +921,23 @@ impl IncludeCppConfig {
         self.movable.0.matches(|request| request == cpp_name)
     }
 
-    /// The classes `exception!` registers, in the order written, as C++
-    /// spells them. Deliberately not recorded as matched: the engine settles
-    /// each against the class it found, which says more than "matched
+    /// The classes and enums `exception!` registers, in the order written,
+    /// as C++ spells them. Deliberately not recorded as matched: the engine
+    /// settles each against the type it found, which says more than "matched
     /// nothing" can.
     pub fn exception_classes(&self) -> impl Iterator<Item = &str> {
-        self.exception_classes.0.iter()
+        self.exception_requests()
+            .filter_map(|request| match request {
+                ExceptionRequest::Named(name) => Some(name),
+                _ => None,
+            })
+    }
+
+    /// Everything `exception!` registers, in the order written.
+    pub fn exception_requests(&self) -> impl Iterator<Item = ExceptionRequest<'_>> {
+        self.exception_classes.0.iter().map(|request| {
+            ExceptionRequest::new(request).expect("exception! refuses what it cannot register")
+        })
     }
 
     /// Whether an `exception!` directive names `cpp_name`, which is asked on
@@ -1220,7 +1232,7 @@ impl ToTokens for IncludeCppConfig {
 #[cfg(test)]
 mod parse_tests {
     use crate::config::{BorrowSourceMatch, ThrowsDesignation, UnsafePolicy};
-    use crate::{BorrowSource, ConfigHash, EnumStyle, IncludeCppConfig};
+    use crate::{BorrowSource, ConfigHash, EnumStyle, ExceptionRequest, IncludeCppConfig};
     use syn::parse_quote;
 
     #[test]
@@ -1840,6 +1852,58 @@ mod parse_tests {
         }
     }
 
+    /// Strings and scalars `exception!` registers are known without the
+    /// headers: none is an allowlist entry or a class for the engine to find,
+    /// and each is kept, in order, among the requests.
+    #[test]
+    fn test_exception_values_are_not_classes() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate!("parse")
+            exception!("std::string")
+            exception!("Plain")
+            exception!("const char*")
+            exception!("int")
+            exception!("int32_t")
+        };
+        assert_eq!(config.exception_classes().collect::<Vec<_>>(), ["Plain"]);
+        assert_eq!(
+            config.exception_requests().collect::<Vec<_>>(),
+            [
+                ExceptionRequest::Text(crate::ThrownText::StdString),
+                ExceptionRequest::Named("Plain"),
+                ExceptionRequest::Text(crate::ThrownText::ConstCharPointer),
+                ExceptionRequest::Scalar("int"),
+                ExceptionRequest::Scalar("int32_t"),
+            ]
+        );
+        let allowlist: Vec<String> = config.bindgen_allowlist().unwrap().collect();
+        for spelling in ["std::string", "const char*", "int", "int32_t"] {
+            assert!(
+                !allowlist.iter().any(|entry| entry == spelling),
+                "{spelling}"
+            );
+            assert!(!config.is_on_allowlist(spelling), "{spelling}");
+        }
+        assert!(config.is_on_allowlist("Plain"));
+    }
+
+    /// A type `exception!` does not register is refused where it is written.
+    #[test]
+    fn test_exception_refuses_unregistrable_types() {
+        for request in ["int&", "void*", "std::string_view", "int[2]"] {
+            let err = syn::parse2::<IncludeCppConfig>(quote::quote! {
+                exception!(#request)
+            })
+            .err()
+            .unwrap();
+            assert!(
+                err.to_string()
+                    .contains("std::string, const char* or char*"),
+                "{err}"
+            );
+        }
+    }
+
     #[cfg(feature = "reproduction_case")]
     #[test]
     fn test_exception_reproduction_case_round_trips() {
@@ -1847,12 +1911,18 @@ mod parse_tests {
             generate_all!()
             exception!("ns::Outer::Error")
             exception!("Plain")
+            exception!("const char *")
+            exception!("unsigned")
         };
         let reparsed: IncludeCppConfig =
             syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
         assert_eq!(
             reparsed.exception_classes().collect::<Vec<_>>(),
             ["ns::Outer::Error", "Plain"]
+        );
+        assert_eq!(
+            reparsed.exception_requests().collect::<Vec<_>>(),
+            config.exception_requests().collect::<Vec<_>>()
         );
         assert_eq!(reparsed.get_hash(), config.get_hash());
     }

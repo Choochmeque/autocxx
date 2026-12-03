@@ -20,6 +20,7 @@ use syn::parse::ParseStream;
 
 use crate::borrow_source::{BorrowSource, BorrowSourceError};
 use crate::config::AllowlistErr;
+use crate::exception_request::ExceptionRequest;
 
 #[cfg(feature = "reproduction_case")]
 use crate::config::Allowlist;
@@ -397,7 +398,7 @@ where
 }
 
 /// `exception!`, which is a [`StringList`] except that it refuses what
-/// cannot name a class.
+/// cannot name a type it registers.
 struct ExceptionDirective;
 
 impl Directive for ExceptionDirective {
@@ -409,16 +410,7 @@ impl Directive for ExceptionDirective {
     ) -> ParseResult<()> {
         let val: syn::LitStr = args.parse()?;
         let request = val.value();
-        if request.is_empty() || request.contains('*') {
-            return Err(syn::Error::new(
-                val.span(),
-                format!(
-                    "exception!(\"{request}\") does not name a class. Name one class as C++ \
-                     spells it, with its namespaces and any enclosing classes: \
-                     exception!(\"ns::Outer::Error\")."
-                ),
-            ));
-        }
+        ExceptionRequest::new(&request).map_err(|message| syn::Error::new(val.span(), message))?;
         config.exception_classes.0.push(request);
         Ok(())
     }
@@ -428,7 +420,7 @@ impl Directive for ExceptionDirective {
         &self,
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
-        Box::new(config.exception_classes().map(|val| {
+        Box::new(config.exception_classes.0.iter().map(|val| {
             quote! {
                 #val
             }

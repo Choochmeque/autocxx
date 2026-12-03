@@ -14,6 +14,7 @@ mod cpp_names;
 mod derives;
 mod directives;
 mod enum_style;
+mod exception_request;
 pub mod file_locations;
 mod multi_bindings;
 mod path;
@@ -29,6 +30,7 @@ pub use config::{
 pub use derives::DeriveMap;
 pub use directives::{EXCEPTION, MOVABLE, RETURNS_BORROW_FROM};
 pub use enum_style::EnumStyle;
+pub use exception_request::{ExceptionRequest, ThrownText};
 use file_locations::FileLocationStrategy;
 pub use multi_bindings::{ConflictingBindingsErr, MultiBindings, MultiBindingsErr};
 pub use path::RustPath;
