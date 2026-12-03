@@ -1,0 +1,6 @@
+#include "parser.h"
+safety!(unsafe_ffi)
+generate!("parse")
+throws!("parse")
+exception!("ParseError")
+exception!("ns::Outer::Error")

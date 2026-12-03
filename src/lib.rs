@@ -35,7 +35,9 @@ mod value_param;
 mod volatile;
 
 pub use argv::{ArgvError, ArgvHolder};
-pub use exception::Exception;
+pub use exception::{Exception, ExceptionClass, ExceptionType};
+#[doc(hidden)]
+pub use exception::{ExceptionClasses, ExceptionSlot, ExceptionValue};
 pub use fallible::{StackSlot, TryWithinBox, TryWithinUniquePtr};
 pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,
@@ -669,7 +671,8 @@ macro_rules! smart_pointer {
 /// `Result<T, autocxx::Exception>` instead of `T`, allowing the caller
 /// to handle C++ exceptions that propagate across the FFI boundary. See
 /// [`Exception`] for what the error offers and how it converts to and from
-/// [`cxx::Exception`].
+/// [`cxx::Exception`]. See [`exception!`] for keeping a copy of a class C++
+/// throws.
 ///
 /// The syntax is:
 /// `throws!("function_name")`
@@ -746,8 +749,10 @@ macro_rules! smart_pointer {
 ///
 /// Whatever the designated function throws. A `std::exception` keeps its own
 /// `what()`. Anything else, an `int` or a class deriving from nothing, arrives
-/// with the message `C++ threw an exception which is not a std::exception` and
-/// the value thrown is not kept. A function nobody designated still terminates
+/// with the message `C++ threw an exception which is not a std::exception`.
+/// The value thrown is not kept, unless its type is registered with
+/// [`exception!`]: then the [`Exception`] holds a copy, which
+/// [`Exception::take_as`] hands over. A function nobody designated still terminates
 /// the process when it throws, as do a copy or move constructor, a destructor
 /// and a function which throws in spite of its own `noexcept`.
 ///
@@ -778,6 +783,153 @@ macro_rules! smart_pointer {
 /// [include_cpp] - see [include_cpp] for general information.
 #[macro_export]
 macro_rules! throws {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
+/// Registers a C++ type which a [`throws!`] function may throw, so that the
+/// [`Exception`] the function returns can hand over a copy of the thrown
+/// object: a class, a string, a scalar or an enum.
+///
+/// The syntax is:
+/// `exception!("ns::ParseError")`, `exception!("std::string")`,
+/// `exception!("int")`
+///
+/// ```ignore
+/// include_cpp! {
+///     #include "parser.h"
+///     safety!(unsafe_ffi)
+///     generate!("parse")
+///     throws!("parse")
+///     exception!("ParseError")
+/// }
+///
+/// match ffi::parse(input) {
+///     Ok(v) => v,
+///     Err(mut e) => match e.take_as::<ffi::ParseError>() {
+///         Some(pe) => report(pe.line(), pe.column()),
+///         None => eprintln!("{e}"),
+///     },
+/// }
+/// ```
+///
+/// Name the class as C++ spells it, with its namespaces and any enclosing
+/// classes: `exception!("ns::Outer::Error")`, or `ns::Outer_Error` as
+/// [`generate`] names a nested class. Registering a class also generates it,
+/// with its methods, exactly as [`generate`] would, so the copy has the
+/// ordinary bindings; naming it in [`generate`] as well, or using
+/// [`generate_all`], changes nothing. A name which matches no class is a build
+/// error, as are a class which is abstract, one C++ cannot copy and one Rust
+/// cannot own through a [`cxx::UniquePtr`]. The definition of the class must
+/// be visible to the headers the block includes.
+///
+/// # What is copied
+///
+/// When a `throws!` function of the block throws, autocxx copies what was
+/// thrown once for each registered class it is, while the exception is being
+/// caught: the class thrown and each registered class it derives from.
+/// Each copy is what a C++ `catch (const T&)` would see, made by `T`'s copy
+/// constructor, so a copy as a base class is sliced and its virtual methods
+/// run the base's versions. [`Exception::is`] tells the classes apart and
+/// [`Exception::take_as`] hands a copy over; a class nobody registered can
+/// only be recognised as the nearest registered class it derives from. A copy
+/// constructor which throws leaves no copy. The error still arrives.
+///
+/// Each `include_cpp!` block answers for the classes it registers: an error
+/// from one block's function holds no copy for a class only another block
+/// registers. Register a class in one block of a program only, as with
+/// `generate!`: two blocks which both generate a class define its bindings
+/// twice and the program does not link.
+///
+/// Nothing changes for a block which uses no `exception!`. Where one does,
+/// a successful call allocates nothing: copies are only made on the error
+/// path.
+///
+/// # Strings, scalars and enums
+///
+/// A thrown string, number or enum value is registered and read the same
+/// way. [`Exception::what`] never carries a thrown string: its message is
+/// the fixed one for anything which is not a `std::exception`.
+///
+/// ```ignore
+/// include_cpp! {
+///     #include "valve.h"
+///     safety!(unsafe_ffi)
+///     generate!("open_valve")
+///     throws!("open_valve")
+///     exception!("const char*")
+///     exception!("int")
+///     exception!("ValveState")
+/// }
+///
+/// let mut e = ffi::open_valve().unwrap_err();
+/// if let Some(text) = e.take_as::<cxx::CxxString>() {
+///     eprintln!("{}", text.to_string_lossy());
+/// } else if let Some(code) = e.take_as::<autocxx::c_int>() {
+///     eprintln!("error {}", code.0);
+/// } else if let Some(ffi::ValveState::Stuck) = e.take_as::<ffi::ValveState>() {
+///     eprintln!("the valve is stuck");
+/// }
+/// ```
+///
+/// What it accepts, and what [`Exception::take_as`] hands over for each:
+///
+/// * `std::string`, `const char*` and `char*`: a
+///   `cxx::UniquePtr<cxx::CxxString>`. A thrown `const char*` or `char*` is
+///   copied into a `std::string` where it is caught, so the text no longer
+///   depends on the pointer once the call returns; a null pointer gives no
+///   copy. What the pointer must point at is part of the promise below.
+///   `const char*` and `char*` mean the same here: either keeps a thrown
+///   string literal as well as a thrown `char*`. `take_as::<CxxString>()`
+///   gives the text of a thrown string of any kind the block registers.
+/// * A C++ enum, scoped or not, named like a class: the Rust enum autocxx
+///   generates for it, by value. Registering it generates it. A thrown value
+///   which is none of its enumerators is not handed over.
+/// * `bool`, `char`, the sized integer typedefs from `int8_t` to `uint64_t`,
+///   `signed char`, `unsigned char`, `short`, `int`, `long`, `long long` and
+///   their `unsigned` forms, `size_t`, `float` and `double`: the value, as
+///   the Rust type autocxx gives that C++ type in a function signature. `int`
+///   is [`c_int`], `int32_t` is `i32`, `size_t` is `usize`, `char` is
+///   [`std::os::raw::c_char`] and `double` is `f64`.
+///
+/// A scalar is matched by the exact C++ type thrown, as a C++ `catch` matches
+/// it, with no conversion: `throw 5;` throws an `int`, which
+/// `exception!("long")` does not keep. Two spellings of one C++ type, `int`
+/// and `int32_t` say, each keep the value under the Rust type of that
+/// spelling. References, other pointers, arrays, `void`, wide and Unicode
+/// strings and characters, `std::string_view`, `long double` and typedefs
+/// are refused.
+///
+/// # This is an unchecked promise
+///
+/// Registering `const char*` or `char*` is a promise that every such pointer
+/// a designated function throws is null or points at text ending in a NUL
+/// byte which is still alive when the exception is caught, such as a string
+/// literal. The text is read where the wrapper catches it, after the throwing
+/// function's frames are gone, so a pointer into a local buffer or a local
+/// `std::string` does not keep it. `std::string`, a scalar or an enum asks
+/// nothing of you. The promise below is about classes.
+///
+/// The copies live in the [`Exception`], which is `Send` and `Sync` and so may
+/// travel to another thread, be taken there and be destroyed there. autocxx
+/// cannot see what a class's copy constructor and destructor do, so
+/// registering a class is your word that:
+///
+/// 1. copying an object of it is safe even while the same exception object is
+///    being caught and copied on two threads at once;
+/// 2. a copy stays valid after the original exception and the call's
+///    arguments are gone, so it holds no pointer or reference into either;
+/// 3. a copy may be used and destroyed on a thread other than the one which
+///    made it.
+///
+/// An ordinary exception class holding a message and some numbers keeps all
+/// three. One holding a pointer back into the object which threw it, or
+/// relying on thread-local state, does not. Safe Rust holding its copy may then
+/// reach freed memory or race, with no `unsafe` block anywhere near the call.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! exception {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 

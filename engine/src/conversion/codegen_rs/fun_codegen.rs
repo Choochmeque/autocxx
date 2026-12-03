@@ -26,6 +26,7 @@ use super::{
     utils::generate_cxx_use_stmt,
     ImplBlockDetails, MaybeUnsafeStmt, RsCodegenResult, TraitImplBlockDetails,
 };
+use crate::conversion::generated_names;
 use crate::{
     conversion::{
         analysis::bridge_type_names::BridgeTypeNames,
@@ -93,6 +94,7 @@ pub(super) fn gen_function(
     non_pod_types: &HashSet<QualifiedName>,
     types_with_no_rust_storage: &HashSet<QualifiedName>,
     bridge_type_names: &BridgeTypeNames,
+    exception_copies: Option<&Ident>,
 ) -> RsCodegenResult {
     if analysis.ignore_reason.is_err() || !analysis.externally_callable {
         return RsCodegenResult::default();
@@ -108,6 +110,17 @@ pub(super) fn gen_function(
     let vis = analysis.vis;
     let kind = analysis.kind;
     let may_throw = analysis.may_throw;
+    // Where the block registers `exception!` classes, every `throws!`
+    // function's C++ wrapper takes one more parameter, through which it hands
+    // back the copies it made: see `CppCodeGenerator::generate_exception_capture`.
+    let exception_copies = exception_copies.filter(|_| may_throw);
+    let exception_slot = exception_copies.map(|_| {
+        make_ident(generated_names::exception_slot_param(|name| {
+            param_details
+                .iter()
+                .any(|pd| pd.name.to_token_stream().to_string() == name)
+        }))
+    });
     // What C++ documented, then autocxx's own note about the name it had to
     // give this - which only exists where the two names differ.
     let mut doc_attrs = minisynize_vec(fun.doc_attrs);
@@ -134,6 +147,7 @@ pub(super) fn gen_function(
         ret_type: &ret_type,
         ret_conversion: &ret_conversion,
         may_throw,
+        exception_slot: exception_slot.as_ref(),
     };
     // In rare occasions, we might need to give an explicit lifetime.
     let (lifetime_tokens, params, ret_type) = add_explicit_lifetime_if_necessary(
@@ -203,8 +217,11 @@ pub(super) fn gen_function(
     // well-known types should be unqualified already (e.g. just UniquePtr)
     // and the following code will act to unqualify only those types
     // which the user has declared.
-    let params = unqualify_params_minisyn(params, bridge_type_names);
+    let mut params = unqualify_params_minisyn(params, bridge_type_names);
     let ret_type = unqualify_ret_type(ret_type.into_owned(), bridge_type_names);
+    if let (Some(copies), Some(slot)) = (exception_copies, &exception_slot) {
+        params.push(parse_quote! { #slot: *mut *mut #copies });
+    }
 
     // For functions marked as throwing, wrap the return type in Result for the cxx bridge.
     // cxx will catch C++ exceptions and convert them to cxx::Exception, which
@@ -231,7 +248,12 @@ pub(super) fn gen_function(
             .unwrap()
     };
     // At last, actually generate the cxx::bridge entry.
-    let bridge_unsafety = analysis.requires_unsafe.bridge_token();
+    // cxx insists on `unsafe` for the slot's raw pointer. The Rust wrapper is
+    // the only caller. Its own safety is unchanged.
+    let bridge_unsafety = match exception_copies {
+        Some(_) => Some(parse_quote! { unsafe }),
+        None => analysis.requires_unsafe.bridge_token(),
+    };
     let extern_c_mod_item = ForeignItem::Fn(parse_quote!(
         #(#namespace_attr)*
         #(#cpp_name_attr)*
@@ -350,6 +372,9 @@ struct FnGenerator<'a> {
     deprecation: &'a Option<Attribute>,
     non_pod_types: &'a HashSet<QualifiedName>,
     may_throw: bool,
+    /// The hidden parameter through which the C++ wrapper hands back copies
+    /// of the thrown object, where the bridge function takes one.
+    exception_slot: Option<&'a crate::minisyn::Ident>,
 }
 
 impl<'a> FnGenerator<'a> {
@@ -409,6 +434,17 @@ impl<'a> FnGenerator<'a> {
                 }
             }
         }
+        // Made where the call is made, inside the closure for a placement
+        // return. Owned from before the call until the error takes it. Dropped
+        // on every other path, it destroys what it holds.
+        let slot = self.exception_slot;
+        if let Some(slot) = slot {
+            let classes = make_ident(generated_names::EXCEPTION_CLASSES_STATIC);
+            local_variables.push(MaybeUnsafeStmt::Normal(quote! {
+                let mut #slot = autocxx::ExceptionSlot::new(&output::#classes);
+            }));
+            arg_list.push(quote! { #slot.as_mut_ptr() });
+        }
         if let Some(parameter_reordering) = &parameter_reordering {
             wrapper_params = Self::reorder_parameters(wrapper_params, parameter_reordering);
         }
@@ -431,13 +467,22 @@ impl<'a> FnGenerator<'a> {
         // error `?` converts to `autocxx::Exception` - except for a placement
         // return, where the closure below is itself required to return
         // `Result<(), autocxx::Exception>`, so the error is converted in place.
-        let bridge_call = if self.may_throw && !is_placement_return {
+        let to_exception = if let Some(slot) = slot {
+            quote! { |e| #slot.into_exception(e) }
+        } else {
+            quote! { autocxx::Exception::from }
+        };
+        let bridge_call = if self.may_throw && !is_placement_return && slot.is_none() {
             quote! {
                 cxxbridge::#cxxbridge_name ( #(#arg_list),* )?
             }
+        } else if self.may_throw && !is_placement_return {
+            quote! {
+                cxxbridge::#cxxbridge_name ( #(#arg_list),* ).map_err(#to_exception)?
+            }
         } else if self.may_throw {
             quote! {
-                cxxbridge::#cxxbridge_name ( #(#arg_list),* ).map_err(autocxx::Exception::from)
+                cxxbridge::#cxxbridge_name ( #(#arg_list),* ).map_err(#to_exception)
             }
         } else {
             quote! {
@@ -447,6 +492,7 @@ impl<'a> FnGenerator<'a> {
         let call_body = MaybeUnsafeStmt::maybe_unsafe(
             bridge_call,
             any_conversion_requires_unsafe
+                || slot.is_some()
                 || matches!(
                     self.unsafety,
                     UnsafetyNeeded::JustBridge | UnsafetyNeeded::Always
@@ -528,6 +574,7 @@ impl<'a> FnGenerator<'a> {
             call_stmts.push(call_body);
             call_stmts
         };
+        let has_statements = call_stmts.len() > 1;
         let call_body = maybe_unsafes_to_tokens(call_stmts, context_is_unsafe);
 
         // If the function may throw, wrap the call body in Ok() and the return
@@ -537,7 +584,12 @@ impl<'a> FnGenerator<'a> {
         // before it was attempted.
         let (call_body, ret_type) = if self.may_throw && !is_placement_return {
             // Qualified: the wrapper's module may hold a C++ function named `Ok`.
-            let wrapped_body = quote! { ::core::result::Result::Ok(#call_body) };
+            // A block where statements come before the call.
+            let wrapped_body = if has_statements {
+                quote! { ::core::result::Result::Ok({ #call_body }) }
+            } else {
+                quote! { ::core::result::Result::Ok(#call_body) }
+            };
             let wrapped_ret_type = match ret_type.as_ref() {
                 ReturnType::Default => {
                     Cow::Owned(parse_quote! { -> Result<(), autocxx::Exception> })

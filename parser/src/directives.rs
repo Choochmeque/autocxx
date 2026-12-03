@@ -20,6 +20,7 @@ use syn::parse::ParseStream;
 
 use crate::borrow_source::{BorrowSource, BorrowSourceError};
 use crate::config::AllowlistErr;
+use crate::exception_request::ExceptionRequest;
 
 #[cfg(feature = "reproduction_case")]
 use crate::config::Allowlist;
@@ -51,6 +52,10 @@ pub const RETURNS_BORROW_FROM: &str = "returns_borrow_from";
 /// as `BLOCK_FUNCTIONS` above. Also read by the engine, which reports a
 /// `movable!` naming no mapped class in its own words.
 pub const MOVABLE: &str = "movable";
+
+/// The name of the `exception!` directive. Also read by the engine, which
+/// names the directive in what it reports about one.
+pub const EXCEPTION: &str = "exception";
 
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
@@ -121,6 +126,7 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
                 |config| &config.movable.0,
             )),
         );
+        need_exclamation.insert(EXCEPTION.into(), Box::new(ExceptionDirective));
         need_exclamation.insert(
             "parse_only".into(),
             Box::new(BoolFlag(
@@ -384,6 +390,37 @@ where
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         Box::new(self.1(config).iter().map(|val| {
+            quote! {
+                #val
+            }
+        }))
+    }
+}
+
+/// `exception!`, which is a [`StringList`] except that it refuses what
+/// cannot name a type it registers.
+struct ExceptionDirective;
+
+impl Directive for ExceptionDirective {
+    fn parse(
+        &self,
+        args: ParseStream,
+        config: &mut IncludeCppConfig,
+        _ident_span: &Span,
+    ) -> ParseResult<()> {
+        let val: syn::LitStr = args.parse()?;
+        let request = val.value();
+        ExceptionRequest::new(&request).map_err(|message| syn::Error::new(val.span(), message))?;
+        config.exception_classes.0.push(request);
+        Ok(())
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    fn output<'a>(
+        &self,
+        config: &'a IncludeCppConfig,
+    ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
+        Box::new(config.exception_classes.0.iter().map(|val| {
             quote! {
                 #val
             }

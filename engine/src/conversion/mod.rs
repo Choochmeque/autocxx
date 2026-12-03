@@ -18,6 +18,7 @@ mod convert_error;
 mod derives;
 mod doc_attr;
 mod error_reporter;
+mod exception_classes;
 pub(crate) mod generated_names;
 mod inner_type_traits;
 mod layout_assertions;
@@ -34,6 +35,7 @@ use autocxx_parser::{
 pub(crate) use codegen_cpp::CppCodeGenerator;
 pub(crate) use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
+use exception_classes::ExceptionClasses;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
@@ -303,6 +305,8 @@ impl<'a> BridgeConverter<'a> {
                 // which generated nothing *usable*, say - gets to make it
                 // first.
                 confirm_name_matching_directives_matched(self.config).map_err(ConvertError::Cpp)?;
+                let exception_classes = ExceptionClasses::find(self.config, &analyzed_apis)
+                    .map_err(ConvertError::Cpp)?;
                 // And finally pass them to the code gen phases, which outputs
                 // code suitable for cxx to consume.
                 let cxxgen_header_name = codegen_options
@@ -315,8 +319,11 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     &codegen_options.cpp_codegen_options,
                     &cxxgen_header_name,
-                    &parse_observations.shadowed_types,
-                    self.wchar_t_size,
+                    &CppCodegenInputs {
+                        shadowed_types: &parse_observations.shadowed_types,
+                        wchar_t_size: self.wchar_t_size,
+                        exception_classes: &exception_classes,
+                    },
                 )
                 .map_err(ConvertError::Cpp)?;
                 let rs = RsCodeGenerator::generate_rs_code(
@@ -330,6 +337,7 @@ impl<'a> BridgeConverter<'a> {
                         parse_observations: &parse_observations,
                         bridge_type_names: &bridge_type_names,
                         derive_requests: &derive_requests,
+                        exception_classes: &exception_classes,
                     },
                 );
                 Ok(CodegenResults {
@@ -355,6 +363,16 @@ pub(crate) struct ParseObservations {
     pub(crate) names_duplicated_by_bindgen: HashSet<QualifiedName>,
 }
 
+/// What the C++ code generator needs to know beyond the `Api`s themselves.
+pub(crate) struct CppCodegenInputs<'a> {
+    /// See [`ParseObservations::shadowed_types`].
+    pub(crate) shadowed_types: &'a HashSet<QualifiedName>,
+    /// The width of `wchar_t` the bindings were generated for.
+    pub(crate) wchar_t_size: u32,
+    /// See [`ExceptionClasses`].
+    pub(crate) exception_classes: &'a ExceptionClasses,
+}
+
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
 pub(crate) struct RsCodegenInputs<'a> {
     /// See [`ParseObservations`].
@@ -364,6 +382,8 @@ pub(crate) struct RsCodegenInputs<'a> {
     /// The traits each type's `derive!` directives asked for. See
     /// [`derives::resolve_derive_directives`].
     pub(crate) derive_requests: &'a derives::DeriveRequests,
+    /// See [`ExceptionClasses`].
+    pub(crate) exception_classes: &'a ExceptionClasses,
 }
 
 /// The names which bindgen defined more than once, and which `ApiVec` therefore

@@ -69041,3 +69041,1931 @@ fn test_exception_type_beside_a_function_named_ok() {
         None,
     );
 }
+
+/// The classes the `exception!` tests throw, each of which counts its live
+/// objects in `tx_live`, so that a test can see every copy autocxx made being
+/// destroyed exactly once.
+const TYPED_EXCEPTION_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <exception>
+    #include <memory>
+    #include <stdexcept>
+    inline int32_t& tx_live() {
+        static int32_t live = 0;
+        return live;
+    }
+    inline int32_t tx_live_count() { return tx_live(); }
+    class tx_ParseError : public std::runtime_error {
+    public:
+        tx_ParseError(uint32_t line, uint32_t column)
+            : std::runtime_error(\"tx parse error\"), line_(line), column_(column) {
+            ++tx_live();
+        }
+        tx_ParseError(const tx_ParseError& other)
+            : std::runtime_error(other), line_(other.line_), column_(other.column_) {
+            ++tx_live();
+        }
+        ~tx_ParseError() { --tx_live(); }
+        uint32_t line() const { return line_; }
+        uint32_t column() const { return column_; }
+    private:
+        uint32_t line_;
+        uint32_t column_;
+    };
+    inline uint32_t tx_parse(uint32_t x) {
+        if (x == 0u) throw tx_ParseError(3u, 7u);
+        return x;
+    }
+    class tx_Parser {
+    public:
+        explicit tx_Parser(uint32_t x) : x_(x) {
+            if (x == 0u) throw tx_ParseError(1u, 2u);
+        }
+        uint32_t parse(uint32_t y) {
+            if (y == 0u) throw tx_ParseError(x_, 10u);
+            return y;
+        }
+        uint32_t peek(uint32_t y) const {
+            if (y == 0u) throw tx_ParseError(x_, 11u);
+            return y;
+        }
+        static uint32_t check(uint32_t y) {
+            if (y == 0u) throw tx_ParseError(5u, 12u);
+            return y;
+        }
+        uint32_t get() const { return x_; }
+    private:
+        uint32_t x_;
+    };
+    inline tx_Parser tx_build(uint32_t x) {
+        if (x == 0u) throw tx_ParseError(4u, 13u);
+        return tx_Parser(x);
+    }
+    class tx_Base {
+    public:
+        virtual ~tx_Base() {}
+        virtual uint32_t act(uint32_t y) const { return y; }
+    };
+    class tx_Derived : public tx_Base {
+    public:
+        uint32_t act(uint32_t y) const override {
+            if (y == 0u) throw tx_ParseError(8u, 9u);
+            return y;
+        }
+    };
+    inline std::unique_ptr<tx_Base> tx_make_derived() {
+        return std::unique_ptr<tx_Base>(new tx_Derived());
+    }
+    class tx_Plain {
+    public:
+        explicit tx_Plain(uint32_t code) : code_(code) { ++tx_live(); }
+        tx_Plain(const tx_Plain& other) : code_(other.code_) { ++tx_live(); }
+        ~tx_Plain() { --tx_live(); }
+        uint32_t code() const { return code_; }
+    private:
+        uint32_t code_;
+    };
+    inline void tx_throw_plain(uint32_t code) { throw tx_Plain(code); }
+    inline void tx_throw_int() { throw 3; }
+    inline void tx_throw_std() { throw std::runtime_error(\"tx std\"); }
+    class tx_Fragile : public std::exception {
+    public:
+        tx_Fragile() { ++tx_live(); }
+        tx_Fragile(tx_Fragile&&) noexcept : std::exception() { ++tx_live(); }
+        tx_Fragile(const tx_Fragile&) : std::exception() {
+            throw std::runtime_error(\"tx fragile copy\");
+        }
+        ~tx_Fragile() { --tx_live(); }
+        const char* what() const noexcept override { return \"tx fragile\"; }
+    };
+    inline void tx_throw_fragile() { throw tx_Fragile(); }
+    class tx_A : public std::exception {
+    public:
+        explicit tx_A(uint32_t value) : value_(value) { ++tx_live(); }
+        tx_A(const tx_A& other) : std::exception(other), value_(other.value_) { ++tx_live(); }
+        ~tx_A() { --tx_live(); }
+        uint32_t value() const { return value_; }
+        virtual uint32_t level() const { return 1u; }
+        const char* what() const noexcept override { return \"tx A\"; }
+    private:
+        uint32_t value_;
+    };
+    class tx_B : public tx_A {
+    public:
+        explicit tx_B(uint32_t value) : tx_A(value) {}
+        uint32_t level() const override { return 2u; }
+    };
+    class tx_C : public tx_B {
+    public:
+        explicit tx_C(uint32_t value) : tx_B(value) {}
+        uint32_t level() const override { return 3u; }
+    };
+    class tx_D : public tx_B {
+    public:
+        explicit tx_D(uint32_t value) : tx_B(value) {}
+        uint32_t level() const override { return 4u; }
+    };
+    inline void tx_throw_level(uint32_t which) {
+        if (which == 1u) throw tx_A(10u);
+        if (which == 2u) throw tx_B(20u);
+        if (which == 3u) throw tx_C(30u);
+        throw tx_D(40u);
+    }
+"};
+
+fn typed_exception_directives() -> TokenStream {
+    quote! {
+        generate!("tx_live_count")
+        generate!("tx_parse")
+        generate!("tx_Parser")
+        generate!("tx_build")
+        generate!("tx_Base")
+        generate!("tx_make_derived")
+        generate!("tx_throw_plain")
+        generate!("tx_throw_int")
+        generate!("tx_throw_std")
+        generate!("tx_throw_fragile")
+        generate!("tx_throw_level")
+        throws!("tx_parse")
+        throws!("tx_Parser::tx_Parser")
+        throws!("tx_Parser::parse")
+        throws!("tx_Parser::peek")
+        throws!("tx_Parser::check")
+        throws!("tx_build")
+        throws!("tx_Base::act")
+        throws!("tx_throw_plain")
+        throws!("tx_throw_int")
+        throws!("tx_throw_std")
+        throws!("tx_throw_fragile")
+        throws!("tx_throw_level")
+        exception!("tx_ParseError")
+        exception!("tx_Plain")
+        exception!("tx_Fragile")
+        exception!("tx_A")
+        exception!("tx_B")
+        exception!("tx_C")
+    }
+}
+
+fn run_typed_exception_test(rs: TokenStream) {
+    run_test_ex(
+        "",
+        TYPED_EXCEPTION_HDR,
+        rs,
+        typed_exception_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// `take_as` hands over a copy of what each kind of `throws!` binding threw,
+/// with its getters. The message stays readable after it is taken.
+#[test]
+fn test_exception_class_from_every_kind_of_binding() {
+    run_typed_exception_test(quote! {
+        fn position(mut e: autocxx::Exception) -> (u32, u32) {
+            assert!(e.is::<ffi::tx_ParseError>());
+            let pe: cxx::UniquePtr<ffi::tx_ParseError> =
+                e.take_as::<ffi::tx_ParseError>().expect("a copy of the thrown object");
+            assert_eq!(e.what(), "tx parse error");
+            assert_eq!(e.to_string(), "tx parse error");
+            (pe.line(), pe.column())
+        }
+        match ffi::tx_parse(0) {
+            Ok(_) => panic!("tx_parse(0) returned"),
+            Err(mut e) => {
+                if e.is::<ffi::tx_ParseError>() {
+                    match e.take_as::<ffi::tx_ParseError>() {
+                        Some(pe) => assert_eq!((pe.line(), pe.column()), (3, 7)),
+                        None => panic!("no copy: {e}"),
+                    }
+                } else {
+                    panic!("not a tx_ParseError: {e}");
+                }
+            }
+        }
+        assert_eq!(ffi::tx_parse(2).ok(), Some(2));
+
+        let mut p = ffi::tx_Parser::new(6).try_within_unique_ptr().ok().unwrap();
+        assert_eq!(position(p.pin_mut().parse(0).err().unwrap()), (6, 10));
+        assert_eq!(position(p.peek(0).err().unwrap()), (6, 11));
+        assert_eq!(position(ffi::tx_Parser::check(0).err().unwrap()), (5, 12));
+        assert_eq!(p.peek(1).ok(), Some(1));
+
+        let b = ffi::tx_make_derived();
+        assert_eq!(position(b.act(0).err().unwrap()), (8, 9));
+
+        assert_eq!(
+            position(ffi::tx_Parser::new(0).try_within_unique_ptr().err().unwrap()),
+            (1, 2)
+        );
+        assert_eq!(
+            position(ffi::tx_Parser::new(0).try_within_box().err().unwrap()),
+            (1, 2)
+        );
+        assert_eq!(
+            position(ffi::tx_Parser::new(0).try_within_cpp_pin().err().unwrap()),
+            (1, 2)
+        );
+        {
+            autocxx::stack_slot!(slot);
+            let on_stack = slot.try_emplace(ffi::tx_Parser::new(0));
+            assert_eq!(position(on_stack.err().unwrap()), (1, 2));
+        }
+        assert_eq!(
+            position(ffi::tx_build(0).try_within_unique_ptr().err().unwrap()),
+            (4, 13)
+        );
+        assert_eq!(ffi::tx_build(9).try_within_unique_ptr().ok().unwrap().get(), 9);
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// A class which derives from nothing is caught and copied like any other;
+/// its message is the fixed one for an exception which is not a
+/// `std::exception`.
+#[test]
+fn test_exception_class_deriving_from_nothing() {
+    run_typed_exception_test(quote! {
+        let mut e = ffi::tx_throw_plain(42).err().unwrap();
+        assert_eq!(e.what(), "C++ threw an exception which is not a std::exception");
+        assert!(e.is::<ffi::tx_Plain>());
+        assert!(!e.is::<ffi::tx_ParseError>());
+        assert!(e.take_as::<ffi::tx_ParseError>().is_none());
+        assert_eq!(e.take_as::<ffi::tx_Plain>().unwrap().code(), 42);
+        assert_eq!(e.what(), "C++ threw an exception which is not a std::exception");
+        drop(e);
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// Every registered class the thrown object is gets its own copy, as each
+/// would catch it in a C++ `catch (const T&)`.
+#[test]
+fn test_exception_class_hierarchy() {
+    run_typed_exception_test(quote! {
+        fn name(mut e: autocxx::Exception) -> String {
+            if let Some(c) = e.take_as::<ffi::tx_C>() {
+                format!("C {}", c.value())
+            } else if let Some(b) = e.take_as::<ffi::tx_B>() {
+                format!("B {}", b.value())
+            } else if let Some(a) = e.take_as::<ffi::tx_A>() {
+                format!("A {}", a.value())
+            } else {
+                format!("other {e}")
+            }
+        }
+        let e = ffi::tx_throw_level(3).err().unwrap();
+        assert!(e.is::<ffi::tx_A>());
+        assert!(e.is::<ffi::tx_B>());
+        assert!(e.is::<ffi::tx_C>());
+        assert!(!e.is::<ffi::tx_ParseError>());
+        assert_eq!(e.what(), "tx A");
+        assert_eq!(ffi::tx_live_count(), 3);
+        assert_eq!(name(e), "C 30");
+        assert_eq!(ffi::tx_live_count(), 0);
+
+        let mut e = ffi::tx_throw_level(3).err().unwrap();
+        let a = e.take_as::<ffi::tx_A>().unwrap();
+        let b = e.take_as::<ffi::tx_B>().unwrap();
+        let c = e.take_as::<ffi::tx_C>().unwrap();
+        // A copy taken as a base is sliced: its virtual methods are the base's.
+        assert_eq!((a.value(), a.level()), (30, 1));
+        assert_eq!((b.value(), b.level()), (30, 2));
+        assert_eq!((c.value(), c.level()), (30, 3));
+        drop((a, b, c, e));
+        assert_eq!(ffi::tx_live_count(), 0);
+
+        let e = ffi::tx_throw_level(2).err().unwrap();
+        assert!(e.is::<ffi::tx_A>() && e.is::<ffi::tx_B>() && !e.is::<ffi::tx_C>());
+        let exactly_b = e.is::<ffi::tx_B>() && !e.is::<ffi::tx_C>();
+        assert!(exactly_b);
+        assert_eq!(name(e), "B 20");
+
+        assert_eq!(name(ffi::tx_throw_level(1).err().unwrap()), "A 10");
+
+        // tx_D is not registered, so it can only be told apart as the tx_B it
+        // derives from.
+        let mut e = ffi::tx_throw_level(4).err().unwrap();
+        assert!(e.is::<ffi::tx_B>() && !e.is::<ffi::tx_C>());
+        let b = e.take_as::<ffi::tx_B>().unwrap();
+        assert_eq!((b.value(), b.level()), (40, 2));
+        drop((b, e));
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// Registering only the base still catches a thrown derived class, as the
+/// base, sliced.
+#[test]
+fn test_exception_class_only_the_base_registered() {
+    run_test_ex(
+        "",
+        TYPED_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tx_throw_level(3).err().unwrap();
+            assert!(e.is::<ffi::tx_A>());
+            let a = e.take_as::<ffi::tx_A>().unwrap();
+            assert_eq!(a.value(), 30);
+            assert_eq!(a.level(), 1);
+            drop((a, e));
+            assert_eq!(ffi::tx_live_count(), 0);
+        },
+        quote! {
+            generate!("tx_live_count")
+            generate!("tx_throw_level")
+            throws!("tx_throw_level")
+            exception!("tx_A")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Taking a copy takes it: a second `take_as` of the class finds nothing,
+/// and the copies of the other classes are left alone.
+#[test]
+fn test_exception_class_take_is_destructive() {
+    run_typed_exception_test(quote! {
+        let mut e = ffi::tx_throw_level(3).err().unwrap();
+        let c = e.take_as::<ffi::tx_C>();
+        assert!(c.is_some());
+        assert!(!e.is::<ffi::tx_C>());
+        assert!(e.take_as::<ffi::tx_C>().is_none());
+        assert!(e.is::<ffi::tx_B>() && e.is::<ffi::tx_A>());
+        assert_eq!(e.take_as::<ffi::tx_B>().unwrap().level(), 2);
+        assert!(!e.is::<ffi::tx_B>());
+        assert!(e.is::<ffi::tx_A>());
+        drop(c);
+        assert_eq!(ffi::tx_live_count(), 1);
+        drop(e);
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// No copy where nothing registered was thrown.
+#[test]
+fn test_exception_class_nothing_registered_thrown() {
+    run_typed_exception_test(quote! {
+        let mut e = ffi::tx_throw_int().err().unwrap();
+        assert!(!e.is::<ffi::tx_ParseError>() && !e.is::<ffi::tx_Plain>());
+        assert!(e.take_as::<ffi::tx_A>().is_none());
+        let mut e = ffi::tx_throw_std().err().unwrap();
+        assert_eq!(e.what(), "tx std");
+        assert!(!e.is::<ffi::tx_ParseError>());
+        assert!(e.take_as::<ffi::tx_ParseError>().is_none());
+        // tx_ParseError is registered, but this threw a tx_A.
+        let mut e = ffi::tx_throw_level(1).err().unwrap();
+        assert!(e.take_as::<ffi::tx_ParseError>().is_none());
+        assert!(e.is::<ffi::tx_A>());
+        // An error made from a cxx::Exception holds no copies.
+        let mut plain = autocxx::Exception::from(cxx::Exception::from(e));
+        assert!(!plain.is::<ffi::tx_A>());
+        assert!(plain.take_as::<ffi::tx_A>().is_none());
+        assert_eq!(plain.what(), "tx A");
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// A copy constructor which throws leaves no copy. Nothing leaks.
+#[test]
+fn test_exception_class_copy_constructor_throws() {
+    run_typed_exception_test(quote! {
+        let mut e = ffi::tx_throw_fragile().err().unwrap();
+        assert_eq!(e.what(), "tx fragile");
+        assert!(!e.is::<ffi::tx_Fragile>());
+        assert!(e.take_as::<ffi::tx_Fragile>().is_none());
+        assert_eq!(ffi::tx_live_count(), 0);
+        drop(e);
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// Every copy is destroyed exactly once, whichever way it leaves: taken,
+/// dropped with the error, or dropped as the error turns into a
+/// `cxx::Exception`. A successful call makes none.
+#[test]
+fn test_exception_class_copies_destroyed_once() {
+    run_typed_exception_test(quote! {
+        assert_eq!(ffi::tx_parse(1).ok(), Some(1));
+        assert_eq!(ffi::tx_live_count(), 0);
+
+        let mut e = ffi::tx_parse(0).err().unwrap();
+        assert_eq!(ffi::tx_live_count(), 1);
+        let pe = e.take_as::<ffi::tx_ParseError>().unwrap();
+        drop(e);
+        assert_eq!(ffi::tx_live_count(), 1);
+        drop(pe);
+        assert_eq!(ffi::tx_live_count(), 0);
+
+        let e = ffi::tx_parse(0).err().unwrap();
+        assert_eq!(ffi::tx_live_count(), 1);
+        drop(e);
+        assert_eq!(ffi::tx_live_count(), 0);
+
+        let e = ffi::tx_throw_level(3).err().unwrap();
+        assert_eq!(ffi::tx_live_count(), 3);
+        let c: cxx::Exception = e.into();
+        assert_eq!(ffi::tx_live_count(), 0);
+        assert_eq!(c.what(), "tx A");
+
+        fn boxed() -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(ffi::tx_parse(0)?)
+        }
+        let b = boxed().err().unwrap();
+        assert_eq!(ffi::tx_live_count(), 1);
+        drop(b);
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// An error holding copies moves to another thread, where the copy is taken
+/// and destroyed; and `?` boxes one as a `Send + Sync` error.
+#[test]
+fn test_exception_class_across_threads() {
+    run_typed_exception_test(quote! {
+        fn assert_auto_traits<T: Send + Sync + 'static>() {}
+        assert_auto_traits::<autocxx::Exception>();
+
+        let e = ffi::tx_parse(0).err().unwrap();
+        let (line, held) = std::thread::spawn(move || {
+            let mut e = e;
+            let held = e.is::<ffi::tx_ParseError>();
+            let line = e.take_as::<ffi::tx_ParseError>().unwrap().line();
+            (line, held)
+        })
+        .join()
+        .unwrap();
+        assert_eq!((line, held), (3, true));
+        assert_eq!(ffi::tx_live_count(), 0);
+
+        let e = ffi::tx_throw_level(3).err().unwrap();
+        std::thread::spawn(move || drop(e)).join().unwrap();
+        assert_eq!(ffi::tx_live_count(), 0);
+
+        fn boxed() -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(ffi::tx_parse(0)?)
+        }
+        let b = boxed().err().unwrap();
+        let mut e = b.downcast::<autocxx::Exception>().ok().unwrap();
+        assert_eq!(e.take_as::<ffi::tx_ParseError>().unwrap().column(), 7);
+        drop(e);
+        assert_eq!(ffi::tx_live_count(), 0);
+    });
+}
+
+/// Each `include_cpp!` block answers for the classes it registered and no
+/// others, even where another block registered the class thrown.
+#[test]
+fn test_exception_class_two_blocks() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("tx_live_count")
+            generate!("tx_parse")
+            throws!("tx_parse")
+            exception!("tx_ParseError")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("tx_throw_plain")
+            generate!("tx_build")
+            throws!("tx_throw_plain")
+            throws!("tx_build")
+            exception!("tx_Plain")
+        }
+        fn main() {
+            let mut e = ffi::tx_parse(0).err().unwrap();
+            assert!(e.is::<ffi::tx_ParseError>());
+            assert!(!e.is::<ffi2::tx_Plain>());
+            assert!(e.take_as::<ffi2::tx_Plain>().is_none());
+            assert_eq!(e.take_as::<ffi::tx_ParseError>().unwrap().line(), 3);
+
+            let mut e = ffi2::tx_throw_plain(5).err().unwrap();
+            assert!(!e.is::<ffi::tx_ParseError>());
+            assert_eq!(e.take_as::<ffi2::tx_Plain>().unwrap().code(), 5);
+
+            // tx_build throws a tx_ParseError, which ffi registered and ffi2
+            // did not.
+            let mut e = ffi2::tx_build(0).try_within_unique_ptr().err().unwrap();
+            assert!(!e.is::<ffi::tx_ParseError>());
+            assert!(e.take_as::<ffi::tx_ParseError>().is_none());
+            assert_eq!(e.what(), "tx parse error");
+            drop(e);
+            assert_eq!(ffi::tx_live_count(), 0);
+        }
+    };
+    do_run_test_manual("", TYPED_EXCEPTION_HDR, rs, None, None).unwrap();
+}
+
+/// `take_as` and `is` only accept a class an `exception!` registered.
+#[test]
+fn test_exception_class_unregistered_class_does_not_compile() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        TYPED_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tx_parse(0).err().unwrap();
+            let _ = e.take_as::<ffi::tx_Parser>();
+        },
+        quote! {
+            generate!("tx_parse")
+            generate!("tx_Parser")
+            throws!("tx_parse")
+            exception!("tx_ParseError")
+        },
+        None,
+        &["ExceptionClass"],
+    );
+}
+
+/// `exception!` works beside a `generate!` of the same class and beside
+/// `generate_all!`.
+#[test]
+fn test_exception_class_beside_generate() {
+    run_test_ex(
+        "",
+        TYPED_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tx_parse(0).err().unwrap();
+            assert_eq!(e.take_as::<ffi::tx_ParseError>().unwrap().column(), 7);
+        },
+        quote! {
+            generate!("tx_parse")
+            generate!("tx_ParseError")
+            throws!("tx_parse")
+            exception!("tx_ParseError")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+#[test]
+fn test_exception_class_beside_generate_all() {
+    // No standard library header: `generate_all!` would bind what it
+    // declares, too.
+    let hdr = indoc! {"
+        #include <cstdint>
+        class tx_AllError {
+        public:
+            explicit tx_AllError(uint32_t code) : code_(code) {}
+            uint32_t code() const { return code_; }
+        private:
+            uint32_t code_;
+        };
+        inline uint32_t tx_all(uint32_t x) {
+            if (x == 0u) throw tx_AllError(17u);
+            return x;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut e = ffi::tx_all(0).err().unwrap();
+            assert_eq!(e.take_as::<ffi::tx_AllError>().unwrap().code(), 17);
+        },
+        quote! {
+            generate_all!()
+            throws!("tx_all")
+            exception!("tx_AllError")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An `exception!` naming nothing is refused.
+#[test]
+fn test_exception_class_naming_nothing() {
+    run_test_expect_fail_with_error_ex(
+        "",
+        TYPED_EXCEPTION_HDR,
+        quote! {},
+        quote! {
+            generate!("tx_parse")
+            throws!("tx_parse")
+            exception!("tx_Mispelt")
+        },
+        "exception!(\"tx_Mispelt\")",
+    );
+}
+
+/// A class autocxx cannot copy fails the build with a message which says
+/// why.
+#[test]
+fn test_exception_class_abstract() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class tx_Abstract : public std::exception {
+        public:
+            virtual uint32_t code() const = 0;
+        };
+        inline void tx_nothing() {}
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tx_nothing")
+            throws!("tx_nothing")
+            exception!("tx_Abstract")
+        },
+        "is abstract",
+    );
+}
+
+#[test]
+fn test_exception_class_not_copyable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class tx_NoCopy : public std::exception {
+        public:
+            tx_NoCopy() {}
+            tx_NoCopy(const tx_NoCopy&) = delete;
+        };
+        inline void tx_nothing() {}
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tx_nothing")
+            throws!("tx_nothing")
+            exception!("tx_NoCopy")
+        },
+        "has no accessible copy constructor",
+    );
+}
+
+/// Classes in a namespace and nested in a class, under either spelling of
+/// the nested one.
+#[test]
+fn test_exception_class_namespaced_and_nested() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        namespace tx_ns {
+            class tx_Outer {
+            public:
+                class tx_Inner : public std::runtime_error {
+                public:
+                    explicit tx_Inner(uint32_t code)
+                        : std::runtime_error(\"tx inner\"), code_(code) {}
+                    uint32_t code() const { return code_; }
+                private:
+                    uint32_t code_;
+                };
+            };
+            class tx_NsError : public std::runtime_error {
+            public:
+                explicit tx_NsError(uint32_t code)
+                    : std::runtime_error(\"tx ns\"), code_(code) {}
+                uint32_t code() const { return code_; }
+            private:
+                uint32_t code_;
+            };
+            inline void tx_throw(uint32_t which) {
+                if (which == 0u) throw tx_Outer::tx_Inner(5u);
+                throw tx_NsError(6u);
+            }
+        }
+    "};
+    for inner in ["tx_ns::tx_Outer::tx_Inner", "tx_ns::tx_Outer_tx_Inner"] {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let mut e = ffi::tx_ns::tx_throw(0).err().unwrap();
+                assert!(!e.is::<ffi::tx_ns::tx_NsError>());
+                assert_eq!(e.take_as::<ffi::tx_ns::tx_Outer_tx_Inner>().unwrap().code(), 5);
+                let mut e = ffi::tx_ns::tx_throw(1).err().unwrap();
+                assert!(!e.is::<ffi::tx_ns::tx_Outer_tx_Inner>());
+                assert_eq!(e.take_as::<ffi::tx_ns::tx_NsError>().unwrap().code(), 6);
+            },
+            quote! {
+                generate!("tx_ns::tx_throw")
+                throws!("tx_ns::tx_throw")
+                exception!(#inner)
+                exception!("tx_ns::tx_NsError")
+            },
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// A wildcard `throws!` designates the functions while `exception!` names the
+/// classes, independently.
+#[test]
+fn test_exception_class_with_wildcard_throws() {
+    run_test_ex(
+        "",
+        TYPED_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tx_parse(0).err().unwrap();
+            let pe = e.take_as::<ffi::tx_ParseError>().unwrap();
+            // The wildcard designates the class's own getters too.
+            assert_eq!(pe.line().ok(), Some(3));
+            let mut e = ffi::tx_Parser::new(0).try_within_unique_ptr().err().unwrap();
+            assert_eq!(e.take_as::<ffi::tx_ParseError>().unwrap().column().ok(), Some(2));
+        },
+        quote! {
+            generate!("tx_parse")
+            generate!("tx_Parser")
+            throws!("*")
+            exception!("tx_ParseError")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A Rust subclass's peer constructor reports the registered class its
+/// superclass's constructor threw.
+#[test]
+fn test_exception_class_through_a_subclass() {
+    let cxx = indoc! {"
+        static bool tx_sub_armed = false;
+        void tx_sub_arm() { tx_sub_armed = true; }
+        tx_Risky::tx_Risky() {
+            if (tx_sub_armed) throw tx_SubError(77u);
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class tx_SubError : public std::runtime_error {
+        public:
+            explicit tx_SubError(uint32_t code)
+                : std::runtime_error(\"tx sub\"), code_(code) {}
+            uint32_t code() const { return code_; }
+        private:
+            uint32_t code_;
+        };
+        void tx_sub_arm();
+        class tx_Risky {
+        public:
+            tx_Risky();
+            virtual uint32_t foo() const = 0;
+            virtual ~tx_Risky() {}
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            ffi::tx_sub_arm();
+            let mut e = MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() })
+                .err()
+                .unwrap();
+            assert_eq!(e.what(), "tx sub");
+            assert_eq!(e.take_as::<ffi::tx_SubError>().unwrap().code(), 77);
+            let mut e = MySub::try_new_cpp_owned(MySub { cpp_peer: Default::default() })
+                .err()
+                .unwrap();
+            assert!(e.is::<ffi::tx_SubError>());
+            assert_eq!(e.take_as::<ffi::tx_SubError>().unwrap().code(), 77);
+        },
+        quote! {
+            subclass!("tx_Risky",MySub)
+            generate!("tx_sub_arm")
+            throws!("MySubCpp::MySubCpp")
+            exception!("tx_SubError")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::tx_Risky_methods;
+
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+
+            impl tx_Risky_methods for MySub {
+                fn foo(&self) -> u32 { 7 }
+            }
+
+            impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("the superclass constructor threw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
+                    ffi::MySubCpp::new(peer_holder)
+                }
+            }
+        }),
+    );
+}
+
+/// A POD class is registered like any other. A copy of one reads its
+/// fields.
+#[test]
+fn test_exception_class_pod() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct tx_PodError {
+            uint32_t code;
+        };
+        inline void tx_throw_pod(uint32_t code) {
+            tx_PodError e;
+            e.code = code;
+            throw e;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut e = ffi::tx_throw_pod(9).err().unwrap();
+            assert!(e.is::<ffi::tx_PodError>());
+            assert_eq!(e.take_as::<ffi::tx_PodError>().unwrap().code, 9);
+        },
+        quote! {
+            generate!("tx_throw_pod")
+            generate_pod!("tx_PodError")
+            throws!("tx_throw_pod")
+            exception!("tx_PodError")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `throws!` function taking a non-POD class by value builds its argument
+/// in statements before the call, with and without `exception!`.
+#[test]
+fn test_exception_class_by_value_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class tx_Big {
+        public:
+            explicit tx_Big(uint32_t v) : v_(v) {}
+            ~tx_Big() {}
+            uint32_t v_;
+        };
+        class tx_BigError : public std::runtime_error {
+        public:
+            explicit tx_BigError(uint32_t v) : std::runtime_error(\"tx big\"), v_(v) {}
+            uint32_t value() const { return v_; }
+        private:
+            uint32_t v_;
+        };
+        inline uint32_t tx_take(tx_Big b) {
+            if (b.v_ == 0u) throw tx_BigError(b.v_ + 1u);
+            return b.v_;
+        }
+    "};
+    let directives = quote! {
+        generate!("tx_Big")
+        generate!("tx_take")
+        throws!("tx_take")
+    };
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::tx_take(ffi::tx_Big::new(4).within_unique_ptr()).ok(), Some(4));
+            assert_eq!(ffi::tx_take(ffi::tx_Big::new(0).within_unique_ptr()).err().unwrap().what(), "tx big");
+        },
+        directives.clone(),
+        None,
+        None,
+        None,
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::tx_take(ffi::tx_Big::new(4).within_unique_ptr()).ok(), Some(4));
+            let mut e = ffi::tx_take(ffi::tx_Big::new(0).within_unique_ptr()).err().unwrap();
+            assert_eq!(e.take_as::<ffi::tx_BigError>().unwrap().value(), 1);
+        },
+        quote! {
+            #directives
+            exception!("tx_BigError")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A standard library class registers like any other: here
+/// `std::runtime_error`, which `tx_ParseError` derives from.
+#[test]
+fn test_exception_class_std_runtime_error() {
+    run_test_ex(
+        "",
+        TYPED_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tx_throw_std().err().unwrap();
+            assert!(e.is::<ffi::std::runtime_error>());
+            let r = e.take_as::<ffi::std::runtime_error>().unwrap();
+            drop(r);
+            let mut e = ffi::tx_parse(0).err().unwrap();
+            assert!(e.take_as::<ffi::std::runtime_error>().is_some());
+        },
+        quote! {
+            generate!("tx_throw_std")
+            generate!("tx_parse")
+            throws!("tx_throw_std")
+            throws!("tx_parse")
+            exception!("std::runtime_error")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// What `exception!` cannot register is refused, saying why.
+#[test]
+fn test_exception_class_refusals() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class tx_Fwd;
+        enum tx_Kind { tx_Kind_A, tx_Kind_B };
+        class tx_Ok {
+        public:
+            uint32_t code() const { return 1u; }
+        };
+        typedef tx_Ok tx_OkAlias;
+        inline void tx_nothing() {}
+    "};
+    for (directives, expected) in [
+        (quote! { exception!("tx_Fwd") }, "declare but do not define"),
+        (
+            quote! { exception!("tx_OkAlias") },
+            "names something other than a class",
+        ),
+        (
+            quote! {
+                exception!("tx_Ok")
+                exclude_impls!()
+            },
+            "exclude_impls!() withholds the UniquePtr support",
+        ),
+    ] {
+        run_test_expect_fail_with_error_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! {
+                generate!("tx_nothing")
+                throws!("tx_nothing")
+                #directives
+            },
+            expected,
+        );
+    }
+}
+
+/// Names `exception!` generates do not meet the user's: a class named like
+/// a local of the C++ capture function, a parameter named like the hidden
+/// one and a constant named like the block's Rust static.
+#[test]
+fn test_exception_class_names_do_not_collide() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class copies {
+        public:
+            explicit copies(uint32_t n) : n_(n) {}
+            uint32_t n() const { return n_; }
+        private:
+            uint32_t n_;
+        };
+        class thrown {
+        public:
+            uint32_t m() const { return 2u; }
+        };
+        const uint32_t AUTOCXX_EXCEPTION_CLASSES = 7u;
+        inline uint32_t tx_collide(uint32_t autocxx_exception_slot) {
+            if (autocxx_exception_slot == 0u) throw copies(5u);
+            if (autocxx_exception_slot == 1u) throw thrown();
+            return autocxx_exception_slot;
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::AUTOCXX_EXCEPTION_CLASSES, 7);
+            assert_eq!(ffi::tx_collide(3).ok(), Some(3));
+            let mut e = ffi::tx_collide(0).err().unwrap();
+            assert_eq!(e.take_as::<ffi::copies>().unwrap().n(), 5);
+            let mut e = ffi::tx_collide(1).err().unwrap();
+            assert_eq!(e.take_as::<ffi::thrown>().unwrap().m(), 2);
+        },
+        quote! {
+            generate!("tx_collide")
+            generate!("AUTOCXX_EXCEPTION_CLASSES")
+            throws!("tx_collide")
+            exception!("copies")
+            exception!("thrown")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const VALUE_EXCEPTION_HDR: &str = indoc! {r#"
+    #include <cstddef>
+    #include <cstdint>
+    #include <stdexcept>
+    #include <string>
+    inline int32_t& tv_live() {
+        static int32_t live = 0;
+        return live;
+    }
+    inline int32_t tv_live_count() { return tv_live(); }
+    class tv_Error {
+    public:
+        explicit tv_Error(uint32_t code) : code_(code) { ++tv_live(); }
+        tv_Error(const tv_Error& other) : code_(other.code_) { ++tv_live(); }
+        ~tv_Error() { --tv_live(); }
+        uint32_t code() const { return code_; }
+    private:
+        uint32_t code_;
+    };
+    enum class tv_Scoped : int16_t { first = 1, second = 7 };
+    enum tv_Unscoped { tv_red = 0, tv_green = 5 };
+    inline void tv_throw_literal() { throw "tv literal"; }
+    inline void tv_throw_mutable() {
+        static char text[] = "tv mutable";
+        throw static_cast<char*>(text);
+    }
+    inline void tv_throw_string() { throw std::string("tv string"); }
+    inline void tv_throw_long_string() {
+        throw std::string("tv a string long enough to live on the heap");
+    }
+    inline void tv_throw_empty() { throw std::string(); }
+    inline void tv_throw_null() { throw static_cast<const char*>(nullptr); }
+    inline void tv_throw_utf8() { throw std::string("tv \xc3\xa9t\xc3\xa9"); }
+    inline void tv_throw_invalid() { throw std::string("tv \xff\xfe"); }
+    inline void tv_throw_int(int32_t value) { throw static_cast<int>(value); }
+    inline void tv_throw_five() { throw 5; }
+    inline void tv_throw_unsigned() { throw 7u; }
+    inline void tv_throw_int64() { throw static_cast<int64_t>(-9000000000LL); }
+    inline void tv_throw_uint8() { throw static_cast<uint8_t>(200u); }
+    inline void tv_throw_bool() { throw true; }
+    inline void tv_throw_double() { throw 2.5; }
+    inline void tv_throw_char() { throw 'x'; }
+    inline void tv_throw_size() { throw static_cast<size_t>(12u); }
+    inline void tv_throw_scoped() { throw tv_Scoped::second; }
+    inline void tv_throw_unscoped() { throw tv_green; }
+    inline void tv_throw_out_of_range() { throw static_cast<tv_Scoped>(3); }
+    inline void tv_throw_class() { throw tv_Error(11u); }
+    inline void tv_throw_std() { throw std::runtime_error("tv std"); }
+    class tv_Thrower {
+    public:
+        explicit tv_Thrower(int32_t x) : x_(x) {
+            if (x == 0) throw "tv constructor";
+        }
+        int32_t act(int32_t y) const {
+            if (y == 0) throw 12;
+            return x_ + y;
+        }
+    private:
+        int32_t x_;
+    };
+    inline tv_Error tv_make(uint32_t x) {
+        if (x == 0u) throw tv_Scoped::first;
+        return tv_Error(x);
+    }
+    namespace tv_ns {
+    inline void throw_int() { throw 21; }
+    inline void throw_text() { throw "tv namespaced"; }
+    }
+"#};
+
+/// The text an `autocxx::Exception` reports for anything C++ threw which is
+/// not a `std::exception`, whatever else it holds.
+const NOT_STD_TEXT: &str = "C++ threw an exception which is not a std::exception";
+
+fn value_exception_directives() -> TokenStream {
+    quote! {
+        generate!("tv_live_count")
+        generate!("tv_Error")
+        generate!("tv_throw_literal")
+        generate!("tv_throw_mutable")
+        generate!("tv_throw_string")
+        generate!("tv_throw_long_string")
+        generate!("tv_throw_empty")
+        generate!("tv_throw_null")
+        generate!("tv_throw_utf8")
+        generate!("tv_throw_invalid")
+        generate!("tv_throw_int")
+        generate!("tv_throw_five")
+        generate!("tv_throw_unsigned")
+        generate!("tv_throw_int64")
+        generate!("tv_throw_uint8")
+        generate!("tv_throw_bool")
+        generate!("tv_throw_double")
+        generate!("tv_throw_char")
+        generate!("tv_throw_size")
+        generate!("tv_throw_scoped")
+        generate!("tv_throw_unscoped")
+        generate!("tv_throw_out_of_range")
+        generate!("tv_throw_class")
+        generate!("tv_throw_std")
+        generate!("tv_Thrower")
+        generate!("tv_make")
+        throws!("tv_throw_literal")
+        throws!("tv_throw_mutable")
+        throws!("tv_throw_string")
+        throws!("tv_throw_long_string")
+        throws!("tv_throw_empty")
+        throws!("tv_throw_null")
+        throws!("tv_throw_utf8")
+        throws!("tv_throw_invalid")
+        throws!("tv_throw_int")
+        throws!("tv_throw_five")
+        throws!("tv_throw_unsigned")
+        throws!("tv_throw_int64")
+        throws!("tv_throw_uint8")
+        throws!("tv_throw_bool")
+        throws!("tv_throw_double")
+        throws!("tv_throw_char")
+        throws!("tv_throw_size")
+        throws!("tv_throw_scoped")
+        throws!("tv_throw_unscoped")
+        throws!("tv_throw_out_of_range")
+        throws!("tv_throw_class")
+        throws!("tv_throw_std")
+        throws!("tv_Thrower::tv_Thrower")
+        throws!("tv_Thrower::act")
+        throws!("tv_make")
+        exception!("std::string")
+        exception!("const char*")
+        exception!("int")
+        exception!("unsigned")
+        exception!("int64_t")
+        exception!("uint8_t")
+        exception!("bool")
+        exception!("double")
+        exception!("char")
+        exception!("size_t")
+        exception!("tv_Scoped")
+        exception!("tv_Unscoped")
+        exception!("tv_Error")
+    }
+}
+
+fn run_value_exception_test(rs: TokenStream) {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        rs,
+        value_exception_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A thrown string literal is copied into a `std::string` where it is caught
+/// and taken as one. The message stays the fixed one.
+#[test]
+fn test_exception_value_string_literal() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_literal().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert_eq!(e.to_string(), #NOT_STD_TEXT);
+        assert!(e.is::<cxx::CxxString>());
+        assert!(!e.is::<autocxx::c_int>());
+        let text: cxx::UniquePtr<cxx::CxxString> = e.take_as::<cxx::CxxString>().unwrap();
+        assert_eq!(text.to_str().unwrap(), "tv literal");
+        assert!(!e.is::<cxx::CxxString>());
+        assert!(e.take_as::<cxx::CxxString>().is_none());
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(format!("{e:?}").contains(#NOT_STD_TEXT));
+    });
+}
+
+/// `catch (const char*)` also catches a thrown `char*`, as C++ does.
+#[test]
+fn test_exception_value_char_pointer() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_mutable().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert_eq!(
+            e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+            "tv mutable"
+        );
+    });
+}
+
+/// A thrown `std::string` is copied and taken as a `CxxString`.
+#[test]
+fn test_exception_value_std_string() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_string().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<cxx::CxxString>());
+        assert_eq!(
+            e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+            "tv string"
+        );
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+    });
+}
+
+/// An empty thrown string is a copy of an empty string, not no copy.
+#[test]
+fn test_exception_value_empty_string() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_empty().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<cxx::CxxString>());
+        let text = e.take_as::<cxx::CxxString>().unwrap();
+        assert!(text.is_empty());
+        assert_eq!(text.to_str().unwrap(), "");
+    });
+}
+
+/// A thrown null `const char*` has no text to copy.
+#[test]
+fn test_exception_value_null_char_pointer() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_null().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(!e.is::<cxx::CxxString>());
+        assert!(e.take_as::<cxx::CxxString>().is_none());
+    });
+}
+
+/// A `CxxString` holds bytes: UTF-8 text reads as a `str`, other bytes only
+/// lossily.
+#[test]
+fn test_exception_value_utf8_and_invalid_bytes() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_utf8().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        let text = e.take_as::<cxx::CxxString>().unwrap();
+        assert_eq!(text.to_str().unwrap(), "tv \u{e9}t\u{e9}");
+
+        let mut e = ffi::tv_throw_invalid().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        let text = e.take_as::<cxx::CxxString>().unwrap();
+        assert_eq!(text.as_bytes(), b"tv \xff\xfe");
+        assert!(text.to_str().is_err());
+        assert_eq!(text.to_string_lossy(), "tv \u{fffd}\u{fffd}");
+    });
+}
+
+/// Registering one kind of string catches that kind only, as a C++ `catch`
+/// would.
+#[test]
+fn test_exception_value_string_kinds_registered_separately() {
+    let directives = |kind: &str| {
+        quote! {
+            generate!("tv_throw_literal")
+            generate!("tv_throw_string")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_string")
+            exception!(#kind)
+        }
+    };
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+            let mut e = ffi::tv_throw_string().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv string");
+        },
+        directives("std::string"),
+        None,
+        None,
+        None,
+    );
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_string().err().unwrap();
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv literal");
+        },
+        directives("const char*"),
+        None,
+        None,
+        None,
+    );
+    // `char*` registers a C string as `const char*` does, so a literal is kept.
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv literal");
+            let mut e = ffi::tv_throw_mutable().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv mutable");
+        },
+        quote! {
+            generate!("tv_throw_literal")
+            generate!("tv_throw_mutable")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_mutable")
+            exception!("char*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// With both kinds registered, either thrown form answers
+/// `take_as::<CxxString>()`, once.
+#[test]
+fn test_exception_value_both_string_kinds() {
+    run_value_exception_test(quote! {
+        for (mut e, expected) in [
+            (ffi::tv_throw_literal().err().unwrap(), "tv literal"),
+            (ffi::tv_throw_mutable().err().unwrap(), "tv mutable"),
+            (ffi::tv_throw_string().err().unwrap(), "tv string"),
+        ] {
+            assert!(e.is::<cxx::CxxString>());
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), expected);
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+        }
+    });
+}
+
+/// `char*` and `const char*` register the same thing; naming both keeps one
+/// copy of a thrown `char*`.
+#[test]
+fn test_exception_value_char_pointer_under_both_pointer_kinds() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_mutable().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv mutable");
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv literal");
+        },
+        quote! {
+            generate!("tv_throw_literal")
+            generate!("tv_throw_mutable")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_mutable")
+            exception!("char*")
+            exception!("const char*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Thrown scalars are taken by value as the Rust type autocxx gives the C++
+/// type thrown.
+#[test]
+fn test_exception_value_scalars() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_int(-4).err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<autocxx::c_int>());
+        let code: Option<autocxx::c_int> = e.take_as::<autocxx::c_int>();
+        assert_eq!(code, Some(autocxx::c_int(-4)));
+        assert!(!e.is::<autocxx::c_uint>());
+
+        let mut e = ffi::tv_throw_unsigned().err().unwrap();
+        assert!(!e.is::<autocxx::c_int>());
+        assert_eq!(e.take_as::<autocxx::c_uint>(), Some(autocxx::c_uint(7)));
+
+        let mut e = ffi::tv_throw_int64().err().unwrap();
+        let wide: Option<i64> = e.take_as::<i64>();
+        assert_eq!(wide, Some(-9_000_000_000));
+
+        let mut e = ffi::tv_throw_uint8().err().unwrap();
+        assert_eq!(e.take_as::<u8>(), Some(200u8));
+
+        let mut e = ffi::tv_throw_bool().err().unwrap();
+        assert_eq!(e.take_as::<bool>(), Some(true));
+
+        let mut e = ffi::tv_throw_double().err().unwrap();
+        assert_eq!(e.take_as::<f64>(), Some(2.5));
+
+        let mut e = ffi::tv_throw_char().err().unwrap();
+        assert_eq!(e.take_as::<std::os::raw::c_char>(), Some(b'x' as std::os::raw::c_char));
+
+        let mut e = ffi::tv_throw_size().err().unwrap();
+        assert_eq!(e.take_as::<usize>(), Some(12usize));
+        for mut e in [
+            ffi::tv_throw_int(1).err().unwrap(),
+            ffi::tv_throw_bool().err().unwrap(),
+            ffi::tv_throw_double().err().unwrap(),
+        ] {
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+        }
+    });
+}
+
+/// A scalar is matched by the exact C++ type thrown: `throw 5;` throws an
+/// `int`, which a block registering only `long` does not keep.
+#[test]
+fn test_exception_value_exact_type() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_five().err().unwrap();
+            assert!(!e.is::<autocxx::c_long>());
+            assert!(e.take_as::<autocxx::c_long>().is_none());
+            assert!(e.take_as::<autocxx::c_int>().is_none());
+            assert!(e.take_as::<f64>().is_none());
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+        },
+        quote! {
+            generate!("tv_throw_five")
+            throws!("tv_throw_five")
+            exception!("long")
+            exception!("unsigned int")
+            exception!("double")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A thrown enum value, scoped or not, is taken by value as the Rust enum.
+#[test]
+fn test_exception_value_enums() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_scoped().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<ffi::tv_Scoped>());
+        assert!(!e.is::<ffi::tv_Unscoped>());
+        let kind: Option<ffi::tv_Scoped> = e.take_as::<ffi::tv_Scoped>();
+        assert!(matches!(kind, Some(ffi::tv_Scoped::second)));
+        assert!(!e.is::<ffi::tv_Scoped>());
+        assert!(e.take_as::<ffi::tv_Scoped>().is_none());
+
+        let mut e = ffi::tv_throw_unscoped().err().unwrap();
+        assert!(e.is::<ffi::tv_Unscoped>());
+        assert!(e.take_as::<ffi::tv_Scoped>().is_none());
+        assert!(matches!(
+            e.take_as::<ffi::tv_Unscoped>(),
+            Some(ffi::tv_Unscoped::tv_green)
+        ));
+    });
+}
+
+/// A thrown value which is none of the enum's enumerators has no Rust enum
+/// value to stand for it, so it is not kept as the enum.
+#[test]
+fn test_exception_value_enum_out_of_range() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_out_of_range().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(!e.is::<ffi::tv_Scoped>());
+        assert!(e.take_as::<ffi::tv_Scoped>().is_none());
+        assert!(!e.is::<ffi::tv_Scoped>());
+        assert!(e.take_as::<autocxx::c_int>().is_none());
+    });
+}
+
+/// Taking a value takes it: a second `take_as` answers `None` and `is`
+/// turns false.
+#[test]
+fn test_exception_value_take_is_destructive() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_int(9).err().unwrap();
+        assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(9)));
+        assert!(!e.is::<autocxx::c_int>());
+        assert!(e.take_as::<autocxx::c_int>().is_none());
+
+        let mut e = ffi::tv_throw_double().err().unwrap();
+        assert!(e.is::<f64>());
+        assert!(e.take_as::<f64>().is_some());
+        assert!(!e.is::<f64>());
+        assert!(e.take_as::<f64>().is_none());
+    });
+}
+
+/// A class and scalars registered together: each thrown in turn is kept as
+/// what it is and nothing else.
+#[test]
+fn test_exception_value_beside_a_class() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_class().err().unwrap();
+        assert!(e.is::<ffi::tv_Error>());
+        assert!(!e.is::<autocxx::c_int>() && !e.is::<cxx::CxxString>());
+        assert!(e.take_as::<autocxx::c_int>().is_none());
+        // Code generic over registered classes reads as it did.
+        fn take_class<T: autocxx::ExceptionClass>(
+            e: &mut autocxx::Exception,
+        ) -> Option<cxx::UniquePtr<T>> {
+            e.take_as::<T>()
+        }
+        let class: cxx::UniquePtr<ffi::tv_Error> = take_class::<ffi::tv_Error>(&mut e).unwrap();
+        assert_eq!(class.code(), 11);
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        drop((class, e));
+        assert_eq!(ffi::tv_live_count(), 0);
+
+        let mut e = ffi::tv_throw_int(3).err().unwrap();
+        assert!(!e.is::<ffi::tv_Error>());
+        assert!(e.take_as::<ffi::tv_Error>().is_none());
+        assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(3)));
+
+        // A std::exception keeps its own message and nothing else.
+        let mut e = ffi::tv_throw_std().err().unwrap();
+        assert_eq!(e.what(), "tv std");
+        assert!(e.take_as::<cxx::CxxString>().is_none());
+        assert!(e.take_as::<ffi::tv_Error>().is_none());
+        assert_eq!(ffi::tv_live_count(), 0);
+    });
+}
+
+/// Values are kept from every kind of `throws!` binding: a method, a
+/// constructor and a function returning a class by value.
+#[test]
+fn test_exception_value_from_every_kind_of_binding() {
+    run_value_exception_test(quote! {
+        let t = ffi::tv_Thrower::new(2).try_within_unique_ptr().ok().unwrap();
+        assert_eq!(t.act(1).ok(), Some(3));
+        let mut e = t.act(0).err().unwrap();
+        assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(12)));
+
+        let mut e = ffi::tv_Thrower::new(0).try_within_unique_ptr().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert_eq!(
+            e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+            "tv constructor"
+        );
+        let mut e = ffi::tv_Thrower::new(0).try_within_box().err().unwrap();
+        assert!(e.is::<cxx::CxxString>());
+        assert!(e.take_as::<cxx::CxxString>().is_some());
+
+        let mut e = ffi::tv_make(0).try_within_unique_ptr().err().unwrap();
+        assert!(matches!(
+            e.take_as::<ffi::tv_Scoped>(),
+            Some(ffi::tv_Scoped::first)
+        ));
+        assert_eq!(ffi::tv_make(4).try_within_unique_ptr().ok().unwrap().code(), 4);
+        assert_eq!(ffi::tv_live_count(), 0);
+    });
+}
+
+/// An error holding a string and one holding a value move to another thread,
+/// where they are taken; one is dropped there untaken.
+#[test]
+fn test_exception_value_across_threads() {
+    run_value_exception_test(quote! {
+        fn assert_auto_traits<T: Send + Sync + 'static>() {}
+        assert_auto_traits::<autocxx::Exception>();
+        let text = ffi::tv_throw_string().err().unwrap();
+        let code = ffi::tv_throw_int(8).err().unwrap();
+        let untaken = ffi::tv_throw_literal().err().unwrap();
+        let (text, code) = std::thread::spawn(move || {
+            let (mut text, mut code) = (text, code);
+            drop(untaken);
+            let held = text.is::<cxx::CxxString>();
+            let text = text.take_as::<cxx::CxxString>().unwrap().to_str().unwrap().to_owned();
+            (held.then_some(text), code.take_as::<autocxx::c_int>())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(text.as_deref(), Some("tv string"));
+        assert_eq!(code, Some(autocxx::c_int(8)));
+    });
+}
+
+/// Every copy of a thrown string is freed exactly once, whichever way it
+/// leaves: taken and dropped, dropped with the error, dropped as the error
+/// turns into a `cxx::Exception` or on another thread. A thrown scalar
+/// allocates nothing of its own to free.
+///
+/// The count comes from replacing the global `operator new` and `operator
+/// delete`, which is only as good as their reach, so two controls with no
+/// autocxx exception handling in them come first. A string made and dropped
+/// must leave the count where it was. A throw of the same long string caught
+/// in plain C++ gives what one such throw does to the count on its own: zero,
+/// except that MinGW may count the thrown string's two ends unevenly, part of
+/// `std::string` living in libstdc++'s DLL there. Every later count is
+/// compared with that many throws' worth.
+#[test]
+fn test_exception_value_string_copies_freed_once() {
+    let cxx = indoc! {"
+        #include <atomic>
+        #include <cstdlib>
+        #include <new>
+        static std::atomic<int64_t> tv_allocations(0);
+        void* operator new(std::size_t size) {
+            void* p = std::malloc(size == 0 ? 1 : size);
+            if (p == nullptr) {
+                throw std::bad_alloc();
+            }
+            ++tv_allocations;
+            return p;
+        }
+        void operator delete(void* p) noexcept {
+            if (p != nullptr) {
+                --tv_allocations;
+                std::free(p);
+            }
+        }
+        void operator delete(void* p, std::size_t) noexcept { operator delete(p); }
+        int64_t tv_live_allocations() { return tv_allocations.load(); }
+        int64_t tv_control_throw() {
+            int64_t before = tv_allocations.load();
+            try {
+                tv_throw_long_string();
+            } catch (const std::string&) {
+            }
+            return tv_allocations.load() - before;
+        }
+    "};
+    let hdr = format!(
+        "{VALUE_EXCEPTION_HDR}\nint64_t tv_live_allocations();\nint64_t tv_control_throw();\n"
+    );
+    run_test_ex(
+        cxx,
+        &hdr,
+        quote! {
+            let before_control = ffi::tv_live_allocations();
+            drop(ffi::make_string("tv a control string long enough to live on the heap"));
+            assert_eq!(ffi::tv_live_allocations(), before_control);
+            let per_throw = ffi::tv_control_throw();
+            assert!(per_throw == 0 || cfg!(all(windows, target_env = "gnu")));
+            let baseline = ffi::tv_live_allocations();
+            let live_above = |throws: i64| ffi::tv_live_allocations() > baseline + throws * per_throw;
+            let live_at = |throws: i64| ffi::tv_live_allocations() == baseline + throws * per_throw;
+            let mut e = ffi::tv_throw_long_string().err().unwrap();
+            assert!(live_above(1));
+            let text = e.take_as::<cxx::CxxString>().unwrap();
+            drop(e);
+            assert!(live_above(1));
+            assert_eq!(text.to_str().unwrap(), "tv a string long enough to live on the heap");
+            drop(text);
+            assert!(live_at(1));
+
+            let e = ffi::tv_throw_long_string().err().unwrap();
+            assert!(live_above(2));
+            drop(e);
+            assert!(live_at(2));
+
+            let e = ffi::tv_throw_literal().err().unwrap();
+            let c: cxx::Exception = e.into();
+            assert!(live_at(2));
+            assert_eq!(c.what(), #NOT_STD_TEXT);
+
+            let e = ffi::tv_throw_long_string().err().unwrap();
+            std::thread::spawn(move || drop(e)).join().unwrap();
+            assert!(live_at(3));
+
+            let mut e = ffi::tv_throw_int(1).err().unwrap();
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(1)));
+            drop(e);
+            assert!(live_at(3));
+
+            let e = ffi::tv_throw_null().err().unwrap();
+            drop(e);
+            assert!(live_at(3));
+        },
+        quote! {
+            generate!("tv_live_allocations")
+            generate!("tv_control_throw")
+            generate!("tv_throw_long_string")
+            generate!("tv_throw_literal")
+            generate!("tv_throw_int")
+            generate!("tv_throw_null")
+            throws!("tv_throw_long_string")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_int")
+            throws!("tv_throw_null")
+            exception!("std::string")
+            exception!("const char*")
+            exception!("int")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Spellings of one C++ type build together. Each keeps the value under the
+/// Rust type autocxx gives that spelling: `int` and `int32_t` are one type
+/// on every platform autocxx supports, and `int64_t` is `long` on some and
+/// `long long` on others.
+#[test]
+fn test_exception_value_one_type_under_two_spellings() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_int(6).err().unwrap();
+            assert!(e.is::<autocxx::c_int>() && e.is::<i32>());
+            assert_eq!(e.take_as::<i32>(), Some(6));
+            assert!(!e.is::<i32>());
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(6)));
+            assert!(e.take_as::<i32>().is_none());
+
+            let mut e = ffi::tv_throw_int64().err().unwrap();
+            assert!(e.is::<autocxx::c_long>() != e.is::<autocxx::c_longlong>());
+            assert_eq!(e.take_as::<i64>(), Some(-9_000_000_000));
+            assert!(e.take_as::<i64>().is_none());
+        },
+        quote! {
+            generate!("tv_throw_int")
+            generate!("tv_throw_int64")
+            throws!("tv_throw_int")
+            throws!("tv_throw_int64")
+            exception!("int")
+            exception!("int32_t")
+            exception!("std::int32_t")
+            exception!("long")
+            exception!("long long")
+            exception!("int64_t")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Each `include_cpp!` block keeps the values it registered and no others.
+#[test]
+fn test_exception_value_two_blocks() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("tv_throw_int")
+            generate!("tv_throw_literal")
+            throws!("tv_throw_int")
+            throws!("tv_throw_literal")
+            exception!("int")
+            exception!("const char*")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("tv_throw_int")
+            generate!("tv_throw_literal")
+            generate!("tv_throw_double")
+            throws!("tv_throw_int")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_double")
+            exception!("double")
+        }
+        fn main() {
+            let mut e = ffi::tv_throw_int(2).err().unwrap();
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(2)));
+            let mut e = ffi2::tv_throw_int(2).err().unwrap();
+            assert!(!e.is::<autocxx::c_int>());
+            assert!(e.take_as::<autocxx::c_int>().is_none());
+            let mut e = ffi2::tv_throw_literal().err().unwrap();
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            let mut e = ffi2::tv_throw_double().err().unwrap();
+            assert_eq!(e.take_as::<f64>(), Some(2.5));
+        }
+    };
+    do_run_test_manual("", VALUE_EXCEPTION_HDR, rs, None, None).unwrap();
+}
+
+/// Functions a wildcard `throws!` names keep values too.
+#[test]
+fn test_exception_value_with_wildcard_throws() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_ns::throw_int().err().unwrap();
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(21)));
+            let mut e = ffi::tv_ns::throw_text().err().unwrap();
+            assert_eq!(
+                e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+                "tv namespaced"
+            );
+        },
+        quote! {
+            generate_ns!("tv_ns")
+            throws!("tv_ns::*")
+            exception!("int")
+            exception!("const char*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// What `exception!` cannot register is refused, naming what it can.
+#[test]
+fn test_exception_value_refusals() {
+    for request in [
+        "int&",
+        "const int&",
+        "int*",
+        "void*",
+        "const wchar_t*",
+        "void",
+        "int[4]",
+        "std::string_view",
+        "std::wstring",
+        "char16_t",
+        "long double",
+    ] {
+        run_test_expect_fail_with_error_ex(
+            "",
+            VALUE_EXCEPTION_HDR,
+            quote! {},
+            quote! {
+                generate!("tv_throw_int")
+                throws!("tv_throw_int")
+                exception!(#request)
+            },
+            "std::string, const char*",
+        );
+    }
+}
+
+/// An enum with no enumerators has no Rust value to hand over and is
+/// refused.
+#[test]
+fn test_exception_value_enum_without_enumerators_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class tv_Empty : int32_t {};
+        inline void tv_nothing() {}
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tv_nothing")
+            throws!("tv_nothing")
+            exception!("tv_Empty")
+        },
+        "it has no enumerators",
+    );
+}
+
+/// A typedef is refused, naming the type to register instead.
+#[test]
+fn test_exception_value_typedef_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef int tv_Code;
+        inline void tv_nothing() {}
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tv_nothing")
+            throws!("tv_nothing")
+            exception!("tv_Code")
+        },
+        "typedef",
+    );
+}
