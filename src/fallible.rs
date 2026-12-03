@@ -39,7 +39,7 @@ pub trait TryWithinUniquePtr {
     /// The type being constructed.
     type Inner: UniquePtrTarget + MakeCppStorage;
     /// What construction fails with. For a `throws!` constructor this is
-    /// [`cxx::Exception`].
+    /// [`crate::Exception`].
     type Error;
     /// Create this item within a [`cxx::UniquePtr`], or report why the C++
     /// constructor refused to make it.
@@ -75,7 +75,7 @@ pub trait TryWithinBox {
     /// The type being constructed.
     type Inner;
     /// What construction fails with. For a `throws!` constructor this is
-    /// [`cxx::Exception`].
+    /// [`crate::Exception`].
     type Error;
     /// Create this item inside a pinned box, or report why the C++ constructor
     /// refused to make it.
@@ -208,7 +208,7 @@ impl<'frame, T> StackSlot<'frame, T> {
 /// ```
 ///
 /// In autocxx code the thing being emplaced is whatever a `throws!` constructor
-/// handed back, and the error is a [`cxx::Exception`].
+/// handed back, and the error is an [`crate::Exception`].
 ///
 /// As with `moveit!`'s storage, the slot must be a statement of its own: it
 /// binds stack storage which the constructed object then borrows.

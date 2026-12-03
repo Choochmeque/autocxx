@@ -1,7 +1,7 @@
 # C++ Exceptions
 
 C++ exceptions are supported via the `throws!` directive. When a function is marked
-with `throws!`, its Rust binding returns `Result<T, cxx::Exception>` instead of `T`,
+with `throws!`, its Rust binding returns `Result<T, autocxx::Exception>` instead of `T`,
 allowing you to handle C++ exceptions that propagate across the FFI boundary.
 Constructors take a slightly different shape, for reasons the
 [Constructors](#constructors) section explains.
@@ -43,7 +43,7 @@ fn main() {
 ## Functions with return values
 
 Functions that return values work the same way - the return type becomes
-`Result<T, cxx::Exception>`:
+`Result<T, autocxx::Exception>`:
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -135,6 +135,9 @@ functions are marked as throwing:
 | `throws!("ns::do_something")` | Free function `do_something` in namespace `ns` |
 | `throws!("ns::MyClass::method")` | Method on a namespaced class |
 | `throws!("Outer::Inner::method")` | Method on a nested class |
+| `throws!("MyClass::*")` | Every function of `MyClass`, see [Wildcards](#wildcards) |
+| `throws!("ns::*")` | Every function in namespace `ns` |
+| `throws!("*")` | Every function |
 
 A nested class may also be named by the flattened `Outer_Inner` spelling
 autocxx knows it by, exactly as in `generate!`.
@@ -222,6 +225,107 @@ spellings; `throws!` and `smart_pointer!` take the C++ spelling as well.
 no bound `std::map` or `std::unordered_map` has that class as its mapped
 type (see [Maps](maps.md#inserting-class-values)).
 
+## Wildcards
+
+Two forms of `throws!` designate many functions at once:
+
+| Pattern | Matches |
+|---------|---------|
+| `throws!("*")` | Every function |
+| `throws!("Scope::*")` | Every function under `Scope`, a namespace or a class |
+
+A wildcard is shorthand for naming every function it covers. A function is
+designated when any `throws!` matches it, whether by name or by wildcard, so
+the two can be mixed freely.
+
+`Scope::*` matches a function whose full name contains `Scope::` as whole
+components with something after it. It reaches free functions, methods, static
+methods and constructors, the members of classes nested in the scope and the
+members of classes in nested namespaces:
+
+* `throws!("ns::*")` matches `ns::f` and `ns::Goat::bleat`. It does not match
+  `otherns::f`, since `otherns` is not `ns`.
+* `throws!("Goat::*")` matches `Goat::Goat`, `Goat::bleat` and
+  `Goat::Kid::bleat`.
+* Like a name written without its namespaces, a scope may start anywhere in the
+  name: `throws!("Goat::*")` also matches `farm::Goat::bleat`, and
+  `throws!("ns::*")` also matches `other::ns::f`. Write more of the scope,
+  `throws!("farm::Goat::*")`, to narrow it.
+
+A scope names classes and namespaces the way a name does. A member inherited
+from a base, or re-exported with `using Base::method;`, falls under the base:
+`throws!("Base::*")`. A member of a class template instantiation falls under
+any typedef for it. A subclass's peer constructor falls under the peer class,
+`throws!("MySubclassCpp::*")`, not under the superclass. `throws!("*")` reaches
+it too, so implement `try_make_peer` as [Subclasses](#subclasses) describes.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <stdexcept>
+#include <cstdint>
+class Goat {
+public:
+    Goat(uint32_t horns) {
+        if (horns > 2) throw std::runtime_error(\"too many horns\");
+        horns_ = horns;
+    }
+    uint32_t horns() const { return horns_; }
+    void bleat(uint32_t times) const {
+        if (times == 0) throw std::runtime_error(\"silent goat\");
+    }
+private:
+    uint32_t horns_;
+};
+inline uint32_t count_goats() { return 3; }
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Goat")
+    generate!("count_goats")
+    throws!("Goat::*")
+}
+
+fn main() {
+    let goat = ffi::Goat::new(2).try_within_unique_ptr().ok().unwrap();
+    // Never throws, but is under Goat:: so it hands back a Result anyway.
+    assert_eq!(goat.horns().unwrap(), 2);
+    assert!(goat.bleat(0).is_err());
+    // Not under Goat::, so not designated.
+    assert_eq!(ffi::count_goats(), 3);
+}
+}
+)
+```
+
+Every function a wildcard covers becomes fallible, including those which never
+throw; their `Result` is always `Ok`. A wildcard passes over a few kinds of
+function, which keep the shape they have without it:
+
+* Copy and move constructors and destructors stay infallible, as they do when
+  named (see [What a designation covers](#what-a-designation-covers)). So do
+  the casts and the storage allocation functions `autocxx` generates.
+* The accessors `autocxx` generates for public data members and for global
+  variables stay infallible. Reading a field runs no code which could throw. A
+  global variable's getter only allocates the small object it hands back,
+  which fails only when memory runs out. Naming an accessor, as in
+  `throws!("MyStruct::field")`, still makes it fallible.
+* A virtual method your Rust subclass can override, of a class named in
+  `subclass!`, stays undesignated. The subclass overrides it through a trait
+  whose methods return plain values, so an exception thrown from one still ends
+  the process. Naming such a method in `throws!` is a build error, unless the
+  class has a virtual method `autocxx` gives no binding, such as a protected
+  one, in which case the method becomes fallible as named.
+
+A wildcard which matches no function is a build error, like any other
+`throws!` which matches nothing. A `*` anywhere else - `foo*`, `*::f`,
+`ns::*::f` - is refused where it is written. Only `throws!` takes wildcards.
+
 ## Constructors
 
 A constructor is named in `throws!` the way C++ names it - `Class::Class`:
@@ -271,10 +375,10 @@ a fallible counterpart:
 
 | Infallible | Fallible | Gives you |
 |---|---|---|
-| `.within_unique_ptr()` | `.try_within_unique_ptr()` | `Result<UniquePtr<T>, cxx::Exception>` |
-| `.within_box()` | `.try_within_box()` | `Result<Pin<Box<T>>, cxx::Exception>` |
-| `.within_cpp_pin()` | `.try_within_cpp_pin()` | `Result<CppPin<T>, cxx::Exception>` |
-| `moveit! { let x = ...; }` | `stack_slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, cxx::Exception>` |
+| `.within_unique_ptr()` | `.try_within_unique_ptr()` | `Result<UniquePtr<T>, autocxx::Exception>` |
+| `.within_box()` | `.try_within_box()` | `Result<Pin<Box<T>>, autocxx::Exception>` |
+| `.within_cpp_pin()` | `.try_within_cpp_pin()` | `Result<CppPin<T>, autocxx::Exception>` |
+| `moveit! { let x = ...; }` | `stack_slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, autocxx::Exception>` |
 
 There is deliberately no `Result<impl New, _>`: that would decide whether
 construction failed before the constructor had run, whereas a C++ constructor
@@ -316,7 +420,7 @@ include_cpp! {
     throws!("Goat::Goat")
 }
 
-fn graze() -> Result<u32, cxx::Exception> {
+fn graze() -> Result<u32, autocxx::Exception> {
     autocxx::stack_slot!(storage);
     let goat = storage.try_emplace(ffi::Goat::new(1))?;
     Ok(goat.horns())
@@ -386,7 +490,7 @@ impl CppPeerConstructor<ffi::MySubclassCpp> for MySubclass {
     }
 
     fn try_make_peer(&mut self, holder: CppSubclassRustPeerHolder<Self>)
-        -> Result<cxx::UniquePtr<ffi::MySubclassCpp>, cxx::Exception> {
+        -> Result<cxx::UniquePtr<ffi::MySubclassCpp>, autocxx::Exception> {
         ffi::MySubclassCpp::new(holder, self.arg)
     }
 }
@@ -417,9 +521,53 @@ Rust.
 What this covers is an exception thrown by the designated function. The
 limitations below list what still terminates the process.
 
-The `cxx::Exception` type provides:
-- `Display` implementation to get the exception message (`what()`)
-- Conversion to `std::io::Error` via `From` trait
+The Rust function you call wraps that bridge declaration. It converts the
+`cxx::Exception` cxx reports into an `autocxx::Exception`, which provides:
+- `what()`, the exception message
+- `Display`, which prints the message
+- `Debug`, which prints what `cxx::Exception`'s `Debug` prints
+- `std::error::Error`, with no further source
+- `Send` and `Sync`, so `?` takes it into `Box<dyn std::error::Error + Send + Sync>`
+  or `anyhow::Error`
+- `From` conversions to and from `cxx::Exception`, so `?` also works inside a
+  function declared to return either of the two
+
+## Upgrading from `cxx::Exception`
+
+Earlier versions of `autocxx` handed back `cxx::Exception` from every `throws!`
+binding. They now hand back `autocxx::Exception`, which wraps it.
+
+These keep compiling unchanged:
+- `is_err()`, `unwrap()`, `expect()`, `what()`, `to_string()` and `{}`
+  formatting on a binding's result
+- `?` on a binding's result inside a function returning
+  `Result<_, cxx::Exception>`
+- `?` on a `Result<_, cxx::Exception>` inside a function returning
+  `Result<_, autocxx::Exception>`
+- `?` into `anyhow::Error` or `Box<dyn std::error::Error + Send + Sync>`
+
+These stop compiling. Each has a one-line fix:
+
+| What stops compiling | The fix |
+|---|---|
+| A binding's result stored where the old type is written out, in a `let` or a field: `let r: Result<u32, cxx::Exception> = ffi::f();` | Write `autocxx::Exception`, or convert: `ffi::f().map_err(cxx::Exception::from)` |
+| A binding's result returned as it is from a function declared with the old type: `fn g() -> Result<u32, cxx::Exception> { ffi::f() }` | Add `?` and `Ok(..)`: `Ok(ffi::f()?)`, or declare `g` with `autocxx::Exception` |
+| A `TryNew<Output = T, Error = cxx::Exception>` bound on a throwing constructor's recipe | `TryNew<Output = T, Error = autocxx::Exception>` |
+| A hand-written `CppPeerConstructor::try_make_peer` returning `Result<UniquePtr<MySubclassCpp>, cxx::Exception>` | Return `Result<UniquePtr<MySubclassCpp>, autocxx::Exception>` |
+| A closure or function typed on the old error: `.map_err(\|e: cxx::Exception\| ...)` | Write `autocxx::Exception` in the parameter's type; a closure may drop the annotation instead |
+| A binding's error put where inference has already fixed the old type, such as pushing it onto a `Vec` which holds a `cxx::Exception`, or returning it from one branch of a function returning `impl Error` whose other branch returns a `cxx::Exception` | Convert it with `.into()` |
+| `?` into your own error type which implements only `From<cxx::Exception>` | Add `impl From<autocxx::Exception> for MyError`, or convert first: `.map_err(cxx::Exception::from)?` |
+
+A function declared with the new type keeps working with code which still
+produces a `cxx::Exception`:
+
+```rust,ignore
+fn run() -> Result<u32, autocxx::Exception> {
+    let first = ffi::count_goats()?; // an autocxx::Exception
+    let second = older_helper()?; // a cxx::Exception, converted by ?
+    Ok(first + second)
+}
+```
 
 ## Limitations
 
@@ -437,6 +585,11 @@ The `cxx::Exception` type provides:
 * **Copy and move constructors and destructors**: these stay infallible
   whatever `throws!` says, as [What a designation covers](#what-a-designation-covers)
   explains, so one which throws terminates the process.
+
+* **Virtual methods of a class named in `subclass!`**: `autocxx` forwards these
+  through traits whose methods return plain values, so an exception thrown from
+  one terminates the process. A wildcard passes over them. Naming one in
+  `throws!` is a build error, except as [Wildcards](#wildcards) describes.
 
 * **A function which throws in spite of its own `noexcept`**: C++ itself calls
   `std::terminate` as the exception leaves such a function, before anything

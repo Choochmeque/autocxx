@@ -50993,6 +50993,837 @@ fn test_throws_overloads_by_value_and_by_const_reference() {
     );
 }
 
+const WC_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    inline void wc_maybe_throw(uint32_t kind) {
+        if (kind == 1u) throw std::runtime_error(\"wc error\");
+        if (kind == 2u) throw 42;
+    }
+    class wc_Goat {
+    public:
+        explicit wc_Goat(uint32_t kind) : value(5u) { wc_maybe_throw(kind); }
+        uint32_t bleat(uint32_t kind) { wc_maybe_throw(kind); return value + 1u; }
+        uint32_t look(uint32_t kind) const { wc_maybe_throw(kind); return value + 2u; }
+        static uint32_t count(uint32_t kind) { wc_maybe_throw(kind); return 3u; }
+        class wc_Kid {
+        public:
+            wc_Kid() {}
+            uint32_t bleat(uint32_t kind) const { wc_maybe_throw(kind); return 4u; }
+        };
+    private:
+        uint32_t value;
+    };
+    inline uint32_t wc_outside(uint32_t kind) { return kind + 10u; }
+    namespace wc_ns {
+        inline uint32_t wc_free(uint32_t kind) { wc_maybe_throw(kind); return 20u; }
+        class wc_NsThing {
+        public:
+            wc_NsThing() {}
+            uint32_t act(uint32_t kind) const { wc_maybe_throw(kind); return 21u; }
+        };
+    }
+    namespace xwc_ns {
+        inline uint32_t wc_free(uint32_t kind) { return kind + 30u; }
+        class wc_NsThing {
+        public:
+            wc_NsThing() {}
+            uint32_t act(uint32_t kind) const { return kind + 31u; }
+        };
+    }
+    class wc_Base {
+    public:
+        uint32_t boom(uint32_t kind) const { wc_maybe_throw(kind); return 40u; }
+    };
+    class wc_Derived : public wc_Base {
+    public:
+        wc_Derived() {}
+    };
+    class wc_UsingDerived : private wc_Base {
+    public:
+        wc_UsingDerived() {}
+        using wc_Base::boom;
+    };
+    class wc_Copyable {
+    public:
+        explicit wc_Copyable(uint32_t kind) : value(50u) { wc_maybe_throw(kind); }
+        wc_Copyable(const wc_Copyable& other) : value(other.value + 1u) {}
+        uint32_t get() const { return value; }
+    private:
+        uint32_t value;
+    };
+"};
+
+/// `Class::*` designates every function of the class - constructors, methods,
+/// `const` methods, static methods and the members of a class nested in it -
+/// and nothing outside it.
+#[test]
+fn test_throws_wildcard_on_a_class() {
+    let rs = quote! {
+        let goat = ffi::wc_Goat::new(0).try_within_unique_ptr().ok().unwrap();
+        let err = ffi::wc_Goat::new(1).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), "wc error");
+        let mut goat = goat;
+        assert_eq!(goat.pin_mut().bleat(0).unwrap(), 6);
+        assert_eq!(goat.pin_mut().bleat(1).unwrap_err().what(), "wc error");
+        assert_eq!(goat.look(0).unwrap(), 7);
+        assert!(goat.look(2).is_err());
+        assert_eq!(ffi::wc_Goat::count(0).unwrap(), 3);
+        assert!(ffi::wc_Goat::count(1).is_err());
+
+        let kid = ffi::wc_Goat_wc_Kid::new().try_within_unique_ptr().ok().unwrap();
+        assert_eq!(kid.bleat(0).unwrap(), 4);
+        assert!(kid.bleat(1).is_err());
+
+        // Outside the class, so not designated.
+        let outside: u32 = ffi::wc_outside(1);
+        assert_eq!(outside, 11);
+    };
+    run_test_ex(
+        "",
+        WC_HDR,
+        rs,
+        quote! {
+            generate!("wc_Goat")
+            generate!("wc_Goat::wc_Kid")
+            generate!("wc_outside")
+            throws!("wc_Goat::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `ns::*` designates the free functions of a namespace and the members of its
+/// classes. A namespace whose name merely ends the same way is another scope.
+#[test]
+fn test_throws_wildcard_on_a_namespace() {
+    let rs = quote! {
+        assert_eq!(ffi::wc_ns::wc_free(0).unwrap(), 20);
+        assert_eq!(ffi::wc_ns::wc_free(1).unwrap_err().what(), "wc error");
+        let thing = ffi::wc_ns::wc_NsThing::new().try_within_unique_ptr().ok().unwrap();
+        assert_eq!(thing.act(0).unwrap(), 21);
+        assert!(thing.act(2).is_err());
+
+        let other: u32 = ffi::xwc_ns::wc_free(1);
+        assert_eq!(other, 31);
+        let other_thing = ffi::xwc_ns::wc_NsThing::new().within_unique_ptr();
+        let acted: u32 = other_thing.act(1);
+        assert_eq!(acted, 32);
+    };
+    run_test_ex(
+        "",
+        WC_HDR,
+        rs,
+        quote! {
+            generate!("wc_ns::wc_free")
+            generate!("wc_ns::wc_NsThing")
+            generate!("xwc_ns::wc_free")
+            generate!("xwc_ns::wc_NsThing")
+            throws!("wc_ns::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `*` designates every function, including ones which never throw, and an
+/// exception of any type then arrives as `Err`.
+#[test]
+fn test_throws_wildcard_on_everything() {
+    let rs = quote! {
+        assert_eq!(ffi::xw_calm(3).unwrap(), 4);
+        assert_eq!(ffi::xw_undesignated(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_undesignated(3).unwrap_err().what(), "xw_undesignated std");
+        assert_eq!(ffi::xw_ns::xw_nested(2).unwrap_err().what(), #XW_FOREIGN);
+
+        let mut thing = ffi::xw_Thing::new().try_within_unique_ptr().ok().unwrap();
+        assert_eq!(thing.pin_mut().mutate(0).unwrap(), 31);
+        assert_eq!(thing.inspect(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_Thing::make_number(2).unwrap_err().what(), #XW_FOREIGN);
+
+        let base = ffi::xw_make_derived().unwrap();
+        assert_eq!(base.speak(1).unwrap_err().what(), #XW_FOREIGN);
+
+        let err = ffi::xw_Built::new(2).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_build(1).try_within_box().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+    };
+    run_test_ex(
+        XW_CXX,
+        XW_HDR,
+        rs,
+        quote! {
+            generate!("xw_compute")
+            generate!("xw_act")
+            generate!("xw_calm")
+            generate!("xw_undesignated")
+            generate!("xw_install_terminate_marker")
+            generate!("xw_ns::xw_nested")
+            generate!("xw_Thing")
+            generate!("xw_Base")
+            generate!("xw_make_derived")
+            generate!("xw_Built")
+            generate!("xw_build")
+            throws!("*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A member inherited from a base, or brought in by a using-declaration, is
+/// designated by a wildcard over the base, which is the class that declares
+/// it. The derived class's own constructor is not under the base's scope.
+#[test]
+fn test_throws_wildcard_on_a_base() {
+    let rs = quote! {
+        let derived = ffi::wc_Derived::new().within_unique_ptr();
+        assert_eq!(derived.boom(0).unwrap(), 40);
+        assert_eq!(derived.boom(1).unwrap_err().what(), "wc error");
+        let using = ffi::wc_UsingDerived::new().within_unique_ptr();
+        assert_eq!(using.boom(0).unwrap(), 40);
+        assert!(using.boom(2).is_err());
+    };
+    run_test_ex(
+        "",
+        WC_HDR,
+        rs,
+        quote! {
+            generate!("wc_Derived")
+            generate!("wc_UsingDerived")
+            throws!("wc_Base::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard over a typedef of a template instantiation designates the
+/// instantiation's members, as naming each of them under the typedef does.
+#[test]
+fn test_throws_wildcard_on_an_aliased_instantiation() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_CtorAlias::new().is_err());
+            let m = ffi::tal_MethAlias::new().unwrap();
+            assert!(m.boom(0).is_err());
+            assert_eq!(m.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("tal_CtorAlias")
+            generate!("tal_MethAlias")
+            instantiable!("tal_CtorAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_CtorAlias::*")
+            throws!("tal_MethAlias::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A function reached both by a wildcard and by its own name satisfies both:
+/// neither is reported as matching nothing.
+#[test]
+fn test_throws_wildcard_beside_an_exact_name() {
+    run_test_ex(
+        "",
+        WC_HDR,
+        quote! {
+            assert!(ffi::wc_Goat::count(1).is_err());
+        },
+        quote! {
+            generate!("wc_Goat")
+            throws!("wc_Goat::*")
+            throws!("wc_Goat::count")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard naming a scope nothing generated lives in is refused like any
+/// other `throws!` which matched nothing.
+#[test]
+fn test_throws_wildcard_matching_nothing_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        WC_HDR,
+        quote! {},
+        quote! {
+            generate!("wc_outside")
+            throws!("wc_Sheep::*")
+        },
+        None,
+        &["DirectiveMatchedNothing", "throws", "wc_Sheep::*"],
+    );
+}
+
+/// Only `*` and a final `::*` are wildcards; anything else with a `*` in it is
+/// refused before any C++ is read.
+#[test]
+fn test_throws_misplaced_wildcard_refused() {
+    for request in ["foo*", "*::f", "a::*::b", "**", "wc_Goat::*::x", "::*"] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            WC_HDR,
+            quote! {},
+            quote! {
+                generate!("wc_outside")
+                throws!(#request)
+            },
+            None,
+            &[request, "\"*\"", "::*"],
+        );
+    }
+}
+
+/// A class's own copy constructor stays infallible under `Class::*`, as it
+/// does when named: `moveit`'s copy has nowhere to put an error.
+#[test]
+fn test_throws_wildcard_over_a_copy_constructor() {
+    run_test_ex(
+        "",
+        WC_HDR,
+        quote! {
+            let original = ffi::wc_Copyable::new(0).try_within_unique_ptr().ok().unwrap();
+            assert_eq!(original.get().unwrap(), 50);
+            assert!(ffi::wc_Copyable::new(1).try_within_unique_ptr().is_err());
+            autocxx::moveit::moveit! {
+                let copy = autocxx::moveit::new::copy(&*original);
+            }
+            assert_eq!(copy.get().unwrap(), 51);
+        },
+        quote! {
+            generate!("wc_Copyable")
+            throws!("wc_Copyable::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard over the peer class reaches the peer constructor, as
+/// `throws!("MySubCpp::MySubCpp")` does: it hands back a `Result`, so the
+/// author writes the `CppPeerConstructor` impl. Free functions are outside
+/// the peer class's scope.
+#[test]
+fn test_throws_wildcard_on_a_peer_class() {
+    let cxx = indoc! {"
+        static bool wc_armed = false;
+        void wc_arm() { wc_armed = true; }
+        void wc_disarm() { wc_armed = false; }
+        wc_Risky::wc_Risky() {
+            if (wc_armed) throw std::runtime_error(\"wc superclass objected\");
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        void wc_arm();
+        void wc_disarm();
+        class wc_Risky {
+        public:
+            wc_Risky();
+            virtual uint32_t foo() const = 0;
+            virtual ~wc_Risky() {}
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            ffi::wc_disarm();
+            let rust_owned = MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() })
+                .ok()
+                .expect("the superclass constructor was disarmed");
+            assert_eq!(rust_owned.borrow().foo(), 7);
+            ffi::wc_arm();
+            let err = MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() })
+                .err()
+                .expect("the superclass constructor threw");
+            assert_eq!(err.what(), "wc superclass objected");
+            ffi::wc_disarm();
+        },
+        quote! {
+            subclass!("wc_Risky",MySub)
+            generate!("wc_arm")
+            generate!("wc_disarm")
+            throws!("MySubCpp::*")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::wc_Risky_methods;
+
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+
+            impl wc_Risky_methods for MySub {
+                fn foo(&self) -> u32 { 7 }
+            }
+
+            impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("the superclass constructor threw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
+                    ffi::MySubCpp::new(peer_holder)
+                }
+            }
+        }),
+    );
+}
+
+/// A wildcard over the superclass does not reach the peer constructor, which
+/// stays infallible, so autocxx still writes the `CppPeerConstructor` impl.
+#[test]
+fn test_throws_wildcard_on_a_superclass_leaves_the_peer_constructor() {
+    let cxx = indoc! {"
+        wc_Calm::wc_Calm() {}
+        uint32_t wc_Calm::bar(uint32_t kind) const {
+            if (kind == 1u) throw std::runtime_error(\"wc bar\");
+            return 9u;
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class wc_Calm {
+        public:
+            wc_Calm();
+            uint32_t bar(uint32_t kind) const;
+            virtual ~wc_Calm() {}
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            let owned = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            let peer = owned.borrow();
+            let superclass: &ffi::wc_Calm = peer.as_ref();
+            assert_eq!(superclass.bar(0).unwrap(), 9);
+            assert!(superclass.bar(1).is_err());
+        },
+        quote! {
+            subclass!("wc_Calm",MySub)
+            throws!("wc_Calm::*")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+
+            impl ffi::wc_Calm_methods for MySub {}
+        }),
+    );
+}
+
+const WS_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    #include <string>
+    inline void ws_maybe_throw(uint32_t kind) {
+        if (kind == 1u) throw std::runtime_error(\"ws error\");
+    }
+    class ws_Root {
+    public:
+        virtual ~ws_Root() {}
+        virtual uint32_t inherited(uint32_t kind) const { ws_maybe_throw(kind); return 60u; }
+    };
+    class ws_Base : public ws_Root {
+    public:
+        ws_Base() : label_(\"ws\") {}
+        virtual uint32_t virt(uint32_t kind) const { ws_maybe_throw(kind); return 61u; }
+        virtual uint32_t pure(uint32_t kind) const = 0;
+        virtual void poke(uint32_t kind) { ws_maybe_throw(kind); }
+        uint32_t plain(uint32_t kind) const { ws_maybe_throw(kind); return 62u; }
+        virtual const std::string& label() const { return label_; }
+    private:
+        std::string label_;
+    };
+    inline uint32_t ws_free(uint32_t kind) { ws_maybe_throw(kind); return 63u; }
+    inline uint32_t ws_call_virt(const ws_Base& b, uint32_t kind) { return b.virt(kind); }
+    inline uint32_t ws_call_pure(const ws_Base& b, uint32_t kind) { return b.pure(kind); }
+    inline uint32_t ws_call_inherited(const ws_Base& b, uint32_t kind) {
+        return b.inherited(kind);
+    }
+    class ws_Other {
+    public:
+        ws_Other() {}
+        virtual ~ws_Other() {}
+        virtual uint32_t speak(uint32_t kind) const { ws_maybe_throw(kind); return 64u; }
+    };
+    struct ws_Holder {
+        ws_Holder() : count(65u), name(\"ws\") {}
+        uint32_t count;
+        std::string name;
+        uint32_t get(uint32_t kind) const { ws_maybe_throw(kind); return count; }
+    };
+    extern ws_Holder WS_GLOBAL;
+    namespace ws_gns {
+        extern ws_Holder WS_NS_GLOBAL;
+    }
+"};
+
+const WS_CXX: &str = indoc! {"
+    ws_Holder WS_GLOBAL;
+    namespace ws_gns {
+        ws_Holder WS_NS_GLOBAL;
+    }
+"};
+
+/// A Rust subclass of `ws_Base` which overrides its pure virtual and one of
+/// its virtuals and keeps the superclass's `poke`. With `designated_peer` the
+/// peer constructor hands back a `Result`, so the author writes the
+/// `CppPeerConstructor` impl.
+fn ws_subclass(designated_peer: bool) -> TokenStream {
+    let peer = designated_peer.then(|| {
+        quote! {
+            impl CppPeerConstructor<ffi::WsSubCpp> for WsSub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::WsSubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("ws_Base's constructor does not throw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::WsSubCpp>, autocxx::Exception> {
+                    ffi::WsSubCpp::new(peer_holder)
+                }
+            }
+        }
+    });
+    quote! {
+        use autocxx::subclass::prelude::*;
+
+        #[subclass]
+        #[derive(Default)]
+        pub struct WsSub;
+
+        impl ffi::ws_Base_methods for WsSub {
+            fn virt(&self, kind: u32) -> u32 {
+                70 + kind
+            }
+            fn pure(&self, kind: u32) -> u32 {
+                80 + kind
+            }
+        }
+
+        #peer
+    }
+}
+
+/// `throws!("*")` in a block with `subclass!` leaves the virtual methods of
+/// the subclassed class undesignated, since the Rust subclass overrides them
+/// through traits whose methods return plain values, and designates the rest.
+/// That includes the peer constructor, which `*` reaches as
+/// `throws!("WsSubCpp::*")` does, so the author writes the
+/// `CppPeerConstructor` impl. A virtual method of a class nobody subclasses
+/// from Rust is designated as usual.
+#[test]
+fn test_throws_wildcard_beside_a_subclass() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let sub = WsSub::try_new_rust_owned(WsSub { cpp_peer: Default::default() })
+                .ok()
+                .expect("ws_Base's constructor does not throw");
+            let sub = sub.borrow();
+            let base: &ffi::ws_Base = sub.as_ref();
+            assert_eq!(ffi::ws_call_virt(base, 3).unwrap(), 73);
+            assert_eq!(ffi::ws_call_pure(base, 4).unwrap(), 84);
+            assert_eq!(ffi::ws_call_inherited(base, 0).unwrap(), 60);
+            assert!(ffi::ws_call_inherited(base, 1).is_err());
+            let virt: u32 = base.virt(5);
+            assert_eq!(virt, 75);
+            assert_eq!(base.plain(0).unwrap(), 62);
+            assert_eq!(base.plain(1).unwrap_err().what(), "ws error");
+            // No Rust subclass may override a virtual which returns a
+            // reference, so it is designated like any other method.
+            assert_eq!(base.label().unwrap().to_str().unwrap(), "ws");
+            assert_eq!(ffi::ws_free(0).unwrap(), 63);
+            assert!(ffi::ws_free(1).is_err());
+
+            let other = ffi::ws_Other::new().try_within_unique_ptr().ok().unwrap();
+            assert_eq!(other.speak(0).unwrap(), 64);
+            assert_eq!(other.speak(1).unwrap_err().what(), "ws error");
+        },
+        quote! {
+            generate!("ws_Base")
+            generate!("ws_free")
+            generate!("ws_call_virt")
+            generate!("ws_call_pure")
+            generate!("ws_call_inherited")
+            generate!("ws_Other")
+            subclass!("ws_Base",WsSub)
+            throws!("*")
+        },
+        None,
+        None,
+        Some(ws_subclass(true)),
+    );
+}
+
+/// A wildcard over a subclassed class designates its non-virtual methods and
+/// leaves its virtual ones, which the Rust subclass overrides.
+#[test]
+fn test_throws_wildcard_on_a_subclassed_class() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let sub = WsSub::new_rust_owned(WsSub { cpp_peer: Default::default() });
+            let sub = sub.borrow();
+            let base: &ffi::ws_Base = sub.as_ref();
+            assert_eq!(base.plain(0).unwrap(), 62);
+            assert!(base.plain(1).is_err());
+            let virt: u32 = base.virt(2);
+            assert_eq!(virt, 72);
+            let pure: u32 = base.pure(3);
+            assert_eq!(pure, 83);
+            let called: u32 = ffi::ws_call_virt(base, 4);
+            assert_eq!(called, 74);
+            assert_eq!(base.label().unwrap().to_str().unwrap(), "ws");
+        },
+        quote! {
+            generate!("ws_Base")
+            generate!("ws_call_virt")
+            subclass!("ws_Base",WsSub)
+            throws!("ws_Base::*")
+        },
+        None,
+        None,
+        Some(ws_subclass(false)),
+    );
+}
+
+/// Naming a virtual method of a subclassed class which no Rust subclass may
+/// override still designates it.
+#[test]
+fn test_throws_on_a_subclassed_virtual_nothing_overrides() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let sub = WsSub::new_rust_owned(WsSub { cpp_peer: Default::default() });
+            let sub = sub.borrow();
+            let base: &ffi::ws_Base = sub.as_ref();
+            assert_eq!(base.label().unwrap().to_str().unwrap(), "ws");
+        },
+        quote! {
+            generate!("ws_Base")
+            subclass!("ws_Base",WsSub)
+            throws!("ws_Base::label")
+        },
+        None,
+        None,
+        Some(ws_subclass(false)),
+    );
+}
+
+/// A superclass with a virtual method it has no binding for, here a protected
+/// one, does not implement its own subclass traits, so naming one of its
+/// virtual methods breaks nothing and designates it as before.
+#[test]
+fn test_throws_on_a_virtual_of_a_superclass_without_trait_impls() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class ws_Guarded {
+        public:
+            ws_Guarded() {}
+            virtual ~ws_Guarded() {}
+            virtual uint32_t value(uint32_t kind) const {
+                if (kind == 1u) throw std::runtime_error(\"ws guarded\");
+                return 90u;
+            }
+        protected:
+            virtual uint32_t hidden() const { return 91u; }
+        };
+    "};
+    let subclass = quote! {
+        use autocxx::subclass::prelude::*;
+
+        #[subclass]
+        #[derive(Default)]
+        pub struct WsGuardedSub;
+
+        impl ffi::ws_Guarded_methods for WsGuardedSub {}
+    };
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = WsGuardedSub::new_rust_owned(WsGuardedSub {
+                cpp_peer: Default::default(),
+            });
+            let value: u32 = sub.borrow().as_ref().value(0);
+            assert_eq!(value, 90);
+        },
+        quote! {
+            generate!("ws_Guarded")
+            subclass!("ws_Guarded",WsGuardedSub)
+            throws!("ws_Guarded::hidden")
+        },
+        None,
+        None,
+        Some(subclass.clone()),
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = WsGuardedSub::new_rust_owned(WsGuardedSub {
+                cpp_peer: Default::default(),
+            });
+            assert_eq!(sub.borrow().as_ref().value(0).unwrap(), 90);
+            // A plain object, since the subclass's override reaches the
+            // superclass through its infallible `_super` helper.
+            let plain = ffi::ws_Guarded::new().within_unique_ptr();
+            assert_eq!(plain.value(1).unwrap_err().what(), "ws guarded");
+        },
+        quote! {
+            generate!("ws_Guarded")
+            subclass!("ws_Guarded",WsGuardedSub)
+            throws!("ws_Guarded::value")
+        },
+        None,
+        None,
+        Some(subclass),
+    );
+}
+
+/// Naming a virtual method of a subclassed class is refused with a reason,
+/// whether or not a wildcard covers it too.
+#[test]
+fn test_throws_on_a_subclassed_virtual_refused() {
+    for (exact, wildcard) in [
+        ("ws_Base::virt", None),
+        ("ws_Base::pure", None),
+        ("ws_Base::virt", Some("*")),
+    ] {
+        let designated_peer = wildcard.is_some();
+        let wildcard = wildcard.map(|wildcard| quote! { throws!(#wildcard) });
+        run_test_expect_fail_with_errors_ex(
+            WS_CXX,
+            WS_HDR,
+            quote! {},
+            quote! {
+                generate!("ws_Base")
+                subclass!("ws_Base",WsSub)
+                throws!(#exact)
+                #wildcard
+            },
+            Some(ws_subclass(designated_peer)),
+            &[exact, "subclass!", "ws_Base"],
+        );
+    }
+}
+
+/// A wildcard leaves the accessors autocxx generates for data members and
+/// for global variables infallible, since reading one runs no code which
+/// could throw. Naming one still designates it.
+#[test]
+fn test_throws_wildcard_leaves_accessors() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let holder = ffi::ws_Holder::new().try_within_unique_ptr().ok().unwrap();
+            let count: u32 = holder.count();
+            assert_eq!(count, 65);
+            let name: &cxx::CxxString = holder.name();
+            assert_eq!(name.to_str().unwrap(), "ws");
+            assert_eq!(holder.get(0).unwrap(), 65);
+            assert!(holder.get(1).is_err());
+            let global: cxx::UniquePtr<_> = ffi::WS_GLOBAL();
+            assert!(!global.is_null());
+        },
+        quote! {
+            generate!("ws_Holder")
+            generate!("WS_GLOBAL")
+            throws!("*")
+        },
+        None,
+        None,
+        None,
+    );
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let holder = ffi::ws_Holder::new().within_unique_ptr();
+            assert_eq!(holder.count().unwrap(), 65);
+            let name: &cxx::CxxString = holder.name();
+            assert_eq!(name.to_str().unwrap(), "ws");
+            let global: cxx::UniquePtr<_> = ffi::WS_GLOBAL().unwrap();
+            assert!(!global.is_null());
+        },
+        quote! {
+            generate!("ws_Holder")
+            generate!("WS_GLOBAL")
+            throws!("ws_Holder::count")
+            throws!("WS_GLOBAL")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A wildcard whose every match it leaves undesignated still matched
+/// something, so it is not refused as matching nothing.
+#[test]
+fn test_throws_wildcard_matching_only_what_it_leaves() {
+    run_test_ex(
+        WS_CXX,
+        WS_HDR,
+        quote! {
+            let global: cxx::UniquePtr<_> = ffi::ws_gns::WS_NS_GLOBAL();
+            assert!(!global.is_null());
+        },
+        quote! {
+            generate!("ws_gns::WS_NS_GLOBAL")
+            throws!("ws_gns::*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// Guards the harness itself rather than autocxx: when the generated Rust fails
 /// to compile, the resulting `TestError` must carry rustc's diagnostics. It used
 /// to carry nothing at all, so a Rust build failure that only reproduced on one
@@ -57724,7 +58555,7 @@ fn test_designated_ctor_generates_a_try_new() {
         None,
         Some(make_checks_without_building(vec![
             make_string_finder(vec![
-                "impl autocxx :: moveit :: new :: TryNew < Output = Self , Error = cxx :: Exception >"
+                "impl autocxx :: moveit :: new :: TryNew < Output = Self , Error = autocxx :: Exception >"
                     .to_string(),
                 "autocxx :: moveit :: new :: try_by_raw".to_string(),
             ]),
@@ -58397,7 +59228,7 @@ fn test_subclass_with_a_throwing_superclass_constructor() {
                 fn try_make_peer(
                     &mut self,
                     peer_holder: CppSubclassRustPeerHolder<Self>,
-                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, cxx::Exception> {
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
                     ffi::MySubCpp::new(peer_holder, self.arg)
                 }
             }
@@ -58483,7 +59314,7 @@ fn test_subclass_with_a_throwing_no_argument_superclass_constructor() {
                 fn try_make_peer(
                     &mut self,
                     peer_holder: CppSubclassRustPeerHolder<Self>,
-                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, cxx::Exception> {
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
                     ffi::MySubCpp::new(peer_holder)
                 }
             }
@@ -67817,5 +68648,396 @@ fn test_volatile_alias_chains_on_free_functions() {
             "fx_read_regs",
             "fx_read_slot",
         ],
+    );
+}
+
+const EXCEPTION_TYPE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    namespace ex_ns {
+        inline uint32_t ex_nested(uint32_t x) {
+            if (x == 0u) throw std::runtime_error(\"ex nested\");
+            return x;
+        }
+    }
+    inline uint32_t ex_free(uint32_t x) {
+        if (x == 0u) throw std::runtime_error(\"ex free\");
+        return x + 1u;
+    }
+    inline void ex_void(uint32_t x) {
+        if (x == 0u) throw std::runtime_error(\"ex void\");
+    }
+    inline void ex_int() {
+        throw 42;
+    }
+    class ex_Thing {
+    public:
+        explicit ex_Thing(uint32_t x) : a(x) {
+            if (x == 0u) throw std::runtime_error(\"ex ctor\");
+        }
+        virtual ~ex_Thing() {}
+        uint32_t mutate(uint32_t x) {
+            if (x == 0u) throw std::runtime_error(\"ex mutate\");
+            a = x;
+            return a;
+        }
+        uint32_t inspect(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex inspect\");
+            return a + x;
+        }
+        static uint32_t make_number(uint32_t x) {
+            if (x == 0u) throw std::runtime_error(\"ex static\");
+            return x;
+        }
+        virtual uint32_t speak(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex virtual\");
+            return a;
+        }
+        uint32_t get() const { return a; }
+    private:
+        uint32_t a;
+    };
+    inline ex_Thing ex_build(uint32_t x) {
+        return ex_Thing(x);
+    }
+    class ex_Base {
+    public:
+        uint32_t boom(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex inherited\");
+            return x;
+        }
+    };
+    class ex_Derived : public ex_Base {
+    public:
+        ex_Derived() {}
+    };
+    class ex_Hidden {
+    public:
+        uint32_t peek(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex using\");
+            return x;
+        }
+    };
+    class ex_Shown : private ex_Hidden {
+    public:
+        using ex_Hidden::peek;
+    };
+    template<typename T>
+    class ex_Tmpl {
+    public:
+        ex_Tmpl() {
+            throw std::runtime_error(\"ex instantiation\");
+        }
+    private:
+        T a[2];
+    };
+    typedef ex_Tmpl<uint32_t> ex_TmplAlias;
+"};
+
+fn exception_type_directives() -> TokenStream {
+    quote! {
+        generate!("ex_free")
+        generate!("ex_void")
+        generate!("ex_int")
+        generate!("ex_ns::ex_nested")
+        generate!("ex_Thing")
+        generate!("ex_build")
+        generate!("ex_Derived")
+        generate!("ex_Shown")
+        generate!("ex_TmplAlias")
+        instantiable!("ex_TmplAlias")
+        throws!("ex_free")
+        throws!("ex_void")
+        throws!("ex_int")
+        throws!("ex_ns::ex_nested")
+        throws!("ex_Thing::ex_Thing")
+        throws!("ex_Thing::mutate")
+        throws!("ex_Thing::inspect")
+        throws!("ex_Thing::make_number")
+        throws!("ex_Thing::speak")
+        throws!("ex_build")
+        throws!("ex_Base::boom")
+        throws!("ex_Hidden::peek")
+        throws!("ex_TmplAlias::ex_TmplAlias")
+    }
+}
+
+/// Every kind of `throws!` binding reports its exception as an
+/// `autocxx::Exception`.
+#[test]
+fn test_exception_type_of_every_kind_of_binding() {
+    let rs = quote! {
+        let r: Result<u32, autocxx::Exception> = ffi::ex_free(1);
+        assert_eq!(r.ok(), Some(2));
+        let r: Result<u32, autocxx::Exception> = ffi::ex_free(0);
+        assert_eq!(r.err().map(|e| e.what().to_string()).as_deref(), Some("ex free"));
+        let r: Result<(), autocxx::Exception> = ffi::ex_void(0);
+        assert!(r.is_err());
+        let r: Result<(), autocxx::Exception> = ffi::ex_int();
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = ffi::ex_ns::ex_nested(0);
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = ffi::ex_Thing::make_number(0);
+        assert!(r.is_err());
+
+        let made: Result<cxx::UniquePtr<ffi::ex_Thing>, autocxx::Exception> =
+            ffi::ex_Thing::new(0).try_within_unique_ptr();
+        assert!(made.is_err());
+        let mut t = ffi::ex_Thing::new(5).try_within_unique_ptr().ok().unwrap();
+        let r: Result<u32, autocxx::Exception> = t.pin_mut().mutate(0);
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = t.inspect(0);
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = t.speak(0);
+        assert!(r.is_err());
+        assert_eq!(t.speak(1).ok(), Some(5));
+
+        let built: Result<cxx::UniquePtr<ffi::ex_Thing>, autocxx::Exception> =
+            ffi::ex_build(0).try_within_unique_ptr();
+        assert!(built.is_err());
+
+        let d = ffi::ex_Derived::new().within_unique_ptr();
+        let r: Result<u32, autocxx::Exception> = d.boom(0);
+        assert!(r.is_err());
+        let s = ffi::ex_Shown::new().within_unique_ptr();
+        let r: Result<u32, autocxx::Exception> = s.peek(0);
+        assert!(r.is_err());
+
+        let i: Result<cxx::UniquePtr<ffi::ex_TmplAlias>, autocxx::Exception> =
+            ffi::ex_TmplAlias::new();
+        assert!(i.is_err());
+
+        // The recipe a throwing constructor or by-value return hands back.
+        fn finish<N>(n: N) -> Result<cxx::UniquePtr<ffi::ex_Thing>, autocxx::Exception>
+        where
+            N: autocxx::moveit::new::TryNew<Output = ffi::ex_Thing, Error = autocxx::Exception>,
+        {
+            n.try_within_unique_ptr()
+        }
+        assert!(finish(ffi::ex_Thing::new(0)).is_err());
+        assert!(finish(ffi::ex_build(0)).is_err());
+        assert_eq!(finish(ffi::ex_build(4)).ok().unwrap().get(), 4);
+
+        let b: Result<std::pin::Pin<Box<ffi::ex_Thing>>, autocxx::Exception> =
+            ffi::ex_Thing::new(0).try_within_box();
+        assert_eq!(b.err().map(|e| e.what().to_string()).as_deref(), Some("ex ctor"));
+        let p: Result<autocxx::CppPin<ffi::ex_Thing>, autocxx::Exception> =
+            ffi::ex_Thing::new(0).try_within_cpp_pin();
+        assert!(p.is_err());
+        autocxx::stack_slot!(slot);
+        let on_stack: Result<
+            std::pin::Pin<autocxx::moveit::MoveRef<'_, ffi::ex_Thing>>,
+            autocxx::Exception,
+        > = slot.try_emplace(ffi::ex_Thing::new(0));
+        assert!(on_stack.is_err());
+    };
+    run_test_ex(
+        "",
+        EXCEPTION_TYPE_HDR,
+        rs,
+        exception_type_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// The message reads as it did through `cxx::Exception`, for a
+/// `std::exception` and for anything else, and survives the conversion back.
+#[test]
+fn test_exception_type_messages_match_the_cxx_error() {
+    let rs = quote! {
+        let e: autocxx::Exception = ffi::ex_free(0).err().unwrap();
+        assert_eq!(e.what(), "ex free");
+        assert_eq!(e.to_string(), "ex free");
+        assert_eq!(format!("{:?}", e), "Exception { what: \"ex free\" }");
+        assert!(std::error::Error::source(&e).is_none());
+        let back: cxx::Exception = e.into();
+        assert_eq!(back.what(), "ex free");
+        assert_eq!(back.to_string(), "ex free");
+        assert_eq!(format!("{:?}", back), "Exception { what: \"ex free\" }");
+
+        let e: autocxx::Exception = ffi::ex_int().err().unwrap();
+        let message = "C++ threw an exception which is not a std::exception";
+        assert_eq!(e.what(), message);
+        assert_eq!(e.to_string(), message);
+        assert_eq!(format!("{:?}", e), format!("Exception {{ what: {:?} }}", message));
+        let again = autocxx::Exception::from(cxx::Exception::from(e));
+        assert_eq!(again.what(), message);
+    };
+    run_test_ex(
+        "",
+        EXCEPTION_TYPE_HDR,
+        rs,
+        exception_type_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// `?` carries the error into functions declared with either error type, and
+/// into a boxed `Send + Sync` error.
+#[test]
+fn test_exception_type_question_mark_both_ways() {
+    let rs = quote! {
+        fn into_cxx(x: u32) -> Result<u32, cxx::Exception> {
+            let v = ffi::ex_free(x)?;
+            Ok(v)
+        }
+        fn construct_into_cxx(x: u32) -> Result<u32, cxx::Exception> {
+            let t = ffi::ex_Thing::new(x).try_within_unique_ptr()?;
+            Ok(t.get())
+        }
+        fn direct(x: u32) -> Result<u32, autocxx::Exception> {
+            ffi::ex_free(x)
+        }
+        fn from_cxx(x: u32) -> Result<u32, autocxx::Exception> {
+            let plain: Result<u32, cxx::Exception> = into_cxx(x);
+            Ok(plain?)
+        }
+        fn boxed(x: u32) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(ffi::ex_free(x)?)
+        }
+        fn assert_auto_traits<T: Send + Sync + 'static>() {}
+
+        assert_eq!(into_cxx(1).ok(), Some(2));
+        assert_eq!(into_cxx(0).err().unwrap().what(), "ex free");
+        assert_eq!(construct_into_cxx(0).err().unwrap().what(), "ex ctor");
+        assert_eq!(direct(0).err().unwrap().what(), "ex free");
+        assert_eq!(from_cxx(0).err().unwrap().what(), "ex free");
+        assert_eq!(boxed(0).err().unwrap().to_string(), "ex free");
+        assert_eq!(boxed(2).ok(), Some(3));
+
+        assert_auto_traits::<autocxx::Exception>();
+        let e: autocxx::Exception = ffi::ex_free(0).err().unwrap();
+        let what = std::thread::spawn(move || e.what().to_string()).join().unwrap();
+        assert_eq!(what, "ex free");
+    };
+    run_test_ex(
+        "",
+        EXCEPTION_TYPE_HDR,
+        rs,
+        exception_type_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A subclass's designated peer constructor, `try_make_peer` and the
+/// `try_new_*` constructors all speak `autocxx::Exception`.
+#[test]
+fn test_exception_type_through_a_subclass() {
+    let cxx = indoc! {"
+        static bool ex_sub_armed = false;
+        void ex_sub_arm() { ex_sub_armed = true; }
+        void ex_sub_disarm() { ex_sub_armed = false; }
+        ex_Risky::ex_Risky() {
+            if (ex_sub_armed) throw std::runtime_error(\"ex superclass objected\");
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        void ex_sub_arm();
+        void ex_sub_disarm();
+        class ex_Risky {
+        public:
+            ex_Risky();
+            virtual uint32_t foo() const = 0;
+            virtual ~ex_Risky() {}
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            ffi::ex_sub_disarm();
+            let owned: Result<std::rc::Rc<std::cell::RefCell<MySub>>, autocxx::Exception> =
+                MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(owned.ok().unwrap().borrow().foo(), 7);
+            ffi::ex_sub_arm();
+            let owned: Result<std::rc::Rc<std::cell::RefCell<MySub>>, autocxx::Exception> =
+                MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(owned.err().unwrap().what(), "ex superclass objected");
+            let cpp_owned: Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> =
+                MySub::try_new_cpp_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(cpp_owned.err().unwrap().what(), "ex superclass objected");
+            ffi::ex_sub_disarm();
+        },
+        quote! {
+            subclass!("ex_Risky",MySub)
+            generate!("ex_sub_arm")
+            generate!("ex_sub_disarm")
+            throws!("MySubCpp::MySubCpp")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::ex_Risky_methods;
+
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+
+            impl ex_Risky_methods for MySub {
+                fn foo(&self) -> u32 { 7 }
+            }
+
+            impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("the superclass constructor threw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
+                    ffi::MySubCpp::new(peer_holder)
+                }
+            }
+        }),
+    );
+}
+
+/// A `throws!` free function's wrapper shares its module with the other
+/// functions of its namespace, one of which may be called `Ok`.
+#[test]
+fn test_exception_type_beside_a_function_named_ok() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        namespace ex_okns {
+            inline uint32_t Ok() { return 1u; }
+            inline uint32_t ex_checked(uint32_t x) {
+                if (x == 0u) throw std::runtime_error(\"ex checked\");
+                return x;
+            }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ex_okns::Ok(), 1);
+        let r: Result<u32, autocxx::Exception> = ffi::ex_okns::ex_checked(2);
+        assert_eq!(r.ok(), Some(2));
+        assert!(ffi::ex_okns::ex_checked(0).is_err());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ex_okns::Ok")
+            generate!("ex_okns::ex_checked")
+            throws!("ex_okns::ex_checked")
+        },
+        None,
+        None,
+        None,
     );
 }

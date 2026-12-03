@@ -23,8 +23,8 @@ include_cpp! {
     generate!("jurassic")
     generate!("raise_fences")
     // Naming a function here says it may throw. Its binding then returns
-    // Result<T, cxx::Exception> instead of T. Whatever the function throws is
-    // caught in C++ and arrives as the Err, so it never unwinds into Rust.
+    // Result<T, autocxx::Exception> instead of T. Whatever the function throws
+    // is caught in C++ and arrives as the Err, so it never unwinds into Rust.
     throws!("raise_fences")
 }
 
@@ -39,7 +39,7 @@ fn main() {
 
     match ffi::raise_fences(false) {
         Ok(()) => panic!("fences up with no power?"),
-        // cxx::Exception's Display gives you what() from the C++ side.
+        // autocxx::Exception's Display gives you what() from the C++ side.
         Err(e) => println!("Couldn't raise the fences: {e}"),
     }
 }

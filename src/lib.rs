@@ -23,6 +23,7 @@
 // autocxx_macro::include_cpp_impl.
 
 mod argv;
+mod exception;
 mod fallible;
 #[doc(hidden)]
 pub mod layout;
@@ -34,6 +35,7 @@ mod value_param;
 mod volatile;
 
 pub use argv::{ArgvError, ArgvHolder};
+pub use exception::Exception;
 pub use fallible::{StackSlot, TryWithinBox, TryWithinUniquePtr};
 pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,
@@ -664,8 +666,10 @@ macro_rules! smart_pointer {
 
 /// Indicates that a C++ function may throw exceptions. When a function
 /// is marked with this directive, its Rust binding will return
-/// `Result<T, cxx::Exception>` instead of `T`, allowing the caller
-/// to handle C++ exceptions that propagate across the FFI boundary.
+/// `Result<T, autocxx::Exception>` instead of `T`, allowing the caller
+/// to handle C++ exceptions that propagate across the FFI boundary. See
+/// [`Exception`] for what the error offers and how it converts to and from
+/// [`cxx::Exception`].
 ///
 /// The syntax is:
 /// `throws!("function_name")`
@@ -698,6 +702,46 @@ macro_rules! smart_pointer {
 /// constructor, whose Rust shape has nowhere to put a `Result` - counts as
 /// matched.
 ///
+/// # Wildcards
+///
+/// Two forms designate many functions at once, as if each had been named:
+/// * `throws!("*")` - every function
+/// * `throws!("Scope::*")` - every function under `Scope`, a namespace or a
+///   class: its free functions, methods, static methods and constructors, and
+///   those of the classes and namespaces nested in it
+///
+/// `Scope::*` matches a name containing `Scope::` as whole components with
+/// something after it. `throws!("ns::*")` matches `ns::f` and `ns::Goat::bleat`
+/// but not `otherns::f`. Like a name written without its namespaces, the scope
+/// may start anywhere in the name: `throws!("Goat::*")` matches `Goat::Goat`,
+/// `Goat::Kid::bleat` and `farm::Goat::bleat`.
+///
+/// A function is designated when any `throws!` matches it, by name or by
+/// wildcard. Every function a wildcard covers becomes fallible, including those
+/// which never throw, whose `Result` is always `Ok`. Scopes follow the same
+/// names as above: an inherited or using-declared member falls under the base
+/// which declares it, a member of a class template instantiation under any
+/// typedef for it, and a subclass's peer constructor under the peer class,
+/// `throws!("MySubclassCpp::*")`, not under the superclass. `throws!("*")`
+/// reaches the peer constructor too.
+///
+/// A wildcard passes over some functions, which keep the shape they have
+/// without it:
+/// * copy and move constructors and destructors, as when named, as well as the
+///   casts and storage allocation functions autocxx generates
+/// * the accessors autocxx generates for public data members and global
+///   variables. Reading a field runs no code which could throw. A variable's
+///   getter only allocates what it hands back. Naming one still makes it
+///   fallible.
+/// * a virtual method a Rust subclass can override, of a class named in
+///   [`subclass!`], since the subclass overrides it through a trait whose
+///   methods return plain values. An exception thrown from one still ends the
+///   process. Naming one in `throws!` is a build error, unless the class has
+///   a virtual method autocxx gives no binding, such as a protected one.
+///
+/// A wildcard which matches no function is a build error. A `*` anywhere else
+/// in a `throws!` is refused, and no other directive takes wildcards.
+///
 /// # What arrives as `Err`
 ///
 /// Whatever the designated function throws. A `std::exception` keeps its own
@@ -725,7 +769,7 @@ macro_rules! smart_pointer {
 /// The exceptions are the constructors which never offered a choice of place
 /// to begin with - a subclass's C++ peer and a concrete template instantiation,
 /// both of which allocate in C++ - and whose fallible form therefore hands back
-/// a `Result<cxx::UniquePtr<Self>, cxx::Exception>` with nothing left to finish.
+/// a `Result<cxx::UniquePtr<Self>, autocxx::Exception>` with nothing left to finish.
 ///
 /// See the book's exceptions chapter for the whole picture, including what to
 /// do about a subclass whose superclass constructor throws.

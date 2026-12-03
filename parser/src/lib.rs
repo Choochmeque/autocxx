@@ -23,7 +23,8 @@ mod subclass_attrs;
 pub use borrow_source::BorrowSource;
 pub use config::{
     name_matches_directive, AllowlistEntry, BorrowSourceMatch, ConfigHash, DirectiveList,
-    ExternCppType, IncludeCppConfig, RustFun, Subclass, UnmatchedDirective, UnsafePolicy,
+    ExternCppType, IncludeCppConfig, RustFun, Subclass, ThrowsDesignation, UnmatchedDirective,
+    UnsafePolicy,
 };
 pub use derives::DeriveMap;
 pub use directives::{MOVABLE, RETURNS_BORROW_FROM};

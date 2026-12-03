@@ -207,7 +207,8 @@ pub(super) fn gen_function(
     let ret_type = unqualify_ret_type(ret_type.into_owned(), bridge_type_names);
 
     // For functions marked as throwing, wrap the return type in Result for the cxx bridge.
-    // cxx will catch C++ exceptions and convert them to cxx::Exception.
+    // cxx will catch C++ exceptions and convert them to cxx::Exception, which
+    // the Rust wrapper converts to autocxx::Exception.
     let bridge_ret_type = if may_throw {
         match &ret_type {
             ReturnType::Default => parse_quote! { -> Result<()> },
@@ -277,7 +278,7 @@ enum Fallibility {
 /// Whether this is one of the `-> impl autocxx::moveit::new::New<Output = T>`
 /// return types we synthesize - either for a constructor or for a function
 /// which returns a non-POD type by value - or the
-/// `-> impl ...TryNew<Output = T, Error = cxx::Exception>` a `throws!` one gets
+/// `-> impl ...TryNew<Output = T, Error = autocxx::Exception>` a `throws!` one gets
 /// instead; and which of the two.
 ///
 /// This inspects the return type we ended up with rather than tracking how we
@@ -322,7 +323,7 @@ fn impl_new_fallibility(ty: &syn::Type) -> Option<Fallibility> {
 fn placement_return_type(output: &syn::Type, may_throw: bool) -> ReturnType {
     if may_throw {
         parse_quote! {
-            -> impl autocxx::moveit::new::TryNew<Output = #output, Error = cxx::Exception>
+            -> impl autocxx::moveit::new::TryNew<Output = #output, Error = autocxx::Exception>
         }
     } else {
         parse_quote! {
@@ -426,14 +427,17 @@ impl<'a> FnGenerator<'a> {
         // back a recipe (a `New` or a `TryNew`) rather than a value, which
         // changes where a throwing call's `Result` has to end up.
         let is_placement_return = ptr_arg_name.is_some();
-        // If the function may throw, the bridge returns Result<T>.
-        // Use ? to propagate errors when there's additional work to do - except
-        // for a placement return, where the closure below is itself required to
-        // return `Result<(), cxx::Exception>` and so hands the bridge's own
-        // `Result` straight back.
+        // If the function may throw, the bridge returns cxx's `Result<T>`, whose
+        // error `?` converts to `autocxx::Exception` - except for a placement
+        // return, where the closure below is itself required to return
+        // `Result<(), autocxx::Exception>`, so the error is converted in place.
         let bridge_call = if self.may_throw && !is_placement_return {
             quote! {
                 cxxbridge::#cxxbridge_name ( #(#arg_list),* )?
+            }
+        } else if self.may_throw {
+            quote! {
+                cxxbridge::#cxxbridge_name ( #(#arg_list),* ).map_err(autocxx::Exception::from)
             }
         } else {
             quote! {
@@ -498,9 +502,9 @@ impl<'a> FnGenerator<'a> {
         // A placement return goes inside a closure which `by_raw` (or, when the
         // constructor may throw, `try_by_raw`) turns into the `New`/`TryNew`
         // this function hands back. `by_raw`'s closure returns `()`;
-        // `try_by_raw`'s returns `Result<(), cxx::Exception>`, which is exactly
-        // what the bridge call already produces, so the two differ only in the
-        // factory named here.
+        // `try_by_raw`'s returns `Result<(), autocxx::Exception>`, which is
+        // exactly what the bridge call above produces, so the two differ only in
+        // the factory named here.
         let call_stmts = if let Some(ptr_arg_name) = ptr_arg_name {
             let mut closure_stmts = local_variables;
             closure_stmts.push(MaybeUnsafeStmt::binary(
@@ -532,11 +536,14 @@ impl<'a> FnGenerator<'a> {
         // wrapping that in a `Result` would claim construction had failed
         // before it was attempted.
         let (call_body, ret_type) = if self.may_throw && !is_placement_return {
-            let wrapped_body = quote! { Ok(#call_body) };
+            // Qualified: the wrapper's module may hold a C++ function named `Ok`.
+            let wrapped_body = quote! { ::core::result::Result::Ok(#call_body) };
             let wrapped_ret_type = match ret_type.as_ref() {
-                ReturnType::Default => Cow::Owned(parse_quote! { -> Result<(), cxx::Exception> }),
+                ReturnType::Default => {
+                    Cow::Owned(parse_quote! { -> Result<(), autocxx::Exception> })
+                }
                 ReturnType::Type(arrow, ty) => {
-                    Cow::Owned(parse_quote! { #arrow Result<#ty, cxx::Exception> })
+                    Cow::Owned(parse_quote! { #arrow Result<#ty, autocxx::Exception> })
                 }
             };
             (wrapped_body, wrapped_ret_type)
@@ -638,7 +645,7 @@ impl<'a> FnGenerator<'a> {
             if self.may_throw {
                 (
                     std::borrow::Cow::Owned(parse_quote! {
-                        -> Result<::cxx::UniquePtr<Self>, ::cxx::Exception>
+                        -> Result<::cxx::UniquePtr<Self>, autocxx::Exception>
                     }),
                     quote! { autocxx::TryWithinUniquePtr::try_within_unique_ptr(#call_body) },
                 )
@@ -735,7 +742,7 @@ mod tests {
     #[test]
     fn impl_try_new_returns_are_marked_with_the_fallible_finishers() {
         let message = must_use_message(
-            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output=Self, Error = cxx::Exception> },
+            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output=Self, Error = autocxx::Exception> },
         )
         .expect("a TryNew return should be must_use");
         assert!(
@@ -744,7 +751,7 @@ mod tests {
         );
         // And the lifetime-annotated form a non-POD by-value return gets.
         assert!(is_must_use(
-            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output = Bob, Error = cxx::Exception> + 'a }
+            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output = Bob, Error = autocxx::Exception> + 'a }
         ));
     }
 
@@ -756,7 +763,7 @@ mod tests {
         // A `Result` of something else is already `#[must_use]` by virtue of
         // being a `Result`, and has no object to emplace.
         assert!(!is_must_use(
-            parse_quote! { -> Result<u32, cxx::Exception> }
+            parse_quote! { -> Result<u32, autocxx::Exception> }
         ));
         // Not every `impl Trait` we could ever return is a `New`.
         assert!(!is_must_use(
@@ -775,7 +782,7 @@ mod tests {
         assert_eq!(
             fallible.to_token_stream().to_string(),
             quote::quote! {
-                -> impl autocxx::moveit::new::TryNew<Output = Self, Error = cxx::Exception>
+                -> impl autocxx::moveit::new::TryNew<Output = Self, Error = autocxx::Exception>
             }
             .to_string()
         );

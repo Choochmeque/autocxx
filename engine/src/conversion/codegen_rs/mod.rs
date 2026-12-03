@@ -131,7 +131,7 @@ struct SuperclassTraitContents {
 /// about. Analysis records a good many methods it then declines to make
 /// callable - a protected one, say - so this is the only trustworthy answer to
 /// "can generated code call `Type::method`?".
-fn emitted_method_names(
+pub(crate) fn emitted_method_names(
     apis: &ApiVec<FnPhase>,
     wanted: impl Fn(&QualifiedName) -> bool,
 ) -> HashMap<&QualifiedName, HashSet<&str>> {

@@ -174,6 +174,85 @@ fn function_name_matches_directive(cpp_name: &str, directive: &str) -> bool {
     cpp_name == directive || cpp_name.ends_with(&format!("::{directive}"))
 }
 
+/// Whether a `throws!` request claims the function autocxx knows by
+/// `cpp_name`.
+///
+/// `*` claims every function. `Scope::*` claims every name in which the
+/// components of `Scope` appear in a row with at least one component after
+/// them, wherever in the name they begin - the same latitude a name written
+/// without its namespaces has. Anything else is a name, matched as
+/// [`function_name_matches_directive`] matches one.
+fn throws_request_matches(cpp_name: &str, request: &str) -> bool {
+    if request == THROWS_ALL {
+        return true;
+    }
+    match request.strip_suffix(THROWS_SCOPE_SUFFIX) {
+        Some(scope) => {
+            let scope: Vec<&str> = scope.split("::").collect();
+            let name: Vec<&str> = cpp_name.split("::").collect();
+            // `windows` over all but the last component, so that something
+            // is left after the scope.
+            name.last().is_some_and(|last| !last.is_empty())
+                && name[..name.len() - 1]
+                    .windows(scope.len())
+                    .any(|window| window == scope.as_slice())
+        }
+        None => function_name_matches_directive(cpp_name, request),
+    }
+}
+
+const THROWS_ALL: &str = "*";
+const THROWS_SCOPE_SUFFIX: &str = "::*";
+
+fn is_throws_wildcard(request: &str) -> bool {
+    request == THROWS_ALL || request.ends_with(THROWS_SCOPE_SUFFIX)
+}
+
+/// How `throws!` designates a function which it designates at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThrowsDesignation {
+    /// Only wildcards match it.
+    Wildcard,
+    /// A request naming it matches it, whatever wildcards do too. Carries the
+    /// first such request as written.
+    Named(String),
+}
+
+impl ThrowsDesignation {
+    /// The designation of a function asked about under several names: a
+    /// request naming it under any of them outweighs wildcards.
+    pub fn strongest(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(named @ Self::Named(_)), _) | (_, Some(named @ Self::Named(_))) => Some(named),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+/// Refuses a `throws!` request with a `*` anywhere but in the two places
+/// [`throws_request_matches`] reads one.
+pub(crate) fn check_throws_request(request: &str) -> Result<(), String> {
+    let well_formed = !request.contains('*')
+        || request == THROWS_ALL
+        || request
+            .strip_suffix(THROWS_SCOPE_SUFFIX)
+            .is_some_and(|scope| {
+                scope
+                    .split("::")
+                    .all(|component| !component.is_empty() && !component.contains([':', '*']))
+            });
+    if well_formed {
+        Ok(())
+    } else {
+        Err(format!(
+            "throws!(\"{request}\") has a `*` where throws! does not accept one. A wildcard \
+             is either \"{THROWS_ALL}\", which designates every function, or a scope \
+             followed by a final `{THROWS_SCOPE_SUFFIX}`, as in \"ns::MyClass::*\", which \
+             designates every function in that scope."
+        ))
+    }
+}
+
 /// The names one name-matching directive asked about, and which of them
 /// matched something.
 ///
@@ -784,10 +863,30 @@ impl IncludeCppConfig {
     /// terms as [`Self::is_on_function_blocklist`]: a method is asked about
     /// under each spelling of the class which declares it and never under its
     /// class-less name, and a caller asks about every spelling so that each
-    /// records its own match.
+    /// records its own match. A wildcard request answers for every name
+    /// under its scope: `"ns::*"` answers for `ns::f` and `other::ns::C::f`.
     pub fn is_on_throws_list(&self, cpp_name: &str) -> bool {
-        self.throws_list
-            .matches(|entry| function_name_matches_directive(cpp_name, entry))
+        self.throws_designation(cpp_name).is_some()
+    }
+
+    /// As [`Self::is_on_throws_list`], also saying whether a request names
+    /// the function or only wildcards cover it. Every matching request is
+    /// recorded as matched either way.
+    pub fn throws_designation(&self, cpp_name: &str) -> Option<ThrowsDesignation> {
+        let hits = self
+            .throws_list
+            .matching_indices(|entry| throws_request_matches(cpp_name, entry));
+        if hits.is_empty() {
+            return None;
+        }
+        Some(
+            hits.into_iter()
+                .map(|index| self.throws_list.0[index].text.as_str())
+                .find(|text| !is_throws_wildcard(text))
+                .map_or(ThrowsDesignation::Wildcard, |text| {
+                    ThrowsDesignation::Named(text.to_string())
+                }),
+        )
     }
 
     /// Whether a `movable!` directive names this class, which is the user
@@ -1082,7 +1181,7 @@ impl ToTokens for IncludeCppConfig {
 
 #[cfg(test)]
 mod parse_tests {
-    use crate::config::{BorrowSourceMatch, UnsafePolicy};
+    use crate::config::{BorrowSourceMatch, ThrowsDesignation, UnsafePolicy};
     use crate::{BorrowSource, ConfigHash, EnumStyle, IncludeCppConfig};
     use syn::parse_quote;
 
@@ -1675,5 +1774,226 @@ mod parse_tests {
         // really were recorded rather than the queries having missed.
         assert!(config.unmatched_directives().is_empty());
         assert_eq!(config.get_hash(), before);
+    }
+
+    /// `*` names every function, and `Scope::*` every function a name places
+    /// under `Scope::`, wherever in the name `Scope` begins - but only at a
+    /// `::`, and with something after it.
+    #[test]
+    fn test_throws_wildcard_matching() {
+        let all: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("*")
+        };
+        for name in ["f", "ns::f", "Goat::Goat", "ns::Goat::bleat"] {
+            assert!(all.is_on_throws_list(name), "{name}");
+        }
+        let scoped = |scope: &str, name: &str| {
+            let request = format!("{scope}::*");
+            let config: IncludeCppConfig = parse_quote! {
+                generate_all!()
+                throws!(#request)
+            };
+            config.is_on_throws_list(name)
+        };
+        for (scope, name) in [
+            ("ns", "ns::f"),
+            ("ns", "ns::C::f"),
+            ("ns", "other::ns::C::f"),
+            ("Goat", "Goat::Goat"),
+            ("Goat", "Goat::bleat"),
+            ("Goat", "farm::Goat::bleat"),
+            ("Goat", "Goat::Kid::bleat"),
+            ("ns::Goat", "ns::Goat::bleat"),
+            ("ns::Goat", "outer::ns::Goat::bleat"),
+            ("Outer::Inner", "Outer::Inner::f"),
+            ("Outer_Inner", "Outer_Inner::f"),
+        ] {
+            assert!(scoped(scope, name), "{scope}::* should match {name}");
+        }
+        for (scope, name) in [
+            ("ns", "otherns::f"),
+            ("ns", "nsx::f"),
+            ("ns", "ns"),
+            ("ns", "f"),
+            ("ns", "other::ns"),
+            ("ns", "ns::"),
+            ("ns", "other::ns::"),
+            ("Goat", "Goats::bleat"),
+            ("Goat", "MyGoat::bleat"),
+            ("Goat", "farm::Goat"),
+            ("ns::Goat", "Goat::bleat"),
+            ("ns::Goat", "ns::Goats::bleat"),
+            ("ns::Goat", "other::Goat::bleat"),
+            ("Outer::Inner", "Outer_Inner::f"),
+        ] {
+            assert!(!scoped(scope, name), "{scope}::* should not match {name}");
+        }
+    }
+
+    /// A function a wildcard and an exact name both reach counts as a match
+    /// for each of them.
+    #[test]
+    fn test_throws_wildcard_and_exact_name_both_matched() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::*")
+            throws!("Goat::bleat")
+            throws!("*")
+        };
+        assert!(config.is_on_throws_list("Goat::bleat"));
+        assert!(config.unmatched_directives().is_empty());
+    }
+
+    /// A designation says whether a request names the function or only
+    /// wildcards cover it, and records every request which matched either way.
+    #[test]
+    fn test_throws_designation_kind() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("*")
+            throws!("Goat::*")
+            throws!("bleat")
+            throws!("Goat::bleat")
+        };
+        assert_eq!(
+            config.throws_designation("Goat::bleat"),
+            Some(ThrowsDesignation::Named("bleat".to_string()))
+        );
+        assert!(config.unmatched_directives().is_empty());
+        assert_eq!(
+            config.throws_designation("Goat::kid"),
+            Some(ThrowsDesignation::Wildcard)
+        );
+        assert_eq!(
+            config.throws_designation("f"),
+            Some(ThrowsDesignation::Wildcard)
+        );
+
+        let narrow: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::*")
+        };
+        assert_eq!(narrow.throws_designation("Sheep::bleat"), None);
+        assert!(!narrow.unmatched_directives().is_empty());
+        assert_eq!(
+            narrow.throws_designation("Goat::bleat"),
+            Some(ThrowsDesignation::Wildcard)
+        );
+        assert!(narrow.unmatched_directives().is_empty());
+    }
+
+    /// A name asked about under several spellings is named if any spelling is.
+    #[test]
+    fn test_throws_designation_strongest() {
+        use ThrowsDesignation::{Named, Wildcard};
+        let named = || Some(Named("Goat::bleat".to_string()));
+        assert_eq!(ThrowsDesignation::strongest(None, None), None);
+        assert_eq!(
+            ThrowsDesignation::strongest(None, Some(Wildcard)),
+            Some(Wildcard)
+        );
+        assert_eq!(
+            ThrowsDesignation::strongest(Some(Wildcard), named()),
+            named()
+        );
+        assert_eq!(
+            ThrowsDesignation::strongest(named(), Some(Wildcard)),
+            named()
+        );
+        assert_eq!(
+            ThrowsDesignation::strongest(named(), Some(Named("bleat".to_string()))),
+            named()
+        );
+    }
+
+    /// A wildcard nothing answered to is reported, like any other request.
+    #[test]
+    fn test_unmatched_throws_wildcard_reported() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Sheep::*")
+        };
+        assert!(!config.is_on_throws_list("Goat::bleat"));
+        assert!(!config.is_on_throws_list("Sheep"));
+        let unmatched = config.unmatched_directives();
+        assert_eq!(unmatched.len(), 1);
+        assert_eq!(unmatched[0].directive, "throws");
+        assert_eq!(unmatched[0].request, "Sheep::*");
+    }
+
+    /// Every other place a `*` could go is refused where it is written, with
+    /// the two forms which are accepted.
+    #[test]
+    fn test_throws_misplaced_wildcard_rejected() {
+        for request in [
+            "foo*",
+            "*::f",
+            "a::*::b",
+            "**",
+            "Goat::*::x",
+            "::*",
+            "*::*",
+            "ns::**",
+            "ns::*x",
+            "a::::*",
+            "::ns::*",
+            "ns:*",
+            "ns::Go*",
+        ] {
+            let err = syn::parse2::<IncludeCppConfig>(quote::quote! {
+                generate_all!()
+                throws!(#request)
+            })
+            .expect_err(request)
+            .to_string();
+            assert!(
+                err.contains(request) && err.contains("\"*\"") && err.contains("::*"),
+                "unhelpful error for {request}: {err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_throws_wildcard_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("ns::Goat::*")
+            throws!("*")
+            throws!("Goat::bleat")
+        };
+        let reparsed: IncludeCppConfig =
+            syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
+        assert!(reparsed.is_on_throws_list("ns::Goat::kid"));
+        assert_eq!(reparsed.get_hash(), config.get_hash());
+    }
+
+    /// `*` means something to `throws!` only.
+    #[test]
+    fn test_wildcard_only_in_throws() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            block_functions!("*")
+            block_functions!("ns::*")
+        };
+        assert!(!config.is_on_function_blocklist("f"));
+        assert!(!config.is_on_function_blocklist("ns::f"));
+        assert_eq!(config.unmatched_directives().len(), 2);
+    }
+
+    /// A wildcard is part of the block as written, so it moves the hash; the
+    /// pinned literals above show a block without one keeps its own.
+    #[test]
+    fn test_config_hash_moves_with_throws_wildcard() {
+        let exact: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::bleat")
+        };
+        let wildcard: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("Goat::*")
+        };
+        assert_ne!(exact.get_hash(), wildcard.get_hash());
     }
 }

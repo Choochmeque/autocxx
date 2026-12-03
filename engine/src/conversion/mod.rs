@@ -55,8 +55,8 @@ use self::{
         destructibility::remove_ownership_of_non_destructible_types,
         field_accessors::add_field_accessors,
         fun::{
-            instantiated_template, AmbiguousSuperCall, FnPhase, FnPrePhase3, SubclassAnalysis,
-            UnoverridablePureVirtual,
+            instantiated_template, AmbiguousSuperCall, FnKind, FnPhase, FnPrePhase3, MethodKind,
+            SubclassAnalysis, UnoverridablePureVirtual,
         },
         gc::filter_apis_by_following_edges_from_allowlist,
         pod::analyze_pod_apis,
@@ -280,6 +280,9 @@ impl<'a> BridgeConverter<'a> {
                 // subclass out is found during function analysis, and this is
                 // the first place a directive can be refused over it.
                 confirm_subclass_directives_obeyed(&analyzed_apis).map_err(ConvertError::Cpp)?;
+                // Asked of what codegen will emit, which is only settled here.
+                confirm_no_throws_on_subclassed_virtual(&analyzed_apis)
+                    .map_err(ConvertError::Cpp)?;
                 // `smart_pointer!` is settled here for the same reason: the
                 // holders it asked for are made during function analysis and
                 // may be collected after it, so this is where what the user
@@ -736,6 +739,86 @@ fn confirm_no_borrow_source_on_subclassed_pure_virtual(
             {
                 return Err(err.clone());
             }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse the build where a `throws!` request naming a function made fallible
+/// a binding the traits of a `subclass!` call: a virtual method of a
+/// superclass which implements its own `_methods` and `_supers` traits by
+/// forwarding to its bindings, or a `_super` helper, which a subclass's
+/// `_supers` trait calls. Those traits' methods return plain values, so
+/// without this the generated Rust fails to compile. A superclass without a
+/// binding for every method of its traits does not implement them, and a
+/// fallible binding of it breaks nothing.
+fn confirm_no_throws_on_subclassed_virtual(
+    apis: &ApiVec<FnPhase>,
+) -> Result<(), ConvertErrorFromCpp> {
+    let mut trait_methods: HashMap<&QualifiedName, HashSet<String>> = HashMap::new();
+    let mut superclass_of_peer: HashMap<QualifiedName, &QualifiedName> = HashMap::new();
+    for api in apis.iter() {
+        match api {
+            Api::SubclassTraitItem { details, .. } => {
+                trait_methods
+                    .entry(&details.receiver)
+                    .or_default()
+                    .insert(details.name.to_string());
+            }
+            Api::Subclass {
+                name, superclass, ..
+            } => {
+                superclass_of_peer.insert(name.cpp(), superclass);
+            }
+            _ => {}
+        }
+    }
+    let emitted = codegen_rs::emitted_method_names(apis, |ty| trait_methods.contains_key(ty));
+    for api in apis.iter() {
+        let Api::Function { name, analysis, .. } = api else {
+            continue;
+        };
+        let (
+            FnKind::Method {
+                impl_for,
+                method_kind,
+            },
+            Some(request),
+            true,
+            Ok(()),
+            true,
+        ) = (
+            &analysis.kind,
+            &analysis.named_throws_request,
+            analysis.may_throw,
+            &analysis.ignore_reason,
+            analysis.externally_callable,
+        )
+        else {
+            continue;
+        };
+        let class = if let Some(superclass) = superclass_of_peer.get(impl_for) {
+            (!matches!(method_kind, MethodKind::Constructor { .. })).then_some(*superclass)
+        } else {
+            trait_methods.get(impl_for).and_then(|methods| {
+                let implements_traits = emitted.get(impl_for).is_some_and(|emitted| {
+                    methods
+                        .iter()
+                        .all(|method| emitted.contains(method.as_str()))
+                });
+                (implements_traits && methods.contains(&analysis.rust_name)).then_some(impl_for)
+            })
+        };
+        if let Some(class) = class {
+            return Err(ConvertErrorFromCpp::ThrowsOnSubclassVirtual {
+                request: request.clone(),
+                function: format!(
+                    "{}::{}",
+                    impl_for.to_cpp_name(),
+                    name.cpp_name().to_string_for_cpp_generation()
+                ),
+                class: class.to_cpp_name(),
+            });
         }
     }
     Ok(())
