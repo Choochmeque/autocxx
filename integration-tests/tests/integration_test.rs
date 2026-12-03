@@ -51653,6 +51653,78 @@ fn test_throws_on_a_subclassed_virtual_nothing_overrides() {
     );
 }
 
+/// A superclass with a virtual method it has no binding for, here a protected
+/// one, does not implement its own subclass traits, so naming one of its
+/// virtual methods breaks nothing and designates it as before.
+#[test]
+fn test_throws_on_a_virtual_of_a_superclass_without_trait_impls() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class ws_Guarded {
+        public:
+            ws_Guarded() {}
+            virtual ~ws_Guarded() {}
+            virtual uint32_t value(uint32_t kind) const {
+                if (kind == 1u) throw std::runtime_error(\"ws guarded\");
+                return 90u;
+            }
+        protected:
+            virtual uint32_t hidden() const { return 91u; }
+        };
+    "};
+    let subclass = quote! {
+        use autocxx::subclass::prelude::*;
+
+        #[subclass]
+        #[derive(Default)]
+        pub struct WsGuardedSub;
+
+        impl ffi::ws_Guarded_methods for WsGuardedSub {}
+    };
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = WsGuardedSub::new_rust_owned(WsGuardedSub {
+                cpp_peer: Default::default(),
+            });
+            let value: u32 = sub.borrow().as_ref().value(0);
+            assert_eq!(value, 90);
+        },
+        quote! {
+            generate!("ws_Guarded")
+            subclass!("ws_Guarded",WsGuardedSub)
+            throws!("ws_Guarded::hidden")
+        },
+        None,
+        None,
+        Some(subclass.clone()),
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = WsGuardedSub::new_rust_owned(WsGuardedSub {
+                cpp_peer: Default::default(),
+            });
+            assert_eq!(sub.borrow().as_ref().value(0).unwrap(), 90);
+            // A plain object, since the subclass's override reaches the
+            // superclass through its infallible `_super` helper.
+            let plain = ffi::ws_Guarded::new().within_unique_ptr();
+            assert_eq!(plain.value(1).unwrap_err().what(), "ws guarded");
+        },
+        quote! {
+            generate!("ws_Guarded")
+            subclass!("ws_Guarded",WsGuardedSub)
+            throws!("ws_Guarded::value")
+        },
+        None,
+        None,
+        Some(subclass),
+    );
+}
+
 /// Naming a virtual method of a subclassed class is refused with a reason,
 /// whether or not a wildcard covers it too.
 #[test]
