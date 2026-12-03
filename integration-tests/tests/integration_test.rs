@@ -70679,11 +70679,12 @@ fn test_exception_value_across_threads() {
 /// turns into a `cxx::Exception` or on another thread. A thrown scalar
 /// allocates nothing of its own to free.
 ///
-/// Not under MinGW: the count comes from replacing the global `operator new`
-/// and `operator delete`, which does not reach the allocations made inside
-/// libstdc++'s DLL there, where part of `std::string` lives, so the two sides
-/// of one string's lifetime are counted unevenly.
-#[cfg(not(all(windows, target_env = "gnu")))]
+/// The count comes from replacing the global `operator new` and `operator
+/// delete`, which is only as good as their reach: a string made and dropped
+/// with no exception anywhere says first whether the two sides of one
+/// string's lifetime are counted evenly. Only MinGW may answer no, where part
+/// of `std::string` lives in libstdc++'s DLL, and the counts are then not
+/// compared. Every path still runs there.
 #[test]
 fn test_exception_value_string_copies_freed_once() {
     let cxx = indoc! {"
@@ -70713,38 +70714,44 @@ fn test_exception_value_string_copies_freed_once() {
         cxx,
         &hdr,
         quote! {
+            let before_control = ffi::tv_live_allocations();
+            drop(ffi::make_string("tv a control string long enough to live on the heap"));
+            let counted_evenly = ffi::tv_live_allocations() == before_control;
+            assert!(counted_evenly || cfg!(all(windows, target_env = "gnu")));
             let baseline = ffi::tv_live_allocations();
+            let live_above_baseline = || !counted_evenly || ffi::tv_live_allocations() > baseline;
+            let live_at_baseline = || !counted_evenly || ffi::tv_live_allocations() == baseline;
             let mut e = ffi::tv_throw_long_string().err().unwrap();
-            assert!(ffi::tv_live_allocations() > baseline);
+            assert!(live_above_baseline());
             let text = e.take_as::<cxx::CxxString>().unwrap();
             drop(e);
-            assert!(ffi::tv_live_allocations() > baseline);
+            assert!(live_above_baseline());
             assert_eq!(text.to_str().unwrap(), "tv a string long enough to live on the heap");
             drop(text);
-            assert_eq!(ffi::tv_live_allocations(), baseline);
+            assert!(live_at_baseline());
 
             let e = ffi::tv_throw_long_string().err().unwrap();
-            assert!(ffi::tv_live_allocations() > baseline);
+            assert!(live_above_baseline());
             drop(e);
-            assert_eq!(ffi::tv_live_allocations(), baseline);
+            assert!(live_at_baseline());
 
             let e = ffi::tv_throw_literal().err().unwrap();
             let c: cxx::Exception = e.into();
-            assert_eq!(ffi::tv_live_allocations(), baseline);
+            assert!(live_at_baseline());
             assert_eq!(c.what(), #NOT_STD_TEXT);
 
             let e = ffi::tv_throw_long_string().err().unwrap();
             std::thread::spawn(move || drop(e)).join().unwrap();
-            assert_eq!(ffi::tv_live_allocations(), baseline);
+            assert!(live_at_baseline());
 
             let mut e = ffi::tv_throw_int(1).err().unwrap();
             assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(1)));
             drop(e);
-            assert_eq!(ffi::tv_live_allocations(), baseline);
+            assert!(live_at_baseline());
 
             let e = ffi::tv_throw_null().err().unwrap();
             drop(e);
-            assert_eq!(ffi::tv_live_allocations(), baseline);
+            assert!(live_at_baseline());
         },
         quote! {
             generate!("tv_live_allocations")
