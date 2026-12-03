@@ -4,7 +4,9 @@ C++ exceptions are supported via the `throws!` directive. When a function is mar
 with `throws!`, its Rust binding returns `Result<T, autocxx::Exception>` instead of `T`,
 allowing you to handle C++ exceptions that propagate across the FFI boundary.
 Constructors take a slightly different shape, for reasons the
-[Constructors](#constructors) section explains.
+[Constructors](#constructors) section explains. To get at what a class of your
+own carries, register it with `exception!`: see
+[Exception classes](#exception-classes).
 
 ## Basic usage
 
@@ -90,7 +92,9 @@ fn main() {
 C++ can throw anything, not only a `std::exception`. Whatever a designated
 function throws arrives as an `Err`: a `std::exception` keeps its own `what()`
 while anything else, here an `int`, says only that it was not a
-`std::exception`.
+`std::exception`. A class registered with `exception!` also arrives as a copy,
+whether or not it derives from `std::exception`, as
+[Exception classes](#exception-classes) describes.
 
 ```rust,ignore,autocxx
 autocxx_integration_tests::doctest(
@@ -503,6 +507,281 @@ hands back the `Result` and there is nothing left to do to it.
 why. The constructor of a concrete template instantiation behaves the same way,
 for the same reason - see [`instantiable!`](https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html).
 
+## Exception classes
+
+A `std::exception` brings its message across and nothing else. When C++ throws
+a class of your own which carries more, register it with `exception!` and the
+`autocxx::Exception` you get back holds a copy of the thrown object, with the
+ordinary generated methods:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+#include <stdexcept>
+class ParseError : public std::runtime_error {
+public:
+    ParseError(uint32_t line, uint32_t column)
+        : std::runtime_error(\"unexpected token\"), line_(line), column_(column) {}
+    uint32_t line() const { return line_; }
+    uint32_t column() const { return column_; }
+private:
+    uint32_t line_;
+    uint32_t column_;
+};
+inline uint32_t parse(uint32_t input) {
+    if (input == 0u) throw ParseError(3u, 7u);
+    return input;
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("parse")
+    throws!("parse")
+    exception!("ParseError")
+}
+
+fn main() {
+    match ffi::parse(0) {
+        Ok(_) => panic!("parse(0) succeeded"),
+        Err(mut e) => {
+            assert!(e.is::<ffi::ParseError>());
+            match e.take_as::<ffi::ParseError>() {
+                Some(pe) => assert_eq!((pe.line(), pe.column()), (3, 7)),
+                None => panic!("no copy: {e}"),
+            }
+            // The message stays after the copy is taken.
+            assert_eq!(e.what(), "unexpected token");
+        }
+    }
+}
+}
+)
+```
+
+`e.is::<T>()` asks whether the error holds a copy as a `T` without taking it.
+`e.take_as::<T>()` hands the copy over as a `cxx::UniquePtr<T>`, so it needs
+`mut e`. Registering a class also generates it with its methods, exactly as
+`generate!` would, so `generate!("ParseError")` is not needed. Naming it there
+too, or using `generate_all!`, changes nothing.
+
+A class which derives from nothing is registered the same way. Its message is
+still the fixed one for an exception which is not a `std::exception`, but the
+copy carries what it was thrown with:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+class ValveError {
+public:
+    explicit ValveError(uint32_t pressure) : pressure_(pressure) {}
+    uint32_t pressure() const { return pressure_; }
+private:
+    uint32_t pressure_;
+};
+inline void open_valve(uint32_t pressure) {
+    if (pressure > 10u) throw ValveError(pressure);
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("open_valve")
+    throws!("open_valve")
+    exception!("ValveError")
+}
+
+fn main() {
+    assert!(ffi::open_valve(5).is_ok());
+    let mut e = ffi::open_valve(12).unwrap_err();
+    assert_eq!(e.what(), "C++ threw an exception which is not a std::exception");
+    assert_eq!(e.take_as::<ffi::ValveError>().unwrap().pressure(), 12);
+}
+}
+)
+```
+
+### Naming the class
+
+Name the class as C++ spells it, with its namespaces and any enclosing classes:
+`exception!("io::Socket::Error")`. The flattened `io::Socket_Error` spelling
+`generate!` accepts works too. A standard library class such as
+`exception!("std::runtime_error")` registers like any other.
+
+A name which matches nothing is a build error, as for other directives. So is a
+class no copy can be made of: an abstract one, one whose copy constructor or
+destructor is deleted or private, one the included headers only declare and
+one Rust cannot own through a `cxx::UniquePtr`. An enum, a typedef or a
+template instantiation is refused too: name the class itself.
+
+### What `None` means
+
+`take_as::<T>()` answers `None` and `is::<T>()` answers `false` when there is
+no copy to hand over:
+
+* what C++ threw is not a `T`, nor a class derived from `T`;
+* the copy constructor threw, or memory ran out while copying; the error still
+  arrives, with its message;
+* the `include_cpp!` block which generated the function does not register `T`.
+  Each block answers for the classes it registers, so a class registered in
+  another block does not count;
+* the copy was already taken.
+
+An error made from a `cxx::Exception` holds no copies, as does one thrown while
+cxx itself builds an argument for the call, before `autocxx`'s wrapper runs.
+
+### Class hierarchies
+
+`is` and `take_as` ask the question a C++ `catch (const T&)` asks: is the
+thrown object a `T`? A copy is made for each registered class the thrown object
+is, so with `IoError`, `NetworkError` and `TimeoutError` all registered, a
+thrown `TimeoutError` is all three. Test the most derived class first. Only
+registered classes can be told apart: `RefusedError` below is not registered,
+so it shows up as the `NetworkError` it derives from. A copy taken as a base
+class is made by the base's copy constructor, so it is sliced and its virtual
+methods run the base's versions.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+#include <exception>
+class IoError : public std::exception {
+public:
+    explicit IoError(uint32_t code) : code_(code) {}
+    uint32_t code() const { return code_; }
+    virtual uint32_t severity() const { return 1u; }
+    const char* what() const noexcept override { return \"I/O failed\"; }
+private:
+    uint32_t code_;
+};
+class NetworkError : public IoError {
+public:
+    explicit NetworkError(uint32_t code) : IoError(code) {}
+    uint32_t severity() const override { return 2u; }
+};
+class TimeoutError : public NetworkError {
+public:
+    explicit TimeoutError(uint32_t seconds) : NetworkError(110u), seconds_(seconds) {}
+    uint32_t seconds() const { return seconds_; }
+    uint32_t severity() const override { return 3u; }
+private:
+    uint32_t seconds_;
+};
+class RefusedError : public NetworkError {
+public:
+    RefusedError() : NetworkError(111u) {}
+};
+inline void fetch(uint32_t what) {
+    if (what == 1u) throw TimeoutError(30u);
+    if (what == 2u) throw NetworkError(101u);
+    if (what == 3u) throw RefusedError();
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("fetch")
+    throws!("fetch")
+    exception!("IoError")
+    exception!("NetworkError")
+    exception!("TimeoutError")
+}
+
+fn describe(mut e: autocxx::Exception) -> String {
+    // Most derived first: a TimeoutError is a NetworkError and an IoError too.
+    if let Some(t) = e.take_as::<ffi::TimeoutError>() {
+        format!("timed out after {}s", t.seconds())
+    } else if let Some(n) = e.take_as::<ffi::NetworkError>() {
+        format!("network error {}", n.code())
+    } else if let Some(io) = e.take_as::<ffi::IoError>() {
+        format!("I/O error {}", io.code())
+    } else {
+        format!("something else: {e}")
+    }
+}
+
+fn main() {
+    assert!(ffi::fetch(0).is_ok());
+    assert_eq!(describe(ffi::fetch(1).unwrap_err()), "timed out after 30s");
+    assert_eq!(describe(ffi::fetch(2).unwrap_err()), "network error 101");
+    // Not registered, so it can only be told apart as a NetworkError.
+    assert_eq!(describe(ffi::fetch(3).unwrap_err()), "network error 111");
+
+    let e = ffi::fetch(1).unwrap_err();
+    assert!(e.is::<ffi::IoError>() && e.is::<ffi::NetworkError>());
+    assert!(e.is::<ffi::TimeoutError>());
+
+    // Exactly a NetworkError: nothing registered which derives from it.
+    let e = ffi::fetch(2).unwrap_err();
+    assert!(e.is::<ffi::NetworkError>() && !e.is::<ffi::TimeoutError>());
+
+    // One copy per registered class, each sliced to its own class.
+    let mut e = ffi::fetch(1).unwrap_err();
+    assert_eq!(e.take_as::<ffi::IoError>().unwrap().severity(), 1);
+    assert_eq!(e.take_as::<ffi::TimeoutError>().unwrap().severity(), 3);
+    // Taking is destructive.
+    assert!(e.take_as::<ffi::TimeoutError>().is_none());
+}
+}
+)
+```
+
+### Constructors and subclasses
+
+A `throws!` constructor or a function returning a class by value works the
+same way. The `Err` of `try_within_unique_ptr()`, `try_within_box()`,
+`try_within_cpp_pin()` and a `stack_slot!`'s `try_emplace()` holds the copies.
+So does the `Err` of a subclass's `try_make_peer` and its `try_new_*`
+constructors, when the superclass constructor throws a registered class:
+
+```rust,ignore
+let mut e = MySubclass::try_new_rust_owned(MySubclass::default()).unwrap_err();
+if let Some(bad) = e.take_as::<ffi::BadConfig>() {
+    // ...
+}
+```
+
+### This is an unchecked promise
+
+An `autocxx::Exception` is `Send` and `Sync`, so it may move to another thread
+and its copies with it, to be taken there and destroyed there. `autocxx` cannot
+see what a class's copy constructor and destructor do, so registering a class
+is your word that:
+
+1. copying an object of it is safe even while the same exception object is
+   being caught and copied on two threads at once;
+2. a copy stays valid after the original exception and the call's arguments
+   are gone, so it holds no pointer or reference into either;
+3. a copy may be used and destroyed on a thread other than the one which made
+   it.
+
+An ordinary exception class holding a message and some numbers keeps all
+three. One holding a pointer into the object which threw it, or relying on
+thread-local state, does not. Safe Rust holding its copy may then reach freed
+memory or race, with no `unsafe` block anywhere near the call.
+
+### What it costs
+
+Nothing for a block which uses no `exception!`: its bindings are exactly what
+they are without the directive. Where a block does use one, a successful call
+allocates nothing and copies nothing. On the error path the thrown object is
+copied once for each registered class it is, while it is being caught.
+
 ## How it works
 
 Under the hood, `autocxx` leverages [cxx's native exception handling](https://cxx.rs/binding/result.html).
@@ -521,6 +800,13 @@ Rust.
 What this covers is an exception thrown by the designated function. The
 limitations below list what still terminates the process.
 
+Where the `include_cpp!` block registers classes with `exception!`, each
+wrapper's handler first rethrows the exception being handled once per
+registered class, inside a `try` which catches it as `const T&`. Where it
+matches, `T`'s copy constructor copies it. The copies go to Rust through a
+hidden parameter of the wrapper. The `autocxx::Exception` owns them from then
+on. Nothing of the exception itself is kept.
+
 The Rust function you call wraps that bridge declaration. It converts the
 `cxx::Exception` cxx reports into an `autocxx::Exception`, which provides:
 - `what()`, the exception message
@@ -530,7 +816,10 @@ The Rust function you call wraps that bridge declaration. It converts the
 - `Send` and `Sync`, so `?` takes it into `Box<dyn std::error::Error + Send + Sync>`
   or `anyhow::Error`
 - `From` conversions to and from `cxx::Exception`, so `?` also works inside a
-  function declared to return either of the two
+  function declared to return either of the two. The conversion to a
+  `cxx::Exception` destroys any copies the error held.
+- `is` and `take_as`, for the copies described in
+  [Exception classes](#exception-classes)
 
 ## Upgrading from `cxx::Exception`
 
@@ -574,8 +863,12 @@ fn run() -> Result<u32, autocxx::Exception> {
 * **Exceptions which are not a `std::exception`**: an `int`, a bare string
   literal or a class of your own which derives from nothing arrives as an
   `Err` like any other. Its message is always
-  `C++ threw an exception which is not a std::exception`; the value thrown is
-  not kept.
+  `C++ threw an exception which is not a std::exception`. The value thrown is
+  not kept unless it is a class registered with `exception!`.
+
+* **Only classes are copied**: `exception!` registers a class. An `int` or a
+  string literal thrown is not kept. An exception nested with
+  `std::throw_with_nested` is copied only as the outer class.
 
 * **Undesignated throwing functions**: if C++ throws out of a function no
   `throws!` names, the process terminates whatever the exception's type. That
@@ -603,7 +896,9 @@ fn run() -> Result<u32, autocxx::Exception> {
   `as_mov` or `as_copy`.
 
 * **Performance**: Exception handling adds minimal runtime overhead - the
-  cost is only incurred when an exception actually occurs.
+  cost is only incurred when an exception actually occurs. With classes
+  registered, that cost includes one copy of the thrown object per registered
+  class it is.
 
 * **MSVC**: an exception model must be selected, or cl.exe emits no
   unwind tables: exceptions still propagate and get caught, but

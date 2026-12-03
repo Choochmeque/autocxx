@@ -671,7 +671,8 @@ macro_rules! smart_pointer {
 /// `Result<T, autocxx::Exception>` instead of `T`, allowing the caller
 /// to handle C++ exceptions that propagate across the FFI boundary. See
 /// [`Exception`] for what the error offers and how it converts to and from
-/// [`cxx::Exception`].
+/// [`cxx::Exception`]. See [`exception!`] for keeping a copy of a class C++
+/// throws.
 ///
 /// The syntax is:
 /// `throws!("function_name")`
@@ -748,8 +749,10 @@ macro_rules! smart_pointer {
 ///
 /// Whatever the designated function throws. A `std::exception` keeps its own
 /// `what()`. Anything else, an `int` or a class deriving from nothing, arrives
-/// with the message `C++ threw an exception which is not a std::exception` and
-/// the value thrown is not kept. A function nobody designated still terminates
+/// with the message `C++ threw an exception which is not a std::exception`.
+/// The value thrown is not kept, unless it is a class registered with
+/// [`exception!`]: then the [`Exception`] holds a copy, which
+/// [`Exception::take_as`] hands over. A function nobody designated still terminates
 /// the process when it throws, as do a copy or move constructor, a destructor
 /// and a function which throws in spite of its own `noexcept`.
 ///
