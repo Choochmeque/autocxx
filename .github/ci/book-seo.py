@@ -18,8 +18,9 @@ alone. Pages that are not chapters are marked noindex. A sitemap.xml and a
 robots.txt naming it are written next to the pages.
 
 Every chapter also gets the Open Graph and Twitter tags a link preview is
-built from, showing SOCIAL_CARD, and the front page says in JSON-LD what the
-site and the project are.
+built from, showing SOCIAL_CARD, and names TOUCH_ICON as its icon for a
+phone's home screen. The front page says in JSON-LD what the site and the
+project are.
 
 Pages without a diagram lose the mermaid scripts mdBook adds to every page:
 they are over a megabyte that only a page with a diagram uses.
@@ -48,6 +49,8 @@ NOINDEX = '<meta name="robots" content="noindex">'
 # In book/src, so mdBook copies it next to the pages. 1200x630.
 SOCIAL_CARD = "social-card.png"
 SOCIAL_CARD_ALT = "autocxx: Rust and C++ interop"
+# Also in book/src. 180x180 and opaque, as iOS wants for a home screen icon.
+TOUCH_ICON = "apple-touch-icon.png"
 # How mdbook-mermaid marks a diagram, and the scripts (book.toml's
 # additional-js, with mdBook's content hash in the name) that draw it.
 MERMAID_DIAGRAM = '<pre class="mermaid">'
@@ -175,8 +178,9 @@ def main(book_toml, html_dir):
     names = sorted(p.relative_to(html_dir).as_posix() for p in html_dir.rglob("*.html"))
     if "index.html" not in names or not NOT_CHAPTERS <= set(names):
         raise Fail(f"{html_dir}: not a book mdBook has built")
-    if not (html_dir / SOCIAL_CARD).is_file():
-        raise Fail(f"{html_dir}: no {SOCIAL_CARD}")
+    for image in (SOCIAL_CARD, TOUCH_ICON):
+        if not (html_dir / image).is_file():
+            raise Fail(f"{html_dir}: no {image}")
 
     urls = []
     mermaid_scripts = 0
@@ -205,7 +209,10 @@ def main(book_toml, html_dir):
             raise Fail(f"{name}: already has a canonical URL")
 
         url = site + ("" if name == "index.html" else name)
-        tags = [f'<link rel="canonical" href="{html.escape(url)}">']
+        tags = [
+            f'<link rel="canonical" href="{html.escape(url)}">',
+            f'<link rel="apple-touch-icon" href="{html.escape(site + TOUCH_ICON)}">',
+        ]
         if name == "index.html":
             description = book_description
             page = replace_once(
