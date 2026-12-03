@@ -27,7 +27,7 @@ pub use config::{
     UnsafePolicy,
 };
 pub use derives::DeriveMap;
-pub use directives::{MOVABLE, RETURNS_BORROW_FROM};
+pub use directives::{EXCEPTION, MOVABLE, RETURNS_BORROW_FROM};
 pub use enum_style::EnumStyle;
 use file_locations::FileLocationStrategy;
 pub use multi_bindings::{ConflictingBindingsErr, MultiBindings, MultiBindingsErr};

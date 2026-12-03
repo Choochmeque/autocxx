@@ -30,7 +30,7 @@ use crate::derives::DeriveMap;
 use crate::enum_style::{EnumStyle, EnumStyleMap};
 use crate::stable_hash::stable_hash;
 use crate::{
-    directives::{get_directives, BLOCK_FUNCTIONS, MOVABLE, RETURNS_BORROW_FROM},
+    directives::{get_directives, BLOCK_FUNCTIONS, EXCEPTION, MOVABLE, RETURNS_BORROW_FROM},
     RustPath,
 };
 
@@ -383,6 +383,21 @@ impl Hash for AddedDirectiveList {
     }
 }
 
+/// The `exception!` requests: an [`AddedDirectiveList`] which, when not
+/// empty, also feeds the hasher the directive's name, so that a block
+/// registering a class never hashes like one writing a `movable!` of it.
+#[derive(Debug, Default)]
+pub(crate) struct ExceptionClassList(pub(crate) DirectiveList);
+
+impl Hash for ExceptionClassList {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if !self.0.is_empty() {
+            EXCEPTION.hash(state);
+            self.0.hash(state);
+        }
+    }
+}
+
 /// The `returns_borrow_from!` requests, as function name and borrowed-from
 /// parameter.
 ///
@@ -641,6 +656,9 @@ pub struct IncludeCppConfig {
     /// The classes a `movable!` directive states are nothrow move-constructible
     /// and nothrow move-assignable, named as C++ spells them.
     pub(crate) movable: AddedDirectiveList,
+    /// The classes an `exception!` directive registers, named as C++ spells
+    /// them: a `throws!` function which throws one hands Rust a copy.
+    pub(crate) exception_classes: ExceptionClassList,
 }
 
 impl Parse for IncludeCppConfig {
@@ -731,6 +749,7 @@ impl IncludeCppConfig {
                     .chain(
                         self.pod_requests
                             .iter()
+                            .chain(self.exception_classes.0.iter())
                             .map(ToString::to_string)
                             .flat_map(bindgen_spellings),
                     )
@@ -792,6 +811,7 @@ impl IncludeCppConfig {
             || self.is_rust_fun(cpp_name)
             || self.is_rust_type_name(cpp_name)
             || self.is_concrete_type(cpp_name)
+            || self.is_exception_class(cpp_name)
             || match &self.allowlist {
                 Allowlist::Unspecified(_) => {
                     unreachable!("the allowlist was read before it was settled")
@@ -898,6 +918,21 @@ impl IncludeCppConfig {
     /// way, in full.
     pub fn is_movable(&self, cpp_name: &str) -> bool {
         self.movable.0.matches(|request| request == cpp_name)
+    }
+
+    /// The classes `exception!` registers, in the order written, as C++
+    /// spells them. Deliberately not recorded as matched: the engine settles
+    /// each against the class it found, which says more than "matched
+    /// nothing" can.
+    pub fn exception_classes(&self) -> impl Iterator<Item = &str> {
+        self.exception_classes.0.iter()
+    }
+
+    /// Whether an `exception!` directive names `cpp_name`, which is asked on
+    /// the terms [`Self::is_on_allowlist`] is asked: a nested class under each
+    /// of its spellings.
+    fn is_exception_class(&self, cpp_name: &str) -> bool {
+        self.exception_classes().any(|request| request == cpp_name)
     }
 
     /// Note the directives which name a C++ type autocxx met, whatever it
@@ -1070,6 +1105,9 @@ impl IncludeCppConfig {
             allowlist: _,
             pod_requests: _,
             smart_pointers: _,
+            // `exception!`, settled by the engine against the class each
+            // request found, refusing one which found none.
+            exception_classes: _,
             // `derive!`, settled by `derives::resolve_derive_directives`.
             derives: _,
 
@@ -1721,6 +1759,118 @@ mod parse_tests {
             movable!("ns::W")
         };
         assert_ne!(with.get_hash(), other.get_hash());
+    }
+
+    /// `exception!` moves the hash where it is written and nowhere else, like
+    /// `movable!`.
+    #[test]
+    fn test_config_hash_moves_only_with_exception() {
+        let hexathorpe = syn::token::Pound(proc_macro2::Span::call_site());
+        let with: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            exception!("ns::Error")
+        };
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        let other: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            exception!("ns::Other")
+        };
+        assert_ne!(with.get_hash(), other.get_hash());
+    }
+
+    /// `exception!` asks for its class to be generated, under every spelling
+    /// bindgen may know a nested class by, without itself being an allowlist
+    /// entry: it coexists with `generate_all!`.
+    #[test]
+    fn test_exception_requests_generation() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate!("parse")
+            exception!("ns::Outer::Error")
+            exception!("Plain")
+        };
+        assert_eq!(
+            config.exception_classes().collect::<Vec<_>>(),
+            ["ns::Outer::Error", "Plain"]
+        );
+        let allowlist: Vec<String> = config.bindgen_allowlist().unwrap().collect();
+        for spelling in [
+            "ns::Outer::Error",
+            "ns::Outer_Error",
+            "ns_Outer_Error",
+            "Plain",
+        ] {
+            assert!(
+                allowlist.iter().any(|entry| entry == spelling),
+                "{spelling}"
+            );
+        }
+        assert!(config.is_on_allowlist("ns::Outer::Error"));
+        assert!(config.is_on_allowlist("Plain"));
+        assert!(!config.is_on_allowlist("Error"));
+        assert!(config.must_generate_list().all(|item| item == "parse"));
+        assert!(config.unmatched_directives().is_empty());
+
+        let all: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            exception!("Plain")
+        };
+        assert!(all.bindgen_allowlist().is_none());
+        assert_eq!(all.exception_classes().collect::<Vec<_>>(), ["Plain"]);
+
+        let alone: IncludeCppConfig = parse_quote! {
+            exception!("Plain")
+        };
+        let mut alone = alone;
+        alone.confirm_complete();
+        assert!(alone.is_on_allowlist("Plain"));
+    }
+
+    /// `exception!` names one class: an empty name or a wildcard is refused.
+    #[test]
+    fn test_exception_refuses_what_is_not_a_class_name() {
+        for request in ["", "*", "ns::*"] {
+            let err = syn::parse2::<IncludeCppConfig>(quote::quote! {
+                exception!(#request)
+            })
+            .err()
+            .unwrap();
+            assert!(err.to_string().contains("does not name a class"), "{err}");
+        }
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_exception_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            exception!("ns::Outer::Error")
+            exception!("Plain")
+        };
+        let reparsed: IncludeCppConfig =
+            syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
+        assert_eq!(
+            reparsed.exception_classes().collect::<Vec<_>>(),
+            ["ns::Outer::Error", "Plain"]
+        );
+        assert_eq!(reparsed.get_hash(), config.get_hash());
+    }
+
+    /// A block registering a class does not hash like one writing a
+    /// `movable!` of it, both directives being added since archives were
+    /// keyed.
+    #[test]
+    fn test_config_hash_tells_exception_from_movable() {
+        let movable: IncludeCppConfig = parse_quote! {
+            generate!("E")
+            movable!("E")
+        };
+        let exception: IncludeCppConfig = parse_quote! {
+            generate!("E")
+            exception!("E")
+        };
+        assert_ne!(movable.get_hash(), exception.get_hash());
     }
 
     /// `movable!` names a class exactly as C++ spells it, enclosing classes

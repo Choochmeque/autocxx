@@ -52,6 +52,10 @@ pub const RETURNS_BORROW_FROM: &str = "returns_borrow_from";
 /// `movable!` naming no mapped class in its own words.
 pub const MOVABLE: &str = "movable";
 
+/// The name of the `exception!` directive. Also read by the engine, which
+/// names the directive in what it reports about one.
+pub const EXCEPTION: &str = "exception";
+
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
 pub(crate) fn get_directives() -> &'static DirectivesMap {
@@ -121,6 +125,7 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
                 |config| &config.movable.0,
             )),
         );
+        need_exclamation.insert(EXCEPTION.into(), Box::new(ExceptionDirective));
         need_exclamation.insert(
             "parse_only".into(),
             Box::new(BoolFlag(
@@ -384,6 +389,46 @@ where
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         Box::new(self.1(config).iter().map(|val| {
+            quote! {
+                #val
+            }
+        }))
+    }
+}
+
+/// `exception!`, which is a [`StringList`] except that it refuses what
+/// cannot name a class.
+struct ExceptionDirective;
+
+impl Directive for ExceptionDirective {
+    fn parse(
+        &self,
+        args: ParseStream,
+        config: &mut IncludeCppConfig,
+        _ident_span: &Span,
+    ) -> ParseResult<()> {
+        let val: syn::LitStr = args.parse()?;
+        let request = val.value();
+        if request.is_empty() || request.contains('*') {
+            return Err(syn::Error::new(
+                val.span(),
+                format!(
+                    "exception!(\"{request}\") does not name a class. Name one class as C++ \
+                     spells it, with its namespaces and any enclosing classes: \
+                     exception!(\"ns::Outer::Error\")."
+                ),
+            ));
+        }
+        config.exception_classes.0.push(request);
+        Ok(())
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    fn output<'a>(
+        &self,
+        config: &'a IncludeCppConfig,
+    ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
+        Box::new(config.exception_classes().map(|val| {
             quote! {
                 #val
             }
