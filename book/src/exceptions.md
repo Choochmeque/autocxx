@@ -778,8 +778,13 @@ three. One holding a pointer into the object which threw it, or relying on
 thread-local state, does not. Safe Rust holding its copy may then reach freed
 memory or race, with no `unsafe` block anywhere near the call.
 
-The promise is about classes: registering a string type, a scalar or an enum
-asks nothing of you.
+Registering `const char*` or `char*` is a promise too: that every such pointer
+a designated function throws is null or points at text ending in a NUL byte
+which is still alive when the exception is caught, such as a string literal.
+The text is read where the wrapper catches it, after the throwing function's
+frames are gone, so a pointer into a local buffer or a local `std::string`
+does not keep it. Registering `std::string`, a scalar or an enum asks nothing
+of you.
 
 ### What it costs
 
@@ -897,16 +902,18 @@ A few things work as C++'s own `catch` does:
   `exception!("char*")` keeps only a `char*`. `exception!("std::string")` keeps
   neither. `take_as::<CxxString>()` gives the text of a thrown string of any
   kind the block registers.
-* The text is copied into a `std::string` where it is caught, since the
-  pointer thrown may not outlive the throw. A null pointer gives no copy.
+* The text is copied into a `std::string` where it is caught, so it no longer
+  depends on the pointer once the call returns. A null pointer gives no copy.
+  What a pointer must point at is
+  [an unchecked promise](#this-is-an-unchecked-promise).
 * A `CxxString` holds the bytes C++ threw. `to_str()` fails on bytes which are
   not UTF-8, where `to_string_lossy()` still reads them.
 * Two spellings of one C++ type, `int` and `int32_t` say, each keep the value,
   as the Rust type of that spelling: `take_as::<autocxx::c_int>()` and
   `take_as::<i32>()` both give it.
 * A thrown enum value which is none of the enum's enumerators has no Rust enum
-  value to stand for it, so it is not kept: `is` answers `false` and `take_as`
-  answers `None`.
+  value to stand for it, so it is not handed over: `is` answers `false` and
+  `take_as` answers `None`.
 
 References, pointers other than `const char*` and `char*`, arrays, `void`,
 wide and Unicode strings and characters, `std::string_view`, `long double` and

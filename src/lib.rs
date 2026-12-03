@@ -875,14 +875,15 @@ macro_rules! throws {
 ///
 /// * `std::string`, `const char*` and `char*`: a
 ///   `cxx::UniquePtr<cxx::CxxString>`. A thrown `const char*` or `char*` is
-///   copied into a `std::string` where it is caught, since the pointer may
-///   not outlive the throw; a null pointer gives no copy. As in C++,
+///   copied into a `std::string` where it is caught, so the text no longer
+///   depends on the pointer once the call returns; a null pointer gives no
+///   copy. What the pointer must point at is part of the promise below. As in C++,
 ///   `const char*` also catches a thrown `char*`, while `char*` alone does
 ///   not catch a string literal. `take_as::<CxxString>()` gives the text of
 ///   a thrown string of any kind the block registers.
 /// * A C++ enum, scoped or not, named like a class: the Rust enum autocxx
 ///   generates for it, by value. Registering it generates it. A thrown value
-///   which is none of its enumerators is not kept.
+///   which is none of its enumerators is not handed over.
 /// * `bool`, `char`, the sized integer typedefs from `int8_t` to `uint64_t`,
 ///   `signed char`, `unsigned char`, `short`, `int`, `long`, `long long` and
 ///   their `unsigned` forms, `size_t`, `float` and `double`: the value, as
@@ -900,8 +901,13 @@ macro_rules! throws {
 ///
 /// # This is an unchecked promise
 ///
-/// The promise below is about classes: a string, a scalar or an enum asks
-/// none of you.
+/// Registering `const char*` or `char*` is a promise that every such pointer
+/// a designated function throws is null or points at text ending in a NUL
+/// byte which is still alive when the exception is caught, such as a string
+/// literal. The text is read where the wrapper catches it, after the throwing
+/// function's frames are gone, so a pointer into a local buffer or a local
+/// `std::string` does not keep it. `std::string`, a scalar or an enum asks
+/// nothing of you. The promise below is about classes.
 ///
 /// The copies live in the [`Exception`], which is `Send` and `Sync` and so may
 /// travel to another thread, be taken there and be destroyed there. autocxx
