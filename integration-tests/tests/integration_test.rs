@@ -9,8 +9,8 @@
 use crate::{
     builder_modifiers::{
         combine_modifiers, make_bindgen_only_clang_arg_adder, make_clang_arg_adder,
-        make_cpp17_adder, make_cpp20_adder, make_unsigned_char_adder, EnableAutodiscover,
-        ForceWrapperGeneration, SetSuppressSystemHeaders,
+        make_cpp14_adder, make_cpp17_adder, make_cpp20_adder, make_unsigned_char_adder,
+        EnableAutodiscover, ForceWrapperGeneration, SetSuppressSystemHeaders,
     },
     code_checkers::{
         make_checks, make_checks_without_building, make_error_finder, make_rust_code_finder,
@@ -64133,6 +64133,114 @@ fn test_subclass_conditional_noexcept_refused_at_a_cpp14_parse() {
         make_bindgen_only_clang_arg_adder(&["-std=c++14"]),
         "abstract",
     );
+}
+
+#[test]
+fn test_subclass_conditional_noexcept_resolved_where_a_standard_is_an_option_value() {
+    // A `-std=c++14` which is the directory `-iframework` takes, not an option:
+    // clang stays at the C++17 autocxx asks for and resolves the operand, so
+    // the override is generated. It is clang's own `__cplusplus` that says so.
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const noexcept(true) = 0;
+        virtual ~Observer() {}
+    };
+    inline uint32_t call_foo(const Observer& o) { return o.foo(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_foo(o.borrow().as_ref()), 4);
+        },
+        quote! {
+            generate!("call_foo")
+            subclass!("Observer",MyObserver)
+        },
+        make_bindgen_only_clang_arg_adder(&["-iframework", "-std=c++14"]),
+        Some(Box::new(CppMatcher::new(
+            &["uint32_t foo() const noexcept override;"],
+            &[],
+        ))),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    4
+                }
+            }
+        }),
+    );
+}
+
+/// What autocxx adds to the header to learn the parse standard draws no
+/// warning, so clang arguments which make warnings errors still parse.
+#[test]
+fn test_parse_standard_probe_is_quiet_under_strict_clang_args() {
+    // `-Werror` as such would also fail bindgen's own search for the system
+    // include directories, which runs clang with these arguments; this is the
+    // warning the probe would otherwise draw, made an error by itself.
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t five() { return 5; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::five(), 5);
+        },
+        directives_from_lists(&["five"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-Werror=unused-const-variable"]),
+        None,
+        None,
+    );
+}
+
+/// The generated header compares the standard it is compiled at with the one
+/// clang parsed the headers at.
+#[test]
+fn test_generated_header_checks_the_compile_standard_against_the_parse() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        inline std::string make_name() { return std::string(\"n\"); }
+    "};
+    for (adder, value) in [
+        (make_cpp14_adder(), "201402L"),
+        (make_cpp17_adder(), "201703L"),
+        (make_cpp20_adder(), "202002L"),
+    ] {
+        let check = format!(
+            "#if !defined(AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH) && \
+             ((defined(_MSVC_LANG) && _MSVC_LANG < {value}) || \
+             (!defined(_MSVC_LANG) && __cplusplus < {value}))"
+        );
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                assert_eq!(ffi::make_name().to_str().unwrap(), "n");
+            },
+            directives_from_lists(&["make_name"], &[], None),
+            adder,
+            // A checker is boxed as `'static`.
+            Some(Box::new(CppMatcher::new(
+                Box::leak(Box::new([&*Box::leak(check.into_boxed_str())])),
+                &[],
+            ))),
+            None,
+        );
+    }
 }
 
 #[test]
