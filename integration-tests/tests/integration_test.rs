@@ -70023,10 +70023,6 @@ fn test_exception_class_refusals() {
     for (directives, expected) in [
         (quote! { exception!("tx_Fwd") }, "declare but do not define"),
         (
-            quote! { exception!("tx_Kind") },
-            "names something other than a class",
-        ),
-        (
             quote! { exception!("tx_OkAlias") },
             "names something other than a class",
         ),
@@ -70098,5 +70094,851 @@ fn test_exception_class_names_do_not_collide() {
         None,
         None,
         None,
+    );
+}
+
+const VALUE_EXCEPTION_HDR: &str = indoc! {r#"
+    #include <cstddef>
+    #include <cstdint>
+    #include <stdexcept>
+    #include <string>
+    inline int32_t& tv_live() {
+        static int32_t live = 0;
+        return live;
+    }
+    inline int32_t tv_live_count() { return tv_live(); }
+    class tv_Error {
+    public:
+        explicit tv_Error(uint32_t code) : code_(code) { ++tv_live(); }
+        tv_Error(const tv_Error& other) : code_(other.code_) { ++tv_live(); }
+        ~tv_Error() { --tv_live(); }
+        uint32_t code() const { return code_; }
+    private:
+        uint32_t code_;
+    };
+    enum class tv_Scoped : int16_t { first = 1, second = 7 };
+    enum tv_Unscoped { tv_red = 0, tv_green = 5 };
+    inline void tv_throw_literal() { throw "tv literal"; }
+    inline void tv_throw_mutable() {
+        static char text[] = "tv mutable";
+        throw static_cast<char*>(text);
+    }
+    inline void tv_throw_string() { throw std::string("tv string"); }
+    inline void tv_throw_long_string() {
+        throw std::string("tv a string long enough to live on the heap");
+    }
+    inline void tv_throw_empty() { throw std::string(); }
+    inline void tv_throw_null() { throw static_cast<const char*>(nullptr); }
+    inline void tv_throw_utf8() { throw std::string("tv \xc3\xa9t\xc3\xa9"); }
+    inline void tv_throw_invalid() { throw std::string("tv \xff\xfe"); }
+    inline void tv_throw_int(int32_t value) { throw static_cast<int>(value); }
+    inline void tv_throw_five() { throw 5; }
+    inline void tv_throw_unsigned() { throw 7u; }
+    inline void tv_throw_int64() { throw static_cast<int64_t>(-9000000000LL); }
+    inline void tv_throw_uint8() { throw static_cast<uint8_t>(200u); }
+    inline void tv_throw_bool() { throw true; }
+    inline void tv_throw_double() { throw 2.5; }
+    inline void tv_throw_char() { throw 'x'; }
+    inline void tv_throw_size() { throw static_cast<size_t>(12u); }
+    inline void tv_throw_scoped() { throw tv_Scoped::second; }
+    inline void tv_throw_unscoped() { throw tv_green; }
+    inline void tv_throw_out_of_range() { throw static_cast<tv_Scoped>(3); }
+    inline void tv_throw_class() { throw tv_Error(11u); }
+    inline void tv_throw_std() { throw std::runtime_error("tv std"); }
+    class tv_Thrower {
+    public:
+        explicit tv_Thrower(int32_t x) : x_(x) {
+            if (x == 0) throw "tv constructor";
+        }
+        int32_t act(int32_t y) const {
+            if (y == 0) throw 12;
+            return x_ + y;
+        }
+    private:
+        int32_t x_;
+    };
+    inline tv_Error tv_make(uint32_t x) {
+        if (x == 0u) throw tv_Scoped::first;
+        return tv_Error(x);
+    }
+    namespace tv_ns {
+    inline void throw_int() { throw 21; }
+    inline void throw_text() { throw "tv namespaced"; }
+    }
+"#};
+
+/// The text an `autocxx::Exception` reports for anything C++ threw which is
+/// not a `std::exception`, whatever else it holds.
+const NOT_STD_TEXT: &str = "C++ threw an exception which is not a std::exception";
+
+fn value_exception_directives() -> TokenStream {
+    quote! {
+        generate!("tv_live_count")
+        generate!("tv_Error")
+        generate!("tv_throw_literal")
+        generate!("tv_throw_mutable")
+        generate!("tv_throw_string")
+        generate!("tv_throw_long_string")
+        generate!("tv_throw_empty")
+        generate!("tv_throw_null")
+        generate!("tv_throw_utf8")
+        generate!("tv_throw_invalid")
+        generate!("tv_throw_int")
+        generate!("tv_throw_five")
+        generate!("tv_throw_unsigned")
+        generate!("tv_throw_int64")
+        generate!("tv_throw_uint8")
+        generate!("tv_throw_bool")
+        generate!("tv_throw_double")
+        generate!("tv_throw_char")
+        generate!("tv_throw_size")
+        generate!("tv_throw_scoped")
+        generate!("tv_throw_unscoped")
+        generate!("tv_throw_out_of_range")
+        generate!("tv_throw_class")
+        generate!("tv_throw_std")
+        generate!("tv_Thrower")
+        generate!("tv_make")
+        throws!("tv_throw_literal")
+        throws!("tv_throw_mutable")
+        throws!("tv_throw_string")
+        throws!("tv_throw_long_string")
+        throws!("tv_throw_empty")
+        throws!("tv_throw_null")
+        throws!("tv_throw_utf8")
+        throws!("tv_throw_invalid")
+        throws!("tv_throw_int")
+        throws!("tv_throw_five")
+        throws!("tv_throw_unsigned")
+        throws!("tv_throw_int64")
+        throws!("tv_throw_uint8")
+        throws!("tv_throw_bool")
+        throws!("tv_throw_double")
+        throws!("tv_throw_char")
+        throws!("tv_throw_size")
+        throws!("tv_throw_scoped")
+        throws!("tv_throw_unscoped")
+        throws!("tv_throw_out_of_range")
+        throws!("tv_throw_class")
+        throws!("tv_throw_std")
+        throws!("tv_Thrower::tv_Thrower")
+        throws!("tv_Thrower::act")
+        throws!("tv_make")
+        exception!("std::string")
+        exception!("const char*")
+        exception!("int")
+        exception!("unsigned")
+        exception!("int64_t")
+        exception!("uint8_t")
+        exception!("bool")
+        exception!("double")
+        exception!("char")
+        exception!("size_t")
+        exception!("tv_Scoped")
+        exception!("tv_Unscoped")
+        exception!("tv_Error")
+    }
+}
+
+fn run_value_exception_test(rs: TokenStream) {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        rs,
+        value_exception_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A thrown string literal is copied into a `std::string` where it is caught
+/// and taken as one. The message stays the fixed one.
+#[test]
+fn test_exception_value_string_literal() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_literal().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert_eq!(e.to_string(), #NOT_STD_TEXT);
+        assert!(e.is::<cxx::CxxString>());
+        assert!(!e.is::<autocxx::c_int>());
+        let text: cxx::UniquePtr<cxx::CxxString> = e.take_as::<cxx::CxxString>().unwrap();
+        assert_eq!(text.to_str().unwrap(), "tv literal");
+        assert!(!e.is::<cxx::CxxString>());
+        assert!(e.take_as::<cxx::CxxString>().is_none());
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(format!("{e:?}").contains(#NOT_STD_TEXT));
+    });
+}
+
+/// `catch (const char*)` also catches a thrown `char*`, as C++ does.
+#[test]
+fn test_exception_value_char_pointer() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_mutable().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert_eq!(
+            e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+            "tv mutable"
+        );
+    });
+}
+
+/// A thrown `std::string` is copied and taken as a `CxxString`.
+#[test]
+fn test_exception_value_std_string() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_string().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<cxx::CxxString>());
+        assert_eq!(
+            e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+            "tv string"
+        );
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+    });
+}
+
+/// An empty thrown string is a copy of an empty string, not no copy.
+#[test]
+fn test_exception_value_empty_string() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_empty().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<cxx::CxxString>());
+        let text = e.take_as::<cxx::CxxString>().unwrap();
+        assert!(text.is_empty());
+        assert_eq!(text.to_str().unwrap(), "");
+    });
+}
+
+/// A thrown null `const char*` has no text to copy.
+#[test]
+fn test_exception_value_null_char_pointer() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_null().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(!e.is::<cxx::CxxString>());
+        assert!(e.take_as::<cxx::CxxString>().is_none());
+    });
+}
+
+/// A `CxxString` holds bytes: UTF-8 text reads as a `str`, other bytes only
+/// lossily.
+#[test]
+fn test_exception_value_utf8_and_invalid_bytes() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_utf8().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        let text = e.take_as::<cxx::CxxString>().unwrap();
+        assert_eq!(text.to_str().unwrap(), "tv \u{e9}t\u{e9}");
+
+        let mut e = ffi::tv_throw_invalid().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        let text = e.take_as::<cxx::CxxString>().unwrap();
+        assert_eq!(text.as_bytes(), b"tv \xff\xfe");
+        assert!(text.to_str().is_err());
+        assert_eq!(text.to_string_lossy(), "tv \u{fffd}\u{fffd}");
+    });
+}
+
+/// Registering one kind of string catches that kind only, as a C++ `catch`
+/// would.
+#[test]
+fn test_exception_value_string_kinds_registered_separately() {
+    let directives = |kind: &str| {
+        quote! {
+            generate!("tv_throw_literal")
+            generate!("tv_throw_string")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_string")
+            exception!(#kind)
+        }
+    };
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+            let mut e = ffi::tv_throw_string().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv string");
+        },
+        directives("std::string"),
+        None,
+        None,
+        None,
+    );
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_string().err().unwrap();
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv literal");
+        },
+        directives("const char*"),
+        None,
+        None,
+        None,
+    );
+    // A literal is a `const char*`, which a `catch (char*)` does not match.
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            let mut e = ffi::tv_throw_mutable().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv mutable");
+        },
+        quote! {
+            generate!("tv_throw_literal")
+            generate!("tv_throw_mutable")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_mutable")
+            exception!("char*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// With both kinds registered, either thrown form answers
+/// `take_as::<CxxString>()`, once.
+#[test]
+fn test_exception_value_both_string_kinds() {
+    run_value_exception_test(quote! {
+        for (mut e, expected) in [
+            (ffi::tv_throw_literal().err().unwrap(), "tv literal"),
+            (ffi::tv_throw_mutable().err().unwrap(), "tv mutable"),
+            (ffi::tv_throw_string().err().unwrap(), "tv string"),
+        ] {
+            assert!(e.is::<cxx::CxxString>());
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), expected);
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+        }
+    });
+}
+
+/// A thrown `char*` matches both `catch (const char*)` and `catch (char*)`;
+/// registering both still keeps one copy.
+#[test]
+fn test_exception_value_char_pointer_under_both_pointer_kinds() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_mutable().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv mutable");
+            assert!(!e.is::<cxx::CxxString>());
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            let mut e = ffi::tv_throw_literal().err().unwrap();
+            assert_eq!(e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(), "tv literal");
+        },
+        quote! {
+            generate!("tv_throw_literal")
+            generate!("tv_throw_mutable")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_mutable")
+            exception!("char*")
+            exception!("const char*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Thrown scalars are taken by value as the Rust type autocxx gives the C++
+/// type thrown.
+#[test]
+fn test_exception_value_scalars() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_int(-4).err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<autocxx::c_int>());
+        let code: Option<autocxx::c_int> = e.take_as::<autocxx::c_int>();
+        assert_eq!(code, Some(autocxx::c_int(-4)));
+        assert!(!e.is::<autocxx::c_uint>());
+
+        let mut e = ffi::tv_throw_unsigned().err().unwrap();
+        assert!(!e.is::<autocxx::c_int>());
+        assert_eq!(e.take_as::<autocxx::c_uint>(), Some(autocxx::c_uint(7)));
+
+        let mut e = ffi::tv_throw_int64().err().unwrap();
+        let wide: Option<i64> = e.take_as::<i64>();
+        assert_eq!(wide, Some(-9_000_000_000));
+
+        let mut e = ffi::tv_throw_uint8().err().unwrap();
+        assert_eq!(e.take_as::<u8>(), Some(200u8));
+
+        let mut e = ffi::tv_throw_bool().err().unwrap();
+        assert_eq!(e.take_as::<bool>(), Some(true));
+
+        let mut e = ffi::tv_throw_double().err().unwrap();
+        assert_eq!(e.take_as::<f64>(), Some(2.5));
+
+        let mut e = ffi::tv_throw_char().err().unwrap();
+        assert_eq!(e.take_as::<std::os::raw::c_char>(), Some(b'x' as std::os::raw::c_char));
+
+        let mut e = ffi::tv_throw_size().err().unwrap();
+        assert_eq!(e.take_as::<usize>(), Some(12usize));
+        for mut e in [
+            ffi::tv_throw_int(1).err().unwrap(),
+            ffi::tv_throw_bool().err().unwrap(),
+            ffi::tv_throw_double().err().unwrap(),
+        ] {
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+        }
+    });
+}
+
+/// A scalar is matched by the exact C++ type thrown: `throw 5;` throws an
+/// `int`, which a block registering only `long` does not keep.
+#[test]
+fn test_exception_value_exact_type() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_five().err().unwrap();
+            assert!(!e.is::<autocxx::c_long>());
+            assert!(e.take_as::<autocxx::c_long>().is_none());
+            assert!(e.take_as::<autocxx::c_int>().is_none());
+            assert!(e.take_as::<f64>().is_none());
+            assert_eq!(e.what(), #NOT_STD_TEXT);
+        },
+        quote! {
+            generate!("tv_throw_five")
+            throws!("tv_throw_five")
+            exception!("long")
+            exception!("unsigned int")
+            exception!("double")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A thrown enum value, scoped or not, is taken by value as the Rust enum.
+#[test]
+fn test_exception_value_enums() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_scoped().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(e.is::<ffi::tv_Scoped>());
+        assert!(!e.is::<ffi::tv_Unscoped>());
+        let kind: Option<ffi::tv_Scoped> = e.take_as::<ffi::tv_Scoped>();
+        assert!(matches!(kind, Some(ffi::tv_Scoped::second)));
+        assert!(!e.is::<ffi::tv_Scoped>());
+        assert!(e.take_as::<ffi::tv_Scoped>().is_none());
+
+        let mut e = ffi::tv_throw_unscoped().err().unwrap();
+        assert!(e.is::<ffi::tv_Unscoped>());
+        assert!(e.take_as::<ffi::tv_Scoped>().is_none());
+        assert!(matches!(
+            e.take_as::<ffi::tv_Unscoped>(),
+            Some(ffi::tv_Unscoped::tv_green)
+        ));
+    });
+}
+
+/// A thrown value which is none of the enum's enumerators has no Rust enum
+/// value to stand for it, so it is not kept as the enum.
+#[test]
+fn test_exception_value_enum_out_of_range() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_out_of_range().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert!(!e.is::<ffi::tv_Scoped>());
+        assert!(e.take_as::<ffi::tv_Scoped>().is_none());
+        assert!(!e.is::<ffi::tv_Scoped>());
+        assert!(e.take_as::<autocxx::c_int>().is_none());
+    });
+}
+
+/// Taking a value takes it: a second `take_as` answers `None` and `is`
+/// turns false.
+#[test]
+fn test_exception_value_take_is_destructive() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_int(9).err().unwrap();
+        assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(9)));
+        assert!(!e.is::<autocxx::c_int>());
+        assert!(e.take_as::<autocxx::c_int>().is_none());
+
+        let mut e = ffi::tv_throw_double().err().unwrap();
+        assert!(e.is::<f64>());
+        assert!(e.take_as::<f64>().is_some());
+        assert!(!e.is::<f64>());
+        assert!(e.take_as::<f64>().is_none());
+    });
+}
+
+/// A class and scalars registered together: each thrown in turn is kept as
+/// what it is and nothing else.
+#[test]
+fn test_exception_value_beside_a_class() {
+    run_value_exception_test(quote! {
+        let mut e = ffi::tv_throw_class().err().unwrap();
+        assert!(e.is::<ffi::tv_Error>());
+        assert!(!e.is::<autocxx::c_int>() && !e.is::<cxx::CxxString>());
+        assert!(e.take_as::<autocxx::c_int>().is_none());
+        // Code generic over registered classes reads as it did.
+        fn take_class<T: autocxx::ExceptionClass>(
+            e: &mut autocxx::Exception,
+        ) -> Option<cxx::UniquePtr<T>> {
+            e.take_as::<T>()
+        }
+        let class: cxx::UniquePtr<ffi::tv_Error> = take_class::<ffi::tv_Error>(&mut e).unwrap();
+        assert_eq!(class.code(), 11);
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        drop((class, e));
+        assert_eq!(ffi::tv_live_count(), 0);
+
+        let mut e = ffi::tv_throw_int(3).err().unwrap();
+        assert!(!e.is::<ffi::tv_Error>());
+        assert!(e.take_as::<ffi::tv_Error>().is_none());
+        assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(3)));
+
+        // A std::exception keeps its own message and nothing else.
+        let mut e = ffi::tv_throw_std().err().unwrap();
+        assert_eq!(e.what(), "tv std");
+        assert!(e.take_as::<cxx::CxxString>().is_none());
+        assert!(e.take_as::<ffi::tv_Error>().is_none());
+        assert_eq!(ffi::tv_live_count(), 0);
+    });
+}
+
+/// Values are kept from every kind of `throws!` binding: a method, a
+/// constructor and a function returning a class by value.
+#[test]
+fn test_exception_value_from_every_kind_of_binding() {
+    run_value_exception_test(quote! {
+        let t = ffi::tv_Thrower::new(2).try_within_unique_ptr().ok().unwrap();
+        assert_eq!(t.act(1).ok(), Some(3));
+        let mut e = t.act(0).err().unwrap();
+        assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(12)));
+
+        let mut e = ffi::tv_Thrower::new(0).try_within_unique_ptr().err().unwrap();
+        assert_eq!(e.what(), #NOT_STD_TEXT);
+        assert_eq!(
+            e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+            "tv constructor"
+        );
+        let mut e = ffi::tv_Thrower::new(0).try_within_box().err().unwrap();
+        assert!(e.is::<cxx::CxxString>());
+        assert!(e.take_as::<cxx::CxxString>().is_some());
+
+        let mut e = ffi::tv_make(0).try_within_unique_ptr().err().unwrap();
+        assert!(matches!(
+            e.take_as::<ffi::tv_Scoped>(),
+            Some(ffi::tv_Scoped::first)
+        ));
+        assert_eq!(ffi::tv_make(4).try_within_unique_ptr().ok().unwrap().code(), 4);
+        assert_eq!(ffi::tv_live_count(), 0);
+    });
+}
+
+/// An error holding a string and one holding a value move to another thread,
+/// where they are taken; one is dropped there untaken.
+#[test]
+fn test_exception_value_across_threads() {
+    run_value_exception_test(quote! {
+        fn assert_auto_traits<T: Send + Sync + 'static>() {}
+        assert_auto_traits::<autocxx::Exception>();
+        let text = ffi::tv_throw_string().err().unwrap();
+        let code = ffi::tv_throw_int(8).err().unwrap();
+        let untaken = ffi::tv_throw_literal().err().unwrap();
+        let (text, code) = std::thread::spawn(move || {
+            let (mut text, mut code) = (text, code);
+            drop(untaken);
+            let held = text.is::<cxx::CxxString>();
+            let text = text.take_as::<cxx::CxxString>().unwrap().to_str().unwrap().to_owned();
+            (held.then_some(text), code.take_as::<autocxx::c_int>())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(text.as_deref(), Some("tv string"));
+        assert_eq!(code, Some(autocxx::c_int(8)));
+    });
+}
+
+/// Every copy of a thrown string is freed exactly once, whichever way it
+/// leaves: taken and dropped, dropped with the error, dropped as the error
+/// turns into a `cxx::Exception` or on another thread. A thrown scalar
+/// allocates nothing of its own to free.
+#[test]
+fn test_exception_value_string_copies_freed_once() {
+    let cxx = indoc! {"
+        #include <atomic>
+        #include <cstdlib>
+        #include <new>
+        static std::atomic<int64_t> tv_allocations(0);
+        void* operator new(std::size_t size) {
+            void* p = std::malloc(size == 0 ? 1 : size);
+            if (p == nullptr) {
+                throw std::bad_alloc();
+            }
+            ++tv_allocations;
+            return p;
+        }
+        void operator delete(void* p) noexcept {
+            if (p != nullptr) {
+                --tv_allocations;
+                std::free(p);
+            }
+        }
+        void operator delete(void* p, std::size_t) noexcept { operator delete(p); }
+        int64_t tv_live_allocations() { return tv_allocations.load(); }
+    "};
+    let hdr = format!("{VALUE_EXCEPTION_HDR}\nint64_t tv_live_allocations();\n");
+    run_test_ex(
+        cxx,
+        &hdr,
+        quote! {
+            let baseline = ffi::tv_live_allocations();
+            let mut e = ffi::tv_throw_long_string().err().unwrap();
+            assert!(ffi::tv_live_allocations() > baseline);
+            let text = e.take_as::<cxx::CxxString>().unwrap();
+            drop(e);
+            assert!(ffi::tv_live_allocations() > baseline);
+            assert_eq!(text.to_str().unwrap(), "tv a string long enough to live on the heap");
+            drop(text);
+            assert_eq!(ffi::tv_live_allocations(), baseline);
+
+            let e = ffi::tv_throw_long_string().err().unwrap();
+            assert!(ffi::tv_live_allocations() > baseline);
+            drop(e);
+            assert_eq!(ffi::tv_live_allocations(), baseline);
+
+            let e = ffi::tv_throw_literal().err().unwrap();
+            let c: cxx::Exception = e.into();
+            assert_eq!(ffi::tv_live_allocations(), baseline);
+            assert_eq!(c.what(), #NOT_STD_TEXT);
+
+            let e = ffi::tv_throw_long_string().err().unwrap();
+            std::thread::spawn(move || drop(e)).join().unwrap();
+            assert_eq!(ffi::tv_live_allocations(), baseline);
+
+            let mut e = ffi::tv_throw_int(1).err().unwrap();
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(1)));
+            drop(e);
+            assert_eq!(ffi::tv_live_allocations(), baseline);
+
+            let e = ffi::tv_throw_null().err().unwrap();
+            drop(e);
+            assert_eq!(ffi::tv_live_allocations(), baseline);
+        },
+        quote! {
+            generate!("tv_live_allocations")
+            generate!("tv_throw_long_string")
+            generate!("tv_throw_literal")
+            generate!("tv_throw_int")
+            generate!("tv_throw_null")
+            throws!("tv_throw_long_string")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_int")
+            throws!("tv_throw_null")
+            exception!("std::string")
+            exception!("const char*")
+            exception!("int")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Spellings of one C++ type build together. Each keeps the value under the
+/// Rust type autocxx gives that spelling: `int` and `int32_t` are one type
+/// on every platform autocxx supports, and `int64_t` is `long` on some and
+/// `long long` on others.
+#[test]
+fn test_exception_value_one_type_under_two_spellings() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_throw_int(6).err().unwrap();
+            assert!(e.is::<autocxx::c_int>() && e.is::<i32>());
+            assert_eq!(e.take_as::<i32>(), Some(6));
+            assert!(!e.is::<i32>());
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(6)));
+            assert!(e.take_as::<i32>().is_none());
+
+            let mut e = ffi::tv_throw_int64().err().unwrap();
+            assert!(e.is::<autocxx::c_long>() != e.is::<autocxx::c_longlong>());
+            assert_eq!(e.take_as::<i64>(), Some(-9_000_000_000));
+            assert!(e.take_as::<i64>().is_none());
+        },
+        quote! {
+            generate!("tv_throw_int")
+            generate!("tv_throw_int64")
+            throws!("tv_throw_int")
+            throws!("tv_throw_int64")
+            exception!("int")
+            exception!("int32_t")
+            exception!("std::int32_t")
+            exception!("long")
+            exception!("long long")
+            exception!("int64_t")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Each `include_cpp!` block keeps the values it registered and no others.
+#[test]
+fn test_exception_value_two_blocks() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("tv_throw_int")
+            generate!("tv_throw_literal")
+            throws!("tv_throw_int")
+            throws!("tv_throw_literal")
+            exception!("int")
+            exception!("const char*")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("tv_throw_int")
+            generate!("tv_throw_literal")
+            generate!("tv_throw_double")
+            throws!("tv_throw_int")
+            throws!("tv_throw_literal")
+            throws!("tv_throw_double")
+            exception!("double")
+        }
+        fn main() {
+            let mut e = ffi::tv_throw_int(2).err().unwrap();
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(2)));
+            let mut e = ffi2::tv_throw_int(2).err().unwrap();
+            assert!(!e.is::<autocxx::c_int>());
+            assert!(e.take_as::<autocxx::c_int>().is_none());
+            let mut e = ffi2::tv_throw_literal().err().unwrap();
+            assert!(e.take_as::<cxx::CxxString>().is_none());
+            let mut e = ffi2::tv_throw_double().err().unwrap();
+            assert_eq!(e.take_as::<f64>(), Some(2.5));
+        }
+    };
+    do_run_test_manual("", VALUE_EXCEPTION_HDR, rs, None, None).unwrap();
+}
+
+/// Functions a wildcard `throws!` names keep values too.
+#[test]
+fn test_exception_value_with_wildcard_throws() {
+    run_test_ex(
+        "",
+        VALUE_EXCEPTION_HDR,
+        quote! {
+            let mut e = ffi::tv_ns::throw_int().err().unwrap();
+            assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(21)));
+            let mut e = ffi::tv_ns::throw_text().err().unwrap();
+            assert_eq!(
+                e.take_as::<cxx::CxxString>().unwrap().to_str().unwrap(),
+                "tv namespaced"
+            );
+        },
+        quote! {
+            generate_ns!("tv_ns")
+            throws!("tv_ns::*")
+            exception!("int")
+            exception!("const char*")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// What `exception!` cannot register is refused, naming what it can.
+#[test]
+fn test_exception_value_refusals() {
+    for request in [
+        "int&",
+        "const int&",
+        "int*",
+        "void*",
+        "const wchar_t*",
+        "void",
+        "int[4]",
+        "std::string_view",
+        "std::wstring",
+        "char16_t",
+        "long double",
+    ] {
+        run_test_expect_fail_with_error_ex(
+            "",
+            VALUE_EXCEPTION_HDR,
+            quote! {},
+            quote! {
+                generate!("tv_throw_int")
+                throws!("tv_throw_int")
+                exception!(#request)
+            },
+            "std::string, const char*",
+        );
+    }
+}
+
+/// An enum with no enumerators has no Rust value to hand over and is
+/// refused.
+#[test]
+fn test_exception_value_enum_without_enumerators_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class tv_Empty : int32_t {};
+        inline void tv_nothing() {}
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tv_nothing")
+            throws!("tv_nothing")
+            exception!("tv_Empty")
+        },
+        "it has no enumerators",
+    );
+}
+
+/// A typedef is refused, naming the type to register instead.
+#[test]
+fn test_exception_value_typedef_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef int tv_Code;
+        inline void tv_nothing() {}
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("tv_nothing")
+            throws!("tv_nothing")
+            exception!("tv_Code")
+        },
+        "typedef",
     );
 }
