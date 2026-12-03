@@ -70680,11 +70680,13 @@ fn test_exception_value_across_threads() {
 /// allocates nothing of its own to free.
 ///
 /// The count comes from replacing the global `operator new` and `operator
-/// delete`, which is only as good as their reach: a string made and dropped
-/// with no exception anywhere says first whether the two sides of one
-/// string's lifetime are counted evenly. Only MinGW may answer no, where part
-/// of `std::string` lives in libstdc++'s DLL, and the counts are then not
-/// compared. Every path still runs there.
+/// delete`, which is only as good as their reach, so two controls with no
+/// autocxx exception handling in them come first. A string made and dropped
+/// must leave the count where it was. A throw of the same long string caught
+/// in plain C++ gives what one such throw does to the count on its own: zero,
+/// except that MinGW may count the thrown string's two ends unevenly, part of
+/// `std::string` living in libstdc++'s DLL there. Every later count is
+/// compared with that many throws' worth.
 #[test]
 fn test_exception_value_string_copies_freed_once() {
     let cxx = indoc! {"
@@ -70708,53 +70710,65 @@ fn test_exception_value_string_copies_freed_once() {
         }
         void operator delete(void* p, std::size_t) noexcept { operator delete(p); }
         int64_t tv_live_allocations() { return tv_allocations.load(); }
+        int64_t tv_control_throw() {
+            int64_t before = tv_allocations.load();
+            try {
+                tv_throw_long_string();
+            } catch (const std::string&) {
+            }
+            return tv_allocations.load() - before;
+        }
     "};
-    let hdr = format!("{VALUE_EXCEPTION_HDR}\nint64_t tv_live_allocations();\n");
+    let hdr = format!(
+        "{VALUE_EXCEPTION_HDR}\nint64_t tv_live_allocations();\nint64_t tv_control_throw();\n"
+    );
     run_test_ex(
         cxx,
         &hdr,
         quote! {
             let before_control = ffi::tv_live_allocations();
             drop(ffi::make_string("tv a control string long enough to live on the heap"));
-            let counted_evenly = ffi::tv_live_allocations() == before_control;
-            assert!(counted_evenly || cfg!(all(windows, target_env = "gnu")));
+            assert_eq!(ffi::tv_live_allocations(), before_control);
+            let per_throw = ffi::tv_control_throw();
+            assert!(per_throw == 0 || cfg!(all(windows, target_env = "gnu")));
             let baseline = ffi::tv_live_allocations();
-            let live_above_baseline = || !counted_evenly || ffi::tv_live_allocations() > baseline;
-            let live_at_baseline = || !counted_evenly || ffi::tv_live_allocations() == baseline;
+            let live_above = |throws: i64| ffi::tv_live_allocations() > baseline + throws * per_throw;
+            let live_at = |throws: i64| ffi::tv_live_allocations() == baseline + throws * per_throw;
             let mut e = ffi::tv_throw_long_string().err().unwrap();
-            assert!(live_above_baseline());
+            assert!(live_above(1));
             let text = e.take_as::<cxx::CxxString>().unwrap();
             drop(e);
-            assert!(live_above_baseline());
+            assert!(live_above(1));
             assert_eq!(text.to_str().unwrap(), "tv a string long enough to live on the heap");
             drop(text);
-            assert!(live_at_baseline());
+            assert!(live_at(1));
 
             let e = ffi::tv_throw_long_string().err().unwrap();
-            assert!(live_above_baseline());
+            assert!(live_above(2));
             drop(e);
-            assert!(live_at_baseline());
+            assert!(live_at(2));
 
             let e = ffi::tv_throw_literal().err().unwrap();
             let c: cxx::Exception = e.into();
-            assert!(live_at_baseline());
+            assert!(live_at(2));
             assert_eq!(c.what(), #NOT_STD_TEXT);
 
             let e = ffi::tv_throw_long_string().err().unwrap();
             std::thread::spawn(move || drop(e)).join().unwrap();
-            assert!(live_at_baseline());
+            assert!(live_at(3));
 
             let mut e = ffi::tv_throw_int(1).err().unwrap();
             assert_eq!(e.take_as::<autocxx::c_int>(), Some(autocxx::c_int(1)));
             drop(e);
-            assert!(live_at_baseline());
+            assert!(live_at(3));
 
             let e = ffi::tv_throw_null().err().unwrap();
             drop(e);
-            assert!(live_at_baseline());
+            assert!(live_at(3));
         },
         quote! {
             generate!("tv_live_allocations")
+            generate!("tv_control_throw")
             generate!("tv_throw_long_string")
             generate!("tv_throw_literal")
             generate!("tv_throw_int")
