@@ -50617,6 +50617,383 @@ fn test_throws_partial_match() {
     );
 }
 
+/// What `Err` says for an exception which is not a `std::exception`.
+const XW_FOREIGN: &str = "C++ threw an exception which is not a std::exception";
+
+/// Every function here takes a `kind`: 0 succeeds, 1 throws an `int`, 2 throws
+/// a class deriving from nothing and 3 throws a `std::runtime_error` whose
+/// `what()` names the function.
+const XW_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    uint32_t xw_compute(uint32_t kind);
+    void xw_act(uint32_t kind);
+    uint32_t xw_calm(uint32_t x);
+    uint32_t xw_undesignated(uint32_t kind);
+    void xw_install_terminate_marker();
+    namespace xw_ns {
+        uint32_t xw_nested(uint32_t kind);
+    }
+    class xw_Thing {
+    public:
+        xw_Thing() {}
+        uint32_t mutate(uint32_t kind);
+        uint32_t inspect(uint32_t kind) const;
+        static uint32_t make_number(uint32_t kind);
+    private:
+        uint32_t calls = 0;
+    };
+    class xw_Base {
+    public:
+        virtual ~xw_Base() {}
+        virtual uint32_t speak(uint32_t kind) const;
+    };
+    class xw_Derived : public xw_Base {
+    public:
+        uint32_t speak(uint32_t kind) const override;
+    };
+    std::unique_ptr<xw_Base> xw_make_derived();
+    class xw_Built {
+    public:
+        explicit xw_Built(uint32_t kind);
+        ~xw_Built() {}
+        uint32_t get() const { return value; }
+    private:
+        uint32_t value = 0;
+    };
+    xw_Built xw_build(uint32_t kind);
+"};
+
+const XW_CXX: &str = indoc! {"
+    #include <cstdio>
+    #include <cstdlib>
+    #include <exception>
+    #include <stdexcept>
+    struct xw_Plain {
+        int code;
+    };
+    static void xw_maybe_throw(uint32_t kind, const char* what) {
+        if (kind == 1) throw 42;
+        if (kind == 2) throw xw_Plain{7};
+        if (kind == 3) throw std::runtime_error(what);
+    }
+    uint32_t xw_compute(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_compute std\");
+        return 10;
+    }
+    void xw_act(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_act std\");
+    }
+    uint32_t xw_calm(uint32_t x) {
+        return x + 1;
+    }
+    uint32_t xw_undesignated(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_undesignated std\");
+        return 0;
+    }
+    void xw_install_terminate_marker() {
+        std::set_terminate([]() {
+            std::fputs(\"XW-TERMINATE-REACHED\\n\", stderr);
+            std::fflush(stderr);
+            std::_Exit(42);
+        });
+    }
+    namespace xw_ns {
+        uint32_t xw_nested(uint32_t kind) {
+            xw_maybe_throw(kind, \"xw_nested std\");
+            return 20;
+        }
+    }
+    uint32_t xw_Thing::mutate(uint32_t kind) {
+        xw_maybe_throw(kind, \"mutate std\");
+        calls++;
+        return 30 + calls;
+    }
+    uint32_t xw_Thing::inspect(uint32_t kind) const {
+        xw_maybe_throw(kind, \"inspect std\");
+        return 40 + calls;
+    }
+    uint32_t xw_Thing::make_number(uint32_t kind) {
+        xw_maybe_throw(kind, \"make_number std\");
+        return 50;
+    }
+    uint32_t xw_Base::speak(uint32_t kind) const {
+        xw_maybe_throw(kind, \"base speak std\");
+        return 60;
+    }
+    uint32_t xw_Derived::speak(uint32_t kind) const {
+        xw_maybe_throw(kind, \"derived speak std\");
+        return 61;
+    }
+    std::unique_ptr<xw_Base> xw_make_derived() {
+        return std::unique_ptr<xw_Base>(new xw_Derived());
+    }
+    xw_Built::xw_Built(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_Built std\");
+        value = 70;
+    }
+    xw_Built xw_build(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_build std\");
+        return xw_Built(0);
+    }
+"};
+
+fn xw_directives() -> TokenStream {
+    quote! {
+        generate!("xw_compute")
+        generate!("xw_act")
+        generate!("xw_calm")
+        generate!("xw_undesignated")
+        generate!("xw_install_terminate_marker")
+        generate!("xw_ns::xw_nested")
+        generate!("xw_Thing")
+        generate!("xw_Base")
+        generate!("xw_make_derived")
+        generate!("xw_Built")
+        generate!("xw_build")
+        throws!("xw_compute")
+        throws!("xw_act")
+        throws!("xw_ns::xw_nested")
+        throws!("xw_Thing::mutate")
+        throws!("xw_Thing::inspect")
+        throws!("xw_Thing::make_number")
+        throws!("xw_Base::speak")
+        throws!("xw_Built::xw_Built")
+        throws!("xw_build")
+    }
+}
+
+/// The designated function's C++ catches what it throws, and the C++ of a
+/// function nobody designated has no handler, whether or not it has a wrapper.
+struct XwCatchesOnlyWhereDesignated;
+
+impl CodeCheckerFns for XwCatchesOnlyWhereDesignated {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let text: String = cpp
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let catching = |name: &str| {
+            text.lines()
+                .filter(|l| l.contains(name) && l.contains("autocxx_wrapper"))
+                .any(|l| l.contains("catch (...)"))
+        };
+        if !catching("xw_compute") {
+            eprintln!("no handler in the wrapper of xw_compute");
+            return Err(TestError::CppCodeExaminationFail);
+        }
+        if text
+            .lines()
+            .any(|l| l.contains("xw_calm") && l.contains("catch"))
+        {
+            eprintln!("a handler in the C++ of xw_calm");
+            return Err(TestError::CppCodeExaminationFail);
+        }
+        Ok(())
+    }
+}
+
+/// An exception of any type thrown by a designated free function arrives in
+/// Rust as `Err`: one which is not a `std::exception` says so, and one which is
+/// keeps its own `what()`.
+#[test]
+fn test_throws_non_std_exception_from_free_functions() {
+    let rs = quote! {
+        assert_eq!(ffi::xw_compute(0).unwrap(), 10);
+        assert_eq!(ffi::xw_compute(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_compute(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_compute(3).unwrap_err().what(), "xw_compute std");
+
+        ffi::xw_act(0).unwrap();
+        assert_eq!(ffi::xw_act(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_act(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_act(3).unwrap_err().what(), "xw_act std");
+
+        assert_eq!(ffi::xw_ns::xw_nested(0).unwrap(), 20);
+        assert_eq!(ffi::xw_ns::xw_nested(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_ns::xw_nested(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_ns::xw_nested(3).unwrap_err().what(), "xw_nested std");
+
+        // Not designated, so not fallible.
+        let calm: u32 = ffi::xw_calm(3);
+        assert_eq!(calm, 4);
+    };
+    run_test_ex(
+        XW_CXX,
+        XW_HDR,
+        rs,
+        xw_directives(),
+        None,
+        Some(Box::new(XwCatchesOnlyWhereDesignated)),
+        None,
+    );
+}
+
+/// The same for methods: mutable, `const`, static and virtual, the last
+/// called through the base and dispatched to the derived class.
+#[test]
+fn test_throws_non_std_exception_from_methods() {
+    let rs = quote! {
+        let mut thing = ffi::xw_Thing::new().within_unique_ptr();
+        assert_eq!(thing.pin_mut().mutate(0).unwrap(), 31);
+        assert_eq!(thing.pin_mut().mutate(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.pin_mut().mutate(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.pin_mut().mutate(3).unwrap_err().what(), "mutate std");
+
+        assert_eq!(thing.inspect(0).unwrap(), 41);
+        assert_eq!(thing.inspect(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.inspect(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.inspect(3).unwrap_err().what(), "inspect std");
+
+        assert_eq!(ffi::xw_Thing::make_number(0).unwrap(), 50);
+        assert_eq!(ffi::xw_Thing::make_number(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_Thing::make_number(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_Thing::make_number(3).unwrap_err().what(), "make_number std");
+
+        let base = ffi::xw_make_derived();
+        assert_eq!(base.speak(0).unwrap(), 61);
+        assert_eq!(base.speak(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(base.speak(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(base.speak(3).unwrap_err().what(), "derived speak std");
+    };
+    run_test_ex(XW_CXX, XW_HDR, rs, xw_directives(), None, None, None);
+}
+
+/// The same for a constructor and for a function returning a non-POD type by
+/// value, which construct into storage Rust supplies: on the heap through
+/// `UniquePtr` and `Box`, and on the stack.
+#[test]
+fn test_throws_non_std_exception_from_constructors() {
+    let rs = quote! {
+        let built = ffi::xw_Built::new(0).try_within_unique_ptr().ok().unwrap();
+        assert_eq!(built.get(), 70);
+        let err = ffi::xw_Built::new(1).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_Built::new(2).try_within_box().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_Built::new(3).try_within_box().err().unwrap();
+        assert_eq!(err.what(), "xw_Built std");
+        {
+            autocxx::stack_slot!(storage);
+            let err = storage.try_emplace(ffi::xw_Built::new(2)).err().unwrap();
+            assert_eq!(err.what(), #XW_FOREIGN);
+        }
+        {
+            autocxx::stack_slot!(storage);
+            let built = storage.try_emplace(ffi::xw_Built::new(0)).unwrap();
+            assert_eq!(built.get(), 70);
+        }
+
+        let made = ffi::xw_build(0).try_within_unique_ptr().ok().unwrap();
+        assert_eq!(made.get(), 70);
+        let err = ffi::xw_build(1).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_build(2).try_within_box().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_build(3).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), "xw_build std");
+        {
+            autocxx::stack_slot!(storage);
+            let err = storage.try_emplace(ffi::xw_build(1)).err().unwrap();
+            assert_eq!(err.what(), #XW_FOREIGN);
+        }
+    };
+    run_test_ex(XW_CXX, XW_HDR, rs, xw_directives(), None, None, None);
+}
+
+/// A function nobody designated is not caught for: what it throws still meets
+/// the `noexcept` boundary and ends the process. See
+/// `test_throwing_copy_constructor_terminates_the_process` for how this death
+/// test tells `std::terminate` apart from other deaths.
+#[test]
+fn test_undesignated_non_std_throw_still_terminates() {
+    let rs = quote! {
+        ffi::xw_install_terminate_marker();
+        assert_eq!(ffi::xw_undesignated(0), 0);
+        // This line does not return.
+        let v = ffi::xw_undesignated(1);
+        // Unreachable. If it were reached, the test would fail by succeeding.
+        assert_eq!(v, 0);
+    };
+    run_test_expect_fail_with_errors_ex(
+        XW_CXX,
+        XW_HDR,
+        rs,
+        xw_directives(),
+        None,
+        &["Test case failed at runtime", "XW-TERMINATE-REACHED"],
+    );
+}
+
+/// Overloads which a call by name cannot tell apart, `f(int)` beside
+/// `f(const int&)`, still each reach their own C++ function once designated.
+#[test]
+fn test_throws_overloads_by_value_and_by_const_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        uint32_t xw_pick(uint32_t kind);
+        uint32_t xw_pick(const uint32_t& kind);
+        class xw_Picker {
+        public:
+            xw_Picker() {}
+            uint32_t choose(uint32_t kind) const;
+            uint32_t choose(const uint32_t& kind) const;
+        };
+    "};
+    let cxx = indoc! {"
+        #include <stdexcept>
+        static void xw_maybe_throw(uint32_t kind) {
+            if (kind == 1) throw 42;
+            if (kind == 3) throw std::runtime_error(\"xw overload std\");
+        }
+        uint32_t xw_pick(uint32_t kind) {
+            xw_maybe_throw(kind);
+            return 100;
+        }
+        uint32_t xw_pick(const uint32_t& kind) {
+            xw_maybe_throw(kind);
+            return 200;
+        }
+        uint32_t xw_Picker::choose(uint32_t kind) const {
+            xw_maybe_throw(kind);
+            return 300;
+        }
+        uint32_t xw_Picker::choose(const uint32_t& kind) const {
+            xw_maybe_throw(kind);
+            return 400;
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::xw_pick(0).unwrap(), 100);
+        assert_eq!(ffi::xw_pick1(&0).unwrap(), 200);
+        assert_eq!(ffi::xw_pick(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_pick1(&1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_pick1(&3).unwrap_err().what(), "xw overload std");
+
+        let picker = ffi::xw_Picker::new().within_unique_ptr();
+        assert_eq!(picker.choose(0).unwrap(), 300);
+        assert_eq!(picker.choose1(&0).unwrap(), 400);
+        assert_eq!(picker.choose(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(picker.choose1(&1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(picker.choose(3).unwrap_err().what(), "xw overload std");
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        quote! {
+            generate!("xw_pick")
+            generate!("xw_Picker")
+            throws!("xw_pick")
+            throws!("xw_Picker::choose")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// Guards the harness itself rather than autocxx: when the generated Rust fails
 /// to compile, the resulting `TestError` must carry rustc's diagnostics. It used
 /// to carry nothing at all, so a Rust build failure that only reproduced on one
