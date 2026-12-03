@@ -60,7 +60,8 @@ use indexmap::set::IndexSet as HashSet;
 
 use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 use autocxx_parser::{
-    BorrowSource, BorrowSourceMatch, ExternCppType, IncludeCppConfig, UnsafePolicy,
+    BorrowSource, BorrowSourceMatch, ExternCppType, IncludeCppConfig, ThrowsDesignation,
+    UnsafePolicy,
 };
 use function_wrapper::{
     CppExceptionSpecification, CppFunction, CppFunctionBody, TypeConversionPolicy,
@@ -1267,6 +1268,93 @@ impl<'a> FnAnalyzer<'a> {
         })
     }
 
+    /// Why no Rust subclass may override a virtual method of this shape, if
+    /// none may. See [`Self::analyze_foreign_fn_and_subclasses`].
+    fn override_refusal(
+        &self,
+        rust_name: &str,
+        returns_reference: bool,
+        unsettled_reference_return: Option<&ConvertErrorFromCpp>,
+        passes_specialization: Option<MapContainer>,
+        is_volatile: bool,
+    ) -> Option<ConvertErrorFromCpp> {
+        let reference_refusal = (returns_reference
+            && !matches!(
+                self.unsafe_policy,
+                UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+            ))
+        .then(|| {
+            unsettled_reference_return.cloned().unwrap_or_else(|| {
+                ConvertErrorFromCpp::OverrideReturnsReference(rust_name.to_string())
+            })
+        });
+        reference_refusal
+            .or_else(|| {
+                passes_specialization.map(|container| {
+                    ConvertErrorFromCpp::SpecializationByValue(container.cpp_name())
+                })
+            })
+            .or_else(|| is_volatile.then_some(ConvertErrorFromCpp::VolatileMemberFunction))
+    }
+
+    /// The class named in `subclass!` whose Rust subclasses reach this
+    /// function through the items [`Self::analyze_foreign_fn_and_subclasses`]
+    /// makes for an override: the overridden virtual method itself, or the
+    /// `_super` helper on a peer class which calls the superclass's own
+    /// implementation of one. Those items are traits whose methods return
+    /// plain values, so neither function can be made fallible.
+    ///
+    /// A method refused for some other reason is answered for as though it
+    /// were not: it is not bound, so what its binding would return is moot.
+    fn overridden_from_rust(
+        &self,
+        kind: &FnKind,
+        fun: &FuncToConvert,
+        sophistication: TypeConversionSophistication,
+        rust_name: &str,
+        returns_reference: bool,
+        unsettled_reference_return: Option<&ConvertErrorFromCpp>,
+    ) -> Option<QualifiedName> {
+        let FnKind::Method {
+            impl_for,
+            method_kind,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        if matches!(
+            sophistication,
+            TypeConversionSophistication::SimpleForSubclasses
+        ) {
+            // A `_super` helper, or the override's own reading of the method.
+            return self
+                .subclasses_by_superclass
+                .iter()
+                .find(|(_, subs)| subs.iter().any(|sub| sub.cpp() == *impl_for))
+                .map(|(sup, _)| sup.clone())
+                .or_else(|| Some(impl_for.clone()));
+        }
+        // The conditions `analyze_foreign_fn_and_subclasses` makes an
+        // override under.
+        let overridden = matches!(
+            method_kind,
+            MethodKind::Virtual(_) | MethodKind::PureVirtual(_)
+        ) && self.subclasses_by_superclass(impl_for).next().is_some()
+            && self
+                .override_refusal(
+                    rust_name,
+                    returns_reference,
+                    unsettled_reference_return,
+                    self.specialization_by_value
+                        .or(self.specialization_by_rvalue_reference),
+                    fun.is_volatile,
+                )
+                .is_none()
+            && override_exception_specification(fun.exception_specification).is_ok();
+        overridden.then(|| impl_for.clone())
+    }
+
     #[allow(clippy::if_same_then_else)] // clippy bug doesn't notice the two
                                         // closures below are different.
     fn should_be_unsafe(
@@ -1459,38 +1547,21 @@ impl<'a> FnAnalyzer<'a> {
         //
         // Under `ReferencesWrappedAllFunctionsSafe` the override deals in
         // `CppRef`s, which borrow from nothing, and none of this applies.
-        let reference_refusal = (analysis.returns_reference
-            && !matches!(
-                self.unsafe_policy,
-                UnsafePolicy::ReferencesWrappedAllFunctionsSafe
-            ))
-        .then(|| {
-            analysis
-                .unsettled_reference_return
-                .clone()
-                .unwrap_or_else(|| {
-                    ConvertErrorFromCpp::OverrideReturnsReference(analysis.rust_name.clone())
-                })
-        });
         // Nor for a method taking or returning a std::map by value, which no
         // override, peer method or `_super` helper may do either, or by
         // rvalue reference, which an override would take by value: left to
         // the superclass, or, for a pure virtual one, refusing the subclass.
         // Nor for a `volatile` method, which an override declared without the
         // qualifier would not override.
-        let override_refusal = reference_refusal
-            .or_else(|| {
-                analysis
-                    .passes_specialization_by_value
-                    .or(analysis.passes_specialization_by_rvalue_reference)
-                    .map(|container| {
-                        ConvertErrorFromCpp::SpecializationByValue(container.cpp_name())
-                    })
-            })
-            .or_else(|| {
-                fun.is_volatile
-                    .then_some(ConvertErrorFromCpp::VolatileMemberFunction)
-            });
+        let override_refusal = self.override_refusal(
+            &analysis.rust_name,
+            analysis.returns_reference,
+            analysis.unsettled_reference_return.as_ref(),
+            analysis
+                .passes_specialization_by_value
+                .or(analysis.passes_specialization_by_rvalue_reference),
+            fun.is_volatile,
+        );
         if let (
             FnKind::Method {
                 impl_for: sup,
@@ -3668,20 +3739,23 @@ impl<'a> FnAnalyzer<'a> {
         // class below, which is also how a name written with no namespaces at
         // all still reaches it: the throws list matches any tail of the name
         // asked about. Same rule as `is_blocked_by_directive`.
-        let designated_by_own_name = matches!(kind, FnKind::Function)
-            && self
+        let designated_by_own_name = match kind {
+            FnKind::Function => self
                 .config
-                .is_on_throws_list(&diagnostic_name.to_cpp_name());
+                .throws_designation(&diagnostic_name.to_cpp_name()),
+            _ => None,
+        };
         let designated_by_class = match &kind {
             FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
-                let mut designated = false;
+                let mut designated = None;
                 for spelling in self.nested_cpp_names.spellings(impl_for) {
-                    if self.config.is_on_throws_list(&format!(
-                        "{spelling}::{}",
-                        diagnostic_name.get_final_item()
-                    )) {
-                        designated = true;
-                    }
+                    designated = ThrowsDesignation::strongest(
+                        designated,
+                        self.config.throws_designation(&format!(
+                            "{spelling}::{}",
+                            diagnostic_name.get_final_item()
+                        )),
+                    );
                 }
                 // A template instantiation's own name is autocxx's invention;
                 // the C++ author names it by a typedef. A constructor is named
@@ -3711,17 +3785,16 @@ impl<'a> FnAnalyzer<'a> {
                         diagnostic_name.get_final_item()
                     };
                     for spelling in &spellings {
-                        if self
-                            .config
-                            .is_on_throws_list(&format!("{spelling}::{member}"))
-                        {
-                            designated = true;
-                        }
+                        designated = ThrowsDesignation::strongest(
+                            designated,
+                            self.config
+                                .throws_designation(&format!("{spelling}::{member}")),
+                        );
                     }
                 }
                 designated
             }
-            FnKind::Function => false,
+            FnKind::Function => None,
         };
         // A member imported from a base class, which the C++ author designates
         // under the name they wrote it with - the base's. The checks above see
@@ -3735,14 +3808,15 @@ impl<'a> FnAnalyzer<'a> {
         // designation mean one thing written `Outer::Base::foo` and another
         // written `Outer_Base::foo`.
         let designated_on_base = |base: &QualifiedName, method: &CppEffectiveName| {
-            let mut designated = false;
+            let mut designated = None;
             for spelling in self.nested_cpp_names.spellings(base) {
-                if self.config.is_on_throws_list(&format!(
-                    "{spelling}::{}",
-                    method.to_string_for_cpp_generation()
-                )) {
-                    designated = true;
-                }
+                designated = ThrowsDesignation::strongest(
+                    designated,
+                    self.config.throws_designation(&format!(
+                        "{spelling}::{}",
+                        method.to_string_for_cpp_generation()
+                    )),
+                );
             }
             designated
         };
@@ -3755,11 +3829,57 @@ impl<'a> FnAnalyzer<'a> {
             Some((CppFunctionBody::FunctionCall(_, method), CppFunctionKind::Method)) => self
                 .using_declared_bases
                 .get(&name.name)
-                .is_some_and(|base| designated_on_base(base, method)),
-            _ => false,
+                .and_then(|base| designated_on_base(base, method)),
+            _ => None,
         };
-        let designated_as_throwing =
-            designated_by_own_name || designated_by_class || designated_by_base;
+        let designation = ThrowsDesignation::strongest(
+            ThrowsDesignation::strongest(designated_by_own_name, designated_by_class),
+            designated_by_base,
+        );
+        // A wildcard passes over what it cannot or need not make fallible: a
+        // function a Rust subclass reaches through traits whose methods return
+        // plain values, and an accessor, which reads storage and so runs no
+        // code which could throw. A request naming either is honoured, or for
+        // the first refused.
+        let overridden_from_rust = self.overridden_from_rust(
+            &kind,
+            fun,
+            sophistication,
+            &rust_name,
+            returns_reference,
+            unsettled_reference_return.as_ref(),
+        );
+        let reads_storage = matches!(
+            fun.synthetic_cpp,
+            Some((
+                CppFunctionBody::FieldRead(_) | CppFunctionBody::VariableRead(_),
+                _
+            ))
+        );
+        let mut throws_refusal = None;
+        let designated_as_throwing = match designation {
+            None => false,
+            Some(ThrowsDesignation::Wildcard) => !reads_storage && overridden_from_rust.is_none(),
+            Some(ThrowsDesignation::Named(request)) => match overridden_from_rust {
+                Some(class) => {
+                    let function = match &kind {
+                        FnKind::Method { impl_for, .. } => format!(
+                            "{}::{}",
+                            impl_for.to_cpp_name(),
+                            diagnostic_name.get_final_item()
+                        ),
+                        _ => diagnostic_name.to_cpp_name(),
+                    };
+                    throws_refusal = Some(ConvertErrorFromCpp::ThrowsOnSubclassVirtual {
+                        request,
+                        function,
+                        class: class.to_cpp_name(),
+                    });
+                    false
+                }
+                None => true,
+            },
+        };
         // A designation cannot be honoured for a function whose Rust shape is
         // fixed by a trait we do not own. Every one of these implements a
         // `moveit` trait, `Drop` or `MakeCppStorage`, and none of those has a
@@ -4040,6 +4160,12 @@ impl<'a> FnAnalyzer<'a> {
         // of the stub can do something about.
         if self.is_blocked_by_directive(&kind, &diagnostic_name) {
             set_ignore_reason(ConvertErrorFromCpp::FunctionBlocked);
+        }
+        // Only for a method bound otherwise: the build broke on no other.
+        if let Some(err) = throws_refusal {
+            if ignore_reason.is_ok() {
+                ignore_reason = Err(ConvertErrorWithContext(err, Some(error_context.clone())));
+            }
         }
 
         let signature_check = if ignore_reason.is_ok() && externally_callable {

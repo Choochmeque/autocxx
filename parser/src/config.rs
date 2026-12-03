@@ -204,6 +204,31 @@ fn throws_request_matches(cpp_name: &str, request: &str) -> bool {
 const THROWS_ALL: &str = "*";
 const THROWS_SCOPE_SUFFIX: &str = "::*";
 
+fn is_throws_wildcard(request: &str) -> bool {
+    request == THROWS_ALL || request.ends_with(THROWS_SCOPE_SUFFIX)
+}
+
+/// How `throws!` designates a function which it designates at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThrowsDesignation {
+    /// Only wildcards match it.
+    Wildcard,
+    /// A request naming it matches it, whatever wildcards do too. Carries the
+    /// first such request as written.
+    Named(String),
+}
+
+impl ThrowsDesignation {
+    /// The designation of a function asked about under several names: a
+    /// request naming it under any of them outweighs wildcards.
+    pub fn strongest(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(named @ Self::Named(_)), _) | (_, Some(named @ Self::Named(_))) => Some(named),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
 /// Refuses a `throws!` request with a `*` anywhere but in the two places
 /// [`throws_request_matches`] reads one.
 pub(crate) fn check_throws_request(request: &str) -> Result<(), String> {
@@ -841,8 +866,27 @@ impl IncludeCppConfig {
     /// records its own match. A wildcard request answers for every name
     /// under its scope: `"ns::*"` answers for `ns::f` and `other::ns::C::f`.
     pub fn is_on_throws_list(&self, cpp_name: &str) -> bool {
-        self.throws_list
-            .matches(|entry| throws_request_matches(cpp_name, entry))
+        self.throws_designation(cpp_name).is_some()
+    }
+
+    /// As [`Self::is_on_throws_list`], also saying whether a request names
+    /// the function or only wildcards cover it. Every matching request is
+    /// recorded as matched either way.
+    pub fn throws_designation(&self, cpp_name: &str) -> Option<ThrowsDesignation> {
+        let hits = self
+            .throws_list
+            .matching_indices(|entry| throws_request_matches(cpp_name, entry));
+        if hits.is_empty() {
+            return None;
+        }
+        Some(
+            hits.into_iter()
+                .map(|index| self.throws_list.0[index].text.as_str())
+                .find(|text| !is_throws_wildcard(text))
+                .map_or(ThrowsDesignation::Wildcard, |text| {
+                    ThrowsDesignation::Named(text.to_string())
+                }),
+        )
     }
 
     /// Whether a `movable!` directive names this class, which is the user

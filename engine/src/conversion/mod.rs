@@ -221,6 +221,8 @@ impl<'a> BridgeConverter<'a> {
                 // settled before anything is made of what was analyzed.
                 confirm_no_borrow_source_on_subclassed_pure_virtual(&analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
+                confirm_no_throws_on_subclassed_virtual(&analyzed_apis)
+                    .map_err(ConvertError::Cpp)?;
                 // If any of those functions turned out to be pure virtual, don't attempt
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
@@ -731,6 +733,27 @@ fn confirm_no_borrow_source_on_subclassed_pure_virtual(
         if let Api::Function { analysis, .. } = api {
             if let Err(ConvertErrorWithContext(
                 err @ ConvertErrorFromCpp::BorrowSourceOnSubclassPureVirtual { .. },
+                _,
+            )) = &analysis.ignore_reason
+            {
+                return Err(err.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuse the build where a `throws!` request naming a function designates a
+/// virtual method a Rust subclass overrides, or the helper which calls the
+/// superclass's own implementation of one. The override's trait has nowhere
+/// to put a `Result`, so without this the generated Rust fails to compile.
+fn confirm_no_throws_on_subclassed_virtual(
+    apis: &ApiVec<FnPrePhase3>,
+) -> Result<(), ConvertErrorFromCpp> {
+    for api in apis.iter() {
+        if let Api::Function { analysis, .. } = api {
+            if let Err(ConvertErrorWithContext(
+                err @ ConvertErrorFromCpp::ThrowsOnSubclassVirtual { .. },
                 _,
             )) = &analysis.ignore_reason
             {
