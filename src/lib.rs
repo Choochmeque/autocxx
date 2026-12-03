@@ -23,6 +23,7 @@
 // autocxx_macro::include_cpp_impl.
 
 mod argv;
+mod exception;
 mod fallible;
 #[doc(hidden)]
 pub mod layout;
@@ -34,6 +35,7 @@ mod value_param;
 mod volatile;
 
 pub use argv::{ArgvError, ArgvHolder};
+pub use exception::Exception;
 pub use fallible::{StackSlot, TryWithinBox, TryWithinUniquePtr};
 pub use reference_wrapper::{
     AsCppMutRef, AsCppRef, CppLtRef, CppMutLtRef, CppMutRef, CppPin, CppRef, CppUniquePtrPin,

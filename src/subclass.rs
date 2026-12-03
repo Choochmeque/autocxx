@@ -266,7 +266,7 @@ pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
     fn try_make_peer(
         &mut self,
         peer_holder: CppSubclassRustPeerHolder<Self>,
-    ) -> Result<UniquePtr<CppPeer>, cxx::Exception> {
+    ) -> Result<UniquePtr<CppPeer>, crate::Exception> {
         Ok(self.make_peer(peer_holder))
     }
 }
@@ -399,7 +399,7 @@ pub trait CppSubclass<CppPeer: CppSubclassCppPeer>: CppPeerConstructor<CppPeer> 
     ///
     /// If the C++ constructor throws, no peer is created and this subclass
     /// instance is dropped; nothing is left registered anywhere.
-    fn try_new_cpp_owned(me: Self) -> Result<UniquePtr<CppPeer>, cxx::Exception> {
+    fn try_new_cpp_owned(me: Self) -> Result<UniquePtr<CppPeer>, crate::Exception> {
         make_cpp_owned_peer(me, |obj, holder| obj.try_make_peer(holder))
     }
 
@@ -419,7 +419,7 @@ pub trait CppSubclass<CppPeer: CppSubclassCppPeer>: CppPeerConstructor<CppPeer> 
 
     /// As [`CppSubclass::new_rust_owned`], but for a subclass whose peer
     /// constructor can throw - see [`CppPeerConstructor::try_make_peer`].
-    fn try_new_rust_owned(me: Self) -> Result<Rc<RefCell<Self>>, cxx::Exception> {
+    fn try_new_rust_owned(me: Self) -> Result<Rc<RefCell<Self>>, crate::Exception> {
         make_owning_peer(
             me,
             |obj, holder| obj.try_make_peer(holder),
@@ -453,7 +453,7 @@ pub trait CppSubclassSelfOwned<CppPeer: CppSubclassCppPeer>: CppSubclass<CppPeer
     /// As [`CppSubclassSelfOwned::new_self_owned`], but for a subclass whose
     /// peer constructor can throw - see
     /// [`CppPeerConstructor::try_make_peer`].
-    fn try_new_self_owned(me: Self) -> Result<Rc<RefCell<Self>>, cxx::Exception> {
+    fn try_new_self_owned(me: Self) -> Result<Rc<RefCell<Self>>, crate::Exception> {
         make_owning_peer(
             me,
             |obj, holder| obj.try_make_peer(holder),
