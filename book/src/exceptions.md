@@ -85,6 +85,44 @@ fn main() {
 )
 ```
 
+## Exceptions of other types
+
+C++ can throw anything, not only a `std::exception`. Whatever a designated
+function throws arrives as an `Err`: a `std::exception` keeps its own `what()`
+while anything else, here an `int`, says only that it was not a
+`std::exception`.
+
+```rust,ignore,autocxx
+autocxx_integration_tests::doctest(
+"
+void roll_dice() {
+    throw 6;
+}
+",
+"
+void roll_dice();
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("roll_dice")
+    throws!("roll_dice")
+}
+
+fn main() {
+    let err = ffi::roll_dice().unwrap_err();
+    assert_eq!(
+        err.what(),
+        "C++ threw an exception which is not a std::exception"
+    );
+}
+}
+)
+```
+
 ## Qualified names
 
 The `throws!` directive supports qualified names for precise control over which
@@ -100,6 +138,13 @@ functions are marked as throwing:
 
 A nested class may also be named by the flattened `Outer_Inner` spelling
 autocxx knows it by, exactly as in `generate!`.
+
+A member which a class inherits, or re-exports with `using Base::method;`, may
+be named on the base which declares it - `throws!("Base::method")` - as well as
+on the class it is reached through. A member of a class template instantiation
+may be named through any typedef for the instantiation: with
+`typedef Pool<int> IntPool;` that is `throws!("IntPool::method")`, or
+`throws!("IntPool::IntPool")` for its constructor.
 
 The class may not be left off, exactly as in `block_functions!`:
 `throws!("ns::do_something")` names a free function in `ns`, never a method of
@@ -358,10 +403,19 @@ for the same reason - see [`instantiable!`](https://docs.rs/autocxx/latest/autoc
 
 Under the hood, `autocxx` leverages [cxx's native exception handling](https://cxx.rs/binding/result.html).
 When a function is marked with `throws!`, the generated cxx bridge declaration
-uses `Result<T>` as the return type. This causes cxx to automatically wrap
-the C++ call in a try-catch block and convert any caught `std::exception`
-(or derived types) to `cxx::Exception`. The exception is caught on the C++ side
-of the boundary and never unwinds into Rust.
+uses `Result<T>` as the return type. This causes cxx to wrap the C++ call in a
+try-catch block which converts a caught `std::exception` (or derived type) to
+`cxx::Exception`.
+
+cxx catches nothing else, so `autocxx` calls every designated function through
+a small C++ wrapper of its own which catches everything. A `std::exception`
+goes on to cxx as it is. Anything else is replaced by a `std::runtime_error`
+whose `what()` is `C++ threw an exception which is not a std::exception`. The
+exception is caught on the C++ side of the boundary and never unwinds into
+Rust.
+
+What this covers is an exception thrown by the designated function. The
+limitations below list what still terminates the process.
 
 The `cxx::Exception` type provides:
 - `Display` implementation to get the exception message (`what()`)
@@ -369,18 +423,24 @@ The `cxx::Exception` type provides:
 
 ## Limitations
 
-* **Non-std::exception types**: only exceptions derived from `std::exception`
-  are caught and converted, because that is what cxx's `catch` clause names.
-  Something else - an `int`, a bare string literal, a class of your own which
-  derives from nothing - passes straight through it and out of the `noexcept`
-  shim around it, which calls `std::terminate`. The process dies; it is not
-  undefined behaviour, but the `Result` never arrives either.
+* **Exceptions which are not a `std::exception`**: an `int`, a bare string
+  literal or a class of your own which derives from nothing arrives as an
+  `Err` like any other. Its message is always
+  `C++ threw an exception which is not a std::exception`; the value thrown is
+  not kept.
 
 * **Undesignated throwing functions**: if C++ throws out of a function no
-  `throws!` names, the exception reaches a `noexcept` boundary in the same way
-  and the process terminates. That is true of constructors too, so a
-  constructor which can throw needs designating even if you intend to treat the
-  exception as fatal.
+  `throws!` names, the process terminates whatever the exception's type. That
+  is true of constructors too, so a constructor which can throw needs
+  designating even if you intend to treat the exception as fatal.
+
+* **Copy and move constructors and destructors**: these stay infallible
+  whatever `throws!` says, as [What a designation covers](#what-a-designation-covers)
+  explains, so one which throws terminates the process.
+
+* **A function which throws in spite of its own `noexcept`**: C++ itself calls
+  `std::terminate` as the exception leaves such a function, before anything
+  `autocxx` generates can catch it.
 
 * **`as_new` with a throwing constructor**: `as_new` takes a `New`, so a
   `throws!` constructor cannot be handed straight to a C++ function which takes

@@ -103,7 +103,7 @@ use super::{
     depth_first::HasFieldsAndBases,
     doc_label::make_doc_attrs,
     pod::{pod_safe_types, PodAnalysis, PodPhase},
-    tdef::{instantiable_concrete_types, TypedefAnalysis},
+    tdef::{concrete_type_aliases, instantiable_concrete_types, TypedefAnalysis},
     type_converter::Annotated,
 };
 
@@ -512,6 +512,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// allowlist directive can name one, so the allowlist check on methods
     /// exempts them - see `analyze_foreign_fn`.
     instantiable_concrete_types: HashSet<QualifiedName>,
+    /// For each template instantiation, the typedefs naming it, under which a
+    /// `throws!` may designate its members.
+    concrete_type_aliases: HashMap<QualifiedName, Vec<QualifiedName>>,
     types_in_anonymous_namespace: HashSet<QualifiedName>,
     existing_superclass_trait_api_names: HashSet<QualifiedName>,
     cpp_names_taken_on_peer_classes: HashSet<String>,
@@ -537,6 +540,10 @@ pub(crate) struct FnAnalyzer<'a> {
     /// that is where the member's signature is, and a member is only visible
     /// here when it is analyzed.
     using_declarations_by_base: HashMap<QualifiedName, Vec<ImportedMember>>,
+    /// The base each member imported by a `using Base::foo;` without a call
+    /// through that base came from, by the import's name. A `throws!` naming
+    /// the member on the base designates the import too.
+    using_declared_bases: HashMap<QualifiedName, QualifiedName>,
     /// Every class's base classes, for the two passes which have to answer
     /// what a name means when it is looked up in a derived class.
     ancestry: HashMap<QualifiedName, Ancestry>,
@@ -659,6 +666,7 @@ impl<'a> FnAnalyzer<'a> {
             nested_cpp_names: NestedCppNames::new(config, apis.iter().map(|api| api.name_info())),
             generic_types: Self::build_generic_type_set(&apis),
             instantiable_concrete_types: instantiable_concrete_types(&apis, config),
+            concrete_type_aliases: concrete_type_aliases(&apis),
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
@@ -669,6 +677,7 @@ impl<'a> FnAnalyzer<'a> {
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
+            using_declared_bases: HashMap::new(),
             ancestry,
             scoped_enums,
             enums: apis
@@ -1847,13 +1856,10 @@ impl<'a> FnAnalyzer<'a> {
             {
                 let importer = &imported.importer;
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
-                    imports.push(import_member_into(
-                        importer,
-                        imported.visibility,
-                        name,
-                        fun,
-                        None,
-                    ));
+                    let import = import_member_into(importer, imported.visibility, name, fun, None);
+                    self.using_declared_bases
+                        .insert(import.0.name.clone(), base.clone());
+                    imports.push(import);
                     continue;
                 };
                 // Beside an own member, only a call through the base is sure
@@ -3677,34 +3683,79 @@ impl<'a> FnAnalyzer<'a> {
                         designated = true;
                     }
                 }
-                designated
-            }
-            FnKind::Function => false,
-        };
-        let designated_by_base = match &fun.synthetic_cpp {
-            // A member imported from a base class, which the C++ author
-            // designates under the name they wrote it with - the base's. The
-            // checks above see only the class it was imported into, which the
-            // author never wrote at all.
-            //
-            // Asked over the base's spellings rather than over the one the
-            // shim's cast writes, which for a nested base is the C++ spelling
-            // alone. This binding and the base's own are the same C++
-            // function, so the two answer to the same set of names; asking
-            // about fewer would make a designation mean one thing written
-            // `Outer::Base::foo` and another written `Outer_Base::foo`.
-            Some((CppFunctionBody::BaseClassMethodCall { base, method, .. }, _)) => {
-                let mut designated = false;
-                for spelling in self.nested_cpp_names.spellings(base) {
-                    if self.config.is_on_throws_list(&format!(
-                        "{spelling}::{}",
-                        method.to_string_for_cpp_generation()
-                    )) {
-                        designated = true;
+                // A template instantiation's own name is autocxx's invention;
+                // the C++ author names it by a typedef. A constructor is named
+                // after the class it constructs, so after the typedef too.
+                let is_constructor = matches!(
+                    kind,
+                    FnKind::Method {
+                        method_kind: MethodKind::Constructor { .. },
+                        ..
+                    }
+                );
+                for alias in self
+                    .concrete_type_aliases
+                    .get(impl_for)
+                    .into_iter()
+                    .flatten()
+                {
+                    let spellings: Vec<String> = self.nested_cpp_names.spellings(alias).collect();
+                    // The C++ spelling comes last, and its final component is
+                    // the alias's own name where bindgen flattened a nesting.
+                    let member = if is_constructor {
+                        spellings
+                            .last()
+                            .and_then(|spelling| spelling.rsplit("::").next())
+                            .unwrap_or_else(|| alias.get_final_item())
+                    } else {
+                        diagnostic_name.get_final_item()
+                    };
+                    for spelling in &spellings {
+                        if self
+                            .config
+                            .is_on_throws_list(&format!("{spelling}::{member}"))
+                        {
+                            designated = true;
+                        }
                     }
                 }
                 designated
             }
+            FnKind::Function => false,
+        };
+        // A member imported from a base class, which the C++ author designates
+        // under the name they wrote it with - the base's. The checks above see
+        // only the class it was imported into, which the author never wrote at
+        // all.
+        //
+        // Asked over the base's spellings rather than over the one the shim's
+        // cast writes, which for a nested base is the C++ spelling alone. This
+        // binding and the base's own are the same C++ function, so the two
+        // answer to the same set of names; asking about fewer would make a
+        // designation mean one thing written `Outer::Base::foo` and another
+        // written `Outer_Base::foo`.
+        let designated_on_base = |base: &QualifiedName, method: &CppEffectiveName| {
+            let mut designated = false;
+            for spelling in self.nested_cpp_names.spellings(base) {
+                if self.config.is_on_throws_list(&format!(
+                    "{spelling}::{}",
+                    method.to_string_for_cpp_generation()
+                )) {
+                    designated = true;
+                }
+            }
+            designated
+        };
+        let designated_by_base = match &fun.synthetic_cpp {
+            Some((CppFunctionBody::BaseClassMethodCall { base, method, .. }, _)) => {
+                designated_on_base(base, method)
+            }
+            // A `using Base::foo;` import whose shim calls the member on the
+            // receiver and so does not name the base.
+            Some((CppFunctionBody::FunctionCall(_, method), CppFunctionKind::Method)) => self
+                .using_declared_bases
+                .get(&name.name)
+                .is_some_and(|base| designated_on_base(base, method)),
             _ => false,
         };
         let designated_as_throwing =
@@ -3733,7 +3784,7 @@ impl<'a> FnAnalyzer<'a> {
         // C++ API and we need to create a C++ wrapper function which is more cxx-compliant.
         // That wrapper function is included in the cxx::bridge, and calls through to the
         // original function.
-        let wrapper_function_needed = match kind {
+        let wrapper_needed_for_cxx = match kind {
             FnKind::Method {
                 method_kind:
                     MethodKind::Static
@@ -3797,9 +3848,17 @@ impl<'a> FnAnalyzer<'a> {
             _ if fun.deprecation.is_some() => true,
             _ if cpp_name_incompatible_with_cxx => true,
             _ if fun.synthetic_cpp.is_some() => true,
-            _ if self.force_wrapper_generation => true,
             _ => false,
         };
+        // cxx's shim turns only a `std::exception` into an `Err`, and anything
+        // else thrown through it meets `noexcept` and terminates. Our wrapper
+        // catches the rest.
+        let wrapper_function_needed =
+            wrapper_needed_for_cxx || may_throw || self.force_wrapper_generation;
+        // A wrapper which exists only to catch calls its target as cxx would
+        // have: through a pointer typed with the target's signature, which
+        // picks the same overload a call by name may find ambiguous.
+        let call_through_typed_pointer = may_throw && !wrapper_needed_for_cxx;
 
         let cpp_wrapper = if wrapper_function_needed {
             // Generate a new layer of C++ code to wrap/unwrap parameters
@@ -3832,6 +3891,34 @@ impl<'a> FnAnalyzer<'a> {
                         CppFunctionBody::Destructor(ns.clone(), impl_for.get_final_ident()),
                         CppFunctionKind::Function,
                     ),
+                    FnKind::Function if call_through_typed_pointer => (
+                        CppFunctionBody::FunctionPointerCall(
+                            ns.clone(),
+                            underlying_cpp_function_name,
+                        ),
+                        CppFunctionKind::Function,
+                    ),
+                    // No receiver only where converting it failed, which
+                    // has already refused the function.
+                    FnKind::Method { .. } if call_through_typed_pointer => {
+                        match param_details.iter().find_map(|pd| pd.self_type.clone()) {
+                            Some((class, receiver_mutability)) => (
+                                CppFunctionBody::MemberPointerCall {
+                                    class,
+                                    method: underlying_cpp_function_name,
+                                    receiver_mutability,
+                                },
+                                CppFunctionKind::Method,
+                            ),
+                            None => (
+                                CppFunctionBody::FunctionCall(
+                                    ns.clone(),
+                                    underlying_cpp_function_name,
+                                ),
+                                CppFunctionKind::Method,
+                            ),
+                        }
+                    }
                     FnKind::Method {
                         ref impl_for,
                         method_kind: MethodKind::Static,
@@ -3906,6 +3993,7 @@ impl<'a> FnAnalyzer<'a> {
                 exception_specification: CppExceptionSpecification::None,
                 is_virtual_override: false,
                 calls_deprecated: fun.deprecation.is_some(),
+                catches_exceptions: may_throw,
             })
         } else {
             None

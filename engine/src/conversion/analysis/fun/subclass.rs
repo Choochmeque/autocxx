@@ -283,6 +283,8 @@ pub(super) fn create_subclass_function(
                 // from this same `CppFunction` calls it by name, and declaring
                 // an override of a deprecated method is itself a use of it.
                 calls_deprecated: superclass_fn_is_deprecated,
+                // C++ calling Rust, which reports no C++ exception.
+                catches_exceptions: false,
             },
             superclass: superclass.clone(),
             receiver_mutability: *receiver_mutability,
@@ -354,6 +356,9 @@ pub(super) fn create_subclass_constructor(
         is_virtual_override: false,
         // The body calls the superclass constructor by name.
         calls_deprecated: fun.deprecation.is_some(),
+        // The peer's constructor itself. The wrapper which constructs a peer
+        // is the one which catches, where designated.
+        catches_exceptions: false,
     };
     let subclass_constructor_details = Box::new(SubclassConstructorDetails {
         subclass: sub.clone(),

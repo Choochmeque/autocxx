@@ -526,6 +526,34 @@ pub(crate) fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = Typ
     instantiable
 }
 
+/// For each template instantiation autocxx made a concrete type for, every
+/// typedef which finally names it, chains of typedefs included.
+pub(crate) fn concrete_type_aliases<P: AnalysisPhase<TypedefAnalysis = TypedefAnalysis>>(
+    apis: &ApiVec<P>,
+) -> HashMap<QualifiedName, Vec<QualifiedName>> {
+    let concrete: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType { name, .. } => Some(&name.name),
+            _ => None,
+        })
+        .collect();
+    let mut aliases: HashMap<QualifiedName, Vec<QualifiedName>> = HashMap::new();
+    if concrete.is_empty() {
+        return aliases;
+    }
+    let targets = typedef_targets(apis);
+    for api in apis.iter() {
+        if let Api::Typedef { name, .. } = api {
+            let target = resolve_typedefs(&targets, &name.name);
+            if concrete.contains(&target) {
+                aliases.entry(target).or_default().push(name.name.clone());
+            }
+        }
+    }
+    aliases
+}
+
 /// Follow `targets` from `name` to the type it finally names.
 ///
 /// A chain of typedefs is finite, but nothing proves the map built above is

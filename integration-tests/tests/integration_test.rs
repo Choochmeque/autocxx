@@ -26403,6 +26403,126 @@ fn test_inherited_method_honours_a_throws_designation_on_the_base() {
     );
 }
 
+const USING_DECLARED_THROWER_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    class ud_Base {
+    public:
+        uint32_t boom(uint32_t x) const {
+            if (x == 0u) {
+                throw std::runtime_error(\"using-declared error\");
+            }
+            return x;
+        }
+    };
+    class ud_Derived : private ud_Base {
+    public:
+        using ud_Base::boom;
+    };
+"};
+
+/// A member re-exported by `using Base::foo;` is the base's member, so a
+/// designation naming it on the base reaches the re-export too, exactly as it
+/// reaches a member the derived class inherits.
+#[test]
+fn test_using_declared_method_honours_a_throws_designation_on_the_base() {
+    run_test_ex(
+        "",
+        USING_DECLARED_THROWER_HDR,
+        quote! {
+            let d = ffi::ud_Derived::new().within_unique_ptr();
+            assert!(d.boom(0).is_err());
+            assert_eq!(d.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("ud_Derived")
+            throws!("ud_Base::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The class which wrote the using-declaration may designate the member under
+/// its own name as well.
+#[test]
+fn test_using_declared_method_honours_a_throws_designation_on_the_importer() {
+    run_test_ex(
+        "",
+        USING_DECLARED_THROWER_HDR,
+        quote! {
+            let d = ffi::ud_Derived::new().within_unique_ptr();
+            assert!(d.boom(0).is_err());
+            assert_eq!(d.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("ud_Derived")
+            throws!("ud_Derived::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const USING_DECLARED_NAMESPACED_THROWER_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    namespace ud_ns {
+        class ud_NsBase {
+        public:
+            uint32_t boom(uint32_t x) const {
+                if (x == 0u) {
+                    throw std::runtime_error(\"using-declared error\");
+                }
+                return x;
+            }
+        };
+    }
+    class ud_NsDerived : private ud_ns::ud_NsBase {
+    public:
+        using ud_ns::ud_NsBase::boom;
+    };
+"};
+
+/// A base in a namespace is designated with its namespace.
+#[test]
+fn test_using_declared_method_honours_a_throws_designation_on_a_namespaced_base() {
+    run_test_ex(
+        "",
+        USING_DECLARED_NAMESPACED_THROWER_HDR,
+        quote! {
+            let d = ffi::ud_NsDerived::new().within_unique_ptr();
+            assert!(d.boom(0).is_err());
+        },
+        quote! {
+            generate!("ud_NsDerived")
+            throws!("ud_ns::ud_NsBase::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Asking about the base's name must not make a designation which names no
+/// member of it look as though it matched the re-export.
+#[test]
+fn test_throws_naming_no_member_of_a_using_declared_base_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        USING_DECLARED_THROWER_HDR,
+        quote! {},
+        quote! {
+            generate!("ud_Derived")
+            throws!("ud_Base::bom")
+        },
+        None,
+        &["DirectiveMatchedNothing", "throws", "ud_Base::bom"],
+    );
+}
+
 /// A nested enum says which class it belongs to by a C++ name which carries
 /// the enclosing classes and not the enclosing namespaces, so two namespaces
 /// may each hold a `inh_D` reporting the same one.
@@ -50497,6 +50617,382 @@ fn test_throws_partial_match() {
     );
 }
 
+/// What `Err` says for an exception which is not a `std::exception`.
+const XW_FOREIGN: &str = "C++ threw an exception which is not a std::exception";
+
+/// Every function here takes a `kind`: 0 succeeds, 1 throws an `int`, 2 throws
+/// a class deriving from nothing and 3 throws a `std::runtime_error` whose
+/// `what()` names the function.
+const XW_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    uint32_t xw_compute(uint32_t kind);
+    void xw_act(uint32_t kind);
+    uint32_t xw_calm(uint32_t x);
+    uint32_t xw_undesignated(uint32_t kind);
+    void xw_install_terminate_marker();
+    namespace xw_ns {
+        uint32_t xw_nested(uint32_t kind);
+    }
+    class xw_Thing {
+    public:
+        xw_Thing() {}
+        uint32_t mutate(uint32_t kind);
+        uint32_t inspect(uint32_t kind) const;
+        static uint32_t make_number(uint32_t kind);
+    private:
+        uint32_t calls = 0;
+    };
+    class xw_Base {
+    public:
+        virtual ~xw_Base() {}
+        virtual uint32_t speak(uint32_t kind) const;
+    };
+    class xw_Derived : public xw_Base {
+    public:
+        uint32_t speak(uint32_t kind) const override;
+    };
+    std::unique_ptr<xw_Base> xw_make_derived();
+    class xw_Built {
+    public:
+        explicit xw_Built(uint32_t kind);
+        ~xw_Built() {}
+        uint32_t get() const { return value; }
+    private:
+        uint32_t value = 0;
+    };
+    xw_Built xw_build(uint32_t kind);
+"};
+
+const XW_CXX: &str = indoc! {"
+    #include <cstdio>
+    #include <cstdlib>
+    #include <exception>
+    #include <stdexcept>
+    struct xw_Plain {
+        int code;
+    };
+    static void xw_maybe_throw(uint32_t kind, const char* what) {
+        if (kind == 1) throw 42;
+        if (kind == 2) throw xw_Plain{7};
+        if (kind == 3) throw std::runtime_error(what);
+    }
+    uint32_t xw_compute(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_compute std\");
+        return 10;
+    }
+    void xw_act(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_act std\");
+    }
+    uint32_t xw_calm(uint32_t x) {
+        return x + 1;
+    }
+    uint32_t xw_undesignated(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_undesignated std\");
+        return 0;
+    }
+    void xw_install_terminate_marker() {
+        std::set_terminate([]() {
+            std::fputs(\"XW-TERMINATE-REACHED\\n\", stderr);
+            std::fflush(stderr);
+            std::_Exit(42);
+        });
+    }
+    namespace xw_ns {
+        uint32_t xw_nested(uint32_t kind) {
+            xw_maybe_throw(kind, \"xw_nested std\");
+            return 20;
+        }
+    }
+    uint32_t xw_Thing::mutate(uint32_t kind) {
+        xw_maybe_throw(kind, \"mutate std\");
+        calls++;
+        return 30 + calls;
+    }
+    uint32_t xw_Thing::inspect(uint32_t kind) const {
+        xw_maybe_throw(kind, \"inspect std\");
+        return 40 + calls;
+    }
+    uint32_t xw_Thing::make_number(uint32_t kind) {
+        xw_maybe_throw(kind, \"make_number std\");
+        return 50;
+    }
+    uint32_t xw_Base::speak(uint32_t kind) const {
+        xw_maybe_throw(kind, \"base speak std\");
+        return 60;
+    }
+    uint32_t xw_Derived::speak(uint32_t kind) const {
+        xw_maybe_throw(kind, \"derived speak std\");
+        return 61;
+    }
+    std::unique_ptr<xw_Base> xw_make_derived() {
+        return std::unique_ptr<xw_Base>(new xw_Derived());
+    }
+    xw_Built::xw_Built(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_Built std\");
+        value = 70;
+    }
+    xw_Built xw_build(uint32_t kind) {
+        xw_maybe_throw(kind, \"xw_build std\");
+        return xw_Built(0);
+    }
+"};
+
+fn xw_directives() -> TokenStream {
+    quote! {
+        generate!("xw_compute")
+        generate!("xw_act")
+        generate!("xw_calm")
+        generate!("xw_undesignated")
+        generate!("xw_install_terminate_marker")
+        generate!("xw_ns::xw_nested")
+        generate!("xw_Thing")
+        generate!("xw_Base")
+        generate!("xw_make_derived")
+        generate!("xw_Built")
+        generate!("xw_build")
+        throws!("xw_compute")
+        throws!("xw_act")
+        throws!("xw_ns::xw_nested")
+        throws!("xw_Thing::mutate")
+        throws!("xw_Thing::inspect")
+        throws!("xw_Thing::make_number")
+        throws!("xw_Base::speak")
+        throws!("xw_Built::xw_Built")
+        throws!("xw_build")
+    }
+}
+
+/// The designated function's C++ catches what it throws, and the C++ of a
+/// function nobody designated has no handler, whether or not it has a wrapper.
+struct XwCatchesOnlyWhereDesignated;
+
+impl CodeCheckerFns for XwCatchesOnlyWhereDesignated {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let text: String = cpp
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let catching = |name: &str| {
+            text.lines()
+                .filter(|l| l.contains(name) && l.contains("autocxx_wrapper"))
+                .any(|l| l.contains("catch (...)"))
+        };
+        if !catching("xw_compute") {
+            eprintln!("no handler in the wrapper of xw_compute");
+            return Err(TestError::CppCodeExaminationFail);
+        }
+        if text
+            .lines()
+            .any(|l| l.contains("xw_calm") && l.contains("catch"))
+        {
+            eprintln!("a handler in the C++ of xw_calm");
+            return Err(TestError::CppCodeExaminationFail);
+        }
+        Ok(())
+    }
+}
+
+/// An exception of any type thrown by a designated free function arrives in
+/// Rust as `Err`: one which is not a `std::exception` says so, and one which is
+/// keeps its own `what()`.
+#[test]
+fn test_throws_non_std_exception_from_free_functions() {
+    let rs = quote! {
+        assert_eq!(ffi::xw_compute(0).unwrap(), 10);
+        assert_eq!(ffi::xw_compute(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_compute(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_compute(3).unwrap_err().what(), "xw_compute std");
+
+        ffi::xw_act(0).unwrap();
+        assert_eq!(ffi::xw_act(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_act(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_act(3).unwrap_err().what(), "xw_act std");
+
+        assert_eq!(ffi::xw_ns::xw_nested(0).unwrap(), 20);
+        assert_eq!(ffi::xw_ns::xw_nested(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_ns::xw_nested(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_ns::xw_nested(3).unwrap_err().what(), "xw_nested std");
+
+        // Not designated, so not fallible.
+        let calm: u32 = ffi::xw_calm(3);
+        assert_eq!(calm, 4);
+    };
+    run_test_ex(
+        XW_CXX,
+        XW_HDR,
+        rs,
+        xw_directives(),
+        None,
+        Some(Box::new(XwCatchesOnlyWhereDesignated)),
+        None,
+    );
+}
+
+/// The same for methods: mutable, `const`, static and virtual, the last
+/// called through the base and dispatched to the derived class.
+#[test]
+fn test_throws_non_std_exception_from_methods() {
+    let rs = quote! {
+        let mut thing = ffi::xw_Thing::new().within_unique_ptr();
+        assert_eq!(thing.pin_mut().mutate(0).unwrap(), 31);
+        assert_eq!(thing.pin_mut().mutate(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.pin_mut().mutate(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.pin_mut().mutate(3).unwrap_err().what(), "mutate std");
+
+        assert_eq!(thing.inspect(0).unwrap(), 41);
+        assert_eq!(thing.inspect(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.inspect(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(thing.inspect(3).unwrap_err().what(), "inspect std");
+
+        assert_eq!(ffi::xw_Thing::make_number(0).unwrap(), 50);
+        assert_eq!(ffi::xw_Thing::make_number(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_Thing::make_number(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_Thing::make_number(3).unwrap_err().what(), "make_number std");
+
+        let base = ffi::xw_make_derived();
+        assert_eq!(base.speak(0).unwrap(), 61);
+        assert_eq!(base.speak(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(base.speak(2).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(base.speak(3).unwrap_err().what(), "derived speak std");
+    };
+    run_test_ex(XW_CXX, XW_HDR, rs, xw_directives(), None, None, None);
+}
+
+/// The same for a constructor and for a function returning a non-POD type by
+/// value, which construct into storage Rust supplies: on the heap through
+/// `UniquePtr` and `Box`, and on the stack.
+#[test]
+fn test_throws_non_std_exception_from_constructors() {
+    let rs = quote! {
+        let built = ffi::xw_Built::new(0).try_within_unique_ptr().ok().unwrap();
+        assert_eq!(built.get(), 70);
+        let err = ffi::xw_Built::new(1).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_Built::new(2).try_within_box().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_Built::new(3).try_within_box().err().unwrap();
+        assert_eq!(err.what(), "xw_Built std");
+        {
+            autocxx::stack_slot!(storage);
+            let err = storage.try_emplace(ffi::xw_Built::new(2)).err().unwrap();
+            assert_eq!(err.what(), #XW_FOREIGN);
+        }
+        {
+            autocxx::stack_slot!(storage);
+            let built = storage.try_emplace(ffi::xw_Built::new(0)).unwrap();
+            assert_eq!(built.get(), 70);
+        }
+
+        let made = ffi::xw_build(0).try_within_unique_ptr().ok().unwrap();
+        assert_eq!(made.get(), 70);
+        let err = ffi::xw_build(1).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_build(2).try_within_box().err().unwrap();
+        assert_eq!(err.what(), #XW_FOREIGN);
+        let err = ffi::xw_build(3).try_within_unique_ptr().err().unwrap();
+        assert_eq!(err.what(), "xw_build std");
+        {
+            autocxx::stack_slot!(storage);
+            let err = storage.try_emplace(ffi::xw_build(1)).err().unwrap();
+            assert_eq!(err.what(), #XW_FOREIGN);
+        }
+    };
+    run_test_ex(XW_CXX, XW_HDR, rs, xw_directives(), None, None, None);
+}
+
+/// A function nobody designated is not caught for: what it throws still ends
+/// the process. How it dies is the platform's business - `std::terminate` at
+/// cxx's `noexcept` shim on most, the Rust runtime's abort on a foreign
+/// exception under MinGW - so only the death is pinned, and the line after the
+/// call cannot fail: reaching it is the test succeeding, which fails this one.
+#[test]
+fn test_undesignated_non_std_throw_still_terminates() {
+    let rs = quote! {
+        ffi::xw_install_terminate_marker();
+        assert_eq!(ffi::xw_undesignated(0), 0);
+        // This line does not return.
+        let _ = ffi::xw_undesignated(1);
+    };
+    run_test_expect_fail_with_errors_ex(
+        XW_CXX,
+        XW_HDR,
+        rs,
+        xw_directives(),
+        None,
+        &["Test case failed at runtime"],
+    );
+}
+
+/// Overloads which a call by name cannot tell apart, `f(int)` beside
+/// `f(const int&)`, still each reach their own C++ function once designated.
+#[test]
+fn test_throws_overloads_by_value_and_by_const_reference() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        uint32_t xw_pick(uint32_t kind);
+        uint32_t xw_pick(const uint32_t& kind);
+        class xw_Picker {
+        public:
+            xw_Picker() {}
+            uint32_t choose(uint32_t kind) const;
+            uint32_t choose(const uint32_t& kind) const;
+        };
+    "};
+    let cxx = indoc! {"
+        #include <stdexcept>
+        static void xw_maybe_throw(uint32_t kind) {
+            if (kind == 1) throw 42;
+            if (kind == 3) throw std::runtime_error(\"xw overload std\");
+        }
+        uint32_t xw_pick(uint32_t kind) {
+            xw_maybe_throw(kind);
+            return 100;
+        }
+        uint32_t xw_pick(const uint32_t& kind) {
+            xw_maybe_throw(kind);
+            return 200;
+        }
+        uint32_t xw_Picker::choose(uint32_t kind) const {
+            xw_maybe_throw(kind);
+            return 300;
+        }
+        uint32_t xw_Picker::choose(const uint32_t& kind) const {
+            xw_maybe_throw(kind);
+            return 400;
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::xw_pick(0).unwrap(), 100);
+        assert_eq!(ffi::xw_pick1(&0).unwrap(), 200);
+        assert_eq!(ffi::xw_pick(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_pick1(&1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(ffi::xw_pick1(&3).unwrap_err().what(), "xw overload std");
+
+        let picker = ffi::xw_Picker::new().within_unique_ptr();
+        assert_eq!(picker.choose(0).unwrap(), 300);
+        assert_eq!(picker.choose1(&0).unwrap(), 400);
+        assert_eq!(picker.choose(1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(picker.choose1(&1).unwrap_err().what(), #XW_FOREIGN);
+        assert_eq!(picker.choose(3).unwrap_err().what(), "xw overload std");
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        quote! {
+            generate!("xw_pick")
+            generate!("xw_Picker")
+            throws!("xw_pick")
+            throws!("xw_Picker::choose")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// Guards the harness itself rather than autocxx: when the generated Rust fails
 /// to compile, the resulting `TestError` must carry rustc's diagnostics. It used
 /// to carry nothing at all, so a Rust build failure that only reproduced on one
@@ -63662,6 +64158,219 @@ fn test_packed_non_pod_member_agrees_or_fails_the_build() {
             "expected the layout assertion to be what failed, but it was: {reported}"
         );
     }
+}
+
+const ALIASED_INSTANTIATION_THROWER_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    template<typename T>
+    class tal_Ctor {
+    public:
+        tal_Ctor() {
+            throw std::runtime_error(\"instantiation constructor error\");
+        }
+    private:
+        T a[2];
+    };
+    template<typename T>
+    class tal_Meth {
+    public:
+        uint32_t boom(uint32_t x) const {
+            if (x == 0u) {
+                throw std::runtime_error(\"instantiation method error\");
+            }
+            return x;
+        }
+    private:
+        T a[2];
+    };
+    typedef tal_Ctor<uint32_t> tal_CtorAlias;
+    typedef tal_Meth<uint32_t> tal_MethAlias;
+    typedef tal_MethAlias tal_MethAgain;
+    namespace tal_ns {
+        typedef tal_Meth<uint32_t> tal_NsAlias;
+    }
+    struct tal_Outer {
+        typedef tal_Ctor<uint8_t> tal_Inner;
+    };
+"};
+
+/// A constructor or member of a template instantiation reached through a
+/// typedef is designated under the alias, which is the name the C++ author
+/// wrote for the instantiation.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_the_alias_name() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_CtorAlias::new().is_err());
+            let m = ffi::tal_MethAlias::new();
+            assert!(m.boom(0).is_err());
+            assert_eq!(m.boom(3).unwrap(), 3);
+        },
+        quote! {
+            generate!("tal_CtorAlias")
+            generate!("tal_MethAlias")
+            instantiable!("tal_CtorAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_CtorAlias::tal_CtorAlias")
+            throws!("tal_MethAlias::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Every alias of the instantiation answers, not only the one generated:
+/// two aliases of one instantiation are one Rust type.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_another_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            let m = ffi::tal_MethAgain::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_MethAgain")
+            instantiable!("tal_MethAgain")
+            throws!("tal_MethAlias::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An alias declared in a namespace is designated with its namespace.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_a_namespaced_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            let m = ffi::tal_ns::tal_NsAlias::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_ns::tal_NsAlias")
+            instantiable!("tal_ns::tal_NsAlias")
+            throws!("tal_ns::tal_NsAlias::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An alias declared in a class is designated with the class in front, as C++
+/// spells it or as bindgen flattens it, and its constructor is named after the
+/// alias as C++ declares it.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_a_nested_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_Outer_tal_Inner::new().is_err());
+        },
+        quote! {
+            generate!("tal_Outer::tal_Inner")
+            instantiable!("tal_Outer::tal_Inner")
+            throws!("tal_Outer::tal_Inner::tal_Inner")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_a_flattened_nested_alias() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_Outer_tal_Inner::new().is_err());
+        },
+        quote! {
+            generate!("tal_Outer::tal_Inner")
+            instantiable!("tal_Outer::tal_Inner")
+            throws!("tal_Outer_tal_Inner::tal_Inner")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The name autocxx generates for the instantiation still answers.
+#[test]
+fn test_throws_on_an_aliased_instantiation_by_the_generated_name() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            let m = ffi::tal_MethAlias::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_MethAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_Meth_uint32_t_AutocxxConcrete::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `concrete!` instantiation still answers to the identifier the directive
+/// gives it.
+#[test]
+fn test_throws_on_a_concrete_instantiation_by_its_identifier() {
+    run_test_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {
+            assert!(ffi::tal_CtorConc::new().is_err());
+            let m = ffi::tal_MethConc::new();
+            assert!(m.boom(0).is_err());
+        },
+        quote! {
+            generate!("tal_MethAlias")
+            concrete!("tal_Ctor<uint16_t>", tal_CtorConc)
+            concrete!("tal_Meth<uint16_t>", tal_MethConc)
+            instantiable!("tal_CtorConc")
+            instantiable!("tal_MethConc")
+            throws!("tal_CtorConc::tal_CtorConc")
+            throws!("tal_MethConc::boom")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A designation naming no member of the aliased instantiation is still
+/// refused, however many names the instantiation answers to.
+#[test]
+fn test_throws_naming_no_member_of_an_aliased_instantiation_refused() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        ALIASED_INSTANTIATION_THROWER_HDR,
+        quote! {},
+        quote! {
+            generate!("tal_MethAlias")
+            instantiable!("tal_MethAlias")
+            throws!("tal_MethAlias::bom")
+        },
+        None,
+        &["DirectiveMatchedNothing", "throws", "tal_MethAlias::bom"],
+    );
 }
 
 // --- Confirmation that a name-matching directive matched something ---------
