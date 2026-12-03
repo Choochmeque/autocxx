@@ -51388,7 +51388,7 @@ fn test_throws_wildcard_on_a_peer_class() {
                 fn try_make_peer(
                     &mut self,
                     peer_holder: CppSubclassRustPeerHolder<Self>,
-                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, cxx::Exception> {
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
                     ffi::MySubCpp::new(peer_holder)
                 }
             }
@@ -58555,7 +58555,7 @@ fn test_designated_ctor_generates_a_try_new() {
         None,
         Some(make_checks_without_building(vec![
             make_string_finder(vec![
-                "impl autocxx :: moveit :: new :: TryNew < Output = Self , Error = cxx :: Exception >"
+                "impl autocxx :: moveit :: new :: TryNew < Output = Self , Error = autocxx :: Exception >"
                     .to_string(),
                 "autocxx :: moveit :: new :: try_by_raw".to_string(),
             ]),
@@ -59228,7 +59228,7 @@ fn test_subclass_with_a_throwing_superclass_constructor() {
                 fn try_make_peer(
                     &mut self,
                     peer_holder: CppSubclassRustPeerHolder<Self>,
-                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, cxx::Exception> {
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
                     ffi::MySubCpp::new(peer_holder, self.arg)
                 }
             }
@@ -59314,7 +59314,7 @@ fn test_subclass_with_a_throwing_no_argument_superclass_constructor() {
                 fn try_make_peer(
                     &mut self,
                     peer_holder: CppSubclassRustPeerHolder<Self>,
-                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, cxx::Exception> {
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
                     ffi::MySubCpp::new(peer_holder)
                 }
             }
@@ -68648,5 +68648,396 @@ fn test_volatile_alias_chains_on_free_functions() {
             "fx_read_regs",
             "fx_read_slot",
         ],
+    );
+}
+
+const EXCEPTION_TYPE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    namespace ex_ns {
+        inline uint32_t ex_nested(uint32_t x) {
+            if (x == 0u) throw std::runtime_error(\"ex nested\");
+            return x;
+        }
+    }
+    inline uint32_t ex_free(uint32_t x) {
+        if (x == 0u) throw std::runtime_error(\"ex free\");
+        return x + 1u;
+    }
+    inline void ex_void(uint32_t x) {
+        if (x == 0u) throw std::runtime_error(\"ex void\");
+    }
+    inline void ex_int() {
+        throw 42;
+    }
+    class ex_Thing {
+    public:
+        explicit ex_Thing(uint32_t x) : a(x) {
+            if (x == 0u) throw std::runtime_error(\"ex ctor\");
+        }
+        virtual ~ex_Thing() {}
+        uint32_t mutate(uint32_t x) {
+            if (x == 0u) throw std::runtime_error(\"ex mutate\");
+            a = x;
+            return a;
+        }
+        uint32_t inspect(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex inspect\");
+            return a + x;
+        }
+        static uint32_t make_number(uint32_t x) {
+            if (x == 0u) throw std::runtime_error(\"ex static\");
+            return x;
+        }
+        virtual uint32_t speak(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex virtual\");
+            return a;
+        }
+        uint32_t get() const { return a; }
+    private:
+        uint32_t a;
+    };
+    inline ex_Thing ex_build(uint32_t x) {
+        return ex_Thing(x);
+    }
+    class ex_Base {
+    public:
+        uint32_t boom(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex inherited\");
+            return x;
+        }
+    };
+    class ex_Derived : public ex_Base {
+    public:
+        ex_Derived() {}
+    };
+    class ex_Hidden {
+    public:
+        uint32_t peek(uint32_t x) const {
+            if (x == 0u) throw std::runtime_error(\"ex using\");
+            return x;
+        }
+    };
+    class ex_Shown : private ex_Hidden {
+    public:
+        using ex_Hidden::peek;
+    };
+    template<typename T>
+    class ex_Tmpl {
+    public:
+        ex_Tmpl() {
+            throw std::runtime_error(\"ex instantiation\");
+        }
+    private:
+        T a[2];
+    };
+    typedef ex_Tmpl<uint32_t> ex_TmplAlias;
+"};
+
+fn exception_type_directives() -> TokenStream {
+    quote! {
+        generate!("ex_free")
+        generate!("ex_void")
+        generate!("ex_int")
+        generate!("ex_ns::ex_nested")
+        generate!("ex_Thing")
+        generate!("ex_build")
+        generate!("ex_Derived")
+        generate!("ex_Shown")
+        generate!("ex_TmplAlias")
+        instantiable!("ex_TmplAlias")
+        throws!("ex_free")
+        throws!("ex_void")
+        throws!("ex_int")
+        throws!("ex_ns::ex_nested")
+        throws!("ex_Thing::ex_Thing")
+        throws!("ex_Thing::mutate")
+        throws!("ex_Thing::inspect")
+        throws!("ex_Thing::make_number")
+        throws!("ex_Thing::speak")
+        throws!("ex_build")
+        throws!("ex_Base::boom")
+        throws!("ex_Hidden::peek")
+        throws!("ex_TmplAlias::ex_TmplAlias")
+    }
+}
+
+/// Every kind of `throws!` binding reports its exception as an
+/// `autocxx::Exception`.
+#[test]
+fn test_exception_type_of_every_kind_of_binding() {
+    let rs = quote! {
+        let r: Result<u32, autocxx::Exception> = ffi::ex_free(1);
+        assert_eq!(r.ok(), Some(2));
+        let r: Result<u32, autocxx::Exception> = ffi::ex_free(0);
+        assert_eq!(r.err().map(|e| e.what().to_string()).as_deref(), Some("ex free"));
+        let r: Result<(), autocxx::Exception> = ffi::ex_void(0);
+        assert!(r.is_err());
+        let r: Result<(), autocxx::Exception> = ffi::ex_int();
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = ffi::ex_ns::ex_nested(0);
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = ffi::ex_Thing::make_number(0);
+        assert!(r.is_err());
+
+        let made: Result<cxx::UniquePtr<ffi::ex_Thing>, autocxx::Exception> =
+            ffi::ex_Thing::new(0).try_within_unique_ptr();
+        assert!(made.is_err());
+        let mut t = ffi::ex_Thing::new(5).try_within_unique_ptr().ok().unwrap();
+        let r: Result<u32, autocxx::Exception> = t.pin_mut().mutate(0);
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = t.inspect(0);
+        assert!(r.is_err());
+        let r: Result<u32, autocxx::Exception> = t.speak(0);
+        assert!(r.is_err());
+        assert_eq!(t.speak(1).ok(), Some(5));
+
+        let built: Result<cxx::UniquePtr<ffi::ex_Thing>, autocxx::Exception> =
+            ffi::ex_build(0).try_within_unique_ptr();
+        assert!(built.is_err());
+
+        let d = ffi::ex_Derived::new().within_unique_ptr();
+        let r: Result<u32, autocxx::Exception> = d.boom(0);
+        assert!(r.is_err());
+        let s = ffi::ex_Shown::new().within_unique_ptr();
+        let r: Result<u32, autocxx::Exception> = s.peek(0);
+        assert!(r.is_err());
+
+        let i: Result<cxx::UniquePtr<ffi::ex_TmplAlias>, autocxx::Exception> =
+            ffi::ex_TmplAlias::new();
+        assert!(i.is_err());
+
+        // The recipe a throwing constructor or by-value return hands back.
+        fn finish<N>(n: N) -> Result<cxx::UniquePtr<ffi::ex_Thing>, autocxx::Exception>
+        where
+            N: autocxx::moveit::new::TryNew<Output = ffi::ex_Thing, Error = autocxx::Exception>,
+        {
+            n.try_within_unique_ptr()
+        }
+        assert!(finish(ffi::ex_Thing::new(0)).is_err());
+        assert!(finish(ffi::ex_build(0)).is_err());
+        assert_eq!(finish(ffi::ex_build(4)).ok().unwrap().get(), 4);
+
+        let b: Result<std::pin::Pin<Box<ffi::ex_Thing>>, autocxx::Exception> =
+            ffi::ex_Thing::new(0).try_within_box();
+        assert_eq!(b.err().map(|e| e.what().to_string()).as_deref(), Some("ex ctor"));
+        let p: Result<autocxx::CppPin<ffi::ex_Thing>, autocxx::Exception> =
+            ffi::ex_Thing::new(0).try_within_cpp_pin();
+        assert!(p.is_err());
+        autocxx::stack_slot!(slot);
+        let on_stack: Result<
+            std::pin::Pin<autocxx::moveit::MoveRef<'_, ffi::ex_Thing>>,
+            autocxx::Exception,
+        > = slot.try_emplace(ffi::ex_Thing::new(0));
+        assert!(on_stack.is_err());
+    };
+    run_test_ex(
+        "",
+        EXCEPTION_TYPE_HDR,
+        rs,
+        exception_type_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// The message reads as it did through `cxx::Exception`, for a
+/// `std::exception` and for anything else, and survives the conversion back.
+#[test]
+fn test_exception_type_messages_match_the_cxx_error() {
+    let rs = quote! {
+        let e: autocxx::Exception = ffi::ex_free(0).err().unwrap();
+        assert_eq!(e.what(), "ex free");
+        assert_eq!(e.to_string(), "ex free");
+        assert_eq!(format!("{:?}", e), "Exception { what: \"ex free\" }");
+        assert!(std::error::Error::source(&e).is_none());
+        let back: cxx::Exception = e.into();
+        assert_eq!(back.what(), "ex free");
+        assert_eq!(back.to_string(), "ex free");
+        assert_eq!(format!("{:?}", back), "Exception { what: \"ex free\" }");
+
+        let e: autocxx::Exception = ffi::ex_int().err().unwrap();
+        let message = "C++ threw an exception which is not a std::exception";
+        assert_eq!(e.what(), message);
+        assert_eq!(e.to_string(), message);
+        assert_eq!(format!("{:?}", e), format!("Exception {{ what: {:?} }}", message));
+        let again = autocxx::Exception::from(cxx::Exception::from(e));
+        assert_eq!(again.what(), message);
+    };
+    run_test_ex(
+        "",
+        EXCEPTION_TYPE_HDR,
+        rs,
+        exception_type_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// `?` carries the error into functions declared with either error type, and
+/// into a boxed `Send + Sync` error.
+#[test]
+fn test_exception_type_question_mark_both_ways() {
+    let rs = quote! {
+        fn into_cxx(x: u32) -> Result<u32, cxx::Exception> {
+            let v = ffi::ex_free(x)?;
+            Ok(v)
+        }
+        fn construct_into_cxx(x: u32) -> Result<u32, cxx::Exception> {
+            let t = ffi::ex_Thing::new(x).try_within_unique_ptr()?;
+            Ok(t.get())
+        }
+        fn direct(x: u32) -> Result<u32, autocxx::Exception> {
+            ffi::ex_free(x)
+        }
+        fn from_cxx(x: u32) -> Result<u32, autocxx::Exception> {
+            let plain: Result<u32, cxx::Exception> = into_cxx(x);
+            Ok(plain?)
+        }
+        fn boxed(x: u32) -> Result<u32, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(ffi::ex_free(x)?)
+        }
+        fn assert_auto_traits<T: Send + Sync + 'static>() {}
+
+        assert_eq!(into_cxx(1).ok(), Some(2));
+        assert_eq!(into_cxx(0).err().unwrap().what(), "ex free");
+        assert_eq!(construct_into_cxx(0).err().unwrap().what(), "ex ctor");
+        assert_eq!(direct(0).err().unwrap().what(), "ex free");
+        assert_eq!(from_cxx(0).err().unwrap().what(), "ex free");
+        assert_eq!(boxed(0).err().unwrap().to_string(), "ex free");
+        assert_eq!(boxed(2).ok(), Some(3));
+
+        assert_auto_traits::<autocxx::Exception>();
+        let e: autocxx::Exception = ffi::ex_free(0).err().unwrap();
+        let what = std::thread::spawn(move || e.what().to_string()).join().unwrap();
+        assert_eq!(what, "ex free");
+    };
+    run_test_ex(
+        "",
+        EXCEPTION_TYPE_HDR,
+        rs,
+        exception_type_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A subclass's designated peer constructor, `try_make_peer` and the
+/// `try_new_*` constructors all speak `autocxx::Exception`.
+#[test]
+fn test_exception_type_through_a_subclass() {
+    let cxx = indoc! {"
+        static bool ex_sub_armed = false;
+        void ex_sub_arm() { ex_sub_armed = true; }
+        void ex_sub_disarm() { ex_sub_armed = false; }
+        ex_Risky::ex_Risky() {
+            if (ex_sub_armed) throw std::runtime_error(\"ex superclass objected\");
+        }
+    "};
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        void ex_sub_arm();
+        void ex_sub_disarm();
+        class ex_Risky {
+        public:
+            ex_Risky();
+            virtual uint32_t foo() const = 0;
+            virtual ~ex_Risky() {}
+        };
+    "};
+    run_test_ex(
+        cxx,
+        hdr,
+        quote! {
+            ffi::ex_sub_disarm();
+            let owned: Result<std::rc::Rc<std::cell::RefCell<MySub>>, autocxx::Exception> =
+                MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(owned.ok().unwrap().borrow().foo(), 7);
+            ffi::ex_sub_arm();
+            let owned: Result<std::rc::Rc<std::cell::RefCell<MySub>>, autocxx::Exception> =
+                MySub::try_new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(owned.err().unwrap().what(), "ex superclass objected");
+            let cpp_owned: Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> =
+                MySub::try_new_cpp_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(cpp_owned.err().unwrap().what(), "ex superclass objected");
+            ffi::ex_sub_disarm();
+        },
+        quote! {
+            subclass!("ex_Risky",MySub)
+            generate!("ex_sub_arm")
+            generate!("ex_sub_disarm")
+            throws!("MySubCpp::MySubCpp")
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            use ffi::ex_Risky_methods;
+
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+
+            impl ex_Risky_methods for MySub {
+                fn foo(&self) -> u32 { 7 }
+            }
+
+            impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                    self.try_make_peer(peer_holder)
+                        .expect("the superclass constructor threw")
+                }
+
+                fn try_make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> Result<cxx::UniquePtr<ffi::MySubCpp>, autocxx::Exception> {
+                    ffi::MySubCpp::new(peer_holder)
+                }
+            }
+        }),
+    );
+}
+
+/// A `throws!` free function's wrapper shares its module with the other
+/// functions of its namespace, one of which may be called `Ok`.
+#[test]
+fn test_exception_type_beside_a_function_named_ok() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        namespace ex_okns {
+            inline uint32_t Ok() { return 1u; }
+            inline uint32_t ex_checked(uint32_t x) {
+                if (x == 0u) throw std::runtime_error(\"ex checked\");
+                return x;
+            }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ex_okns::Ok(), 1);
+        let r: Result<u32, autocxx::Exception> = ffi::ex_okns::ex_checked(2);
+        assert_eq!(r.ok(), Some(2));
+        assert!(ffi::ex_okns::ex_checked(0).is_err());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("ex_okns::Ok")
+            generate!("ex_okns::ex_checked")
+            throws!("ex_okns::ex_checked")
+        },
+        None,
+        None,
+        None,
     );
 }
