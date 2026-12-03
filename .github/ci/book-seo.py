@@ -21,6 +21,9 @@ Every chapter also gets the Open Graph and Twitter tags a link preview is
 built from, showing SOCIAL_CARD, and the front page says in JSON-LD what the
 site and the project are.
 
+Pages without a diagram lose the mermaid scripts mdBook adds to every page:
+they are over a megabyte that only a page with a diagram uses.
+
 The site's address is `output.html.cname` in BOOK_TOML. Anything in mdBook's
 output that is not as expected is an error, never a page left as it was.
 """
@@ -42,6 +45,10 @@ NOINDEX = '<meta name="robots" content="noindex">'
 # In book/src, so mdBook copies it next to the pages. 1200x630.
 SOCIAL_CARD = "social-card.png"
 SOCIAL_CARD_ALT = "autocxx: Rust and C++ interop"
+# How mdbook-mermaid marks a diagram, and the scripts (book.toml's
+# additional-js, with mdBook's content hash in the name) that draw it.
+MERMAID_DIAGRAM = '<pre class="mermaid">'
+MERMAID_SCRIPT = r'[ \t]*<script src="(?:\.\./)*mermaid[^"/]*\.js"></script>\n'
 
 
 class Fail(Exception):
@@ -167,9 +174,15 @@ def main(book_toml, html_dir):
         raise Fail(f"{html_dir}: no {SOCIAL_CARD}")
 
     urls = []
+    mermaid_scripts = 0
     for name in names:
         path = html_dir / name
         page = path.read_text(encoding="utf-8")
+        if MERMAID_DIAGRAM in page:
+            mermaid_scripts += len(re.findall(MERMAID_SCRIPT, page))
+        else:
+            page, removed = re.subn(MERMAID_SCRIPT, "", page)
+            mermaid_scripts += removed
         if "</head>" not in page:
             # A redirect stub or the like: nothing to describe.
             raise Fail(f"{name}: no <head>")
@@ -209,6 +222,9 @@ def main(book_toml, html_dir):
         page = add_to_head(page, tags, name)
         path.write_text(page, encoding="utf-8")
         urls.append(url)
+
+    if mermaid_scripts == 0:
+        raise Fail("no page loads mermaid: has mdBook changed how it names additional-js?")
 
     sitemap = ['<?xml version="1.0" encoding="UTF-8"?>']
     sitemap.append('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">')
