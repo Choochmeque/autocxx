@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f15899ff.js";
+            window.path_to_searchindex_js = "searchindex-4f14635e.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a71b79bf.js"></script>
@@ -2800,6 +2800,42 @@ fn main() {
     assert!(result.is_err());
 }
 </code></pre>
+<h2 id="exceptions-of-other-types"><a class="header" href="#exceptions-of-other-types">Exceptions of other types</a></h2>
+<p>C++ can throw anything, not only a <code>std::exception</code>. Whatever a designated
+function throws arrives as an <code>Err</code>: a <code>std::exception</code> keeps its own <code>what()</code>
+while anything else, here an <code>int</code>, says only that it was not a
+<code>std::exception</code>.</p>
+<h4 id="c-header-2-5"><a class="header" href="#c-header-2-5">C++ header:</a></h4>
+<pre><code class="language-cpp">
+void roll_dice();
+
+</code></pre>
+<h4 id="c-implementation"><a class="header" href="#c-implementation">C++ implementation:</a></h4>
+<pre><code class="language-cpp">
+void roll_dice() {
+    throw 6;
+}
+
+</code></pre>
+<h4 id="rust-2-5"><a class="header" href="#rust-2-5">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("roll_dice")
+    throws!("roll_dice")
+}
+
+fn main() {
+    let err = ffi::roll_dice().unwrap_err();
+    assert_eq!(
+        err.what(),
+        "C++ threw an exception which is not a std::exception"
+    );
+}
+</code></pre>
 <h2 id="qualified-names"><a class="header" href="#qualified-names">Qualified names</a></h2>
 <p>The <code>throws!</code> directive supports qualified names for precise control over which
 functions are marked as throwing:</p>
@@ -2819,6 +2855,12 @@ functions are marked as throwing:</p>
 </div>
 <p>A nested class may also be named by the flattened <code>Outer_Inner</code> spelling
 autocxx knows it by, exactly as in <code>generate!</code>.</p>
+<p>A member which a class inherits, or re-exports with <code>using Base::method;</code>, may
+be named on the base which declares it - <code>throws!("Base::method")</code> - as well as
+on the class it is reached through. A member of a class template instantiation
+may be named through any typedef for the instantiation: with
+<code>typedef Pool&lt;int&gt; IntPool;</code> that is <code>throws!("IntPool::method")</code>, or
+<code>throws!("IntPool::IntPool")</code> for its constructor.</p>
 <p>The class may not be left off, exactly as in <code>block_functions!</code>:
 <code>throws!("ns::do_something")</code> names a free function in <code>ns</code>, never a method of
 some class in <code>ns</code>. A designation which names only the namespace of a method
@@ -2830,7 +2872,7 @@ namespace. For example, <code>throws!("do_something")</code> will match both a t
 <code>do_something</code> and <code>my_namespace::do_something</code> - and, since what is dropped
 there is the whole qualification rather than the class alone, a
 <code>MyClass::do_something</code> as well.</p>
-<h4 id="c-header-2-5"><a class="header" href="#c-header-2-5">C++ header:</a></h4>
+<h4 id="c-header-3-3"><a class="header" href="#c-header-3-3">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 namespace utils {
@@ -2838,7 +2880,7 @@ namespace utils {
 }
 
 </code></pre>
-<h4 id="rust-2-5"><a class="header" href="#rust-2-5">Rust:</a></h4>
+<h4 id="rust-3-3"><a class="header" href="#rust-3-3">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2880,7 +2922,7 @@ no bound <code>std::map</code> or <code>std::unordered_map</code> has that class
 type (see <a href="#inserting-class-values">Maps</a>).</p>
 <h2 id="constructors"><a class="header" href="#constructors">Constructors</a></h2>
 <p>A constructor is named in <code>throws!</code> the way C++ names it - <code>Class::Class</code>:</p>
-<h4 id="c-header-3-3"><a class="header" href="#c-header-3-3">C++ header:</a></h4>
+<h4 id="c-header-4-3"><a class="header" href="#c-header-4-3">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -2896,7 +2938,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-3-3"><a class="header" href="#rust-3-3">Rust:</a></h4>
+<h4 id="rust-4-3"><a class="header" href="#rust-4-3">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2942,7 +2984,7 @@ names differ rather than just the return types.</p>
 which leaves nowhere for a failure to go. So the two halves are written
 separately, and the half which can fail is an ordinary expression which takes
 <code>?</code>:</p>
-<h4 id="c-header-4-3"><a class="header" href="#c-header-4-3">C++ header:</a></h4>
+<h4 id="c-header-5-3"><a class="header" href="#c-header-5-3">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -2958,7 +3000,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-4-3"><a class="header" href="#rust-4-3">Rust:</a></h4>
+<h4 id="rust-5-3"><a class="header" href="#rust-5-3">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3036,10 +3078,17 @@ for the same reason - see <a href="https://docs.rs/autocxx/latest/autocxx/macro.
 <h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
 <p>Under the hood, <code>autocxx</code> leverages <a href="https://cxx.rs/binding/result.html">cxx’s native exception handling</a>.
 When a function is marked with <code>throws!</code>, the generated cxx bridge declaration
-uses <code>Result&lt;T&gt;</code> as the return type. This causes cxx to automatically wrap
-the C++ call in a try-catch block and convert any caught <code>std::exception</code>
-(or derived types) to <code>cxx::Exception</code>. The exception is caught on the C++ side
-of the boundary and never unwinds into Rust.</p>
+uses <code>Result&lt;T&gt;</code> as the return type. This causes cxx to wrap the C++ call in a
+try-catch block which converts a caught <code>std::exception</code> (or derived type) to
+<code>cxx::Exception</code>.</p>
+<p>cxx catches nothing else, so <code>autocxx</code> calls every designated function through
+a small C++ wrapper of its own which catches everything. A <code>std::exception</code>
+goes on to cxx as it is. Anything else is replaced by a <code>std::runtime_error</code>
+whose <code>what()</code> is <code>C++ threw an exception which is not a std::exception</code>. The
+exception is caught on the C++ side of the boundary and never unwinds into
+Rust.</p>
+<p>What this covers is an exception thrown by the designated function. The
+limitations below list what still terminates the process.</p>
 <p>The <code>cxx::Exception</code> type provides:</p>
 <ul>
 <li><code>Display</code> implementation to get the exception message (<code>what()</code>)</li>
@@ -3048,19 +3097,27 @@ of the boundary and never unwinds into Rust.</p>
 <h2 id="limitations"><a class="header" href="#limitations">Limitations</a></h2>
 <ul>
 <li>
-<p><strong>Non-std::exception types</strong>: only exceptions derived from <code>std::exception</code>
-are caught and converted, because that is what cxx’s <code>catch</code> clause names.
-Something else - an <code>int</code>, a bare string literal, a class of your own which
-derives from nothing - passes straight through it and out of the <code>noexcept</code>
-shim around it, which calls <code>std::terminate</code>. The process dies; it is not
-undefined behaviour, but the <code>Result</code> never arrives either.</p>
+<p><strong>Exceptions which are not a <code>std::exception</code></strong>: an <code>int</code>, a bare string
+literal or a class of your own which derives from nothing arrives as an
+<code>Err</code> like any other. Its message is always
+<code>C++ threw an exception which is not a std::exception</code>; the value thrown is
+not kept.</p>
 </li>
 <li>
 <p><strong>Undesignated throwing functions</strong>: if C++ throws out of a function no
-<code>throws!</code> names, the exception reaches a <code>noexcept</code> boundary in the same way
-and the process terminates. That is true of constructors too, so a
-constructor which can throw needs designating even if you intend to treat the
-exception as fatal.</p>
+<code>throws!</code> names, the process terminates whatever the exception’s type. That
+is true of constructors too, so a constructor which can throw needs
+designating even if you intend to treat the exception as fatal.</p>
+</li>
+<li>
+<p><strong>Copy and move constructors and destructors</strong>: these stay infallible
+whatever <code>throws!</code> says, as <a href="#what-a-designation-covers">What a designation covers</a>
+explains, so one which throws terminates the process.</p>
+</li>
+<li>
+<p><strong>A function which throws in spite of its own <code>noexcept</code></strong>: C++ itself calls
+<code>std::terminate</code> as the exception leaves such a function, before anything
+<code>autocxx</code> generates can catch it.</p>
 </li>
 <li>
 <p><strong><code>as_new</code> with a throwing constructor</strong>: <code>as_new</code> takes a <code>New</code>, so a
