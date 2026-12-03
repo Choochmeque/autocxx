@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4f14635e.js";
+            window.path_to_searchindex_js = "searchindex-6f61728b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a71b79bf.js"></script>
@@ -179,7 +179,7 @@
                     <main>
                         <h1 id="c-exceptions"><a class="header" href="#c-exceptions">C++ Exceptions</a></h1>
 <p>C++ exceptions are supported via the <code>throws!</code> directive. When a function is marked
-with <code>throws!</code>, its Rust binding returns <code>Result&lt;T, cxx::Exception&gt;</code> instead of <code>T</code>,
+with <code>throws!</code>, its Rust binding returns <code>Result&lt;T, autocxx::Exception&gt;</code> instead of <code>T</code>,
 allowing you to handle C++ exceptions that propagate across the FFI boundary.
 Constructors take a slightly different shape, for reasons the
 <a href="#constructors">Constructors</a> section explains.</p>
@@ -210,7 +210,7 @@ fn main() {
 </code></pre>
 <h2 id="functions-with-return-values"><a class="header" href="#functions-with-return-values">Functions with return values</a></h2>
 <p>Functions that return values work the same way - the return type becomes
-<code>Result&lt;T, cxx::Exception&gt;</code>:</p>
+<code>Result&lt;T, autocxx::Exception&gt;</code>:</p>
 <h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
@@ -291,6 +291,9 @@ functions are marked as throwing:</p>
 <tr><td><code>throws!("ns::do_something")</code></td><td>Free function <code>do_something</code> in namespace <code>ns</code></td></tr>
 <tr><td><code>throws!("ns::MyClass::method")</code></td><td>Method on a namespaced class</td></tr>
 <tr><td><code>throws!("Outer::Inner::method")</code></td><td>Method on a nested class</td></tr>
+<tr><td><code>throws!("MyClass::*")</code></td><td>Every function of <code>MyClass</code>, see <a href="#wildcards">Wildcards</a></td></tr>
+<tr><td><code>throws!("ns::*")</code></td><td>Every function in namespace <code>ns</code></td></tr>
+<tr><td><code>throws!("*")</code></td><td>Every function</td></tr>
 </tbody>
 </table>
 </div>
@@ -361,9 +364,108 @@ spellings; <code>throws!</code> and <code>smart_pointer!</code> take the C++ spe
 <code>movable!</code> names a class in full as C++ spells it, and is a build error where
 no bound <code>std::map</code> or <code>std::unordered_map</code> has that class as its mapped
 type (see <a href="maps.html#inserting-class-values">Maps</a>).</p>
+<h2 id="wildcards"><a class="header" href="#wildcards">Wildcards</a></h2>
+<p>Two forms of <code>throws!</code> designate many functions at once:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Pattern</th><th>Matches</th></tr>
+</thead>
+<tbody>
+<tr><td><code>throws!("*")</code></td><td>Every function</td></tr>
+<tr><td><code>throws!("Scope::*")</code></td><td>Every function under <code>Scope</code>, a namespace or a class</td></tr>
+</tbody>
+</table>
+</div>
+<p>A wildcard is shorthand for naming every function it covers. A function is
+designated when any <code>throws!</code> matches it, whether by name or by wildcard, so
+the two can be mixed freely.</p>
+<p><code>Scope::*</code> matches a function whose full name contains <code>Scope::</code> as whole
+components with something after it. It reaches free functions, methods, static
+methods and constructors, the members of classes nested in the scope and the
+members of classes in nested namespaces:</p>
+<ul>
+<li><code>throws!("ns::*")</code> matches <code>ns::f</code> and <code>ns::Goat::bleat</code>. It does not match
+<code>otherns::f</code>, since <code>otherns</code> is not <code>ns</code>.</li>
+<li><code>throws!("Goat::*")</code> matches <code>Goat::Goat</code>, <code>Goat::bleat</code> and
+<code>Goat::Kid::bleat</code>.</li>
+<li>Like a name written without its namespaces, a scope may start anywhere in the
+name: <code>throws!("Goat::*")</code> also matches <code>farm::Goat::bleat</code>, and
+<code>throws!("ns::*")</code> also matches <code>other::ns::f</code>. Write more of the scope,
+<code>throws!("farm::Goat::*")</code>, to narrow it.</li>
+</ul>
+<p>A scope names classes and namespaces the way a name does. A member inherited
+from a base, or re-exported with <code>using Base::method;</code>, falls under the base:
+<code>throws!("Base::*")</code>. A member of a class template instantiation falls under
+any typedef for it. A subclass’s peer constructor falls under the peer class,
+<code>throws!("MySubclassCpp::*")</code>, not under the superclass. <code>throws!("*")</code> reaches
+it too, so implement <code>try_make_peer</code> as <a href="#subclasses">Subclasses</a> describes.</p>
+<h4 id="c-header-4"><a class="header" href="#c-header-4">C++ header:</a></h4>
+<pre><code class="language-cpp">
+#include &lt;stdexcept&gt;
+#include &lt;cstdint&gt;
+class Goat {
+public:
+    Goat(uint32_t horns) {
+        if (horns &gt; 2) throw std::runtime_error("too many horns");
+        horns_ = horns;
+    }
+    uint32_t horns() const { return horns_; }
+    void bleat(uint32_t times) const {
+        if (times == 0) throw std::runtime_error("silent goat");
+    }
+private:
+    uint32_t horns_;
+};
+inline uint32_t count_goats() { return 3; }
+
+</code></pre>
+<h4 id="rust-4"><a class="header" href="#rust-4">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Goat")
+    generate!("count_goats")
+    throws!("Goat::*")
+}
+
+fn main() {
+    let goat = ffi::Goat::new(2).try_within_unique_ptr().ok().unwrap();
+    // Never throws, but is under Goat:: so it hands back a Result anyway.
+    assert_eq!(goat.horns().unwrap(), 2);
+    assert!(goat.bleat(0).is_err());
+    // Not under Goat::, so not designated.
+    assert_eq!(ffi::count_goats(), 3);
+}
+</code></pre>
+<p>Every function a wildcard covers becomes fallible, including those which never
+throw; their <code>Result</code> is always <code>Ok</code>. A wildcard passes over a few kinds of
+function, which keep the shape they have without it:</p>
+<ul>
+<li>Copy and move constructors and destructors stay infallible, as they do when
+named (see <a href="#what-a-designation-covers">What a designation covers</a>). So do
+the casts and the storage allocation functions <code>autocxx</code> generates.</li>
+<li>The accessors <code>autocxx</code> generates for public data members and for global
+variables stay infallible. Reading a field runs no code which could throw. A
+global variable’s getter only allocates the small object it hands back,
+which fails only when memory runs out. Naming an accessor, as in
+<code>throws!("MyStruct::field")</code>, still makes it fallible.</li>
+<li>A virtual method your Rust subclass can override, of a class named in
+<code>subclass!</code>, stays undesignated. The subclass overrides it through a trait
+whose methods return plain values, so an exception thrown from one still ends
+the process. Naming such a method in <code>throws!</code> is a build error, unless the
+class has a virtual method <code>autocxx</code> gives no binding, such as a protected
+one, in which case the method becomes fallible as named.</li>
+</ul>
+<p>A wildcard which matches no function is a build error, like any other
+<code>throws!</code> which matches nothing. A <code>*</code> anywhere else - <code>foo*</code>, <code>*::f</code>,
+<code>ns::*::f</code> - is refused where it is written. Only <code>throws!</code> takes wildcards.</p>
 <h2 id="constructors"><a class="header" href="#constructors">Constructors</a></h2>
 <p>A constructor is named in <code>throws!</code> the way C++ names it - <code>Class::Class</code>:</p>
-<h4 id="c-header-4"><a class="header" href="#c-header-4">C++ header:</a></h4>
+<h4 id="c-header-5"><a class="header" href="#c-header-5">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -379,7 +481,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-4"><a class="header" href="#rust-4">Rust:</a></h4>
+<h4 id="rust-5"><a class="header" href="#rust-5">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -408,10 +510,10 @@ a fallible counterpart:</p>
 <tr><th>Infallible</th><th>Fallible</th><th>Gives you</th></tr>
 </thead>
 <tbody>
-<tr><td><code>.within_unique_ptr()</code></td><td><code>.try_within_unique_ptr()</code></td><td><code>Result&lt;UniquePtr&lt;T&gt;, cxx::Exception&gt;</code></td></tr>
-<tr><td><code>.within_box()</code></td><td><code>.try_within_box()</code></td><td><code>Result&lt;Pin&lt;Box&lt;T&gt;&gt;, cxx::Exception&gt;</code></td></tr>
-<tr><td><code>.within_cpp_pin()</code></td><td><code>.try_within_cpp_pin()</code></td><td><code>Result&lt;CppPin&lt;T&gt;, cxx::Exception&gt;</code></td></tr>
-<tr><td><code>moveit! { let x = ...; }</code></td><td><code>stack_slot!(storage);</code> then <code>storage.try_emplace(...)</code></td><td><code>Result&lt;Pin&lt;MoveRef&lt;T&gt;&gt;, cxx::Exception&gt;</code></td></tr>
+<tr><td><code>.within_unique_ptr()</code></td><td><code>.try_within_unique_ptr()</code></td><td><code>Result&lt;UniquePtr&lt;T&gt;, autocxx::Exception&gt;</code></td></tr>
+<tr><td><code>.within_box()</code></td><td><code>.try_within_box()</code></td><td><code>Result&lt;Pin&lt;Box&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
+<tr><td><code>.within_cpp_pin()</code></td><td><code>.try_within_cpp_pin()</code></td><td><code>Result&lt;CppPin&lt;T&gt;, autocxx::Exception&gt;</code></td></tr>
+<tr><td><code>moveit! { let x = ...; }</code></td><td><code>stack_slot!(storage);</code> then <code>storage.try_emplace(...)</code></td><td><code>Result&lt;Pin&lt;MoveRef&lt;T&gt;&gt;, autocxx::Exception&gt;</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -425,7 +527,7 @@ names differ rather than just the return types.</p>
 which leaves nowhere for a failure to go. So the two halves are written
 separately, and the half which can fail is an ordinary expression which takes
 <code>?</code>:</p>
-<h4 id="c-header-5"><a class="header" href="#c-header-5">C++ header:</a></h4>
+<h4 id="c-header-6"><a class="header" href="#c-header-6">C++ header:</a></h4>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -441,7 +543,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-5"><a class="header" href="#rust-5">Rust:</a></h4>
+<h4 id="rust-6"><a class="header" href="#rust-6">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -452,7 +554,7 @@ include_cpp! {
     throws!("Goat::Goat")
 }
 
-fn graze() -&gt; Result&lt;u32, cxx::Exception&gt; {
+fn graze() -&gt; Result&lt;u32, autocxx::Exception&gt; {
     autocxx::stack_slot!(storage);
     let goat = storage.try_emplace(ffi::Goat::new(1))?;
     Ok(goat.horns())
@@ -506,7 +608,7 @@ what a subclass of any superclass needs:</p>
     }
 
     fn try_make_peer(&amp;mut self, holder: CppSubclassRustPeerHolder&lt;Self&gt;)
-        -&gt; Result&lt;cxx::UniquePtr&lt;ffi::MySubclassCpp&gt;, cxx::Exception&gt; {
+        -&gt; Result&lt;cxx::UniquePtr&lt;ffi::MySubclassCpp&gt;, autocxx::Exception&gt; {
         ffi::MySubclassCpp::new(holder, self.arg)
     }
 }</code></pre>
@@ -530,11 +632,55 @@ exception is caught on the C++ side of the boundary and never unwinds into
 Rust.</p>
 <p>What this covers is an exception thrown by the designated function. The
 limitations below list what still terminates the process.</p>
-<p>The <code>cxx::Exception</code> type provides:</p>
+<p>The Rust function you call wraps that bridge declaration. It converts the
+<code>cxx::Exception</code> cxx reports into an <code>autocxx::Exception</code>, which provides:</p>
 <ul>
-<li><code>Display</code> implementation to get the exception message (<code>what()</code>)</li>
-<li>Conversion to <code>std::io::Error</code> via <code>From</code> trait</li>
+<li><code>what()</code>, the exception message</li>
+<li><code>Display</code>, which prints the message</li>
+<li><code>Debug</code>, which prints what <code>cxx::Exception</code>’s <code>Debug</code> prints</li>
+<li><code>std::error::Error</code>, with no further source</li>
+<li><code>Send</code> and <code>Sync</code>, so <code>?</code> takes it into <code>Box&lt;dyn std::error::Error + Send + Sync&gt;</code>
+or <code>anyhow::Error</code></li>
+<li><code>From</code> conversions to and from <code>cxx::Exception</code>, so <code>?</code> also works inside a
+function declared to return either of the two</li>
 </ul>
+<h2 id="upgrading-from-cxxexception"><a class="header" href="#upgrading-from-cxxexception">Upgrading from <code>cxx::Exception</code></a></h2>
+<p>Earlier versions of <code>autocxx</code> handed back <code>cxx::Exception</code> from every <code>throws!</code>
+binding. They now hand back <code>autocxx::Exception</code>, which wraps it.</p>
+<p>These keep compiling unchanged:</p>
+<ul>
+<li><code>is_err()</code>, <code>unwrap()</code>, <code>expect()</code>, <code>what()</code>, <code>to_string()</code> and <code>{}</code>
+formatting on a binding’s result</li>
+<li><code>?</code> on a binding’s result inside a function returning
+<code>Result&lt;_, cxx::Exception&gt;</code></li>
+<li><code>?</code> on a <code>Result&lt;_, cxx::Exception&gt;</code> inside a function returning
+<code>Result&lt;_, autocxx::Exception&gt;</code></li>
+<li><code>?</code> into <code>anyhow::Error</code> or <code>Box&lt;dyn std::error::Error + Send + Sync&gt;</code></li>
+</ul>
+<p>These stop compiling. Each has a one-line fix:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>What stops compiling</th><th>The fix</th></tr>
+</thead>
+<tbody>
+<tr><td>A binding’s result stored where the old type is written out, in a <code>let</code> or a field: <code>let r: Result&lt;u32, cxx::Exception&gt; = ffi::f();</code></td><td>Write <code>autocxx::Exception</code>, or convert: <code>ffi::f().map_err(cxx::Exception::from)</code></td></tr>
+<tr><td>A binding’s result returned as it is from a function declared with the old type: <code>fn g() -&gt; Result&lt;u32, cxx::Exception&gt; { ffi::f() }</code></td><td>Add <code>?</code> and <code>Ok(..)</code>: <code>Ok(ffi::f()?)</code>, or declare <code>g</code> with <code>autocxx::Exception</code></td></tr>
+<tr><td>A <code>TryNew&lt;Output = T, Error = cxx::Exception&gt;</code> bound on a throwing constructor’s recipe</td><td><code>TryNew&lt;Output = T, Error = autocxx::Exception&gt;</code></td></tr>
+<tr><td>A hand-written <code>CppPeerConstructor::try_make_peer</code> returning <code>Result&lt;UniquePtr&lt;MySubclassCpp&gt;, cxx::Exception&gt;</code></td><td>Return <code>Result&lt;UniquePtr&lt;MySubclassCpp&gt;, autocxx::Exception&gt;</code></td></tr>
+<tr><td>A closure or function typed on the old error: <code>.map_err(|e: cxx::Exception| ...)</code></td><td>Write <code>autocxx::Exception</code> in the parameter’s type; a closure may drop the annotation instead</td></tr>
+<tr><td>A binding’s error put where inference has already fixed the old type, such as pushing it onto a <code>Vec</code> which holds a <code>cxx::Exception</code>, or returning it from one branch of a function returning <code>impl Error</code> whose other branch returns a <code>cxx::Exception</code></td><td>Convert it with <code>.into()</code></td></tr>
+<tr><td><code>?</code> into your own error type which implements only <code>From&lt;cxx::Exception&gt;</code></td><td>Add <code>impl From&lt;autocxx::Exception&gt; for MyError</code>, or convert first: <code>.map_err(cxx::Exception::from)?</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>A function declared with the new type keeps working with code which still
+produces a <code>cxx::Exception</code>:</p>
+<pre><code class="language-rust ignore">fn run() -&gt; Result&lt;u32, autocxx::Exception&gt; {
+    let first = ffi::count_goats()?; // an autocxx::Exception
+    let second = older_helper()?; // a cxx::Exception, converted by ?
+    Ok(first + second)
+}</code></pre>
 <h2 id="limitations"><a class="header" href="#limitations">Limitations</a></h2>
 <ul>
 <li>
@@ -554,6 +700,12 @@ designating even if you intend to treat the exception as fatal.</p>
 <p><strong>Copy and move constructors and destructors</strong>: these stay infallible
 whatever <code>throws!</code> says, as <a href="#what-a-designation-covers">What a designation covers</a>
 explains, so one which throws terminates the process.</p>
+</li>
+<li>
+<p><strong>Virtual methods of a class named in <code>subclass!</code></strong>: <code>autocxx</code> forwards these
+through traits whose methods return plain values, so an exception thrown from
+one terminates the process. A wildcard passes over them. Naming one in
+<code>throws!</code> is a build error, except as <a href="#wildcards">Wildcards</a> describes.</p>
 </li>
 <li>
 <p><strong>A function which throws in spite of its own <code>noexcept</code></strong>: C++ itself calls

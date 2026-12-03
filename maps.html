@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4f14635e.js";
+            window.path_to_searchindex_js = "searchindex-6f61728b.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-a71b79bf.js"></script>
@@ -298,7 +298,7 @@ signatures that bind:</p>
 <tr><td><code>Map&amp;</code> parameter</td><td><code>Pin&lt;&amp;mut Map&gt;</code></td></tr>
 <tr><td><code>Map&amp;&amp;</code> parameter</td><td><code>UniquePtr&lt;Map&gt;</code>, which the call consumes</td></tr>
 <tr><td><code>std::unique_ptr&lt;Map&gt;</code></td><td><code>UniquePtr&lt;Map&gt;</code></td></tr>
-<tr><td><code>Map</code> returned by value</td><td><code>UniquePtr&lt;Map&gt;</code>, or <code>Result&lt;UniquePtr&lt;Map&gt;, cxx::Exception&gt;</code> under <code>throws!</code></td></tr>
+<tr><td><code>Map</code> returned by value</td><td><code>UniquePtr&lt;Map&gt;</code>, or <code>Result&lt;UniquePtr&lt;Map&gt;, autocxx::Exception&gt;</code> under <code>throws!</code></td></tr>
 <tr><td><code>Map*</code>, <code>const Map*</code></td><td>a raw pointer</td></tr>
 <tr><td><code>Map</code> parameter by value</td><td>refused</td></tr>
 <tr><td><code>const Map</code> returned by value</td><td>refused</td></tr>
@@ -893,7 +893,7 @@ cursor, the <code>std::string</code> built from a Rust string key and the entrie
 <code>try_insert</code> and <code>insert_or_assign</code> make - a failed allocation aborts the
 process.</p>
 <p>A C++ function which returns a map by value and is marked
-<a href="exceptions.html"><code>throws!</code></a> hands back <code>Result&lt;UniquePtr&lt;Map&gt;, cxx::Exception&gt;</code>.</p>
+<a href="exceptions.html"><code>throws!</code></a> hands back <code>Result&lt;UniquePtr&lt;Map&gt;, autocxx::Exception&gt;</code>.</p>
 <h3 id="map-types-in-signatures-are-checked"><a class="header" href="#map-types-in-signatures-are-checked">Map types in signatures are checked</a></h3>
 <p>autocxx reads your header with clang. The compiler which builds the generated
 C++ may read it differently: another compiler, other macros or another
