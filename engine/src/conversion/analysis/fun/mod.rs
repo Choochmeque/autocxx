@@ -103,7 +103,7 @@ use super::{
     depth_first::HasFieldsAndBases,
     doc_label::make_doc_attrs,
     pod::{pod_safe_types, PodAnalysis, PodPhase},
-    tdef::{instantiable_concrete_types, TypedefAnalysis},
+    tdef::{concrete_type_aliases, instantiable_concrete_types, TypedefAnalysis},
     type_converter::Annotated,
 };
 
@@ -512,6 +512,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// allowlist directive can name one, so the allowlist check on methods
     /// exempts them - see `analyze_foreign_fn`.
     instantiable_concrete_types: HashSet<QualifiedName>,
+    /// For each template instantiation, the typedefs naming it, under which a
+    /// `throws!` may designate its members.
+    concrete_type_aliases: HashMap<QualifiedName, Vec<QualifiedName>>,
     types_in_anonymous_namespace: HashSet<QualifiedName>,
     existing_superclass_trait_api_names: HashSet<QualifiedName>,
     cpp_names_taken_on_peer_classes: HashSet<String>,
@@ -537,6 +540,10 @@ pub(crate) struct FnAnalyzer<'a> {
     /// that is where the member's signature is, and a member is only visible
     /// here when it is analyzed.
     using_declarations_by_base: HashMap<QualifiedName, Vec<ImportedMember>>,
+    /// The base each member imported by a `using Base::foo;` without a call
+    /// through that base came from, by the import's name. A `throws!` naming
+    /// the member on the base designates the import too.
+    using_declared_bases: HashMap<QualifiedName, QualifiedName>,
     /// Every class's base classes, for the two passes which have to answer
     /// what a name means when it is looked up in a derived class.
     ancestry: HashMap<QualifiedName, Ancestry>,
@@ -659,6 +666,7 @@ impl<'a> FnAnalyzer<'a> {
             nested_cpp_names: NestedCppNames::new(config, apis.iter().map(|api| api.name_info())),
             generic_types: Self::build_generic_type_set(&apis),
             instantiable_concrete_types: instantiable_concrete_types(&apis, config),
+            concrete_type_aliases: concrete_type_aliases(&apis),
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
@@ -669,6 +677,7 @@ impl<'a> FnAnalyzer<'a> {
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
+            using_declared_bases: HashMap::new(),
             ancestry,
             scoped_enums,
             enums: apis
@@ -1847,13 +1856,10 @@ impl<'a> FnAnalyzer<'a> {
             {
                 let importer = &imported.importer;
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
-                    imports.push(import_member_into(
-                        importer,
-                        imported.visibility,
-                        name,
-                        fun,
-                        None,
-                    ));
+                    let import = import_member_into(importer, imported.visibility, name, fun, None);
+                    self.using_declared_bases
+                        .insert(import.0.name.clone(), base.clone());
+                    imports.push(import);
                     continue;
                 };
                 // Beside an own member, only a call through the base is sure
@@ -3677,34 +3683,79 @@ impl<'a> FnAnalyzer<'a> {
                         designated = true;
                     }
                 }
-                designated
-            }
-            FnKind::Function => false,
-        };
-        let designated_by_base = match &fun.synthetic_cpp {
-            // A member imported from a base class, which the C++ author
-            // designates under the name they wrote it with - the base's. The
-            // checks above see only the class it was imported into, which the
-            // author never wrote at all.
-            //
-            // Asked over the base's spellings rather than over the one the
-            // shim's cast writes, which for a nested base is the C++ spelling
-            // alone. This binding and the base's own are the same C++
-            // function, so the two answer to the same set of names; asking
-            // about fewer would make a designation mean one thing written
-            // `Outer::Base::foo` and another written `Outer_Base::foo`.
-            Some((CppFunctionBody::BaseClassMethodCall { base, method, .. }, _)) => {
-                let mut designated = false;
-                for spelling in self.nested_cpp_names.spellings(base) {
-                    if self.config.is_on_throws_list(&format!(
-                        "{spelling}::{}",
-                        method.to_string_for_cpp_generation()
-                    )) {
-                        designated = true;
+                // A template instantiation's own name is autocxx's invention;
+                // the C++ author names it by a typedef. A constructor is named
+                // after the class it constructs, so after the typedef too.
+                let is_constructor = matches!(
+                    kind,
+                    FnKind::Method {
+                        method_kind: MethodKind::Constructor { .. },
+                        ..
+                    }
+                );
+                for alias in self
+                    .concrete_type_aliases
+                    .get(impl_for)
+                    .into_iter()
+                    .flatten()
+                {
+                    let spellings: Vec<String> = self.nested_cpp_names.spellings(alias).collect();
+                    // The C++ spelling comes last, and its final component is
+                    // the alias's own name where bindgen flattened a nesting.
+                    let member = if is_constructor {
+                        spellings
+                            .last()
+                            .and_then(|spelling| spelling.rsplit("::").next())
+                            .unwrap_or_else(|| alias.get_final_item())
+                    } else {
+                        diagnostic_name.get_final_item()
+                    };
+                    for spelling in &spellings {
+                        if self
+                            .config
+                            .is_on_throws_list(&format!("{spelling}::{member}"))
+                        {
+                            designated = true;
+                        }
                     }
                 }
                 designated
             }
+            FnKind::Function => false,
+        };
+        // A member imported from a base class, which the C++ author designates
+        // under the name they wrote it with - the base's. The checks above see
+        // only the class it was imported into, which the author never wrote at
+        // all.
+        //
+        // Asked over the base's spellings rather than over the one the shim's
+        // cast writes, which for a nested base is the C++ spelling alone. This
+        // binding and the base's own are the same C++ function, so the two
+        // answer to the same set of names; asking about fewer would make a
+        // designation mean one thing written `Outer::Base::foo` and another
+        // written `Outer_Base::foo`.
+        let designated_on_base = |base: &QualifiedName, method: &CppEffectiveName| {
+            let mut designated = false;
+            for spelling in self.nested_cpp_names.spellings(base) {
+                if self.config.is_on_throws_list(&format!(
+                    "{spelling}::{}",
+                    method.to_string_for_cpp_generation()
+                )) {
+                    designated = true;
+                }
+            }
+            designated
+        };
+        let designated_by_base = match &fun.synthetic_cpp {
+            Some((CppFunctionBody::BaseClassMethodCall { base, method, .. }, _)) => {
+                designated_on_base(base, method)
+            }
+            // A `using Base::foo;` import whose shim calls the member on the
+            // receiver and so does not name the base.
+            Some((CppFunctionBody::FunctionCall(_, method), CppFunctionKind::Method)) => self
+                .using_declared_bases
+                .get(&name.name)
+                .is_some_and(|base| designated_on_base(base, method)),
             _ => false,
         };
         let designated_as_throwing =
