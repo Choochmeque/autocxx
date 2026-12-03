@@ -51518,7 +51518,7 @@ fn ws_subclass(designated_peer: bool) -> TokenStream {
                 fn try_make_peer(
                     &mut self,
                     peer_holder: CppSubclassRustPeerHolder<Self>,
-                ) -> Result<cxx::UniquePtr<ffi::WsSubCpp>, cxx::Exception> {
+                ) -> Result<cxx::UniquePtr<ffi::WsSubCpp>, autocxx::Exception> {
                     ffi::WsSubCpp::new(peer_holder)
                 }
             }
