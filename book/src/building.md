@@ -103,6 +103,14 @@ Two standards are in play and they are set separately.
 
 Most builds are unaffected. `autocxx` parsed at C++14 while compilers have defaulted to later standards for years, so the two have rarely agreed on their own; C++17 makes them agree for anyone whose compiler defaults to C++17, and narrows the gap for everyone else. Compiler defaults move, though, so set both sides explicitly if it matters to you — that is the only way to know they agree.
 
+The build tells you when they don't, in one direction. `autocxx` records the standard clang parsed your headers at, and the C++ it generates compares it with the standard it is being compiled at. Compiled at an older one, it prints:
+
+```text
+autocxx: these bindings were generated from headers parsed as C++17 (__cplusplus 201703L), but this file is being compiled as C++14, where the headers may declare different things. Parse and compile at the same standard: Builder::extra_clang_args sets the parse standard and cc::Build::std the compile standard. Define AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH to silence this.
+```
+
+It is a `#pragma message`, so it never stops a build, even one which treats warnings as errors: clang shows it as a warning, gcc as a note and MSVC as plain output. On MSVC it reads `_MSVC_LANG`, which is right whether or not you pass `/Zc:__cplusplus`. Compiling at a *newer* standard than the parse says nothing. If you compile at an older standard on purpose, define `AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH`, for example with `b.define("AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH", None)` on your `cc::Build`, or in one of your own headers.
+
 The parse standard is C++17 because that is the first standard in which a function's exception specification is part of its type. Only there can `autocxx` tell `noexcept(false)` from `noexcept(true)`, which it needs in order to reproduce a superclass method's specification on a [subclass](rust_calls.md) override rather than refuse it.
 
 To compile the generated code at a later version, you need to:
