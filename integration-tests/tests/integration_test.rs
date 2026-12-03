@@ -70678,6 +70678,12 @@ fn test_exception_value_across_threads() {
 /// leaves: taken and dropped, dropped with the error, dropped as the error
 /// turns into a `cxx::Exception` or on another thread. A thrown scalar
 /// allocates nothing of its own to free.
+///
+/// Not under MinGW: the count comes from replacing the global `operator new`
+/// and `operator delete`, which does not reach the allocations made inside
+/// libstdc++'s DLL there, where part of `std::string` lives, so the two sides
+/// of one string's lifetime are counted unevenly.
+#[cfg(not(all(windows, target_env = "gnu")))]
 #[test]
 fn test_exception_value_string_copies_freed_once() {
     let cxx = indoc! {"
