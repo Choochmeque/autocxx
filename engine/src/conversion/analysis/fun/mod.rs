@@ -226,6 +226,9 @@ pub(crate) struct FnAnalysis {
     pub(crate) rust_wrapper_needed: bool,
     /// Whether this function may throw C++ exceptions
     pub(crate) may_throw: bool,
+    /// The `throws!` request naming this function, where one does rather
+    /// than only a wildcard.
+    pub(crate) named_throws_request: Option<String>,
     /// Where the Rust name is not the name C++ spells this function with, a
     /// doc attribute saying what C++ calls it and - for one of several
     /// overloads - which of them this is. Empty otherwise. See [`rename_doc`].
@@ -1297,12 +1300,11 @@ impl<'a> FnAnalyzer<'a> {
             .or_else(|| is_volatile.then_some(ConvertErrorFromCpp::VolatileMemberFunction))
     }
 
-    /// The class named in `subclass!` whose Rust subclasses reach this
-    /// function through the items [`Self::analyze_foreign_fn_and_subclasses`]
-    /// makes for an override: the overridden virtual method itself, or the
-    /// `_super` helper on a peer class which calls the superclass's own
-    /// implementation of one. Those items are traits whose methods return
-    /// plain values, so neither function can be made fallible.
+    /// Whether a Rust subclass reaches this function through the items
+    /// [`Self::analyze_foreign_fn_and_subclasses`] makes for an override: the
+    /// overridden virtual method itself, or the `_super` helper on a peer
+    /// class which calls the superclass's own implementation of one. Those
+    /// items are traits whose methods return plain values.
     ///
     /// A method refused for some other reason is answered for as though it
     /// were not: it is not bound, so what its binding would return is moot.
@@ -1314,30 +1316,25 @@ impl<'a> FnAnalyzer<'a> {
         rust_name: &str,
         returns_reference: bool,
         unsettled_reference_return: Option<&ConvertErrorFromCpp>,
-    ) -> Option<QualifiedName> {
+    ) -> bool {
         let FnKind::Method {
             impl_for,
             method_kind,
             ..
         } = kind
         else {
-            return None;
+            return false;
         };
         if matches!(
             sophistication,
             TypeConversionSophistication::SimpleForSubclasses
         ) {
             // A `_super` helper, or the override's own reading of the method.
-            return self
-                .subclasses_by_superclass
-                .iter()
-                .find(|(_, subs)| subs.iter().any(|sub| sub.cpp() == *impl_for))
-                .map(|(sup, _)| sup.clone())
-                .or_else(|| Some(impl_for.clone()));
+            return true;
         }
         // The conditions `analyze_foreign_fn_and_subclasses` makes an
         // override under.
-        let overridden = matches!(
+        matches!(
             method_kind,
             MethodKind::Virtual(_) | MethodKind::PureVirtual(_)
         ) && self.subclasses_by_superclass(impl_for).next().is_some()
@@ -1351,8 +1348,7 @@ impl<'a> FnAnalyzer<'a> {
                     fun.is_volatile,
                 )
                 .is_none()
-            && override_exception_specification(fun.exception_specification).is_ok();
-        overridden.then(|| impl_for.clone())
+            && override_exception_specification(fun.exception_specification).is_ok()
     }
 
     #[allow(clippy::if_same_then_else)] // clippy bug doesn't notice the two
@@ -3838,9 +3834,9 @@ impl<'a> FnAnalyzer<'a> {
         );
         // A wildcard passes over what it cannot or need not make fallible: a
         // function a Rust subclass reaches through traits whose methods return
-        // plain values, and an accessor, which reads storage and so runs no
-        // code which could throw. A request naming either is honoured, or for
-        // the first refused.
+        // plain values, and an accessor, which reads storage. A request naming
+        // either is honoured as before; where that breaks the subclass's
+        // traits, `confirm_no_throws_on_subclassed_virtual` says so.
         let overridden_from_rust = self.overridden_from_rust(
             &kind,
             fun,
@@ -3856,29 +3852,14 @@ impl<'a> FnAnalyzer<'a> {
                 _
             ))
         );
-        let mut throws_refusal = None;
-        let designated_as_throwing = match designation {
+        let designated_as_throwing = match &designation {
             None => false,
-            Some(ThrowsDesignation::Wildcard) => !reads_storage && overridden_from_rust.is_none(),
-            Some(ThrowsDesignation::Named(request)) => match overridden_from_rust {
-                Some(class) => {
-                    let function = match &kind {
-                        FnKind::Method { impl_for, .. } => format!(
-                            "{}::{}",
-                            impl_for.to_cpp_name(),
-                            diagnostic_name.get_final_item()
-                        ),
-                        _ => diagnostic_name.to_cpp_name(),
-                    };
-                    throws_refusal = Some(ConvertErrorFromCpp::ThrowsOnSubclassVirtual {
-                        request,
-                        function,
-                        class: class.to_cpp_name(),
-                    });
-                    false
-                }
-                None => true,
-            },
+            Some(ThrowsDesignation::Wildcard) => !reads_storage && !overridden_from_rust,
+            Some(ThrowsDesignation::Named(_)) => true,
+        };
+        let named_throws_request = match designation {
+            Some(ThrowsDesignation::Named(request)) => Some(request),
+            _ => None,
         };
         // A designation cannot be honoured for a function whose Rust shape is
         // fixed by a trait we do not own. Every one of these implements a
@@ -4161,12 +4142,6 @@ impl<'a> FnAnalyzer<'a> {
         if self.is_blocked_by_directive(&kind, &diagnostic_name) {
             set_ignore_reason(ConvertErrorFromCpp::FunctionBlocked);
         }
-        // Only for a method bound otherwise: the build broke on no other.
-        if let Some(err) = throws_refusal {
-            if ignore_reason.is_ok() {
-                ignore_reason = Err(ConvertErrorWithContext(err, Some(error_context.clone())));
-            }
-        }
 
         let signature_check = if ignore_reason.is_ok() && externally_callable {
             self.signature_check(&name, fun, &kind, &param_details, declared_return.as_ref())
@@ -4198,6 +4173,7 @@ impl<'a> FnAnalyzer<'a> {
             externally_callable,
             rust_wrapper_needed,
             may_throw,
+            named_throws_request,
             rename_doc,
             signature_check,
         };
