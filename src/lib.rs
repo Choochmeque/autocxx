@@ -835,7 +835,9 @@ macro_rules! throws {
 ///
 /// Each `include_cpp!` block answers for the classes it registers: an error
 /// from one block's function holds no copy for a class only another block
-/// registers.
+/// registers. Register a class in one block of a program only, as with
+/// `generate!`: two blocks which both generate a class define its bindings
+/// twice and the program does not link.
 ///
 /// Nothing changes for a block which uses no `exception!`. Where one does,
 /// a successful call allocates nothing: copies are only made on the error

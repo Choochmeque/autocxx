@@ -70006,40 +70006,6 @@ fn test_exception_class_std_runtime_error() {
     );
 }
 
-/// One class registered in two blocks is two Rust types, each answering for
-/// the errors of its own block's functions.
-#[test]
-fn test_exception_class_registered_in_two_blocks() {
-    let hexathorpe = Token![#](Span::call_site());
-    let rs = quote! {
-        use autocxx::prelude::*;
-        include_cpp! {
-            #hexathorpe include "input.h"
-            safety!(unsafe_ffi)
-            generate!("tx_parse")
-            throws!("tx_parse")
-            exception!("tx_ParseError")
-        }
-        include_cpp! {
-            #hexathorpe include "input.h"
-            name!(ffi2)
-            safety!(unsafe_ffi)
-            generate!("tx_build")
-            throws!("tx_build")
-            exception!("tx_ParseError")
-        }
-        fn main() {
-            let mut e = ffi::tx_parse(0).err().unwrap();
-            assert!(!e.is::<ffi2::tx_ParseError>());
-            assert_eq!(e.take_as::<ffi::tx_ParseError>().unwrap().line(), 3);
-            let mut e = ffi2::tx_build(0).try_within_unique_ptr().err().unwrap();
-            assert!(!e.is::<ffi::tx_ParseError>());
-            assert_eq!(e.take_as::<ffi2::tx_ParseError>().unwrap().line(), 4);
-        }
-    };
-    do_run_test_manual("", TYPED_EXCEPTION_HDR, rs, None, None).unwrap();
-}
-
 /// What `exception!` cannot register is refused, saying why.
 #[test]
 fn test_exception_class_refusals() {
