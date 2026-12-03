@@ -1,7 +1,7 @@
 # C++ Exceptions
 
 C++ exceptions are supported via the `throws!` directive. When a function is marked
-with `throws!`, its Rust binding returns `Result<T, cxx::Exception>` instead of `T`,
+with `throws!`, its Rust binding returns `Result<T, autocxx::Exception>` instead of `T`,
 allowing you to handle C++ exceptions that propagate across the FFI boundary.
 Constructors take a slightly different shape, for reasons the
 [Constructors](#constructors) section explains.
@@ -43,7 +43,7 @@ fn main() {
 ## Functions with return values
 
 Functions that return values work the same way - the return type becomes
-`Result<T, cxx::Exception>`:
+`Result<T, autocxx::Exception>`:
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -375,10 +375,10 @@ a fallible counterpart:
 
 | Infallible | Fallible | Gives you |
 |---|---|---|
-| `.within_unique_ptr()` | `.try_within_unique_ptr()` | `Result<UniquePtr<T>, cxx::Exception>` |
-| `.within_box()` | `.try_within_box()` | `Result<Pin<Box<T>>, cxx::Exception>` |
-| `.within_cpp_pin()` | `.try_within_cpp_pin()` | `Result<CppPin<T>, cxx::Exception>` |
-| `moveit! { let x = ...; }` | `stack_slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, cxx::Exception>` |
+| `.within_unique_ptr()` | `.try_within_unique_ptr()` | `Result<UniquePtr<T>, autocxx::Exception>` |
+| `.within_box()` | `.try_within_box()` | `Result<Pin<Box<T>>, autocxx::Exception>` |
+| `.within_cpp_pin()` | `.try_within_cpp_pin()` | `Result<CppPin<T>, autocxx::Exception>` |
+| `moveit! { let x = ...; }` | `stack_slot!(storage);` then `storage.try_emplace(...)` | `Result<Pin<MoveRef<T>>, autocxx::Exception>` |
 
 There is deliberately no `Result<impl New, _>`: that would decide whether
 construction failed before the constructor had run, whereas a C++ constructor
@@ -420,7 +420,7 @@ include_cpp! {
     throws!("Goat::Goat")
 }
 
-fn graze() -> Result<u32, cxx::Exception> {
+fn graze() -> Result<u32, autocxx::Exception> {
     autocxx::stack_slot!(storage);
     let goat = storage.try_emplace(ffi::Goat::new(1))?;
     Ok(goat.horns())
@@ -490,7 +490,7 @@ impl CppPeerConstructor<ffi::MySubclassCpp> for MySubclass {
     }
 
     fn try_make_peer(&mut self, holder: CppSubclassRustPeerHolder<Self>)
-        -> Result<cxx::UniquePtr<ffi::MySubclassCpp>, cxx::Exception> {
+        -> Result<cxx::UniquePtr<ffi::MySubclassCpp>, autocxx::Exception> {
         ffi::MySubclassCpp::new(holder, self.arg)
     }
 }
@@ -521,9 +521,53 @@ Rust.
 What this covers is an exception thrown by the designated function. The
 limitations below list what still terminates the process.
 
-The `cxx::Exception` type provides:
-- `Display` implementation to get the exception message (`what()`)
-- Conversion to `std::io::Error` via `From` trait
+The Rust function you call wraps that bridge declaration. It converts the
+`cxx::Exception` cxx reports into an `autocxx::Exception`, which provides:
+- `what()`, the exception message
+- `Display`, which prints the message
+- `Debug`, which prints what `cxx::Exception`'s `Debug` prints
+- `std::error::Error`, with no further source
+- `Send` and `Sync`, so `?` takes it into `Box<dyn std::error::Error + Send + Sync>`
+  or `anyhow::Error`
+- `From` conversions to and from `cxx::Exception`, so `?` also works inside a
+  function declared to return either of the two
+
+## Upgrading from `cxx::Exception`
+
+Earlier versions of `autocxx` handed back `cxx::Exception` from every `throws!`
+binding. They now hand back `autocxx::Exception`, which wraps it.
+
+These keep compiling unchanged:
+- `is_err()`, `unwrap()`, `expect()`, `what()`, `to_string()` and `{}`
+  formatting on a binding's result
+- `?` on a binding's result inside a function returning
+  `Result<_, cxx::Exception>`
+- `?` on a `Result<_, cxx::Exception>` inside a function returning
+  `Result<_, autocxx::Exception>`
+- `?` into `anyhow::Error` or `Box<dyn std::error::Error + Send + Sync>`
+
+These stop compiling. Each has a one-line fix:
+
+| What stops compiling | The fix |
+|---|---|
+| A binding's result stored where the old type is written out, in a `let` or a field: `let r: Result<u32, cxx::Exception> = ffi::f();` | Write `autocxx::Exception`, or convert: `ffi::f().map_err(cxx::Exception::from)` |
+| A binding's result returned as it is from a function declared with the old type: `fn g() -> Result<u32, cxx::Exception> { ffi::f() }` | Add `?` and `Ok(..)`: `Ok(ffi::f()?)`, or declare `g` with `autocxx::Exception` |
+| A `TryNew<Output = T, Error = cxx::Exception>` bound on a throwing constructor's recipe | `TryNew<Output = T, Error = autocxx::Exception>` |
+| A hand-written `CppPeerConstructor::try_make_peer` returning `Result<UniquePtr<MySubclassCpp>, cxx::Exception>` | Return `Result<UniquePtr<MySubclassCpp>, autocxx::Exception>` |
+| A closure or function typed on the old error: `.map_err(\|e: cxx::Exception\| ...)` | Write `autocxx::Exception` in the parameter's type; a closure may drop the annotation instead |
+| A binding's error put where inference has already fixed the old type, such as pushing it onto a `Vec` which holds a `cxx::Exception`, or returning it from one branch of a function returning `impl Error` whose other branch returns a `cxx::Exception` | Convert it with `.into()` |
+| `?` into your own error type which implements only `From<cxx::Exception>` | Add `impl From<autocxx::Exception> for MyError`, or convert first: `.map_err(cxx::Exception::from)?` |
+
+A function declared with the new type keeps working with code which still
+produces a `cxx::Exception`:
+
+```rust,ignore
+fn run() -> Result<u32, autocxx::Exception> {
+    let first = ffi::count_goats()?; // an autocxx::Exception
+    let second = older_helper()?; // a cxx::Exception, converted by ?
+    Ok(first + second)
+}
+```
 
 ## Limitations
 

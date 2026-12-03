@@ -246,7 +246,7 @@ pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
     /// fn try_make_peer(
     ///     &mut self,
     ///     peer_holder: CppSubclassRustPeerHolder<Self>,
-    /// ) -> Result<UniquePtr<MySubclassCpp>, cxx::Exception> {
+    /// ) -> Result<UniquePtr<MySubclassCpp>, autocxx::Exception> {
     ///     MySubclassCpp::new(peer_holder, self.arg)
     /// }
     /// ```

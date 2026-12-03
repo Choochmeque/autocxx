@@ -666,8 +666,10 @@ macro_rules! smart_pointer {
 
 /// Indicates that a C++ function may throw exceptions. When a function
 /// is marked with this directive, its Rust binding will return
-/// `Result<T, cxx::Exception>` instead of `T`, allowing the caller
-/// to handle C++ exceptions that propagate across the FFI boundary.
+/// `Result<T, autocxx::Exception>` instead of `T`, allowing the caller
+/// to handle C++ exceptions that propagate across the FFI boundary. See
+/// [`Exception`] for what the error offers and how it converts to and from
+/// [`cxx::Exception`].
 ///
 /// The syntax is:
 /// `throws!("function_name")`
@@ -767,7 +769,7 @@ macro_rules! smart_pointer {
 /// The exceptions are the constructors which never offered a choice of place
 /// to begin with - a subclass's C++ peer and a concrete template instantiation,
 /// both of which allocate in C++ - and whose fallible form therefore hands back
-/// a `Result<cxx::UniquePtr<Self>, cxx::Exception>` with nothing left to finish.
+/// a `Result<cxx::UniquePtr<Self>, autocxx::Exception>` with nothing left to finish.
 ///
 /// See the book's exceptions chapter for the whole picture, including what to
 /// do about a subclass whose superclass constructor throws.

@@ -131,7 +131,7 @@ signatures that bind:
 | `Map&` parameter | `Pin<&mut Map>` |
 | `Map&&` parameter | `UniquePtr<Map>`, which the call consumes |
 | `std::unique_ptr<Map>` | `UniquePtr<Map>` |
-| `Map` returned by value | `UniquePtr<Map>`, or `Result<UniquePtr<Map>, cxx::Exception>` under `throws!` |
+| `Map` returned by value | `UniquePtr<Map>`, or `Result<UniquePtr<Map>, autocxx::Exception>` under `throws!` |
 | `Map*`, `const Map*` | a raw pointer |
 | `Map` parameter by value | refused |
 | `const Map` returned by value | refused |
@@ -770,7 +770,7 @@ cursor, the `std::string` built from a Rust string key and the entries
 process.
 
 A C++ function which returns a map by value and is marked
-[`throws!`](exceptions.md) hands back `Result<UniquePtr<Map>, cxx::Exception>`.
+[`throws!`](exceptions.md) hands back `Result<UniquePtr<Map>, autocxx::Exception>`.
 
 ### Map types in signatures are checked
 
