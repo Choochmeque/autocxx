@@ -101,6 +101,13 @@ functions are marked as throwing:
 A nested class may also be named by the flattened `Outer_Inner` spelling
 autocxx knows it by, exactly as in `generate!`.
 
+A member which a class inherits, or re-exports with `using Base::method;`, may
+be named on the base which declares it - `throws!("Base::method")` - as well as
+on the class it is reached through. A member of a class template instantiation
+may be named through any typedef for the instantiation: with
+`typedef Pool<int> IntPool;` that is `throws!("IntPool::method")`, or
+`throws!("IntPool::IntPool")` for its constructor.
+
 The class may not be left off, exactly as in `block_functions!`:
 `throws!("ns::do_something")` names a free function in `ns`, never a method of
 some class in `ns`. A designation which names only the namespace of a method

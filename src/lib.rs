@@ -550,14 +550,12 @@ macro_rules! subclass {
 /// these types Rust cannot provide. A destructor is, so that C++ destroys the
 /// object however Rust lets go of it.
 ///
-/// One thing does not follow the alias: `throws!` on such a constructor has
-/// to name the instantiation the way autocxx names it, because a designation
-/// is matched against a function's own C++ name and nothing resolves a typedef
-/// on the way. A `concrete!` type answers to the identifier that directive
-/// gives it - `throws!("AConc")` - but an instantiation reached through a
-/// typedef answers only to autocxx's generated name. An undesignated
-/// constructor which does throw terminates the process, as any undesignated
-/// function does.
+/// `throws!` designates a constructor or member of such a type under any
+/// typedef naming the instantiation, as the C++ author writes it -
+/// `throws!("C::C")` for the constructor, `throws!("C::foo")` for a member -
+/// and a `concrete!` type under the identifier that directive gives it -
+/// `throws!("AConc::AConc")`. An undesignated constructor which does throw
+/// terminates the process, as any undesignated function does.
 ///
 /// The syntax is:
 /// `instantiable!("CppNameGoesHere")`
@@ -685,6 +683,13 @@ macro_rules! smart_pointer {
 /// every namespace. The class may not be left off, exactly as in
 /// [`block_functions`]: `throws!("my_namespace::do_something")` names a free
 /// function in `my_namespace`, never a method of some class in it.
+///
+/// A member which a class inherits, or re-exports with
+/// `using Base::do_something;`, answers to the base which declares it -
+/// `throws!("Base::do_something")` - as well as to the class it is reached
+/// through. A member of a class template instantiation answers to any typedef
+/// naming the instantiation: `throws!("MyAlias::do_something")`, or
+/// `throws!("MyAlias::MyAlias")` for its constructor.
 ///
 /// A designation which matches no function autocxx met is a build error. It
 /// would otherwise leave that function declared as never throwing, and an
