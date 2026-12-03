@@ -187,26 +187,6 @@ impl CppNameMap {
         unaliased_cpp_name(&self.original_names, qual_name)
     }
 
-    /// Get a stringified version of the last ident in the name.
-    /// e.g. for namespace::outer_inner this will return inner.
-    /// This is useful for doing things such as calling constructors
-    /// such as inner() or destructors such as ~inner()
-    pub(crate) fn get_final_item<'b>(&'b self, qual_name: &'b QualifiedName) -> &'b str {
-        if let Some(alias) = self.unshadowing_aliases.get(qual_name) {
-            // `p->alias::~alias()` is valid for a typedef name, whereas the
-            // elaborated form the type would otherwise need is not.
-            return &alias.alias;
-        }
-        match self.get(qual_name) {
-            // Some(n) => match
-            Some(n) => match n.get_final_segment_for_special_members() {
-                Some(s) => s,
-                None => qual_name.get_final_item(),
-            },
-            None => qual_name.get_final_item(),
-        }
-    }
-
     /// Convert a type to its C++ spelling.
     pub(crate) fn type_to_cpp(&self, ty: &Type) -> Result<String, ConvertErrorFromCpp> {
         match ty {

@@ -3986,12 +3986,8 @@ impl<'a> FnAnalyzer<'a> {
                     ),
                     FnKind::TraitMethod {
                         kind: TraitMethodKind::Destructor,
-                        ref impl_for,
                         ..
-                    } => (
-                        CppFunctionBody::Destructor(ns.clone(), impl_for.get_final_ident()),
-                        CppFunctionKind::Function,
-                    ),
+                    } => (CppFunctionBody::Destructor, CppFunctionKind::Function),
                     FnKind::Function if call_through_typed_pointer => (
                         CppFunctionBody::FunctionPointerCall(
                             ns.clone(),

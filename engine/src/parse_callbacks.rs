@@ -92,12 +92,6 @@ impl CppOriginalName {
         self.0.rsplit_once("::").map(|(prefix, _)| prefix)
     }
 
-    /// Used to give the final part of the name which can be used
-    /// to figure out the name for constructors, destructors etc.
-    pub(crate) fn get_final_segment_for_special_members(&self) -> Option<&str> {
-        self.0.rsplit_once("::").map(|(_, suffix)| suffix)
-    }
-
     /// The name by which a synthesized constructor is recognised as one.
     ///
     /// `analyze_foreign_fn` asks bindgen which methods are constructors and
