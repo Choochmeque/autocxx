@@ -322,6 +322,47 @@ impl MapContainer {
     }
 }
 
+/// The template of a concrete type made from a completed specialization
+/// marker: a map, or any other class template named by all of its
+/// canonical arguments, by its C++ name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CanonicalTemplate {
+    Map(MapContainer),
+    Other(String),
+}
+
+impl CanonicalTemplate {
+    pub(crate) fn map(&self) -> Option<MapContainer> {
+        match self {
+            Self::Map(container) => Some(*container),
+            Self::Other(_) => None,
+        }
+    }
+
+    /// Why a signature may not take a specialization by value.
+    pub(crate) fn by_value_refusal(&self) -> ConvertErrorFromCpp {
+        match self {
+            Self::Map(container) => {
+                ConvertErrorFromCpp::SpecializationByValue(container.cpp_name().to_string())
+            }
+            Self::Other(template) => ConvertErrorFromCpp::UnownableSpecialization(template.clone()),
+        }
+    }
+
+    /// Why a function may not return a specialization by value, `const` if
+    /// `is_const`, if it may not.
+    pub(crate) fn by_value_return_refusal(&self, is_const: bool) -> Option<ConvertErrorFromCpp> {
+        match self {
+            Self::Map(container) => is_const.then(|| {
+                ConvertErrorFromCpp::SpecializationByConstValue(container.cpp_name().to_string())
+            }),
+            Self::Other(template) => Some(ConvertErrorFromCpp::UnownableSpecialization(
+                template.clone(),
+            )),
+        }
+    }
+}
+
 /// Whether a bound map hands out references to its keys and mapped
 /// values, and with what types.
 #[derive(Debug)]

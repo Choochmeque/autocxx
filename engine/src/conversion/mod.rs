@@ -953,6 +953,31 @@ fn check_for_fatal_attrs(
     callback_results: &ParseCallbackResults,
     name: &QualifiedName,
 ) -> Result<(), ConvertErrorWithContext> {
+    let err = match fatal_attr_besides_a_dropped_parameter(callback_results, name) {
+        Some(
+            err @ (ConvertErrorFromCpp::UnsupportedVaList
+            | ConvertErrorFromCpp::UnsupportedStdFunction),
+        ) => Some(err),
+        _ if callback_results.discards_template_param(name) => {
+            Some(ConvertErrorFromCpp::UnusedTemplateParam)
+        }
+        other => other,
+    };
+    match err {
+        Some(err) => Err(ConvertErrorWithContext(
+            err,
+            Some(ErrorContext::new_for_item(name.get_final_ident())),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What [`check_for_fatal_attrs`] refuses `name` for, other than bindgen
+/// having dropped one of its template parameters.
+pub(crate) fn fatal_attr_besides_a_dropped_parameter(
+    callback_results: &ParseCallbackResults,
+    name: &QualifiedName,
+) -> Option<ConvertErrorFromCpp> {
     if is_va_list(name) {
         // Refused here, where the type is, rather than at each use: which
         // uses are even representable is decided by the target's choice of
@@ -961,12 +986,9 @@ fn check_for_fatal_attrs(
         // name, which autocxx turns into an opaque type good enough for
         // `va_list*` and `va_list&` parameters - so those bound there and
         // nowhere else until this fired first.
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::UnsupportedVaList,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
+        Some(ConvertErrorFromCpp::UnsupportedVaList)
     } else if is_std_function(name) {
-        // Checked before the general template-parameter case below, which is
+        // Checked before the general template-parameter case, which is
         // how MSVC's std::function arrives here: its standard library spells
         // the type as a partial specialization over a function type, which
         // bindgen keeps as a named class whose template parameter it has
@@ -977,24 +999,13 @@ fn check_for_fatal_attrs(
         // implementation-detail names, so bindgen erases the whole thing to
         // an opaque blob and `InvalidIdentError::BindgenOpaqueType` speaks
         // for it instead.)
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::UnsupportedStdFunction,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
-    } else if callback_results.discards_template_param(name) {
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::UnusedTemplateParam,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
+        Some(ConvertErrorFromCpp::UnsupportedStdFunction)
     } else if !matches!(
         callback_results.get_cpp_visibility(name),
         CppVisibility::Public
     ) {
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::NonPublicNestedType,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
+        Some(ConvertErrorFromCpp::NonPublicNestedType)
     } else {
-        Ok(())
+        None
     }
 }

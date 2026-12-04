@@ -179,7 +179,9 @@ pub enum ConvertErrorFromCpp {
     ExceptionClassNotOwnable(String, &'static str),
     #[error("iterable!(\"{0}\") resolved to nothing autocxx found. Name the range type as C++ spells it at global scope, with its namespaces and any enclosing classes, as in iterable!(\"ns::Inventory\").")]
     IterableNotFound(String),
-    #[error("iterable!(\"{0}\") names a type autocxx cannot represent: {1} could not be bound ({2}). A standard library sequence container named directly, such as std::list<T>, std::set<T> or std::deque<T>, is one: give it a typedef in the header, use that typedef in the signatures which hand the container to Rust, and name the typedef here, as in using ItemSet = std::set<Item>; and iterable!(\"ItemSet\").")]
+    #[error(
+        "iterable!(\"{0}\") names a type autocxx cannot represent: {1} could not be bound ({2})."
+    )]
     IterableRangeUnrepresentable(String, String, Box<ConvertErrorFromCpp>),
     #[error("iterable!(\"{0}\") names a type autocxx could not generate bindings for: {1}")]
     IterableRangeNotGenerated(String, Box<ConvertErrorFromCpp>),
@@ -309,7 +311,7 @@ pub enum ConvertErrorFromCpp {
     /// non-type, template-template - it cannot write at all (see
     /// `third_party/patches/14-alias-template.patch`). That path arrives here
     /// too, through the same typedef propagation.
-    #[error("bindgen did not write all of the template parameters C++ declared for this type, or for one it is an alias of: it writes only the ones it found used in a definition, and cannot represent some kinds of parameter at all. autocxx cannot tell which specialization the arguments that are left belong to, so it will not name one.")]
+    #[error("bindgen did not write all of the template parameters C++ declared for this type, or for one it is an alias of: it writes only the ones it found used in a definition, and cannot represent some kinds of parameter at all. autocxx cannot tell which specialization the arguments that are left belong to, so it will not name one by them. Where a signature uses a specialization, autocxx names it by all of its arguments instead if clang can spell each as a builtin type, a pointer to a complete type or a complete class or enum declared public in a namespace or in a class which is not a template. It cannot where an argument is a protected or private member of a class, a non-type argument or a function type, nor where the template is a member template of a class.")]
     UnusedTemplateParam,
     #[error("This is a C++ alias template: C++ declared {declared} template parameter(s) for it, of which {type_params} are type parameters. bindgen represents no other kind, so it emitted the alias as a plain typedef - but naming the alias in C++ requires the template arguments that typedef has lost, so autocxx cannot generate C++ which uses it. Naming the type the alias points at in a 'generate!' directive is usually what was wanted.")]
     AliasTemplate { declared: usize, type_params: usize },
@@ -472,11 +474,16 @@ pub enum ConvertErrorFromCpp {
     /// An identity template's specialization passed by value, or taken or
     /// returned by value or by rvalue reference by an overridable method.
     #[error("A {0} is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
-    SpecializationByValue(&'static str),
+    SpecializationByValue(String),
     /// An identity template's specialization returned by `const` value, which
     /// the wrapper could only copy into its `std::unique_ptr`.
     #[error("A {0} returned by const value is not supported: the const return cannot be moved from, so binding it would copy every element and would not compile for a move-only value. Return it non-const.")]
-    SpecializationByConstValue(&'static str),
+    SpecializationByConstValue(String),
+    /// A specialization of a template other than a map's, which autocxx
+    /// names by all of its arguments, returned or taken by value or held in
+    /// a smart pointer.
+    #[error("A {0} specialization which autocxx names by all of its template arguments is bound by reference or pointer only: returning one by value, taking one by value or holding one in a std::unique_ptr or std::shared_ptr is not supported.")]
+    UnownableSpecialization(String),
     #[error("This is a typedef to a type in an anonymous namespace, not currently supported.")]
     TypedefToTypeInAnonymousNamespace,
     #[error("This type refers to a generic type parameter of an outer type, which is not yet supported.")]

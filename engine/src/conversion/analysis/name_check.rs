@@ -42,13 +42,7 @@ pub(crate) fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeType
         | Api::Static { ref name, .. }
         | Api::Enum { ref name, .. }
         | Api::Struct { ref name, .. } => {
-            validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
-            refuse_names_reserved_for_generated_ones(name)?;
-            if let Some(cpp_name) = name.cpp_name_if_present() {
-                // The C++ name might itself be outer_type::inner_type and thus may
-                // have multiple segments.
-                validate_all_segments_ok_for_cxx(cpp_name.to_qualified_name().segment_iter())?;
-            }
+            check_type_name(name)?;
             Ok(Box::new(std::iter::once(api)))
         }
         Api::Subclass {
@@ -114,6 +108,19 @@ pub(crate) fn check_names(apis: ApiVec<FnPhase>) -> (ApiVec<FnPhase>, BridgeType
         Ok(Box::new(std::iter::once(api)))
     });
     (results, bridge_type_names)
+}
+
+/// Whether cxx can represent the name of a type, as C++ and as Rust spell
+/// it.
+pub(crate) fn check_type_name(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
+    validate_all_segments_ok_for_cxx(name.name.segment_iter())?;
+    refuse_names_reserved_for_generated_ones(name)?;
+    if let Some(cpp_name) = name.cpp_name_if_present() {
+        // The C++ name might itself be outer_type::inner_type and thus may
+        // have multiple segments.
+        validate_all_segments_ok_for_cxx(cpp_name.to_qualified_name().segment_iter())?;
+    }
+    Ok(())
 }
 
 /// The name this API will go by inside the bridge mod, if it declares anything
