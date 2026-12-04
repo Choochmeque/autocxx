@@ -560,6 +560,8 @@ impl UnindexedParseCallbackResults {
                 ))
             })
             .collect();
+        // A linkage (68-variable-linkage.patch) is indexed only under the name
+        // 71-variable-cpp-name.patch reports for the same variable.
         let variable_linkages = self
             .variable_linkages
             .iter()

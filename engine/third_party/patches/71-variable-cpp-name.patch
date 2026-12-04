@@ -1,0 +1,21 @@
+Subject: Report the C++ name of every variable declared as an extern static
+
+`ParseCallbacks::denote_cpp_name` reports the original name and enclosing
+module of a type or a function, and nothing for a variable. A consumer which
+is told a fact about a variable by its id, such as its linkage, therefore has
+only the Rust identifier to find it by, which does not tell apart variables
+of one name in different namespaces once names are mangled or flattened.
+
+Report a variable's name and module through the same callback, at the point
+its `DiscoveredItem::Variable` is announced. The generated code is unchanged.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -907,6 +907,7 @@ impl CodeGenerator for Var {
+                     final_name: canonical_name.clone(),
+                 }
+             });
++            utils::callback_with_cpp_name(ctx, item, Some(self.name()));
+             if let Some(linkage) = self.linkage() {
+                 let id = DiscoveredItemId::new(item.id().as_usize());
+                 ctx.options().for_each_callback(|cb| {
