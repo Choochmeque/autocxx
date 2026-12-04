@@ -39627,6 +39627,143 @@ fn test_alias_template_reordering_field_is_unaffected() {
     }
 }
 
+/// An alias template whose arguments mention the class template
+/// specialization it stands for - `Id<W<T>>`, `std::remove_reference_t<const
+/// W<T>&>` - is that specialization, used through a typedef or written in a
+/// signature, beside an alias template which maps its arguments as written.
+/// It is named by its canonical arguments, so `W<uint32_t>` written through
+/// such an alias binds as `W<unsigned int>`; `W<unsigned>` is used here. An
+/// argument the alias drops does not count, so `Tagged` keeps `uint32_t`.
+#[test]
+fn test_alias_template_naming_its_own_specialization_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <type_traits>
+        template <class T> struct W { T t; };
+        template <class T> using Id = T;
+        template <class T> using Id2 = Id<T>;
+        template <class T> using Wrap = W<T>;
+        template <class T> struct V { T t; };
+        template <class T> using ToW = W<unsigned>;
+        template <class T> using ToV = V<int>;
+        template <class T, class Tag> using Tagged = W<T>;
+        namespace an {
+        using by_remove_reference = std::remove_reference_t<const W<unsigned>&>;
+        using by_remove_cv = std::remove_cv_t<const W<unsigned>>;
+        using by_decay = std::decay_t<const W<unsigned>&>;
+        using by_conditional = std::conditional_t<true, W<unsigned>, int>;
+        using by_id = Id<W<unsigned>>;
+        using by_chain = Id2<W<unsigned>>;
+        inline std::unique_ptr<W<unsigned>> make(uint32_t v) {
+            std::unique_ptr<W<unsigned>> w(new W<unsigned>());
+            w->t = v;
+            return w;
+        }
+        inline std::unique_ptr<W<uint32_t>> make_fixed(uint32_t v) {
+            std::unique_ptr<W<uint32_t>> w(new W<uint32_t>());
+            w->t = v;
+            return w;
+        }
+        inline std::unique_ptr<W<W<unsigned>>> make_nested(uint32_t v) {
+            std::unique_ptr<W<W<unsigned>>> w(new W<W<unsigned>>());
+            w->t.t = v;
+            return w;
+        }
+        inline uint32_t remove_reference(const by_remove_reference& w) { return w.t + 1; }
+        inline uint32_t remove_cv(const by_remove_cv& w) { return w.t + 2; }
+        inline uint32_t decay(const by_decay& w) { return w.t + 3; }
+        inline uint32_t conditional(const by_conditional& w) { return w.t + 4; }
+        inline uint32_t id(const by_id& w) { return w.t + 5; }
+        inline uint32_t chain(const by_chain& w) { return w.t + 6; }
+        inline uint32_t written(const std::remove_reference_t<const W<unsigned>&>& w) { return w.t + 7; }
+        inline uint32_t nested(const W<Id<W<unsigned>>>& w) { return w.t.t + 8; }
+        inline uint32_t wrapped(const Wrap<unsigned>& w) { return w.t + 9; }
+        inline uint32_t dropped(const ToW<ToV<W<unsigned>>>& w) { return w.t + 10; }
+        inline uint32_t tagged(const Tagged<uint32_t, W<uint32_t>>& w) { return w.t + 11; }
+        }
+    "};
+    let rs = quote! {
+        let w = ffi::an::make(10);
+        assert_eq!(ffi::an::remove_reference(&w), 11);
+        assert_eq!(ffi::an::remove_cv(&w), 12);
+        assert_eq!(ffi::an::decay(&w), 13);
+        assert_eq!(ffi::an::conditional(&w), 14);
+        assert_eq!(ffi::an::id(&w), 15);
+        assert_eq!(ffi::an::chain(&w), 16);
+        assert_eq!(ffi::an::written(&w), 17);
+        assert_eq!(ffi::an::nested(&ffi::an::make_nested(10)), 18);
+        assert_eq!(ffi::an::wrapped(&w), 19);
+        assert_eq!(ffi::an::dropped(&w), 20);
+        assert_eq!(ffi::an::tagged(&ffi::an::make_fixed(10)), 21);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! { generate_ns!("an") },
+            builder_modifier,
+            None,
+            None,
+        );
+    }
+}
+
+/// Through such an alias template, `std::string` is the
+/// `std::basic_string<char>` specialization clang resolves it to, refused as
+/// that spelling is. A scalar stays an instantiation of the alias template
+/// itself, which is refused, although the scalar binds spelled directly.
+#[test]
+fn test_alias_template_naming_a_string_or_scalar_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <type_traits>
+        namespace ar {
+        inline uint32_t string_size(const std::remove_reference_t<const std::string&>& s) {
+            return static_cast<uint32_t>(s.size());
+        }
+        inline uint32_t int_value(std::remove_reference_t<const int&> i) {
+            return static_cast<uint32_t>(i);
+        }
+        inline uint32_t basic_string_size(const std::basic_string<char>& s) {
+            return static_cast<uint32_t>(s.size());
+        }
+        inline uint32_t const_int_value(const int i) { return static_cast<uint32_t>(i); }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ar::const_int_value(autocxx::c_int(2)), 2);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            quote! { generate_ns!("ar") },
+            builder_modifier,
+            Some(make_checks(vec![
+                make_error_finder("string_size"),
+                make_error_finder("int_value"),
+                make_error_finder("basic_string_size"),
+                // The reason given for std::basic_string differs between
+                // standard libraries, so only the alias's is looked for.
+                make_string_finder(vec![
+                    "std::remove_reference_t could not be generated because".to_string(),
+                ]),
+            ])),
+            None,
+        );
+    }
+}
+
 #[test]
 fn test_concrete_typedef_of_erased_alias_still_generated() {
     // Cascade boundary: a CONCRETE instantiation (typedef B<3>) of an

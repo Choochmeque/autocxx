@@ -1424,3 +1424,90 @@ mod written_arguments_differ_tests {
         assert!(!generate(false).contains(MARK));
     }
 }
+
+#[cfg(test)]
+mod alias_written_arguments_naming_the_specialization_tests {
+    //! An alias template whose arguments mention the class template
+    //! specialization it stands for, which bindgen once built as its own
+    //! argument and then recursed through without end.
+
+    use super::bindgen;
+
+    const HDR: &str = "
+        template <class T> struct W { T t; };
+        template <class T> using Id = T;
+        template <class T> using Id2 = Id<T>;
+        template <class T> struct RemoveRef { typedef T type; };
+        template <class T> struct RemoveRef<T&> { typedef T type; };
+        template <class T> using RemoveRefT = typename RemoveRef<T>::type;
+        template <bool B, class T, class F> struct Cond { typedef T type; };
+        template <class T, class F> struct Cond<false, T, F> { typedef F type; };
+        template <bool B, class T, class F> using CondT = typename Cond<B, T, F>::type;
+        template <class P> using First = typename P::first;
+        template <class A, class B> struct Pair { typedef A first; A a; B b; };
+        template <class T> using Wrap = W<T>;
+        template <class T> struct V { T t; };
+        template <class T> using ToW = W<int>;
+        template <class T> using ToV = V<int>;
+        typedef unsigned int Count;
+        template <class T, class Tag> using Tagged = W<T>;
+        using by_id = Id<W<int>>;
+        using by_reference = RemoveRefT<const W<int>&>;
+        using by_condition = CondT<true, W<int>, int>;
+        using by_chain = Id2<W<int>>;
+        using by_twice = Id<Id<W<int>>>;
+        using by_member = First<Pair<W<int>, int>>;
+        using inside = W<Id<W<int>>>;
+        using by_dropped = ToW<ToV<W<int>>>;
+        using wrapped = Wrap<int>;
+        using tagged = Tagged<Count, W<Count>>;
+        Id<W<int>> returned();
+    ";
+
+    fn generate() -> String {
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++14"])
+            .enable_cxx_namespaces()
+            .formatter(bindgen::Formatter::None)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+            .split_whitespace()
+            .collect()
+    }
+
+    #[test]
+    fn is_the_specialization_it_names() {
+        let rs = generate();
+        let w_int = "root::W<::std::os::raw::c_int>";
+        for alias in [
+            "by_id",
+            "by_reference",
+            "by_condition",
+            "by_chain",
+            "by_twice",
+            "by_member",
+            "by_dropped",
+            "wrapped",
+        ] {
+            assert!(
+                rs.contains(&format!("pubtype{alias}={w_int};")),
+                "{alias}: {rs}"
+            );
+        }
+        assert!(
+            rs.contains(&format!("pubtypeinside=root::W<{w_int}>;")),
+            "{rs}"
+        );
+        assert!(rs.contains(&format!("pubfnreturned()->{w_int};")), "{rs}");
+    }
+
+    /// An argument the alias drops is not one the instantiation is written
+    /// with, so the written spelling of the one it keeps stays.
+    #[test]
+    fn dropped_argument_keeps_the_written_spelling() {
+        let rs = generate();
+        assert!(rs.contains("pubtypetagged=root::W<root::Count>;"), "{rs}");
+    }
+}

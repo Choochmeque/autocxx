@@ -1,0 +1,156 @@
+Subject: Build an instantiation written through an alias template from its canonical type
+
+An alias template specialization whose canonical type is a class
+template specialization reports two things which do not belong together:
+`clang_getTypeDeclaration` sees through the alias to the class
+specialization, while `clang_Type_getTemplateArgumentAsType` names the
+arguments written for the alias. bindgen puts the second in the
+parameters of the first's template.
+
+Where those arguments mention the specialization itself the result is an
+instantiation which is its own argument. `Id<W<int>>`, for `template
+<class T> using Id = T`, is `W<int>` and reports the argument `W<int>`;
+`std::remove_reference_t<const W<int>&>`, `std::remove_cv_t<const
+W<int>>`, `std::decay_t<const W<int>&>` and `std::conditional_t<true,
+W<int>, int>` do the same through a reference, a qualifier or another
+argument. While the type is being parsed its declaration names the item
+being built, so the argument resolves to that item, and codegen
+overflows the stack naming it:
+
+    template <class T> struct W { T t; };
+    template <class T> using Id = T;
+    using X = Id<W<int>>;
+
+A specialization cannot be among its own arguments, so arguments which
+mention it are never its own. Such a type is now parsed as its canonical
+type, which is the specialization with its own arguments, and `X` comes
+out as `W<c_int>`. An argument mentions the specialization where it, or
+anything bindgen parses from it - an argument it is written with, a
+pointee, an element, a parameter or return type, what a typedef stands
+for - is that class; the written form is walked as well as the canonical
+one, because `A<B<W<int>>>`, for `template <class T> using A = W<int>`
+and `template <class T> using B = V<int>`, has the canonical argument
+`V<int>` and is still parsed as `V` instantiated with `W<int>`. Only the
+arguments in the positions the instantiation is written with are looked
+at, so an alias argument which is dropped, as `Tag` is by `template
+<class T, class Tag> using Tagged = W<T>`, changes nothing. Arguments
+which do not mention the specialization are read as before, and the
+canonical type replaces the written arguments' typedef spellings only
+where they could not be used.
+
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -1023,6 +1023,16 @@ impl Type {
+         let kind = if location.kind() == CXCursor_TemplateRef ||
+             (ty.template_args().is_some() && ty_kind != CXType_Typedef)
+         {
++            if *ty != canonical_ty && written_arguments_name_itself(ty) {
++                debug!("Arguments written for another template: {ty:?}");
++                return Self::from_clang_ty(
++                    potential_id,
++                    &canonical_ty,
++                    location,
++                    parent_id,
++                    ctx,
++                );
++            }
+             // This is a template instantiation.
+             match TemplateInstantiation::from_ty(ty, ctx) {
+                 Some(inst) => TypeKind::TemplateInstantiation(inst),
+@@ -1777,6 +1787,96 @@ fn written_class_argument(
+     (spelling != canonical).then_some(spelling)
+ }
+ 
++/// Whether a template argument `ty` is written with, in a position it is
++/// instantiated with, mentions the class template specialization `ty` is.
++///
++/// A specialization cannot be among its own arguments, so such arguments are
++/// an alias template's: `Id<W<int>>`, for `template <class T> using Id = T`,
++/// is `W<int>` and reports the one argument `W<int>`, as
++/// `std::remove_reference_t<const W<int>&>` reports `const W<int>&`. Taken
++/// as the specialization's own they make an instantiation which is its own
++/// argument, and anything walking it recurses without end.
++///
++/// Only the first arguments, as many as the specialization has type
++/// arguments, are looked at: those are the ones its instantiation is written
++/// with, see `written_arguments_differing`. `Tagged<uint32_t, W<uint32_t>>`,
++/// for `template <class T, class Tag> using Tagged = W<T>`, keeps its written
++/// `uint32_t`.
++fn written_arguments_name_itself(ty: &clang::Type) -> bool {
++    use clang_sys::CXType_Invalid;
++
++    let canonical = ty.canonical_type();
++    if canonical.kind() != clang_sys::CXType_Record {
++        return false;
++    }
++    let Some(own) = canonical.template_args() else {
++        return false;
++    };
++    let own = own.filter(|t| t.kind() != CXType_Invalid).count();
++    let declaration = canonical.declaration();
++    ty.template_args().is_some_and(|args| {
++        args.filter(|t| t.kind() != CXType_Invalid)
++            .take(own)
++            .any(|arg| mentions_declaration(&arg, &declaration))
++    })
++}
++
++/// Whether `declaration` is the class `ty` is, or a class bindgen reaches
++/// from it parsing it: through an argument it is written with or has, a
++/// pointee, element, parameter or return type, or what a typedef or
++/// elaborated name stands for.
++///
++/// The written form is walked as well as the canonical one because bindgen
++/// parses the written one: `A<B<W<int>>>`, for `template <class T> using A =
++/// W<int>` and `template <class T> using B = V<int>`, has the canonical
++/// argument `V<int>`, and bindgen instantiates `V` with `W<int>`.
++fn mentions_declaration(ty: &clang::Type, declaration: &Cursor) -> bool {
++    use clang_sys::*;
++
++    if !ty.is_valid() {
++        return false;
++    }
++    let mentions = |inner: Option<clang::Type>| {
++        inner.is_some_and(|inner| mentions_declaration(&inner, declaration))
++    };
++    let canonical = ty.canonical_type();
++    if canonical.kind() == CXType_Record &&
++        canonical.declaration() == *declaration
++    {
++        return true;
++    }
++    let in_arguments = |t: &clang::Type| {
++        t.template_args().is_some_and(|mut args| {
++            args.any(|arg| mentions_declaration(&arg, declaration))
++        })
++    };
++    if in_arguments(ty) || (canonical != *ty && in_arguments(&canonical)) {
++        return true;
++    }
++    match ty.kind() {
++        CXType_Elaborated => mentions(Some(ty.named())),
++        CXType_Typedef => mentions(ty.declaration().typedef_type()),
++        CXType_Pointer |
++        CXType_BlockPointer |
++        CXType_MemberPointer |
++        CXType_LValueReference |
++        CXType_RValueReference => mentions(ty.pointee_type()),
++        CXType_ConstantArray |
++        CXType_IncompleteArray |
++        CXType_VariableArray |
++        CXType_DependentSizedArray |
++        CXType_Vector => mentions(ty.elem_type()),
++        CXType_FunctionProto | CXType_FunctionNoProto => {
++            mentions(ty.ret_type()) ||
++                ty.args().is_some_and(|args| {
++                    args.iter()
++                        .any(|arg| mentions_declaration(arg, declaration))
++                })
++        }
++        _ => false,
++    }
++}
++
+ /// Whether `declaration` is declared in namespace `std` itself.
+ ///
+ /// A standard library puts its declarations in an inline namespace inside
