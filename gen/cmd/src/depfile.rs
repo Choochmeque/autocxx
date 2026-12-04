@@ -166,6 +166,28 @@ mod tests {
         assert_eq!(contents, "a/b: c/d \\\n  e/f\n\nz: c/d \\\n  e/f\n\n");
     }
 
+    /// `--outdir` takes any path the OS accepts, but a depfile is text: a
+    /// path it cannot spell is an error from `write`, not a panic.
+    #[cfg(unix)]
+    #[test]
+    fn test_non_utf8_output_is_an_error() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let tmp_dir = tempdir().unwrap();
+        let f = tmp_dir.path().join("depfile.d");
+        let mut df = Depfile::new(&f).unwrap();
+        df.add_output(
+            &tmp_dir
+                .path()
+                .join(OsStr::from_bytes(b"out\xff"))
+                .join("gen0.cc"),
+        );
+        df.add_dependency(&tmp_dir.path().join("c/d"));
+        let err = df.write().unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("gen0.cc"), "{err}");
+    }
+
     /// The two conventions the callers use - the preprocessor's absolute
     /// header paths, and an input `.rs` named on the command line relative to
     /// the working directory - describe the same file the same way, and
