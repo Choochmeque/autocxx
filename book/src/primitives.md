@@ -33,7 +33,7 @@ wraps, so `println!("{}", ffi::some_count())` works without reaching for `.0`.
 A character type such as `c_uchar` prints its value as a number, which is what
 the wrapped type is.
 
-### Inside a `unique_ptr`
+## Inside a `unique_ptr`
 
 `cxx` will not put one of its own integer types inside a `UniquePtr`, so a
 `std::unique_ptr<uint32_t>` arrives as a `UniquePtr<autocxx::c_u32>` rather
