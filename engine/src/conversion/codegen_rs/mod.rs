@@ -311,6 +311,7 @@ impl<'a> RsCodeGenerator<'a> {
             original_name_map: CppNameMap::new_from_apis(
                 &all_apis,
                 &inputs.parse_observations.shadowed_types,
+                &inputs.parse_observations.shadowed_classes,
             ),
             config,
             header_name,
@@ -442,7 +443,7 @@ impl<'a> RsCodeGenerator<'a> {
             self.names_duplicated_by_bindgen,
         );
         bindgen_sanitizer::remove_unbound_type_aliases(&mut self.bindgen_mod);
-        bindgen_sanitizer::remove_unwanted_defaults(&mut self.bindgen_mod);
+        bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
         self.bindgen_mod.vis = parse_quote! {};
@@ -4394,7 +4395,7 @@ mod map_surface_tests {
             unsafe_policy: &policy,
             include_list: &[],
             bindgen_mod: parse_quote! { mod bindgen {} },
-            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new()),
+            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new(), &HashSet::new()),
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
@@ -4531,7 +4532,7 @@ mod map_surface_tests {
             unsafe_policy: &policy,
             include_list: &[],
             bindgen_mod: parse_quote! { mod bindgen {} },
-            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new()),
+            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new(), &HashSet::new()),
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
@@ -4621,7 +4622,7 @@ mod map_surface_tests {
             unsafe_policy: &policy,
             include_list: &[],
             bindgen_mod: parse_quote! { mod bindgen {} },
-            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new()),
+            original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new(), &HashSet::new()),
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,

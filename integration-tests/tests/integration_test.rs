@@ -23824,10 +23824,6 @@ fn test_pod_constant() {
 
 /// A namespace-scope variable with internal linkage has no symbol to link
 /// against, so we must say so rather than emitting Rust which fails to link.
-///
-/// We can only say it where the ABI tells us: MSVC decorates internal and
-/// external linkage identically, so there the failure is the link error we
-/// were trying to spare the user.
 #[test]
 fn test_pod_constant_internal_linkage() {
     let hdr = indoc! {"
@@ -23838,25 +23834,14 @@ fn test_pod_constant_internal_linkage() {
         const Bob BOB = Bob { 10 };
     "};
     let rs = quote! {};
-    if cfg!(target_env = "msvc") {
-        // MSVC mangling can't distinguish internal from external linkage,
-        // so autocxx is permissive there — and the build then SUCCEEDS,
-        // because the generated C++ TU includes this header and so owns
-        // its very own internal-linkage copy of the variable, which
-        // satisfies the link. That copy is a distinct object from any
-        // other TU's (the address-identity caveat documented in the
-        // book); with everything in one TU here, it simply works.
-        run_test("", hdr, rs, &["BOB"], &["Bob"]);
-    } else {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            rs,
-            &["BOB"],
-            &["Bob"],
-            "StaticDataWithInternalLinkage",
-        );
-    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        rs,
+        &["BOB"],
+        &["Bob"],
+        "StaticDataWithInternalLinkage",
+    );
 }
 
 #[test]
@@ -23912,25 +23897,36 @@ fn test_pod_static_internal_linkage() {
         static Bob BOB = Bob { 10 };
     "};
     let rs = quote! {};
-    if cfg!(target_env = "msvc") {
-        // MSVC mangling can't distinguish internal from external linkage,
-        // so autocxx is permissive there — and the build then SUCCEEDS,
-        // because the generated C++ TU includes this header and so owns
-        // its very own internal-linkage copy of the variable, which
-        // satisfies the link. That copy is a distinct object from any
-        // other TU's (the address-identity caveat documented in the
-        // book); with everything in one TU here, it simply works.
-        run_test("", hdr, rs, &["BOB"], &["Bob"]);
-    } else {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            rs,
-            &["BOB"],
-            &["Bob"],
-            "StaticDataWithInternalLinkage",
-        );
-    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        rs,
+        &["BOB"],
+        &["Bob"],
+        "StaticDataWithInternalLinkage",
+    );
+}
+
+/// As `test_pod_static_internal_linkage`, inside a namespace.
+#[test]
+fn test_namespaced_pod_static_internal_linkage() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Bob {
+            uint32_t a;
+        };
+        namespace A {
+            static Bob BOB = Bob { 10 };
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["A::BOB"],
+        &["Bob"],
+        "StaticDataWithInternalLinkage",
+    );
 }
 
 #[test]
@@ -24138,12 +24134,7 @@ fn test_non_pod_constant_of_templated_type_is_refused() {
 }
 
 /// The internal-linkage story for a variable of non-POD type, which is the POD
-/// one unchanged: autocxx says so where the ABI tells it, and on MSVC - where
-/// internal and external linkage decorate alike - it cannot, so the getter is
-/// generated and reads the generated C++ TU's own copy of the variable. That
-/// copy is a distinct object from any other TU's, which is the same
-/// address-identity caveat `test_pod_constant_internal_linkage` records; with
-/// everything in one TU here, it simply works.
+/// one unchanged.
 #[test]
 fn test_non_pod_constant_internal_linkage() {
     let hdr = indoc! {"
@@ -24155,23 +24146,14 @@ fn test_non_pod_constant_internal_linkage() {
         };
         const Bob BOB(\"hello\");
     "};
-    if cfg!(target_env = "msvc") {
-        let rs = quote! {
-            let bob = ffi::BOB();
-            let bob = unsafe { &*bob.as_ref().unwrap().get() };
-            assert_eq!(bob.get().to_str().unwrap(), "hello");
-        };
-        run_test("", hdr, rs, &["BOB", "Bob"], &[]);
-    } else {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            quote! {},
-            &["BOB", "Bob"],
-            &[],
-            "StaticDataWithInternalLinkage",
-        );
-    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["BOB", "Bob"],
+        &[],
+        "StaticDataWithInternalLinkage",
+    );
 }
 
 /// A static data member of non-POD type is turned down. Its getter would have
@@ -32430,11 +32412,7 @@ fn test_private_inheritance() {
 // explicit `generate!` (google/autocxx#1269) - and use a variable as a
 // convenient ungeneratable item. The variable is an array, which no target can
 // re-export and no getter can be written for, so the reason is the same
-// everywhere. An internal-linkage variable would not do: MSVC decorates
-// internal and external linkage alike, so autocxx cannot tell there, and the
-// generated C++ TU's own copy of such a variable satisfies the build - see
-// `test_pod_constant_internal_linkage` and
-// `test_non_pod_constant_internal_linkage`.
+// everywhere.
 
 #[test]
 fn test_error_generated_for_static_data() {
@@ -49838,10 +49816,10 @@ fn test_pod_struct_with_padding_built_by_literal() {
 /// enum's derive list, which rustc rejects outright: E0665, because bindgen
 /// marks no variant `#[default]`.
 ///
-/// It happens because bindgen's `lookup_can_derive_default` treats an item its
-/// derive analysis never visited as derivable, and an enum nested inside a
-/// class autocxx makes opaque - as it does the standard library's internals -
-/// is exactly such an item. This fixture stands in for the libstdc++ shape
+/// It happened because bindgen's derive analysis answers yes for an enum it
+/// treats as opaque or never visited, and an enum nested inside a class
+/// autocxx makes opaque - as it does the standard library's internals - is
+/// such an item. This fixture stands in for the libstdc++ shape
 /// that broke CI (an anonymous enum inside `std::_Rb_tree`) without depending
 /// on any particular standard library being installed.
 fn test_no_default_derive_on_enum_in_opaqued_class() {
@@ -49862,6 +49840,20 @@ fn test_no_default_derive_on_enum_in_opaqued_class() {
     "};
     // Nothing to call - the generated bindings simply have to compile.
     run_test("", hdr, quote! {}, &["Wrapper", "read_wrapper"], &[]);
+}
+
+/// The same for an enum which is opaque by its own name rather than by its
+/// class's, and which a function bound here takes.
+#[test]
+fn test_no_default_derive_on_enum_opaqued_by_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace std {
+        enum _Mode { MODE_A = 1, MODE_B = 2 };
+        }
+        inline uint32_t mode_value(std::_Mode m) { return static_cast<uint32_t>(m); }
+    "};
+    run_test("", hdr, quote! {}, &["mode_value"], &[]);
 }
 
 /// A struct mixing bitfields with an ordinary field, for the tests below.
@@ -52376,6 +52368,33 @@ fn test_elab_shadowed_union() {
         Some(Box::new(CppMatcher::new(
             &["typedef union ::fx_holder fx_holder_autocxx_unshadowed;"],
             &[],
+        ))),
+        None,
+    );
+}
+
+/// A shadowed type C++ defined as a `class`. The unshadowing alias names it
+/// with the same class-key.
+#[test]
+fn test_elab_shadowed_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class fx_klass {
+        public:
+            uint32_t x;
+        };
+        inline uint32_t fx_klass(uint32_t v) { return v; }
+        inline uint32_t read_klass(const class fx_klass& k) { return k.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["fx_klass", "read_klass"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["typedef class ::fx_klass fx_klass_autocxx_unshadowed;"],
+            &["typedef struct ::fx_klass"],
         ))),
         None,
     );

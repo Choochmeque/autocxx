@@ -1,0 +1,145 @@
+Subject: Report the class-key of every struct, class and union
+
+bindgen generates a Rust `struct` for a C++ `class` and a C++ `struct`
+alike, and nothing it reports says which of the two the type was
+declared with. The keys are interchangeable in an elaborated type
+specifier, but a consumer which writes one back to C++ - `typedef struct
+stat stat_t;` to reach a type a same-named function hides - draws
+`-Wmismatched-tags` from clang and C4099 from MSVC when it guesses wrong,
+and has no way to guess right.
+
+Record on `CompInfo` the class-key of the definition (or of the
+declaration, for a type never defined), reading a class template's from
+its templated declaration, and report it through an additive
+`ParseCallbacks::denote_class_key` with a public `ClassKey` enum. The
+generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -1,7 +1,7 @@
+ //! A public API for more fine-grained customization of bindgen behavior.
+ 
+ pub use crate::ir::analysis::DeriveTrait;
+-pub use crate::ir::comp::{MethodKind, SpecialMemberKind};
++pub use crate::ir::comp::{ClassKey, MethodKind, SpecialMemberKind};
+ pub use crate::ir::derive::CanDerive as ImplementsTrait;
+ pub use crate::ir::function::{
+     Deprecation, ExceptionSpecification, ExceptionSpecifications, RefQualifier,
+@@ -638,6 +638,15 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report the class-key C++ defined a struct, class or union with.
++    ///
++    /// bindgen generates a `struct` for a C++ `class` and a C++ `struct`
++    /// alike. The two keys mean the same thing in an elaborated type
++    /// specifier, but a consumer which writes one back to C++ draws
++    /// `-Wmismatched-tags` from clang, or C4099 from MSVC, by naming a type
++    /// with the key it was not declared with.
++    fn denote_class_key(&self, _id: DiscoveredItemId, _class_key: ClassKey) {}
++
+     /// Report one declaration that qualified name lookup at namespace scope
+     /// finds under a function's name: a function, a function template or a
+     /// using-declaration.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -3188,6 +3188,8 @@ impl CodeGenerator for CompInfo {
+             },
+         });
+ 
++        ctx.options()
++            .for_each_callback(|cb| cb.denote_class_key(id, self.class_key()));
+         utils::report_data_members(ctx, id, self);
+         utils::report_using_declarations(ctx, id, self);
+         utils::report_member_function_templates(ctx, id, self);
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -31,6 +31,17 @@ pub(crate) enum CompKind {
+     Union,
+ }
+ 
++/// The class-key a C++ class was defined with.
++#[derive(Debug, Copy, Clone, PartialEq, Eq)]
++pub enum ClassKey {
++    /// `struct`.
++    Struct,
++    /// `class`.
++    Class,
++    /// `union`.
++    Union,
++}
++
+ /// The kind of C++ method.
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+ pub enum MethodKind {
+@@ -1474,6 +1485,10 @@ pub(crate) struct CompInfo {
+     /// Used to indicate when a struct has been forward declared. Usually used
+     /// in headers so that APIs can't modify them directly.
+     is_forward_declaration: bool,
++
++    /// The class-key the definition was written with, or the declaration
++    /// where there is no definition.
++    class_key: ClassKey,
+ }
+ 
+ impl CompInfo {
+@@ -1504,6 +1519,10 @@ impl CompInfo {
+             packed_attr: false,
+             found_unknown_attr: false,
+             is_forward_declaration: false,
++            class_key: match kind {
++                CompKind::Struct => ClassKey::Struct,
++                CompKind::Union => ClassKey::Union,
++            },
+         }
+     }
+ 
+@@ -1665,6 +1684,11 @@ impl CompInfo {
+         self.kind
+     }
+ 
++    /// The class-key C++ defined this type with.
++    pub(crate) fn class_key(&self) -> ClassKey {
++        self.class_key
++    }
++
+     /// Is this a union?
+     pub(crate) fn is_union(&self) -> bool {
+         self.kind() == CompKind::Union
+@@ -1724,6 +1748,10 @@ impl CompInfo {
+         debug!("CompInfo::from_ty({kind:?}, {cursor:?})");
+ 
+         let mut ci = CompInfo::new(kind);
++        ci.class_key = Self::class_key_from_cursor(
++            &cursor.definition().unwrap_or(cursor),
++            kind,
++        );
+         ci.visibility = Visibility::from(cursor.access_specifier());
+         ci.is_forward_declaration =
+             location.map_or(true, |cur| match cur.kind() {
+@@ -2124,6 +2152,25 @@ impl CompInfo {
+         Ok(ci)
+     }
+ 
++    fn class_key_from_cursor(
++        cursor: &clang::Cursor,
++        kind: CompKind,
++    ) -> ClassKey {
++        use clang_sys::*;
++        let cursor_kind = match cursor.kind() {
++            CXCursor_ClassTemplate |
++            CXCursor_ClassTemplatePartialSpecialization => {
++                cursor.template_kind()
++            }
++            other => other,
++        };
++        match (kind, cursor_kind) {
++            (CompKind::Union, _) => ClassKey::Union,
++            (CompKind::Struct, CXCursor_ClassDecl) => ClassKey::Class,
++            (CompKind::Struct, _) => ClassKey::Struct,
++        }
++    }
++
+     fn kind_from_cursor(
+         cursor: &clang::Cursor,
+     ) -> Result<CompKind, ParseError> {

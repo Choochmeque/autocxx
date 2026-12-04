@@ -27,6 +27,7 @@ mod type_helpers;
 mod utilities;
 
 pub(crate) use super::parse_callbacks::CppOriginalName;
+use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::FnAnalyzer;
 use autocxx_parser::{
@@ -180,8 +181,16 @@ impl<'a> BridgeConverter<'a> {
                 // analysis and garbage collection drop that context, but the
                 // Rust codegen needs it to repair the bindgen mod.
                 let names_duplicated_by_bindgen = find_names_duplicated_by_bindgen(&apis);
+                let shadowed_classes = shadowed_types
+                    .iter()
+                    .filter(|name| {
+                        parse_callback_results.get_class_key(name) == Some(ClassKey::Class)
+                    })
+                    .cloned()
+                    .collect();
                 let parse_observations = ParseObservations {
                     shadowed_types,
+                    shadowed_classes,
                     names_duplicated_by_bindgen,
                 };
                 // We now enter various analysis phases.
@@ -326,6 +335,7 @@ impl<'a> BridgeConverter<'a> {
                     &cxxgen_header_name,
                     &CppCodegenInputs {
                         shadowed_types: &parse_observations.shadowed_types,
+                        shadowed_classes: &parse_observations.shadowed_classes,
                         wchar_t_size: self.wchar_t_size,
                         parse_cplusplus: self.parse_cplusplus,
                         exception_classes: &exception_classes,
@@ -364,6 +374,9 @@ pub(crate) struct ParseObservations {
     /// The type names C++ won't look up unqualified because a variable or
     /// function of the same name hides them, per [`find_shadowed_types`].
     pub(crate) shadowed_types: HashSet<QualifiedName>,
+    /// Those of [`Self::shadowed_types`] which C++ defined with the class-key
+    /// `class`, which the elaborated type specifier naming one has to repeat.
+    pub(crate) shadowed_classes: HashSet<QualifiedName>,
     /// The names bindgen defined more than once, per
     /// [`find_names_duplicated_by_bindgen`].
     pub(crate) names_duplicated_by_bindgen: HashSet<QualifiedName>,
@@ -373,6 +386,8 @@ pub(crate) struct ParseObservations {
 pub(crate) struct CppCodegenInputs<'a> {
     /// See [`ParseObservations::shadowed_types`].
     pub(crate) shadowed_types: &'a HashSet<QualifiedName>,
+    /// See [`ParseObservations::shadowed_classes`].
+    pub(crate) shadowed_classes: &'a HashSet<QualifiedName>,
     /// The width of `wchar_t` the bindings were generated for.
     pub(crate) wchar_t_size: u32,
     /// `__cplusplus` as clang had it while parsing. See [`crate::cpp_standard`].

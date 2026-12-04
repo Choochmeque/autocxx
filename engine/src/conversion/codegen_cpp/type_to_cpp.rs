@@ -72,10 +72,10 @@ const UNSHADOWING_ROLE: &str = "unshadowed";
 /// brought in with `extern_cpp_type!` take their identity from the other bridge
 /// and so are deliberately left alone here.
 pub(crate) struct UnshadowingAlias {
-    /// `struct` or `enum`. Must agree in kind with the declaration, except that
-    /// `struct` and `class` are interchangeable (we always say `struct`, and
-    /// suppress the resulting `-Wmismatched-tags` where the type was declared
-    /// as a `class`).
+    /// `struct`, `class`, `union` or `enum`: the class-key C++ defined the type
+    /// with. `struct` and `class` are interchangeable here, but the other one
+    /// draws `-Wmismatched-tags` from clang and C4099 from MSVC, which the
+    /// typedef's pragmas silence only for a header that mixes the two itself.
     pub(crate) tag: &'static str,
     /// The C++ name of the type as it would be spelled without the alias, e.g.
     /// `ns::bar` or `ns::Outer::Inner`.
@@ -99,10 +99,12 @@ pub(crate) struct CppNameMap {
 impl CppNameMap {
     /// Look through the APIs we've found to assemble the original name
     /// map. `shadowed_types` is the set of names which C++ won't look
-    /// up as types, per [`crate::conversion::parse::find_shadowed_types`].
+    /// up as types, per [`crate::conversion::parse::find_shadowed_types`], and
+    /// `shadowed_classes` those of them C++ defined as a `class`.
     pub(crate) fn new_from_apis<T: AnalysisPhase>(
         apis: &ApiVec<T>,
         shadowed_types: &HashSet<QualifiedName>,
+        shadowed_classes: &HashSet<QualifiedName>,
     ) -> Self {
         let original_names: HashMap<_, _> = apis
             .iter()
@@ -122,6 +124,11 @@ impl CppNameMap {
                 // all.
                 let tag = match api {
                     Api::Struct { details, .. } if is_union(&details.item) => "union",
+                    Api::Struct { .. } | Api::ForwardDeclaration { .. }
+                        if shadowed_classes.contains(api.name()) =>
+                    {
+                        "class"
+                    }
                     Api::Struct { .. } | Api::ForwardDeclaration { .. } => "struct",
                     Api::Enum { .. } => "enum",
                     _ => return None,
@@ -148,7 +155,7 @@ impl CppNameMap {
     /// unshadowing aliases don't exist yet at that point and would only make
     /// those keys harder to match up.
     pub(crate) fn new_for_analysis<T: AnalysisPhase>(apis: &ApiVec<T>) -> Self {
-        Self::new_from_apis(apis, &HashSet::new())
+        Self::new_from_apis(apis, &HashSet::new(), &HashSet::new())
     }
 
     /// The aliases we need to emit typedefs for, in the order the types were

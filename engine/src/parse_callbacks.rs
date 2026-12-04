@@ -11,12 +11,13 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
-    BaseClassInfo, BaseKind, CallOperatorInfo, ComparisonOperator, ComparisonOperatorInfo,
-    ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem, DiscoveredItemId,
-    ExceptionSpecification, ExceptionSpecifications, Explicitness, MemberFunctionTemplateInfo,
-    MethodKind, NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier,
-    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, Visibility,
+    BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
+    ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
+    DiscoveredItemId, ExceptionSpecification, ExceptionSpecifications, Explicitness,
+    MemberFunctionTemplateInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
+    OverloadSetMemberKind, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
+    StandardFunctorSpecializationInfo, TemplateMemberFunctionInfo, TypeLayout,
+    UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -476,6 +477,12 @@ pub(crate) struct UnindexedParseCallbackResults {
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
+    /// Kept apart from `names`: a variable may share its name with a type in
+    /// the same scope, and the index built from `names` answers one item per
+    /// name.
+    variable_names: HashMap<DiscoveredItemId, String>,
+    variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
+    class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
@@ -540,6 +547,32 @@ impl UnindexedParseCallbackResults {
                 })
             })
             .collect();
+        let class_keys = self
+            .class_keys
+            .iter()
+            .filter_map(|(id, class_key)| {
+                Some((
+                    NameAndParent {
+                        parent: *self.mods_for_items.get(id)?,
+                        name: self.names.get(id)?.clone(),
+                    },
+                    *class_key,
+                ))
+            })
+            .collect();
+        let variable_linkages = self
+            .variable_linkages
+            .iter()
+            .filter_map(|(id, linkage)| {
+                Some((
+                    NameAndParent {
+                        parent: *self.mods_for_items.get(id)?,
+                        name: self.variable_names.get(id)?.clone(),
+                    },
+                    *linkage,
+                ))
+            })
+            .collect();
 
         let bases = self
             .bases
@@ -597,6 +630,8 @@ impl UnindexedParseCallbackResults {
             results: self,
             exception_specifications_are_part_of_the_type,
             index,
+            variable_linkages,
+            class_keys,
             bases,
             using_declarations,
             template_member_functions,
@@ -669,6 +704,8 @@ pub(crate) struct ParseCallbackResults {
     /// [`Self::get_exception_specification`] can resolve a `noexcept(expr)`.
     exception_specifications_are_part_of_the_type: bool,
     index: HashMap<NameAndParent, DiscoveredItemId>,
+    variable_linkages: HashMap<NameAndParent, VariableLinkage>,
+    class_keys: HashMap<NameAndParent, ClassKey>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -766,6 +803,32 @@ impl ParseCallbackResults {
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
+    }
+
+    /// The class-key C++ defined a struct, class or union with.
+    ///
+    /// Not through [`Self::id_by_name`]: a type whose name a function shares
+    /// is exactly the one whose class-key matters, and that index answers the
+    /// function.
+    pub(crate) fn get_class_key(&self, name: &QualifiedName) -> Option<ClassKey> {
+        let parent = self.mod_id_by_namespace(name.get_namespace())?;
+        self.class_keys
+            .get(&NameAndParent {
+                parent,
+                name: name.get_final_item().to_string(),
+            })
+            .copied()
+    }
+
+    /// The linkage C++ gave a variable bindgen declared as an `extern` static.
+    pub(crate) fn get_variable_linkage(&self, name: &QualifiedName) -> Option<VariableLinkage> {
+        let parent = self.mod_id_by_namespace(name.get_namespace())?;
+        self.variable_linkages
+            .get(&NameAndParent {
+                parent,
+                name: name.get_final_item().to_string(),
+            })
+            .copied()
     }
 
     /// The ref-qualifier C++ declared a member function with, where it wrote
@@ -1120,6 +1183,12 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             } => {
                 self.results.borrow_mut().names.insert(id, final_name);
             }
+            DiscoveredItem::Variable { final_name } => {
+                self.results
+                    .borrow_mut()
+                    .variable_names
+                    .insert(id, final_name);
+            }
             DiscoveredItem::Mod {
                 final_name,
                 parent_id,
@@ -1182,6 +1251,17 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_class_key(&self, id: DiscoveredItemId, class_key: ClassKey) {
+        self.results.borrow_mut().class_keys.insert(id, class_key);
+    }
+
+    fn denote_variable_linkage(&self, id: DiscoveredItemId, linkage: VariableLinkage) {
+        self.results
+            .borrow_mut()
+            .variable_linkages
+            .insert(id, linkage);
     }
 
     fn denote_ref_qualifier(&self, id: DiscoveredItemId, ref_qualifier: RefQualifier) {
@@ -1416,11 +1496,11 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_exception_specification, AutocxxParseCallbacks, ComparisonOperator,
+        resolve_exception_specification, AutocxxParseCallbacks, ClassKey, ComparisonOperator,
         ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
         ExceptionSpecifications, FunctorSpecialization, ParseCallbackResults, ParseCallbacks,
         RefQualifier, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-        UnindexedParseCallbackResults,
+        UnindexedParseCallbackResults, VariableLinkage,
     };
     use crate::types::QualifiedName;
     use std::{cell::RefCell, rc::Rc};
@@ -1521,6 +1601,136 @@ mod tests {
             assert_eq!(
                 results.get_ref_qualifier(&QualifiedName::new_from_cpp_name(name)),
                 ref_qualifier,
+                "{name}"
+            );
+        }
+    }
+
+    /// A variable's linkage is found by its name and namespace, beside a type
+    /// of the same name and a variable of the same name elsewhere; one
+    /// reported with none has none.
+    #[test]
+    fn variable_linkages_are_found_by_name_and_namespace() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        let ns = DiscoveredItemId::new(1);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        callbacks.new_item_found(
+            ns,
+            DiscoveredItem::Mod {
+                final_name: "ns".to_string(),
+                parent_id: Some(root),
+            },
+            None,
+        );
+        let stat = DiscoveredItemId::new(2);
+        callbacks.new_item_found(
+            stat,
+            DiscoveredItem::Struct {
+                original_name: Some("stat".to_string()),
+                final_name: "stat".to_string(),
+            },
+            None,
+        );
+        callbacks.denote_cpp_name(stat, Some("stat"), Some(root));
+        for (id, parent, name, linkage) in [
+            (3, root, "stat", Some(VariableLinkage::External)),
+            (4, ns, "stat", Some(VariableLinkage::Internal)),
+            (5, ns, "anon", Some(VariableLinkage::UniqueExternal)),
+            (6, root, "unreported", None),
+        ] {
+            let id = DiscoveredItemId::new(id);
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Variable {
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            callbacks.denote_cpp_name(id, Some(name), Some(parent));
+            if let Some(linkage) = linkage {
+                callbacks.denote_variable_linkage(id, linkage);
+            }
+        }
+        drop(callbacks);
+        let results = Rc::try_unwrap(results).unwrap().into_inner().index(true);
+        for (name, linkage) in [
+            ("stat", Some(VariableLinkage::External)),
+            ("ns::stat", Some(VariableLinkage::Internal)),
+            ("ns::anon", Some(VariableLinkage::UniqueExternal)),
+            ("unreported", None),
+            ("ns::missing", None),
+        ] {
+            assert_eq!(
+                results.get_variable_linkage(&QualifiedName::new_from_cpp_name(name)),
+                linkage,
+                "{name}"
+            );
+        }
+        assert!(results
+            .get_original_name(&QualifiedName::new_from_cpp_name("stat"))
+            .is_some());
+    }
+
+    /// A type's class-key is found by its name even where a function of the
+    /// same name hides it, which is when it is needed.
+    #[test]
+    fn class_keys_are_found_beside_a_function_of_the_same_name() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let (klass, function, plain) = (
+            DiscoveredItemId::new(1),
+            DiscoveredItemId::new(2),
+            DiscoveredItemId::new(3),
+        );
+        for (id, name) in [(klass, "klass"), (plain, "plain")] {
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Struct {
+                    original_name: Some(name.to_string()),
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            callbacks.denote_cpp_name(id, Some(name), Some(root));
+        }
+        callbacks.denote_class_key(klass, ClassKey::Class);
+        callbacks.denote_class_key(plain, ClassKey::Struct);
+        callbacks.new_item_found(
+            function,
+            DiscoveredItem::Function {
+                final_name: "klass_bindgen_original".to_string(),
+            },
+            None,
+        );
+        callbacks.denote_cpp_name(function, Some("klass"), Some(root));
+        drop(callbacks);
+        let results = Rc::try_unwrap(results).unwrap().into_inner().index(true);
+        for (name, class_key) in [
+            ("klass", Some(ClassKey::Class)),
+            ("plain", Some(ClassKey::Struct)),
+            ("missing", None),
+        ] {
+            assert_eq!(
+                results.get_class_key(&QualifiedName::new_from_cpp_name(name)),
+                class_key,
                 "{name}"
             );
         }

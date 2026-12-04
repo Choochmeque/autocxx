@@ -21,6 +21,7 @@ use crate::conversion::{
 };
 use crate::minisyn::{minisynize_punctuated, minisynize_vec};
 use crate::types::strip_bindgen_original_suffix_from_ident;
+use crate::vendored_bindgen::callbacks::VariableLinkage;
 use crate::ParseCallbackResults;
 use crate::{
     conversion::ConvertErrorFromCpp,
@@ -32,7 +33,6 @@ use syn::{
     MetaNameValue, PathArguments, Stmt, Type,
 };
 
-use super::linkage::{linkage_from_link_name, CppLinkage};
 use super::parse_bindgen::api_name;
 use super::ref_qualifier::CppRefQualifier;
 
@@ -124,7 +124,10 @@ impl<'a> ParseForeignMod<'a> {
                 // already declared it for us within the mod which we emit
                 // verbatim, so all we need to do is note it as an API so that
                 // we re-export it - see google/autocxx#93.
-                let cpp_ty = analyze_static(&item.attrs, &item.ty, &item.ident).map_err(|e| {
+                let linkage = self
+                    .parse_callback_results
+                    .get_variable_linkage(&QualifiedName::new(&self.ns, item.ident.clone().into()));
+                let cpp_ty = analyze_static(linkage, &item.ty, &item.ident).map_err(|e| {
                     ConvertErrorWithContext(
                         e,
                         Some(ErrorContext::new_for_item(item.ident.clone().into())),
@@ -196,6 +199,17 @@ impl<'a> ParseForeignMod<'a> {
 /// Decide whether we can re-export a variable with static storage duration,
 /// and if so what its C++ type is.
 ///
+/// We expose a C++ variable to Rust by re-exporting the `extern "C"` static
+/// which `bindgen` declared for it, which works only if there is a symbol for
+/// the linker to resolve. A variable with internal linkage - `static` at
+/// namespace scope, `const` at namespace scope (which is implicitly `static`
+/// in C++), or anything in an anonymous namespace - has no such symbol. It is
+/// a separate object in every translation unit which includes the header, and
+/// in a translation unit which doesn't use it the compiler emits nothing at
+/// all. Re-exporting it produces an undefined symbol error at link time, which
+/// is a poor way to learn that autocxx can't do this. See google/autocxx#93.
+/// `linkage` is what bindgen reported; `None` if it reported nothing.
+///
 /// We can only do it if there will be a symbol to link against, and if
 /// `bindgen`'s declaration of the variable names a type which our own output
 /// mod exposes unchanged. The type is a path either rooted at `root` (a C++
@@ -216,7 +230,7 @@ impl<'a> ParseForeignMod<'a> {
 /// and the wrong kind. See [`ConvertErrorFromCpp::LongDouble`] and
 /// [`ConvertErrorFromCpp::Float128`].
 fn analyze_static(
-    attrs: &[Attribute],
+    linkage: Option<VariableLinkage>,
     ty: &Type,
     ident: &Ident,
 ) -> Result<Option<QualifiedName>, ConvertErrorFromCpp> {
@@ -237,7 +251,10 @@ fn analyze_static(
     if is_volatile_qualified(ty) {
         return Err(ConvertErrorFromCpp::VolatileVariable(ident.to_string()));
     }
-    if linkage_from_link_name(link_name_from_attrs(attrs).as_deref()) == CppLinkage::Internal {
+    if matches!(
+        linkage,
+        Some(VariableLinkage::Internal | VariableLinkage::UniqueExternal)
+    ) {
         return Err(ConvertErrorFromCpp::StaticDataWithInternalLinkage(
             ident.to_string(),
         ));

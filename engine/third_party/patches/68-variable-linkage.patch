@@ -1,0 +1,166 @@
+Subject: Report the linkage of every variable declared as an extern static
+
+bindgen declares a C++ variable as an `extern` static whatever its linkage,
+but only a variable with external linkage has a symbol another translation
+unit can link against. A `static` variable, a non-`extern` `const` one at
+namespace scope or one in an anonymous namespace exists separately in each
+translation unit which uses it, and in none which does not, so binding it
+leaves an undefined symbol for the linker to report. The mangled name a
+`#[link_name]` carries says which it is under the Itanium ABI and not under
+Microsoft's, which decorates an internal variable as it does an external
+one.
+
+Record `clang_getCursorLinkage` on `Var` for a variable C++ declared and
+report it through an additive `ParseCallbacks::denote_variable_linkage`,
+with a public `VariableLinkage` mirroring libclang's kinds. The variable's
+original name and enclosing module are reported through
+`ParseCallbacks::denote_cpp_name`, as they are for a type or a function, so
+that a consumer can tell apart variables of one name in different
+namespaces. The generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -9,6 +9,7 @@ pub use crate::ir::function::{
+ };
+ pub use crate::ir::enum_ty::{EnumVariantCustomBehavior, EnumVariantValue};
+ pub use crate::ir::int::IntKind;
++pub use crate::ir::var::VariableLinkage;
+ pub use cexpr::token::Kind as TokenKind;
+ pub use cexpr::token::Token;
+ use std::fmt;
+@@ -621,6 +622,22 @@ pub trait ParseCallbacks: fmt::Debug {
+     ) {
+     }
+ 
++    /// Report the linkage of a variable bindgen declares as an `extern`
++    /// static.
++    ///
++    /// bindgen declares a variable the same way whatever its linkage, but only
++    /// one with external linkage has a symbol to link against: a `static`
++    /// variable, a non-`extern` `const` one at namespace scope or one in an
++    /// anonymous namespace exists separately in each translation unit, if at
++    /// all. The mangled name in a `#[link_name]` encodes the difference on some
++    /// ABIs and not on others.
++    fn denote_variable_linkage(
++        &self,
++        _id: DiscoveredItemId,
++        _linkage: VariableLinkage,
++    ) {
++    }
++
+     /// Report one declaration that qualified name lookup at namespace scope
+     /// finds under a function's name: a function, a function template or a
+     /// using-declaration.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -907,6 +907,13 @@ impl CodeGenerator for Var {
+                     final_name: canonical_name.clone(),
+                 }
+             });
++            utils::callback_with_cpp_name(ctx, item, Some(self.name()));
++            if let Some(linkage) = self.linkage() {
++                let id = DiscoveredItemId::new(item.id().as_usize());
++                ctx.options().for_each_callback(|cb| {
++                    cb.denote_variable_linkage(id, linkage);
++                });
++            }
+ 
+             let symbol: &str = self.link_name().unwrap_or_else(|| {
+                 let link_name =
+--- a/ir/var.rs
++++ b/ir/var.rs
+@@ -30,6 +30,24 @@ pub(crate) enum VarType {
+     String(Vec<u8>),
+ }
+ 
++/// The linkage C++ gave a variable, which says whether there is a symbol for
++/// it which code outside the translation unit can link against.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum VariableLinkage {
++    /// External linkage: one object, named by one symbol, shared by every
++    /// translation unit which declares it.
++    External,
++    /// External linkage within an anonymous namespace: unique to each
++    /// translation unit, so there is no symbol another can link against.
++    UniqueExternal,
++    /// Internal linkage, such as a `static` variable or a non-`extern` `const`
++    /// one at namespace scope: each translation unit has its own object, and
++    /// one which does not use it may emit nothing at all.
++    Internal,
++    /// No linkage at all.
++    None,
++}
++
+ /// A `Var` is our intermediate representation of a variable.
+ #[derive(Debug)]
+ pub(crate) struct Var {
+@@ -45,6 +63,8 @@ pub(crate) struct Var {
+     val: Option<VarType>,
+     /// Whether this variable is const.
+     is_const: bool,
++    /// The linkage of a variable C++ declared, as opposed to a macro.
++    linkage: Option<VariableLinkage>,
+ }
+ 
+ impl Var {
+@@ -56,6 +76,7 @@ impl Var {
+         ty: TypeId,
+         val: Option<VarType>,
+         is_const: bool,
++        linkage: Option<VariableLinkage>,
+     ) -> Var {
+         assert!(!name.is_empty());
+         Var {
+@@ -65,6 +86,7 @@ impl Var {
+             ty,
+             val,
+             is_const,
++            linkage,
+         }
+     }
+ 
+@@ -97,6 +119,11 @@ impl Var {
+     pub fn link_name(&self) -> Option<&str> {
+         self.link_name.as_deref()
+     }
++
++    /// The linkage C++ gave this variable, or `None` for a macro.
++    pub(crate) fn linkage(&self) -> Option<VariableLinkage> {
++        self.linkage
++    }
+ }
+ 
+ impl DotAttributes for Var {
+@@ -265,7 +292,7 @@ impl ClangSubItemParser for Var {
+                 let ty = Item::builtin_type(type_kind, true, ctx);
+ 
+                 Ok(ParseResult::New(
+-                    Var::new(name, None, None, ty, Some(val), true),
++                    Var::new(name, None, None, ty, Some(val), true, None),
+                     Some(cursor),
+                 ))
+             }
+@@ -365,8 +392,21 @@ impl ClangSubItemParser for Var {
+                 };
+ 
+                 let mangling = cursor_mangling(ctx, &cursor);
+-                let var =
+-                    Var::new(name, mangling, link_name, ty, value, is_const);
++                let linkage = match cursor.linkage() {
++                    CXLinkage_External => VariableLinkage::External,
++                    CXLinkage_UniqueExternal => VariableLinkage::UniqueExternal,
++                    CXLinkage_Internal => VariableLinkage::Internal,
++                    _ => VariableLinkage::None,
++                };
++                let var = Var::new(
++                    name,
++                    mangling,
++                    link_name,
++                    ty,
++                    value,
++                    is_const,
++                    Some(linkage),
++                );
+ 
+                 Ok(ParseResult::New(var, Some(cursor)))
+             }

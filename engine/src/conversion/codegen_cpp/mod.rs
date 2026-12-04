@@ -322,7 +322,11 @@ impl<'a> CppCodeGenerator<'a> {
         let mut gen = CppCodeGenerator {
             additional_functions: Vec::new(),
             inclusions,
-            original_name_map: CppNameMap::new_from_apis(apis, inputs.shadowed_types),
+            original_name_map: CppNameMap::new_from_apis(
+                apis,
+                inputs.shadowed_types,
+                inputs.shadowed_classes,
+            ),
             config,
             cpp_codegen_options,
             cxxgen_header_name,
@@ -372,11 +376,10 @@ impl<'a> CppCodeGenerator<'a> {
         if typedefs.is_empty() {
             return;
         }
-        // We always say `struct`, which is interchangeable with `class` in an
-        // elaborated type specifier, but bindgen doesn't tell us which of the
-        // two the type was declared with. Saying the wrong one is valid C++ but
-        // draws a warning, so silence it rather than make callers' `-Werror`
-        // builds depend on a distinction we can't see.
+        // The tag is the class-key of the type's definition. A header may also
+        // declare the type with the other key, and clang then compares against
+        // whichever declaration it did not silence, which a typedef here
+        // cannot know: the mismatch is the header's own, so it stays silenced.
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!(
                 indoc! {"
