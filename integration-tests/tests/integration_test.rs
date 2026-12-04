@@ -71368,3 +71368,1160 @@ fn test_exception_value_typedef_refused() {
         "typedef",
     );
 }
+
+/// The ranges most `iterable!` tests iterate: a class handing out its own
+/// `std::list`'s iterators, and the class it holds.
+const ITERABLE_INVENTORY: &str = indoc! {"
+    #include <list>
+    class Item {
+    public:
+        explicit Item(int v) : v_(v) {}
+        int value() const { return v_; }
+        bool operator<(const Item& other) const { return v_ < other.v_; }
+    private:
+        int v_;
+    };
+    class Inventory {
+    public:
+        Inventory() {
+            items_.emplace_back(1);
+            items_.emplace_back(2);
+            items_.emplace_back(3);
+        }
+        std::list<Item>::const_iterator begin() const { return items_.begin(); }
+        std::list<Item>::const_iterator end() const { return items_.end(); }
+    private:
+        std::list<Item> items_;
+    };
+"};
+
+/// A class with member `begin` and `end` gets `iter` and `IntoIterator for
+/// &Inventory`, yielding references to the objects the class holds, also
+/// through a `UniquePtr`. An item outlives the iterator it came from, the
+/// iterator stays exhausted, and the adaptors work.
+#[test]
+fn test_iterable_class_with_member_begin_end() {
+    run_test_ex(
+        "",
+        ITERABLE_INVENTORY,
+        quote! {
+            let inventory = ffi::Inventory::new().within_unique_ptr();
+            let values: Vec<i32> = inventory.iter().map(|item| item.value().0).collect();
+            assert_eq!(values, [1, 2, 3]);
+            let mut sum = 0;
+            for item in &*inventory {
+                let item: &ffi::Item = item;
+                sum += item.value().0;
+            }
+            assert_eq!(sum, 6);
+            for item in inventory.as_ref().unwrap() {
+                sum += item.value().0;
+            }
+            assert_eq!(sum, 12);
+            assert_eq!(inventory.iter().filter(|item| item.value().0 > 1).count(), 2);
+            let first: &ffi::Item = {
+                let mut iter = inventory.iter();
+                iter.next().unwrap()
+            };
+            assert_eq!(first.value().0, 1);
+            let mut iter = inventory.iter();
+            assert_eq!(iter.by_ref().count(), 3);
+            assert!(iter.next().is_none());
+            assert!(iter.next().is_none());
+            fn fused<I: ::core::iter::FusedIterator>(_: &I) {}
+            fused(&inventory.iter());
+            // Compiles only where the iterator is neither Send nor Sync: a
+            // second impl would make the inferred parameter ambiguous.
+            trait AmbiguousIfSend<A> { fn check() {} }
+            impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+            impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+            trait AmbiguousIfSync<A> { fn check() {} }
+            impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+            impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+            <ffi::Inventory_autocxx_iterator<'static> as AmbiguousIfSend<_>>::check();
+            <ffi::Inventory_autocxx_iterator<'static> as AmbiguousIfSync<_>>::check();
+        },
+        quote! {
+            generate!("Inventory")
+            generate!("Item")
+            iterable!("Inventory")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The class most `iterable!` fixtures hold, alone.
+const ITERABLE_ITEM: &str = indoc! {"
+    class Item {
+    public:
+        explicit Item(int v) : v_(v) {}
+        int value() const { return v_; }
+        bool operator<(const Item& other) const { return v_ < other.v_; }
+    private:
+        int v_;
+    };
+"};
+
+/// Nothing named after the probe reaches the generated code.
+fn iterable_probe_absent() -> autocxx_integration_tests::CodeChecker {
+    make_checks(vec![
+        make_string_absence_finder(vec!["autocxx_iterable".to_string()]),
+        Box::new(CppMatcher::new(
+            &[],
+            &[
+                "autocxx_iterable_range",
+                "autocxx_iterable_item",
+                "autocxx_iterable_detail",
+            ],
+        )),
+    ])
+}
+
+/// `begin` and `end` are found as members in a namespace and in a nested
+/// class, as free functions only argument-dependent lookup finds, and with an
+/// `end` of another type than `begin`. A range whose `const` `begin` yields
+/// `Item&` still hands out `&Item`.
+#[test]
+fn test_iterable_lookup_forms() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            #include <list>
+            namespace ns {
+            class Shelf {
+            public:
+                Shelf() { items_.emplace_back(1); items_.emplace_back(2); }
+                std::list<Item>::const_iterator begin() const { return items_.begin(); }
+                std::list<Item>::const_iterator end() const { return items_.end(); }
+            private:
+                std::list<Item> items_;
+            };
+            }
+            class Outer {
+            public:
+                class Inner {
+                public:
+                    Inner() { items_.emplace_back(3); }
+                    std::list<Item>::const_iterator begin() const { return items_.begin(); }
+                    std::list<Item>::const_iterator end() const { return items_.end(); }
+                private:
+                    std::list<Item> items_;
+                };
+            };
+            namespace adl {
+            class Crate {
+            public:
+                Crate() { items_.emplace_back(4); items_.emplace_back(5); }
+                friend std::list<Item>::const_iterator begin(const Crate& c) { return c.items_.begin(); }
+                friend std::list<Item>::const_iterator end(const Crate& c) { return c.items_.end(); }
+            private:
+                std::list<Item> items_;
+            };
+            }
+            struct Stop {};
+            class Walker {
+            public:
+                Walker(const Item* at, const Item* last) : at_(at), last_(last) {}
+                const Item& operator*() const { return *at_; }
+                Walker& operator++() { ++at_; return *this; }
+                bool operator!=(Stop) const { return at_ != last_; }
+            private:
+                const Item* at_;
+                const Item* last_;
+            };
+            class Strip {
+            public:
+                Strip() : items_{Item(6), Item(7)} {}
+                Walker begin() const { return Walker(items_, items_ + 2); }
+                Stop end() const { return Stop(); }
+            private:
+                Item items_[2];
+            };
+            class Pool {
+            public:
+                Pool() : items_{Item(8), Item(9)} {}
+                Item* begin() const { return items_; }
+                Item* end() const { return items_ + 2; }
+            private:
+                mutable Item items_[2];
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            fn values<'a>(items: impl Iterator<Item = &'a ffi::Item>) -> Vec<i32> {
+                items.map(|item| item.value().0).collect()
+            }
+            let shelf = ffi::ns::Shelf::new().within_unique_ptr();
+            assert_eq!(values(shelf.iter()), [1, 2]);
+            let inner = ffi::Outer_Inner::new().within_unique_ptr();
+            assert_eq!(values((&*inner).into_iter()), [3]);
+            let crate_ = ffi::adl::Crate::new().within_unique_ptr();
+            assert_eq!(values(crate_.iter()), [4, 5]);
+            let strip = ffi::Strip::new().within_unique_ptr();
+            assert_eq!(values(strip.iter()), [6, 7]);
+            let pool = ffi::Pool::new().within_unique_ptr();
+            assert_eq!(values(pool.iter()), [8, 9]);
+        },
+        quote! {
+            generate!("Item")
+            generate!("ns::Shelf")
+            generate!("Outer::Inner")
+            generate!("adl::Crate")
+            generate!("Strip")
+            generate!("Pool")
+            iterable!("ns::Shelf")
+            iterable!("Outer::Inner")
+            iterable!("adl::Crate")
+            iterable!("Strip")
+            iterable!("Pool")
+        },
+        None,
+        Some(iterable_probe_absent()),
+        None,
+    );
+}
+
+/// A typedef of a standard container, used in the signatures which hand the
+/// container to Rust, is iterable by that name and through an alias of it.
+/// Naming one range twice, or through the alias, generates it once.
+#[test]
+fn test_iterable_typedefs_of_std_containers() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            #include <deque>
+            #include <set>
+            using ItemSet = std::set<Item>;
+            using ItemDeque = std::deque<Item>;
+            using Queue = ItemDeque;
+            class Store {
+            public:
+                Store() {
+                    set_.insert(Item(5));
+                    set_.insert(Item(4));
+                    deque_.emplace_back(9);
+                    deque_.emplace_back(8);
+                }
+                const ItemSet& featured() const { return set_; }
+                const ItemDeque& backlog() const { return deque_; }
+                const Queue& queue() const { return deque_; }
+            private:
+                ItemSet set_;
+                ItemDeque deque_;
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let store = ffi::Store::new().within_unique_ptr();
+            let featured: Vec<i32> = store.featured().iter().map(|item| item.value().0).collect();
+            assert_eq!(featured, [4, 5]);
+            let mut backlog = Vec::new();
+            for item in store.backlog() {
+                backlog.push(item.value().0);
+            }
+            assert_eq!(backlog, [9, 8]);
+            assert_eq!(store.queue().iter().count(), 2);
+        },
+        quote! {
+            generate!("Item")
+            generate!("Store")
+            iterable!("ItemSet")
+            iterable!("ItemDeque")
+            iterable!("Queue")
+            iterable!("ItemSet")
+        },
+        None,
+        Some(make_checks(vec![
+            iterable_probe_absent(),
+            Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 2)),
+        ])),
+        None,
+    );
+}
+
+/// A class template's instantiation is iterable by the name C++ gives it.
+#[test]
+fn test_iterable_template_instantiation() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            template <typename T> class Grid {
+            public:
+                Grid() : cells_{T(1), T(2)} {}
+                const T* begin() const { return cells_; }
+                const T* end() const { return cells_ + 2; }
+            private:
+                T cells_[2];
+            };
+            class Board {
+            public:
+                Board() {}
+                const Grid<Item>& grid() const { return grid_; }
+            private:
+                Grid<Item> grid_;
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let board = ffi::Board::new().within_unique_ptr();
+            let cells: Vec<i32> = board.grid().iter().map(|item| item.value().0).collect();
+            assert_eq!(cells, [1, 2]);
+        },
+        quote! {
+            generate!("Item")
+            generate!("Board")
+            iterable!("Grid<Item>")
+        },
+        None,
+        Some(iterable_probe_absent()),
+        None,
+    );
+}
+
+/// Ranges of built-in integers and of `std::string` hand out references of
+/// the types autocxx gives those C++ types.
+#[test]
+fn test_iterable_scalar_and_string_elements() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <vector>
+        class Numbers {
+        public:
+            Numbers() : v_{1, 2, 3} {}
+            std::vector<int>::const_iterator begin() const { return v_.begin(); }
+            std::vector<int>::const_iterator end() const { return v_.end(); }
+        private:
+            std::vector<int> v_;
+        };
+        class Codes {
+        public:
+            Codes() : v_{7u, 8u} {}
+            std::vector<uint32_t>::const_iterator begin() const { return v_.begin(); }
+            std::vector<uint32_t>::const_iterator end() const { return v_.end(); }
+        private:
+            std::vector<uint32_t> v_;
+        };
+        class Names {
+        public:
+            Names() : v_{\"ada\", \"grace\"} {}
+            std::vector<std::string>::const_iterator begin() const { return v_.begin(); }
+            std::vector<std::string>::const_iterator end() const { return v_.end(); }
+        private:
+            std::vector<std::string> v_;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let numbers = ffi::Numbers::new().within_unique_ptr();
+            let numbers: Vec<i32> = numbers.iter().map(|n| n.0).collect();
+            assert_eq!(numbers, [1, 2, 3]);
+            let codes = ffi::Codes::new().within_unique_ptr();
+            let raw: Vec<autocxx::c_uint> = codes.iter().copied().collect();
+            assert_eq!(raw, [autocxx::c_uint(7), autocxx::c_uint(8)]);
+            let codes: Vec<u32> = codes.iter().map(|n| n.0).collect();
+            assert_eq!(codes, [7, 8]);
+            let names = ffi::Names::new().within_unique_ptr();
+            let names: Vec<&str> = names.iter().map(|name: &cxx::CxxString| name.to_str().unwrap()).collect();
+            assert_eq!(names, ["ada", "grace"]);
+        },
+        quote! {
+            generate!("Numbers")
+            generate!("Codes")
+            generate!("Names")
+            iterable!("Numbers")
+            iterable!("Codes")
+            iterable!("Names")
+        },
+        None,
+        Some(iterable_probe_absent()),
+        None,
+    );
+}
+
+/// A type whose binding already iterates is accepted and keeps that
+/// iteration: nothing is generated for it.
+#[test]
+fn test_iterable_natively_iterable_types_unchanged() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            #include <array>
+            #include <map>
+            #include <vector>
+            class Shelf {
+            public:
+                Shelf() : items_{Item(1), Item(2)}, counts_{{1, 10}, {2, 20}} {}
+                const std::vector<Item>& items() const { return items_; }
+                const std::map<int, int>& counts() const { return counts_; }
+                std::array<int, 2> pair() const { return {{3, 4}}; }
+            private:
+                std::vector<Item> items_;
+                std::map<int, int> counts_;
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let shelf = ffi::Shelf::new().within_unique_ptr();
+            assert_eq!(shelf.items().iter().count(), 2);
+            let counts: Vec<(i32, i32)> = shelf.counts().iter().map(|(k, v)| (k.0, v.0)).collect();
+            assert_eq!(counts, [(1, 10), (2, 20)]);
+            let pair: Vec<i32> = shelf.pair().iter().map(|n| n.0).collect();
+            assert_eq!(pair, [3, 4]);
+        },
+        quote! {
+            generate!("Item")
+            generate!("Shelf")
+            iterable!("std::vector<Item>")
+            iterable!("std::map<int, int>")
+            iterable!("std::array<int, 2>")
+        },
+        None,
+        Some(make_checks(vec![
+            iterable_probe_absent(),
+            Box::new(CppMatcher::new(&[], &["autocxx_iterable_0x"])),
+        ])),
+        None,
+    );
+}
+
+/// Each `include_cpp!` block naming a range generates its own iteration for
+/// its own binding of the range.
+#[test]
+fn test_iterable_in_two_blocks() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("Inventory")
+            generate!("Item")
+            iterable!("Inventory")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("Inventory")
+            generate!("Item")
+            iterable!("Inventory")
+        }
+        fn main() {
+            let one = ffi::Inventory::new().within_unique_ptr();
+            let two = ffi2::Inventory::new().within_unique_ptr();
+            assert_eq!(one.iter().map(|item| item.value().0).sum::<i32>(), 6);
+            assert_eq!(two.iter().map(|item| item.value().0).sum::<i32>(), 6);
+        }
+    };
+    do_run_test_manual("", ITERABLE_INVENTORY, rs, None, None).unwrap();
+}
+
+/// `iterable!` refuses a range of enums.
+#[test]
+fn test_iterable_enum_elements_refused() {
+    let hdr = indoc! {"
+        #include <vector>
+        enum class Colour { Red, Green };
+        class Palette {
+        public:
+            std::vector<Colour>::const_iterator begin() const { return v_.begin(); }
+            std::vector<Colour>::const_iterator end() const { return v_.end(); }
+        private:
+            std::vector<Colour> v_;
+        };
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { iterable!("Palette") },
+        "iterable!(\"Palette\") names a range of the enum Colour",
+    );
+}
+
+/// `iterable!` refuses elements a `const T&` handed to Rust may not refer
+/// to: pointers and characters.
+#[test]
+fn test_iterable_unsupported_elements_refused() {
+    let hdr = indoc! {"
+        #include <string>
+        #include <vector>
+        class Pointers {
+        public:
+            std::vector<int*>::const_iterator begin() const { return v_.begin(); }
+            std::vector<int*>::const_iterator end() const { return v_.end(); }
+        private:
+            std::vector<int*> v_;
+        };
+        class Letters {
+        public:
+            std::string::const_iterator begin() const { return s_.begin(); }
+            std::string::const_iterator end() const { return s_.end(); }
+        private:
+            std::string s_;
+        };
+    "};
+    for (request, expected) in [("Pointers", "pointers"), ("Letters", "character types")] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! { iterable!(#request) },
+            None,
+            &[
+                &format!("iterable!(\"{request}\") names a range of {expected}"),
+                "which iterable! does not hand out",
+            ],
+        );
+    }
+}
+
+/// `iterable!` refuses a range whose element is a private member class.
+#[test]
+fn test_iterable_private_element_refused() {
+    let hdr = indoc! {"
+        #include <list>
+        class Secretive {
+            struct Node { int v; };
+        public:
+            std::list<Node>::const_iterator begin() const { return nodes_.begin(); }
+            std::list<Node>::const_iterator end() const { return nodes_.end(); }
+        private:
+            std::list<Node> nodes_;
+        };
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { iterable!("Secretive") },
+        "iterable!(\"Secretive\") names a range whose element type is a protected or private member of a class",
+    );
+}
+
+/// A range which is a private member class cannot be named where autocxx
+/// names it, and one reached through a public member typedef is a typedef
+/// autocxx cannot represent: both are refused naming the directive.
+#[test]
+fn test_iterable_private_range_refused() {
+    let hdr = indoc! {"
+        #include <list>
+        class Holder {
+            class Hidden {
+            public:
+                std::list<int>::const_iterator begin() const { return v_.begin(); }
+                std::list<int>::const_iterator end() const { return v_.end(); }
+            private:
+                std::list<int> v_;
+            };
+        public:
+            typedef Hidden Visible;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { iterable!("Holder::Visible") },
+        None,
+        &[
+            "iterable!(\"Holder::Visible\") names a type autocxx could not generate bindings for",
+            "nested within another struct/class",
+        ],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { iterable!("Holder::Hidden") },
+        None,
+        &[
+            "iterable!(\"Holder::Hidden\") is not a type C++ can name at global scope",
+            "private",
+        ],
+    );
+}
+
+/// `iterable!` refuses to add `iter` to a range which has one.
+#[test]
+fn test_iterable_iter_method_clash_refused() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            #include <list>
+            class Clash {
+            public:
+                std::list<Item>::const_iterator begin() const { return items_.begin(); }
+                std::list<Item>::const_iterator end() const { return items_.end(); }
+                int iter() const { return 0; }
+            private:
+                std::list<Item> items_;
+            };
+        "}
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! {
+            generate!("Clash")
+            iterable!("Clash")
+        },
+        "iterable!(\"Clash\") would give its range a method called iter, and the range already has one in Rust",
+    );
+}
+
+/// `iterable!` refuses to generate an iterator type over an item of the
+/// same name.
+#[test]
+fn test_iterable_iterator_name_clash_refused() {
+    let hdr = format!(
+        "{ITERABLE_INVENTORY}{}",
+        indoc! {"
+            struct Inventory_autocxx_iterator { int x; };
+        "}
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! {
+            generate!("Inventory")
+            generate!("Inventory_autocxx_iterator")
+            iterable!("Inventory")
+        },
+        "would generate an iterator type called Inventory_autocxx_iterator",
+    );
+}
+
+/// `iterable!` refuses a range under `unsafe_references_wrapped`. autocxx
+/// accepts the policy only on nightly Rust.
+#[test]
+fn test_iterable_refused_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let err = do_run_test(
+        "",
+        ITERABLE_INVENTORY,
+        quote! {},
+        quote! {
+            generate!("Inventory")
+            iterable!("Inventory")
+        },
+        None,
+        None,
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .expect_err("Unexpected success");
+    let TestError::AutoCxx(err) = err else {
+        panic!("expected autocxx to refuse, but got {err:?}");
+    };
+    assert!(
+        err.to_string()
+            .contains("iterable!(\"Inventory\") is not supported under the unsafe_references_wrapped safety policy"),
+        "{err}"
+    );
+}
+
+/// `iterable!` refuses a range another block generates: it is named in the
+/// block which generates it.
+#[test]
+fn test_iterable_range_from_another_block_refused() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("Inventory")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Inventory", crate::ffi::Inventory)
+            iterable!("Inventory")
+        }
+        fn main() {}
+    };
+    let err =
+        do_run_test_manual("", ITERABLE_INVENTORY, rs, None, None).expect_err("Unexpected success");
+    let TestError::AutoCxx(err) = err else {
+        panic!("expected autocxx to refuse, but got {err:?}");
+    };
+    assert!(
+        err.to_string()
+            .contains("iterable!(\"Inventory\") names a type this block takes from another through extern_cpp_type!"),
+        "{err}"
+    );
+}
+
+/// A standard sequence container named directly is refused, saying how to
+/// name it instead.
+#[test]
+fn test_iterable_std_container_named_directly_refused() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <set>
+            #include <deque>
+            inline void touch() {}
+        "}
+    );
+    for request in ["std::list<Item>", "std::set<Item>", "std::deque<Item>"] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! {
+                generate!("touch")
+                iterable!(#request)
+            },
+            None,
+            &[
+                &format!("iterable!(\"{request}\") names a type autocxx cannot represent"),
+                "give it a typedef in the header",
+            ],
+        );
+    }
+}
+
+/// A request naming no type, or a type without `begin` and `end`, fails
+/// in clang, and the error names the request.
+#[test]
+fn test_iterable_unknown_and_non_iterable_types() {
+    let hdr = indoc! {"
+        class Plain { public: int x; };
+        inline void touch() {}
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("touch")
+            iterable!("Nowhere")
+        },
+        None,
+        &[
+            "iterable!(\"Nowhere\") is not a type C++ can name at global scope",
+            "clang reported",
+            "Nowhere",
+        ],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("touch")
+            iterable!("Plain")
+        },
+        None,
+        &[
+            "iterable!(\"Plain\") names a type C++ cannot iterate as const",
+            "clang reported",
+        ],
+    );
+}
+
+/// An iterator yielding a proxy rather than a reference, as
+/// `std::vector<bool>`'s does, is refused.
+#[test]
+fn test_iterable_proxy_iterator_refused() {
+    let hdr = indoc! {"
+        #include <vector>
+        class Flags {
+        public:
+            std::vector<bool>::const_iterator begin() const { return v_.begin(); }
+            std::vector<bool>::const_iterator end() const { return v_.end(); }
+        private:
+            std::vector<bool> v_;
+        };
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { iterable!("Flags") },
+        "iterable!(\"Flags\") names a range whose iterator does not yield an lvalue reference",
+    );
+}
+
+/// An input iterator, whose element need not outlive the step past it,
+/// fails the C++ build with a message naming the directive.
+#[test]
+fn test_iterable_input_iterator_fails_cpp_build() {
+    let hdr = indoc! {"
+        #include <iterator>
+        #include <sstream>
+        class Stream {
+        public:
+            Stream() : in_(\"1 2 3\") {}
+            Stream(const Stream&) = delete;
+            std::istream_iterator<int> begin() const { return std::istream_iterator<int>(in_); }
+            std::istream_iterator<int> end() const { return std::istream_iterator<int>(); }
+        private:
+            mutable std::istringstream in_;
+        };
+    "};
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {},
+        quote! { iterable!("Stream") },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    let TestError::CppBuild(diagnostics) = err else {
+        panic!("expected the C++ build to fail, but got {err:?}");
+    };
+    assert!(
+        diagnostics.contains("weaker than std::forward_iterator_tag"),
+        "{diagnostics}"
+    );
+}
+
+/// A bound map whose own `iter` is withheld is refused, saying why.
+#[test]
+fn test_iterable_map_with_withheld_iter_refused() {
+    let hdr = indoc! {"
+        #include <map>
+        class Lookup {
+        public:
+            const std::map<int, char>& table() const { return m_; }
+        private:
+            std::map<int, char> m_;
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Lookup")
+            iterable!("std::map<int, char>")
+        },
+        None,
+        &[
+            "iterable!(\"std::map<int, char>\") names a type whose own iterator autocxx does not generate",
+            "character type",
+        ],
+    );
+}
+
+/// `iterable!` refuses a range of volatile elements.
+#[test]
+fn test_iterable_volatile_elements_refused() {
+    let hdr = indoc! {"
+        class Registers {
+        public:
+            const volatile int* begin() const { return r_; }
+            const volatile int* end() const { return r_ + 2; }
+        private:
+            volatile int r_[2];
+        };
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { iterable!("Registers") },
+        "iterable!(\"Registers\") names a range whose elements are volatile",
+    );
+}
+
+/// The iterator borrows the range until it is dropped, so the range cannot
+/// go first: a checked standard library unregisters the cursor's iterators
+/// from the range as they are destroyed.
+#[test]
+fn test_iterable_iterator_does_not_outlive_the_range() {
+    let err = do_run_test(
+        "",
+        ITERABLE_INVENTORY,
+        quote! {
+            let inventory = ffi::Inventory::new().within_unique_ptr();
+            let mut iter = inventory.iter();
+            iter.next();
+            drop(inventory);
+        },
+        quote! {
+            generate!("Inventory")
+            generate!("Item")
+            iterable!("Inventory")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    assert!(
+        matches!(&err, TestError::RsBuild(diagnostics) if diagnostics.contains("E0505")),
+        "{err:?}"
+    );
+}
+
+/// The helpers which find `begin` and `end` are not themselves found by
+/// argument-dependent lookup, so a namespace declaring functions of the same
+/// names does not take them over.
+#[test]
+fn test_iterable_helpers_not_found_by_adl() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            #include <list>
+            namespace hostile {
+            class Bag {
+            public:
+                Bag() { items_.emplace_back(1); items_.emplace_back(2); }
+                friend std::list<Item>::const_iterator begin(const Bag& b) { return b.items_.begin(); }
+                friend std::list<Item>::const_iterator end(const Bag& b) { return b.items_.end(); }
+            private:
+                std::list<Item> items_;
+            };
+            inline const int* adl_begin(const Bag&) { return nullptr; }
+            inline const int* adl_end(const Bag&) { return nullptr; }
+            inline const int* first(const Bag&, int) { return nullptr; }
+            inline const int* last(const Bag&, int) { return nullptr; }
+            }
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let bag = ffi::hostile::Bag::new().within_unique_ptr();
+            let values: Vec<i32> = bag.iter().map(|item| item.value().0).collect();
+            assert_eq!(values, [1, 2]);
+        },
+        quote! {
+            generate!("Item")
+            generate!("hostile::Bag")
+            iterable!("hostile::Bag")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An iterator whose `operator*` may only be called on an lvalue is
+/// dereferenced as one, by the probe and by the generated C++ alike.
+#[test]
+fn test_iterable_lvalue_only_dereference() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            class Step {
+            public:
+                explicit Step(const Item* at) : at_(at) {}
+                const Item& operator*() & { return *at_; }
+                Step& operator++() { ++at_; return *this; }
+                bool operator!=(const Step& other) const { return at_ != other.at_; }
+            private:
+                const Item* at_;
+            };
+            class Pair {
+            public:
+                Pair() : items_{Item(1), Item(2)} {}
+                Step begin() const { return Step(items_); }
+                Step end() const { return Step(items_ + 2); }
+            private:
+                Item items_[2];
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let pair = ffi::Pair::new().within_unique_ptr();
+            let values: Vec<i32> = pair.iter().map(|item| item.value().0).collect();
+            assert_eq!(values, [1, 2]);
+        },
+        quote! {
+            generate!("Item")
+            generate!("Pair")
+            iterable!("Pair")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A header item named like the probe's names but not one of them is bound
+/// as usual, with and without `iterable!`.
+#[test]
+fn test_iterable_probe_leaves_similar_names_alone() {
+    let hdr = format!(
+        "{ITERABLE_INVENTORY}{}",
+        indoc! {"
+            struct autocxx_iterable_record { int x; };
+            typedef int autocxx_iterable_range_0;
+            inline int read_record(const autocxx_iterable_record& r) { return r.x; }
+        "}
+    );
+    let rust = quote! {
+        let record = ffi::autocxx_iterable_record { x: 4 };
+        assert_eq!(ffi::read_record(&record).0, 4);
+        let _: Option<ffi::autocxx_iterable_range_0> = None;
+    };
+    for iterable in [quote! {}, quote! { iterable!("Inventory") }] {
+        run_test_ex(
+            "",
+            &hdr,
+            rust.clone(),
+            quote! {
+                generate!("Inventory")
+                generate_pod!("autocxx_iterable_record")
+                generate!("read_record")
+                generate!("autocxx_iterable_range_0")
+                #iterable
+            },
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// A range whose name ends in `_` gets companions cxx accepts, beside a
+/// range named the same without it.
+#[test]
+fn test_iterable_range_name_ending_in_underscore() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            #include <list>
+            class Range_ {
+            public:
+                Range_() { items_.emplace_back(1); }
+                std::list<Item>::const_iterator begin() const { return items_.begin(); }
+                std::list<Item>::const_iterator end() const { return items_.end(); }
+            private:
+                std::list<Item> items_;
+            };
+            class Range {
+            public:
+                Range() { items_.emplace_back(2); }
+                std::list<Item>::const_iterator begin() const { return items_.begin(); }
+                std::list<Item>::const_iterator end() const { return items_.end(); }
+            private:
+                std::list<Item> items_;
+            };
+            class Shelves {
+            public:
+                Shelves() {}
+                const Range_& underscored() const { return a_; }
+                const Range& plain() const { return b_; }
+            private:
+                Range_ a_;
+                Range b_;
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let shelves = ffi::Shelves::new().within_unique_ptr();
+            let a = shelves.underscored();
+            let b = shelves.plain();
+            assert_eq!(a.iter().map(|item| item.value().0).collect::<Vec<_>>(), [1]);
+            assert_eq!(b.iter().map(|item| item.value().0).collect::<Vec<_>>(), [2]);
+        },
+        quote! {
+            generate!("Item")
+            generate!("Shelves")
+            iterable!("Range_")
+            iterable!("Range")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Once the iterator has answered `None` it makes no further call into C++:
+/// the range counts every comparison with its sentinel.
+#[test]
+fn test_iterable_exhaustion_is_latched() {
+    let hdr = format!(
+        "{ITERABLE_ITEM}{}",
+        indoc! {"
+            inline int& comparisons() { static int n = 0; return n; }
+            inline int comparisons_made() { return comparisons(); }
+            struct Finish {};
+            class Counting {
+            public:
+                explicit Counting(const Item* at, const Item* last) : at_(at), last_(last) {}
+                const Item& operator*() const { return *at_; }
+                Counting& operator++() { ++at_; return *this; }
+                bool operator!=(Finish) const { ++comparisons(); return at_ != last_; }
+            private:
+                const Item* at_;
+                const Item* last_;
+            };
+            class Counted {
+            public:
+                Counted() : items_{Item(1), Item(2)} {}
+                Counting begin() const { return Counting(items_, items_ + 2); }
+                Finish end() const { return Finish(); }
+            private:
+                Item items_[2];
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let counted = ffi::Counted::new().within_unique_ptr();
+            let mut iter = counted.iter();
+            assert_eq!(iter.by_ref().count(), 2);
+            assert_eq!(ffi::comparisons_made().0, 3);
+            assert!(iter.next().is_none());
+            assert!(iter.next().is_none());
+            assert_eq!(ffi::comparisons_made().0, 3);
+        },
+        quote! {
+            generate!("Item")
+            generate!("Counted")
+            generate!("comparisons_made")
+            iterable!("Counted")
+        },
+        None,
+        None,
+        None,
+    );
+}
