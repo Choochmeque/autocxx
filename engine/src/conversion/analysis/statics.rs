@@ -25,7 +25,7 @@ use crate::{
     },
     known_types::known_types,
     minisyn::{Attribute, Type},
-    types::{make_ident, Namespace, QualifiedName},
+    types::{make_ident, Namespace, NamespaceSpellings, QualifiedName},
 };
 
 use super::{
@@ -56,9 +56,13 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 /// `Pin<&mut>` receiver, and an answer to what makes that sound for an object
 /// any thread may be touching - and #94 asks for neither, so a mutable global
 /// is exposed for reading like every other one.
-pub(crate) fn expose_statics(apis: ApiVec<PodPhase>) -> ApiVec<PodPhase> {
+pub(crate) fn expose_statics(
+    apis: ApiVec<PodPhase>,
+    namespace_spellings: &NamespaceSpellings,
+) -> ApiVec<PodPhase> {
     let representable = representable_static_types(&apis);
-    let name_map = CppNameMap::new_for_analysis(&apis);
+    let name_map =
+        CppNameMap::new_for_analysis(&apis).with_namespace_spellings(namespace_spellings.clone());
     // Every concrete type autocxx already has, so that two variables of one
     // type share a holder, and so do a holder of ours and one the type
     // converter goes on to want for the same C++ type.

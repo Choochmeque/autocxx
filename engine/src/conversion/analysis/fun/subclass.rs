@@ -341,7 +341,7 @@ pub(super) fn create_subclass_constructor(
             .map(|aa| aa.conversion.clone()),
     );
     let cpp_impl = CppFunction {
-        payload: CppFunctionBody::ConstructSuperclass(sup.to_cpp_name()),
+        payload: CppFunctionBody::ConstructSuperclass(sup.clone()),
         wrapper_function_name,
         return_conversion: None,
         argument_conversion: args.collect(),

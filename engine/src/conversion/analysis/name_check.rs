@@ -12,12 +12,12 @@ use crate::minisyn::Ident;
 
 use crate::{
     conversion::{
-        api::{Api, ApiName, Provenance, SubclassName},
+        api::{AnalysisPhase, Api, ApiName, Provenance, SubclassName},
         apivec::ApiVec,
         error_reporter::convert_item_apis,
         generated_names, ConvertErrorFromCpp,
     },
-    types::{validate_ident_ok_for_cxx, InvalidIdentError},
+    types::{validate_ident_ok_for_cxx, InvalidIdentError, NamespaceSpellings},
 };
 
 use super::bridge_type_names::{declares_bridge_type, fixed_bridge_names, BridgeTypeNames};
@@ -121,6 +121,29 @@ pub(crate) fn check_type_name(name: &ApiName) -> Result<(), ConvertErrorFromCpp>
         validate_all_segments_ok_for_cxx(cpp_name.to_qualified_name().segment_iter())?;
     }
     Ok(())
+}
+
+/// Refuses every item in a namespace C++ spells more than one way, whose C++
+/// name could not be written. Done as soon as the items are parsed, while each
+/// still goes by the name a directive gives it.
+pub(crate) fn refuse_items_in_ambiguous_namespaces<P: AnalysisPhase + 'static>(
+    apis: ApiVec<P>,
+    namespace_spellings: &NamespaceSpellings,
+) -> ApiVec<P> {
+    let mut results = ApiVec::new();
+    convert_item_apis(apis, &mut results, |api| {
+        let ns = api.name().get_namespace();
+        match namespace_spellings.ambiguous(ns) {
+            Some(cpp_spellings) => Err(ConvertErrorFromCpp::InvalidIdent(
+                InvalidIdentError::AmbiguousNamespace {
+                    namespace: ns.to_cpp_path(),
+                    cpp_spellings: cpp_spellings.to_vec(),
+                },
+            )),
+            None => Ok(Box::new(std::iter::once(api))),
+        }
+    });
+    results
 }
 
 /// The name this API will go by inside the bridge mod, if it declares anything

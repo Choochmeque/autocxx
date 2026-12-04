@@ -45,7 +45,7 @@ use crate::{
 use impl_item_creator::create_impl_items;
 
 use self::{
-    fun_codegen::gen_function,
+    fun_codegen::{gen_function, FunctionNaming},
     namespace_organizer::{HasNs, NamespaceEntries},
 };
 
@@ -318,7 +318,8 @@ impl<'a> RsCodeGenerator<'a> {
                 &all_apis,
                 &inputs.parse_observations.shadowed_types,
                 &inputs.parse_observations.shadowed_classes,
-            ),
+            )
+            .with_namespace_spellings(inputs.parse_observations.namespace_spellings.clone()),
             config,
             header_name,
             names_duplicated_by_bindgen: &inputs.parse_observations.names_duplicated_by_bindgen,
@@ -1009,7 +1010,10 @@ impl<'a> RsCodeGenerator<'a> {
                 analysis,
                 non_pod_types,
                 types_with_no_rust_storage,
-                self.bridge_type_names,
+                FunctionNaming {
+                    bridge_type_names: self.bridge_type_names,
+                    cpp_names: &self.original_name_map,
+                },
                 self.exception_copies().as_ref(),
             ),
             Api::Const { .. } => RsCodegenResult {
@@ -3460,7 +3464,11 @@ impl<'a> RsCodeGenerator<'a> {
         // If we have a nested class, B::C, within namespace A,
         // we actually have to tell cxx that we have nested class C
         // within namespace A.
-        let mut ns_components: Vec<_> = ns.iter().map(|s| s.to_string()).collect();
+        let mut ns_components: Vec<_> = if ns.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.original_name_map.namespace(ns)]
+        };
         let mut cxx_name = None;
         // If the type's own name is hidden by a variable of the same name, we
         // generate a typedef for it in its own namespace, and that's the name

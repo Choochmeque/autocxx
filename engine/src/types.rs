@@ -67,6 +67,65 @@ impl Display for Namespace {
     }
 }
 
+/// How C++ spells the namespaces bindgen renamed.
+///
+/// A [`Namespace`] holds bindgen's module names, which are Rust identifiers: a
+/// C++ `namespace loop` is the module `loop_`, as is a C++ `namespace loop_`.
+/// That is the spelling autocxx names a namespace by everywhere else - in the
+/// `ffi` mod, and in the directives - so only C++ text is written from this.
+///
+/// bindgen gives one module to a C++ `namespace loop` and a `namespace loop_`
+/// declared beside it, and autocxx one [`Namespace`]; which of the two an item
+/// in it came from is not kept. Such a namespace is [`Self::ambiguous`].
+#[derive(Default, Clone, Debug)]
+pub(crate) struct NamespaceSpellings(
+    /// Every namespace bindgen reported, by its bindgen path, and each
+    /// distinct way C++ writes that whole path.
+    indexmap::map::IndexMap<Namespace, Vec<String>>,
+);
+
+impl NamespaceSpellings {
+    /// Records that C++ writes a namespace bindgen calls `ns` as `cpp_path`.
+    pub(crate) fn insert(&mut self, ns: Namespace, cpp_path: String) {
+        let spellings = self.0.entry(ns).or_default();
+        if !spellings.contains(&cpp_path) {
+            spellings.push(cpp_path);
+            spellings.sort();
+        }
+    }
+
+    /// The C++ spellings of `ns`, where C++ has more than one for it.
+    pub(crate) fn ambiguous(&self, ns: &Namespace) -> Option<&[String]> {
+        self.0
+            .get(ns)
+            .filter(|spellings| spellings.len() > 1)
+            .map(Vec::as_slice)
+    }
+
+    /// `ns` as C++ writes it: `a::loop` for bindgen's `a::loop_`. An
+    /// [`Self::ambiguous`] one keeps bindgen's spelling; nothing is generated
+    /// in it.
+    pub(crate) fn cpp_path(&self, ns: &Namespace) -> String {
+        match self.0.get(ns).map(Vec::as_slice) {
+            Some([only]) => only.clone(),
+            _ => ns.to_cpp_path(),
+        }
+    }
+
+    /// `name` as C++ writes it, given the C++ spelling of its final segment.
+    pub(crate) fn cpp_name_with_final_item(
+        &self,
+        name: &QualifiedName,
+        final_item: &str,
+    ) -> String {
+        if name.get_namespace().is_empty() {
+            final_item.to_string()
+        } else {
+            format!("{}::{final_item}", self.cpp_path(name.get_namespace()))
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a Namespace {
     type Item = &'a String;
 
@@ -323,6 +382,11 @@ pub enum InvalidIdentError {
     ReservedName(String),
     #[error("The name '{0}' is reserved: autocxx names what it generates beside a type it manufactures '<type>_autocxx_<role>', where '<type>' contains 'AutocxxConcrete'")]
     ReservedForGeneratedName(String),
+    #[error("This item is in the namespace autocxx calls '{namespace}', which is one Rust module for the C++ namespaces {}: Rust names a namespace after a keyword with a trailing underscore, so the two cannot be told apart. Rename one of the namespaces, or generate nothing from either.", .cpp_spellings.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(" and "))]
+    AmbiguousNamespace {
+        namespace: String,
+        cpp_spellings: Vec<String>,
+    },
 }
 
 /// cxx doesn't allow identifiers containing __. These are OK elsewhere

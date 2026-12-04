@@ -518,7 +518,8 @@ impl<'a> TypeConverter<'a> {
                 })
                 .collect(),
             config,
-            original_name_map: CppNameMap::new_for_analysis(apis),
+            original_name_map: CppNameMap::new_for_analysis(apis)
+                .with_namespace_spellings(parse_callback_results.namespace_spellings()),
         };
         // Last, because it reads the maps above.
         me.classes_we_may_not_destroy =
