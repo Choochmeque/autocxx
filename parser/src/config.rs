@@ -31,7 +31,9 @@ use crate::enum_style::{EnumStyle, EnumStyleMap};
 use crate::exception_request::ExceptionRequest;
 use crate::stable_hash::stable_hash;
 use crate::{
-    directives::{get_directives, BLOCK_FUNCTIONS, EXCEPTION, MOVABLE, RETURNS_BORROW_FROM},
+    directives::{
+        get_directives, BLOCK_FUNCTIONS, EXCEPTION, ITERABLE, MOVABLE, RETURNS_BORROW_FROM,
+    },
     RustPath,
 };
 
@@ -399,6 +401,20 @@ impl Hash for ExceptionClassList {
     }
 }
 
+/// The `iterable!` requests: an [`AddedDirectiveList`] which, when not empty,
+/// also feeds the hasher the directive's name, as [`ExceptionClassList`] does.
+#[derive(Debug, Default)]
+pub(crate) struct IterableList(pub(crate) DirectiveList);
+
+impl Hash for IterableList {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if !self.0.is_empty() {
+            ITERABLE.hash(state);
+            self.0.hash(state);
+        }
+    }
+}
+
 /// The `returns_borrow_from!` requests, as function name and borrowed-from
 /// parameter.
 ///
@@ -660,6 +676,9 @@ pub struct IncludeCppConfig {
     /// The classes an `exception!` directive registers, named as C++ spells
     /// them: a `throws!` function which throws one hands Rust a copy.
     pub(crate) exception_classes: ExceptionClassList,
+    /// The C++ types an `iterable!` directive asks to iterate from Rust, as
+    /// written.
+    pub(crate) iterables: IterableList,
 }
 
 impl Parse for IncludeCppConfig {
@@ -947,6 +966,13 @@ impl IncludeCppConfig {
         self.exception_classes().any(|request| request == cpp_name)
     }
 
+    /// The C++ types `iterable!` names, in the order written. Deliberately
+    /// not recorded as matched: the engine settles each against the range it
+    /// resolved to.
+    pub fn iterable_requests(&self) -> impl Iterator<Item = &str> {
+        self.iterables.0.iter()
+    }
+
     /// Note the directives which name a C++ type autocxx met, whatever it
     /// goes on to do with the type.
     ///
@@ -1120,6 +1146,9 @@ impl IncludeCppConfig {
             // `exception!`, settled by the engine against the class each
             // request found, refusing one which found none.
             exception_classes: _,
+            // `iterable!`, settled by the engine against the range each
+            // request resolved to.
+            iterables: _,
             // `derive!`, settled by `derives::resolve_derive_directives`.
             derives: _,
 
@@ -1941,6 +1970,107 @@ mod parse_tests {
             exception!("E")
         };
         assert_ne!(movable.get_hash(), exception.get_hash());
+    }
+
+    /// `iterable!` moves the hash where it is written and nowhere else, and
+    /// never hashes like `exception!` or `movable!` of the same text.
+    #[test]
+    fn test_config_hash_moves_only_with_iterable() {
+        let hexathorpe = syn::token::Pound(proc_macro2::Span::call_site());
+        let with: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            iterable!("ns::Range")
+        };
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        let other: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            iterable!("ns::Other")
+        };
+        assert_ne!(with.get_hash(), other.get_hash());
+        for directive in [
+            quote::quote! { exception!("E") },
+            quote::quote! { movable!("E") },
+        ] {
+            let besides: IncludeCppConfig = syn::parse2(quote::quote! {
+                generate!("E")
+                #directive
+            })
+            .unwrap();
+            let iterable: IncludeCppConfig = parse_quote! {
+                generate!("E")
+                iterable!("E")
+            };
+            assert_ne!(besides.get_hash(), iterable.get_hash());
+        }
+    }
+
+    /// `iterable!` keeps its requests in order, as written, without making
+    /// any of them an allowlist entry or a name-matching directive.
+    #[test]
+    fn test_iterable_requests() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate!("make")
+            iterable!("ns::Inventory")
+            iterable!("std::set<Item, std::less<Item>>")
+            iterable!("const Items")
+        };
+        assert_eq!(
+            config.iterable_requests().collect::<Vec<_>>(),
+            [
+                "ns::Inventory",
+                "std::set<Item, std::less<Item>>",
+                "const Items"
+            ]
+        );
+        let allowlist: Vec<String> = config.bindgen_allowlist().unwrap().collect();
+        assert_eq!(
+            allowlist.iter().filter(|e| e.contains("Inventory")).count(),
+            0
+        );
+        assert!(!config.is_on_allowlist("ns::Inventory"));
+        assert!(config.unmatched_directives().is_empty());
+    }
+
+    /// `iterable!` refuses text which could not be one C++ type pasted into a
+    /// header line.
+    #[test]
+    fn test_iterable_refuses_what_is_not_a_type() {
+        for (request, expected) in [
+            ("", "names a C++ type, such as"),
+            ("  ", "names a C++ type, such as"),
+            ("A; int x", "';' has no place"),
+            ("A {", "'{' has no place"),
+            ("A // c", "'/' has no place"),
+            ("A\nB", "'\\n' has no place"),
+            ("#define", "'#' has no place"),
+            ("A\"", "'\"' has no place"),
+        ] {
+            let err = syn::parse2::<IncludeCppConfig>(quote::quote! {
+                iterable!(#request)
+            })
+            .err()
+            .unwrap();
+            assert!(err.to_string().contains(expected), "{request:?}: {err}");
+        }
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_iterable_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            iterable!("ns::Inventory")
+            iterable!("std::vector<int>")
+        };
+        let reparsed: IncludeCppConfig =
+            syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
+        assert_eq!(
+            reparsed.iterable_requests().collect::<Vec<_>>(),
+            ["ns::Inventory", "std::vector<int>"]
+        );
+        assert_eq!(reparsed.get_hash(), config.get_hash());
     }
 
     /// `movable!` names a class exactly as C++ spells it, enclosing classes

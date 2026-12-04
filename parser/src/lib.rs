@@ -28,7 +28,7 @@ pub use config::{
     UnsafePolicy,
 };
 pub use derives::DeriveMap;
-pub use directives::{EXCEPTION, MOVABLE, RETURNS_BORROW_FROM};
+pub use directives::{EXCEPTION, ITERABLE, MOVABLE, RETURNS_BORROW_FROM};
 pub use enum_style::EnumStyle;
 pub use exception_request::{ExceptionRequest, ThrownText};
 use file_locations::FileLocationStrategy;

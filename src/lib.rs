@@ -933,6 +933,103 @@ macro_rules! exception {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
+/// Iterate a C++ range from Rust: a type with `begin` and `end` hands out a
+/// shared reference to each element it holds.
+///
+/// The syntax is:
+/// `iterable!("ns::Inventory")`
+///
+/// The argument is a C++ type as C++ would spell it at global scope after the
+/// headers. It may be a class, a class template instantiation such as
+/// `iterable!("Grid<Cell>")` or a typedef such as
+/// `using ItemSet = std::set<Item>;`. The range gets
+///
+/// ```ignore
+/// impl Inventory {
+///     pub fn iter(&self) -> Inventory_autocxx_iterator<'_>;
+/// }
+/// impl<'a> IntoIterator for &'a Inventory { type Item = &'a Item; ... }
+/// ```
+///
+/// so that `for item in &inventory` and `inventory.iter().filter(...)` work.
+/// The iterator is a `FusedIterator`, neither `Send` nor `Sync`. It borrows
+/// the range until it is dropped. Items borrow the range rather than the
+/// iterator, so an item may outlive the iterator it came from but not the
+/// range. An integer element arrives as the type C++ reports without its
+/// typedef: a range of `uint32_t` yields `&autocxx::c_uint`, and
+/// `.map(|n| n.0)` gives `u32`s.
+///
+/// autocxx calls `begin` and `end` on a `const` range: member functions where
+/// the type has them, else free functions found by argument-dependent lookup
+/// with `std::begin` and `std::end` in scope. `end` may return a sentinel of
+/// another type, compared with `!=`. The element type is what dereferencing
+/// the iterator yields, with its reference and `const` removed: a class or
+/// typedef autocxx binds, `std::string`, `bool`, an integer type, `float` or
+/// `double`. An iterator yielding `T&` from a `const` range still yields
+/// `&T`. The element type is generated along with the range, but not its
+/// methods: name it in a `generate!` too to call them.
+///
+/// # This is an unchecked promise
+///
+/// autocxx cannot see what a range's iterators point at, so naming a range is
+/// your word that, for every object of it and every iterator over it, while
+/// Rust borrows the range:
+///
+/// 1. each object the iterator yields stays valid at the same address, also
+///    after the iterator advances past it and after the iterator is gone,
+///    whatever other iterators, callbacks or C++ code do meanwhile;
+/// 2. its storage outlives the borrow, also where the range does not own it,
+///    as a view over another container does not;
+/// 3. nothing mutates it;
+/// 4. it is a valid value of the element type.
+///
+/// A standard container such as `std::list`, `std::set` or `std::deque` keeps
+/// all four as long as no C++ code changes the container while Rust borrows
+/// it, as does a class handing out its own container's iterators. A range which builds each element on the fly into a buffer inside the
+/// iterator, or which a callback may clear, does not. Breaking the promise is
+/// undefined behaviour reachable from safe Rust, with no `unsafe` block
+/// anywhere near the loop.
+///
+/// # What autocxx checks and the limits
+///
+/// These checks catch mistakes. They are not the proof: the promise above is
+/// what makes the references sound. The C++ build fails, with a message naming
+/// the directive, where the iterator declares an `iterator_category` weaker
+/// than `std::forward_iterator_tag`, as a stream iterator does. The binding is
+/// refused with an error naming the directive where:
+///
+/// * dereferencing the iterator yields a value or a proxy, such as
+///   `std::vector<bool>`'s, rather than an lvalue reference;
+/// * the elements are `volatile`;
+/// * the elements are enums, or anything else besides a class or typedef
+///   autocxx binds, `std::string`, `bool`, an integer type, `float` or
+///   `double`;
+/// * the range or the element type is a protected or private member of a
+///   class;
+/// * the range already has a method called `iter`;
+/// * the block uses `safety!(unsafe_references_wrapped)`;
+/// * the range comes from another `include_cpp!` block through
+///   `extern_cpp_type!`: name it in the block which generates it;
+/// * the type is a standard sequence container named directly, such as
+///   `std::list<Item>`, `std::set<Item>` or `std::deque<Item>`, which
+///   autocxx cannot represent: give it a typedef, use that typedef in the
+///   signatures which hand it to Rust and name the typedef here.
+///
+/// Iteration is read-only, has no `len` and is not an `ExactSizeIterator`. An
+/// exception thrown by `begin`, `end` or any iterator operation terminates
+/// the process. A type whose binding already iterates (`std::vector`, which
+/// becomes `cxx::CxxVector`, a bound `std::map` or `std::unordered_map` and
+/// `std::array`) keeps its own iteration: naming it generates nothing.
+/// Naming one range twice, or through two typedefs of it, generates its
+/// iteration once.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! iterable {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
 /// States that a C++ class is nothrow move-constructible and nothrow
 /// move-assignable, so that a bound `std::map` or `std::unordered_map` whose
 /// mapped type it is gets `try_insert` and `insert_or_assign`.
