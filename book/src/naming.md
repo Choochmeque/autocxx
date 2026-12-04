@@ -38,6 +38,40 @@ fn main() {
 )
 ```
 
+A namespace named after a Rust keyword gets a trailing underscore on the
+Rust side: C++'s `namespace loop` is the mod `ffi::loop_`. Directives name
+it the same way, as `generate!("loop_::f")` or `generate_ns!("loop_")`.
+This includes the keywords Rust cannot write as raw identifiers, such as
+`self` and `crate`. The generated C++ still calls the namespace `loop`.
+`iterable!` is the exception: it names the range as C++ spells it,
+`iterable!("loop::Inventory")`, because C++ is what is asked about it.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"
+uint32_t loop::spin(uint32_t times) { return times * 2; }",
+"
+#include <cstdint>
+namespace loop {
+  uint32_t spin(uint32_t times);
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("loop_::spin")
+}
+
+fn main() {
+    assert_eq!(ffi::loop_::spin(2), 4);
+}
+}
+)
+```
+
 ## Nested types
 
 There is support for generating bindings of nested types, with some
