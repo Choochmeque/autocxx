@@ -189,6 +189,12 @@ pub(crate) fn exception_slot_param(taken: impl Fn(&str) -> bool) -> String {
 /// name containing `__`, so none of those is spelled this way.
 pub(crate) const EXCEPTION_CLASSES_STATIC: &str = "__AUTOCXX_EXCEPTION_CLASSES";
 
+/// The C++ namespace of the helpers which find a range's `begin` and `end`
+/// for `iterable!`, `autocxx_iterable_0x<hash>`.
+pub(crate) fn iterable_helpers(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_iterable")
+}
+
 /// The C++ wrapper around `cxxbridge_name`,
 /// `<name>[_]autocxx_wrapper_0x<hash>`: no second underscore after a name
 /// ending in one, which cxx would refuse.

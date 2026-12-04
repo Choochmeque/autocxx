@@ -16,6 +16,7 @@ pub(crate) mod type_to_cpp;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
+use crate::conversion::iterables::Iterables;
 use crate::{
     conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
     types::QualifiedName,
@@ -272,6 +273,8 @@ pub(crate) struct CppCodeGenerator<'a> {
     /// The classes whose thrown objects each `throws!` function's wrapper
     /// copies. See [`Self::generate_exception_capture`].
     exception_classes: &'a ExceptionClasses,
+    /// See [`Self::generate_iterables`].
+    iterables: &'a Iterables,
 }
 
 struct SubclassFunction<'a> {
@@ -333,6 +336,7 @@ impl<'a> CppCodeGenerator<'a> {
             wchar_t_size: inputs.wchar_t_size,
             parse_cplusplus: inputs.parse_cplusplus,
             exception_classes: inputs.exception_classes,
+            iterables: inputs.iterables,
         };
         // These have to come first: everything else may refer to them, and the
         // type definitions are emitted in the order they're pushed.
@@ -342,6 +346,8 @@ impl<'a> CppCodeGenerator<'a> {
         // The 'filter' on the following line is designed to ensure we don't accidentally
         // end up out of sync with needs_cpp_codegen
         gen.add_needs(apis.iter().filter(|api| api.needs_cpp_codegen()))?;
+        // After the typedefs naming concrete types, which a range may be.
+        gen.generate_iterables()?;
         gen.generate_array_element_witnesses(apis);
         gen.generate_layout_assertions(apis);
         gen.generate_signature_checks(apis);
@@ -540,6 +546,79 @@ impl<'a> CppCodeGenerator<'a> {
              (*{slot})->copies[{index}] = &(*{slot})->value{index}; \
              }} catch (...) {{}} }} catch (...) {{}}"
         )
+    }
+
+    /// The C++ behind each `iterable!` range: a cursor holding the iterator
+    /// and the sentinel, `iter` and `next`. `begin` and `end` are found as the
+    /// probe found them; only they are looked up by argument-dependent lookup.
+    /// The address is taken before advancing; the sentinel is only compared
+    /// with `!=`.
+    fn generate_iterables(&mut self) -> Result<(), ConvertErrorFromCpp> {
+        if self.iterables.is_empty() {
+            return Ok(());
+        }
+        let helpers = generated_names::iterable_helpers(self.config);
+        let mut lines = vec![
+            format!("namespace {helpers} {{"),
+            "using ::std::begin;".to_string(),
+            "using ::std::end;".to_string(),
+            "template <typename R> auto adl_begin(const R& r) -> decltype(begin(r)) { return begin(r); }".to_string(),
+            "template <typename R> auto adl_end(const R& r) -> decltype(end(r)) { return end(r); }".to_string(),
+            "template <typename R> auto first(const R& r, int) -> decltype(r.begin()) { return r.begin(); }".to_string(),
+            format!("template <typename R> auto first(const R& r, long) -> decltype({helpers}::adl_begin(r)) {{ return {helpers}::adl_begin(r); }}"),
+            "template <typename R> auto last(const R& r, int) -> decltype(r.end()) { return r.end(); }".to_string(),
+            format!("template <typename R> auto last(const R& r, long) -> decltype({helpers}::adl_end(r)) {{ return {helpers}::adl_end(r); }}"),
+            "template <typename...> struct voider { typedef void type; };".to_string(),
+            "template <typename It, typename = void> struct at_least_forward : ::std::true_type {};".to_string(),
+            format!("template <typename It> struct at_least_forward<It, typename {helpers}::voider<typename ::std::iterator_traits<It>::iterator_category>::type> : ::std::is_base_of<::std::forward_iterator_tag, typename ::std::iterator_traits<It>::iterator_category> {{}};"),
+            "}".to_string(),
+        ];
+        for entry in self.iterables.iter() {
+            let range = format!("::{}", self.original_name_map.map(&entry.range));
+            let item = self.original_name_map.type_to_cpp(&entry.item)?;
+            let request = &entry.request;
+            let cursor = &entry.cursor;
+            let directive = format!("autocxx: iterable!(\\\"{request}\\\")");
+            lines.extend([
+                format!(
+                    "struct {cursor} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
+                ),
+                format!(
+                    "static_assert(::std::is_same<{range}, ::std::remove_cv<{request}>::type>::value, \"{directive} resolved to another type than {request}\");"
+                ),
+                format!(
+                    "static_assert(::std::is_lvalue_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::value, \"{directive}: dereferencing the iterator does not yield an lvalue reference, so there is no object for a Rust reference to refer to\");"
+                ),
+                format!(
+                    "static_assert(!::std::is_volatile<::std::remove_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::type>::value, \"{directive}: the elements are volatile, which a Rust reference cannot refer to\");"
+                ),
+                format!(
+                    "static_assert({helpers}::at_least_forward<decltype({cursor}::current)>::value, \"{directive}: the iterator's iterator_category is weaker than std::forward_iterator_tag, so an element need not outlive the step past it\");"
+                ),
+                format!(
+                    "static_assert(::std::is_same<{item}, ::std::remove_cv<::std::remove_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::type>::type>::value, \"{directive}: the iterator yields another type than the one autocxx found\");"
+                ),
+                format!(
+                    "inline ::std::unique_ptr<{cursor}> {}(const {range}& range) noexcept {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{{helpers}::first(range, 0), {helpers}::last(range, 0)}}); }}",
+                    entry.iter
+                ),
+                format!(
+                    "inline const {item}* {}({cursor}& cursor) noexcept {{ if (!(cursor.current != cursor.end)) {{ return nullptr; }} const {item}* item = ::std::addressof(*cursor.current); ++cursor.current; return item; }}",
+                    entry.next
+                ),
+            ]);
+        }
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(lines.join("\n")),
+            headers: vec![
+                Header::System("iterator"),
+                Header::System("memory"),
+                Header::System("type_traits"),
+                Header::System("utility"),
+            ],
+            ..Default::default()
+        });
+        Ok(())
     }
 
     // It's important to keep this in sync with Api::needs_cpp_codegen.
