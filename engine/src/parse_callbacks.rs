@@ -11,12 +11,13 @@ use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
-    BaseClassInfo, BaseKind, CallOperatorInfo, ComparisonOperator, ComparisonOperatorInfo,
-    ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem, DiscoveredItemId,
-    ExceptionSpecification, ExceptionSpecifications, Explicitness, MemberFunctionTemplateInfo,
-    MethodKind, NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier,
-    SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, VariableLinkage, Visibility,
+    BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
+    ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
+    DiscoveredItemId, ExceptionSpecification, ExceptionSpecifications, Explicitness,
+    MemberFunctionTemplateInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
+    OverloadSetMemberKind, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
+    StandardFunctorSpecializationInfo, TemplateMemberFunctionInfo, TypeLayout,
+    UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -481,6 +482,7 @@ pub(crate) struct UnindexedParseCallbackResults {
     /// name.
     variable_names: HashMap<DiscoveredItemId, String>,
     variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
+    class_keys: HashMap<DiscoveredItemId, ClassKey>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
@@ -543,6 +545,19 @@ impl UnindexedParseCallbackResults {
                         *id,
                     )
                 })
+            })
+            .collect();
+        let class_keys = self
+            .class_keys
+            .iter()
+            .filter_map(|(id, class_key)| {
+                Some((
+                    NameAndParent {
+                        parent: *self.mods_for_items.get(id)?,
+                        name: self.names.get(id)?.clone(),
+                    },
+                    *class_key,
+                ))
             })
             .collect();
         let variable_linkages = self
@@ -616,6 +631,7 @@ impl UnindexedParseCallbackResults {
             exception_specifications_are_part_of_the_type,
             index,
             variable_linkages,
+            class_keys,
             bases,
             using_declarations,
             template_member_functions,
@@ -689,6 +705,7 @@ pub(crate) struct ParseCallbackResults {
     exception_specifications_are_part_of_the_type: bool,
     index: HashMap<NameAndParent, DiscoveredItemId>,
     variable_linkages: HashMap<NameAndParent, VariableLinkage>,
+    class_keys: HashMap<NameAndParent, ClassKey>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -786,6 +803,21 @@ impl ParseCallbackResults {
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
+    }
+
+    /// The class-key C++ defined a struct, class or union with.
+    ///
+    /// Not through [`Self::id_by_name`]: a type whose name a function shares
+    /// is exactly the one whose class-key matters, and that index answers the
+    /// function.
+    pub(crate) fn get_class_key(&self, name: &QualifiedName) -> Option<ClassKey> {
+        let parent = self.mod_id_by_namespace(name.get_namespace())?;
+        self.class_keys
+            .get(&NameAndParent {
+                parent,
+                name: name.get_final_item().to_string(),
+            })
+            .copied()
     }
 
     /// The linkage C++ gave a variable bindgen declared as an `extern` static.
@@ -1219,6 +1251,10 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_class_key(&self, id: DiscoveredItemId, class_key: ClassKey) {
+        self.results.borrow_mut().class_keys.insert(id, class_key);
     }
 
     fn denote_variable_linkage(&self, id: DiscoveredItemId, linkage: VariableLinkage) {
