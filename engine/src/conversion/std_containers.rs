@@ -11,14 +11,14 @@
 //! instantiations get accessors for their members.
 //!
 //! Keyed by the template's name with the standard library's inline
-//! namespaces already removed. The element is the first template argument;
-//! the comparator, hash, key equality and allocator are never looked at and
-//! stay part of the instantiation's identity. A pair's members are its two
-//! arguments.
+//! namespaces already removed. The element is the first template argument,
+//! or for `std::multimap` and `std::unordered_multimap` the pair
+//! `std::pair<const arg0, arg1>`; the comparator, hash, key equality and
+//! allocator are never looked at and stay part of the instantiation's
+//! identity. A pair's members are its two arguments.
 //!
 //! Not in the table: `std::vector` (cxx's `CxxVector`), `std::array` (an
 //! array), `std::map` and `std::unordered_map` (their own surface),
-//! `std::multimap` and `std::unordered_multimap` (their elements are pairs),
 //! `std::tuple`, `std::queue`, `std::stack` and `std::priority_queue` (no `begin` and
 //! `end`), `std::basic_string` other than `std::string`, `std::span` and
 //! `std::initializer_list` (they do not own what they view, so borrowing one
@@ -288,6 +288,9 @@ pub(crate) enum StdContainer {
     List,
     Deque,
     ForwardList,
+    /// Elements are `std::pair<const arg0, arg1>`.
+    Multimap,
+    UnorderedMultimap,
     /// Gets `first` and `second`, not a container's operations.
     Pair,
 }
@@ -300,6 +303,8 @@ const TABLE: &[(StdContainer, &str)] = &[
     (StdContainer::List, "std::list"),
     (StdContainer::Deque, "std::deque"),
     (StdContainer::ForwardList, "std::forward_list"),
+    (StdContainer::Multimap, "std::multimap"),
+    (StdContainer::UnorderedMultimap, "std::unordered_multimap"),
     (StdContainer::Pair, "std::pair"),
 ];
 
@@ -358,11 +363,11 @@ impl StdContainer {
             Self::Deque => {
                 "No operation invalidating element storage or iterators can run during the borrow."
             }
-            Self::UnorderedSet | Self::UnorderedMultiset => {
+            Self::UnorderedSet | Self::UnorderedMultiset | Self::UnorderedMultimap => {
                 "A rehash would invalidate the cursor, not the references, and cannot run \
                  during the borrow either."
             }
-            Self::Set | Self::Multiset | Self::List | Self::ForwardList => {
+            Self::Set | Self::Multiset | Self::Multimap | Self::List | Self::ForwardList => {
                 "Each element stays in its node until it is erased, which cannot happen \
                  during the borrow."
             }
@@ -425,6 +430,35 @@ fn without_top_level_const(spelling: &str) -> String {
     }
 }
 
+/// The element of the multimap `rs_definition`, `std::pair<const arg0, arg1>`,
+/// as a signature spelling that pair names it, and its C++ spelling for
+/// messages. `std::string` is spelled so, as a signature spells it. Marked as
+/// completed wherever the multimap's arguments are. The key's `const` is a
+/// marker around it, which C++ is written from as for any other type.
+pub(crate) fn multimap_element(rs_definition: &Type) -> Option<(Type, String)> {
+    let side = |index| -> Option<(Type, String, bool)> {
+        let argument = raw_argument(rs_definition, index)?;
+        let (converted, spelling) = argument_of(rs_definition, index)?;
+        let argument = match cpp_name_parts(argument) {
+            Some((ty, written)) if is_std_string(ty, &written) => {
+                syn::parse_quote! { __bindgen_marker_CppName<root::std::string, "std::string"> }
+            }
+            _ => argument.clone(),
+        };
+        Some((argument, spelling, matches!(converted, Type::Ptr(_))))
+    };
+    let ((key, key_spelling, pointer_key), (value, value_spelling, _)) = (side(0)?, side(1)?);
+    let key_spelling = if pointer_key {
+        format!("{key_spelling} const")
+    } else {
+        format!("const {key_spelling}")
+    };
+    Some((
+        syn::parse_quote! { root::std::pair<__bindgen_marker_Const<#key>, #value> },
+        format!("std::pair<{key_spelling}, {value_spelling}>"),
+    ))
+}
+
 /// The template argument `index` of `rs_definition`, as bindgen wrote it.
 pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> {
     let Type::Path(typ) = rs_definition else {
@@ -441,7 +475,7 @@ pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> 
 
 #[cfg(test)]
 mod tests {
-    use super::{argument_of, StdContainer};
+    use super::{argument_of, multimap_element, StdContainer};
     use crate::types::QualifiedName;
     use quote::ToTokens;
     use syn::{parse_quote, Type};
@@ -460,6 +494,8 @@ mod tests {
             "std::list",
             "std::deque",
             "std::forward_list",
+            "std::multimap",
+            "std::unordered_multimap",
             "std::pair",
         ] {
             let container = StdContainer::of(&QualifiedName::new_from_cpp_name(name)).unwrap();
@@ -468,7 +504,7 @@ mod tests {
         for name in [
             "std::vector",
             "std::map",
-            "std::multimap",
+            "std::unordered_map",
             "std::queue",
             "std::tuple",
             "std::basic_string",
@@ -578,6 +614,52 @@ mod tests {
         assert_eq!(
             read(&constant, 1),
             ("root :: std :: string".into(), "std::string".into())
+        );
+    }
+
+    #[test]
+    fn element_of_a_multimap() {
+        let element = |ty: Type| {
+            let (ty, spelling) = multimap_element(&ty).unwrap();
+            (ty.to_token_stream().to_string(), spelling)
+        };
+        let (completed, spelling) = element(parse_quote! {
+            root::std::multimap<
+                __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                __bindgen_marker_CppName<root::Item, "Item">,
+                __bindgen_marker_CppName<root::Descending, "Descending">
+            >
+        });
+        assert_eq!(spelling, "std::pair<const int, Item>");
+        assert_eq!(
+            completed,
+            "root :: std :: pair < __bindgen_marker_Const < __bindgen_marker_CppName < :: std :: os :: raw :: c_int , \"int\" > > , __bindgen_marker_CppName < root :: Item , \"Item\" > >"
+        );
+        let (_, spelling) = element(parse_quote! {
+            root::std::multimap<
+                __bindgen_marker_CppName<*mut ::std::os::raw::c_int, "int *">,
+                __bindgen_marker_CppName<*const ::std::os::raw::c_int, "const int *">
+            >
+        });
+        assert_eq!(spelling, "std::pair<int * const, const int *>");
+        let string: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::__cxx11::basic_string<
+                __bindgen_marker_CppName<::std::os::raw::c_char, "char">
+            >, "std::basic_string<char, std::char_traits<char>, std::allocator<char>>">
+        };
+        let (named, spelling) =
+            element(parse_quote! { root::std::unordered_multimap<#string, #string> });
+        assert_eq!(spelling, "std::pair<const std::string, std::string>");
+        assert_eq!(
+            named,
+            "root :: std :: pair < __bindgen_marker_Const < __bindgen_marker_CppName < root :: std :: string , \"std::string\" > > , __bindgen_marker_CppName < root :: std :: string , \"std::string\" > >"
+        );
+        let (written, spelling) =
+            element(parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Item> });
+        assert_eq!(spelling, "std::pair<const int, Item>");
+        assert_eq!(
+            written,
+            "root :: std :: pair < __bindgen_marker_Const < :: std :: os :: raw :: c_int > , root :: Item >"
         );
     }
 }

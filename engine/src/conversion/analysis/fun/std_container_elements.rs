@@ -14,7 +14,8 @@ use crate::conversion::{
     api::Api,
     apivec::ApiVec,
     std_containers::{
-        argument_of, raw_argument, ContainerElement, StdContainer, StdContainerFacts, Withheld,
+        argument_of, multimap_element, raw_argument, ContainerElement, StdContainer,
+        StdContainerFacts, Withheld,
     },
 };
 use crate::types::QualifiedName;
@@ -96,11 +97,19 @@ impl FnAnalyzer<'_> {
                                     &mut manufactured,
                                 ));
                             }
-                            let element = match &incomplete_argument {
-                                Some(argument) => {
+                            let element = match (&incomplete_argument, container) {
+                                (Some(argument), _) => {
                                     Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
                                 }
-                                None => self.convert_argument(&rs_definition, 0, &mut manufactured),
+                                (
+                                    None,
+                                    StdContainer::Multimap | StdContainer::UnorderedMultimap,
+                                ) => {
+                                    self.convert_multimap_element(&rs_definition, &mut manufactured)
+                                }
+                                (None, _) => {
+                                    self.convert_argument(&rs_definition, 0, &mut manufactured)
+                                }
                             };
                             Box::new(StdContainerFacts {
                                 container,
@@ -167,6 +176,28 @@ impl FnAnalyzer<'_> {
         }
     }
 
+    fn convert_multimap_element(
+        &mut self,
+        rs_definition: &Type,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<ContainerElement, Withheld> {
+        let Some((element, spelling)) = multimap_element(rs_definition) else {
+            return Err(Withheld::UnsupportedElement(
+                quote::ToTokens::to_token_stream(rs_definition).to_string(),
+            ));
+        };
+        // One C++ type, one Rust type: a signature's spelling of this pair,
+        // typedefs and all, may already have made it.
+        if let Some(pair) = self.type_converter.pair_made_for(&element) {
+            return Ok(ContainerElement {
+                ty: Box::new(Type::Path(pair.to_type_path()).into()),
+                cpp: spelling,
+                deps: std::iter::once(pair).collect(),
+            });
+        }
+        self.convert_element(element, spelling, manufactured)
+    }
+
     fn convert_argument(
         &mut self,
         rs_definition: &Type,
@@ -178,6 +209,15 @@ impl FnAnalyzer<'_> {
                 quote::ToTokens::to_token_stream(rs_definition).to_string(),
             ));
         };
+        self.convert_element(element, spelling, manufactured)
+    }
+
+    fn convert_element(
+        &mut self,
+        element: Type,
+        spelling: String,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<ContainerElement, Withheld> {
         match self.type_converter.convert_container_element(element) {
             Ok(mut converted) => {
                 manufactured.append(&mut converted.extra_apis);

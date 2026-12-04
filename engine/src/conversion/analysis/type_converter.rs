@@ -23,6 +23,7 @@ use crate::{
         fatal_attr_besides_a_dropped_parameter,
         inner_type_traits::inner_types_required_of_params,
         parse::cpp_name_parts,
+        std_containers::is_std_string,
         type_helpers::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
             mentions_cpp_array, mentions_float128, mentions_long_double, mentions_nullptr,
@@ -446,6 +447,9 @@ pub(crate) struct TypeConverter<'a> {
     /// conversion which reached it, if one has. See
     /// [`Self::definition_found_for`].
     found_definitions: HashMap<QualifiedName, Option<Type>>,
+    /// Every `std::pair` concrete type, by [`Self::identity_of`] its
+    /// definition: the first made for each C++ type.
+    pair_identities: HashMap<String, QualifiedName>,
     /// Every concrete type made for a completed specialization - one named by
     /// all of its arguments, see `conversion::parse::specializations` - none
     /// of which may be passed by value, with the template.
@@ -517,6 +521,7 @@ impl<'a> TypeConverter<'a> {
                     _ => None,
                 })
                 .collect(),
+            pair_identities: HashMap::new(),
             canonical_specializations: apis
                 .iter()
                 .filter_map(|api| match api {
@@ -539,7 +544,84 @@ impl<'a> TypeConverter<'a> {
         // Last, because it reads the maps above.
         me.classes_we_may_not_destroy =
             me.find_classes_we_may_not_destroy(apis, parse_callback_results);
+        let pairs: Vec<(QualifiedName, Type)> = me
+            .concrete_definitions
+            .iter()
+            .map(|(name, definition)| (name.clone(), definition.clone()))
+            .collect();
+        for (name, definition) in pairs {
+            me.note_pair(&definition, &name);
+        }
         me
+    }
+
+    /// Files the concrete type `name`, made from `definition`, by its
+    /// identity, if it is a `std::pair` and the first of its C++ type.
+    fn note_pair(&mut self, definition: &Type, name: &QualifiedName) {
+        if is_pair(definition) {
+            let identity = self.identity_of(definition, &mut HashSet::new());
+            self.pair_identities
+                .entry(identity)
+                .or_insert_with(|| name.clone());
+        }
+    }
+
+    /// The `std::pair` concrete type already made for the C++ type
+    /// `definition` names, however that spelled its arguments.
+    pub(crate) fn pair_made_for(&self, definition: &Type) -> Option<QualifiedName> {
+        self.pair_identities
+            .get(&self.identity_of(definition, &mut HashSet::new()))
+            .cloned()
+    }
+
+    /// `ty` rendered so that every spelling of one C++ type renders alike: an
+    /// alias as its target, a completed argument as its type, `std::string`
+    /// however it is spelled.
+    fn identity_of(&self, ty: &Type, seen: &mut HashSet<QualifiedName>) -> String {
+        if let Some((inner, spelling)) = cpp_name_parts(ty) {
+            if is_std_string(inner, &spelling) {
+                return "std::string".into();
+            }
+            return self.identity_of(inner, seen);
+        }
+        match ty {
+            Type::Path(typ) if typ.qself.is_none() => {
+                if let Some(inner) = unwrap_const(typ) {
+                    return format!("const({})", self.identity_of(inner, seen));
+                }
+                if let Some(inner) = unwrap_volatile(typ) {
+                    return format!("volatile({})", self.identity_of(inner, seen));
+                }
+                let qn = QualifiedName::from_type_path(typ);
+                if let Some(target) = self.alias_targets.get(&qn) {
+                    if seen.insert(qn.clone()) {
+                        return self.identity_of(target, seen);
+                    }
+                }
+                let arguments: Vec<String> = match &typ.path.segments.last().map(|s| &s.arguments) {
+                    Some(PathArguments::AngleBracketed(args)) => args
+                        .args
+                        .iter()
+                        .map(|arg| match arg {
+                            GenericArgument::Type(arg) => self.identity_of(arg, seen),
+                            _ => arg.to_token_stream().to_string(),
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                format!("{}<{}>", qn.to_cpp_name(), arguments.join(","))
+            }
+            Type::Ptr(ptr) => format!(
+                "ptr{}({})",
+                if ptr_is_mut(&ptr.mutability) {
+                    ""
+                } else {
+                    "_const"
+                },
+                self.identity_of(&ptr.elem, seen)
+            ),
+            _ => ty.to_token_stream().to_string(),
+        }
     }
 
     /// The classes destroying which would make a C++ compiler destroy
@@ -2796,6 +2878,7 @@ impl<'a> TypeConverter<'a> {
                     self.instantiations_on_incomplete_types
                         .insert(api.name().clone(), argument);
                 }
+                self.note_pair(rs_definition, api.name());
                 self.concrete_templates
                     .insert(cpp_definition, api.name().clone());
                 Ok((api.name().clone(), Some(api)))
@@ -2913,6 +2996,7 @@ impl<'a> TypeConverter<'a> {
             self.canonical_specializations.len(),
             self.instantiations_on_incomplete_types.len(),
             self.deferred_surfaces.len(),
+            self.pair_identities.len(),
         );
         let converted = self.convert_type(
             element,
@@ -2926,6 +3010,7 @@ impl<'a> TypeConverter<'a> {
             self.canonical_specializations.truncate(interned.1);
             self.instantiations_on_incomplete_types.truncate(interned.2);
             self.deferred_surfaces.truncate(interned.3);
+            self.pair_identities.truncate(interned.4);
         }
         converted
     }
@@ -3765,4 +3850,10 @@ pub(crate) enum MemberQualification {
     Plain,
     Reference,
     Volatile,
+}
+
+/// Whether `definition` is an instantiation of `std::pair`.
+fn is_pair(definition: &Type) -> bool {
+    matches!(definition, Type::Path(typ) if typ.qself.is_none()
+        && QualifiedName::from_type_path(typ).to_cpp_name() == "std::pair")
 }

@@ -376,7 +376,12 @@ impl CppNameMap {
     /// constant. Everything else takes the prefix.
     fn qualified(&self, qualifier: &str, ty: &Type) -> Result<String, ConvertErrorFromCpp> {
         let cpp = self.type_to_cpp(ty)?;
-        Ok(if is_pointer(ty) {
+        // A completed argument is placed by its type, not its spelling.
+        let placed = match ty {
+            Type::Path(typ) => cpp_name_type(typ).unwrap_or(ty),
+            _ => ty,
+        };
+        Ok(if is_pointer(placed) {
             format!("{cpp} {qualifier}")
         } else {
             format!("{qualifier} {cpp}")
@@ -438,6 +443,22 @@ fn respell_namespace(
     } else {
         namespace_spellings.cpp_name_with_final_item(qual_name, qual_name.get_final_item())
     }
+}
+
+/// The type of a specialization's argument, if `typ` is its
+/// `__bindgen_marker_CppName<T, "spelling">`.
+fn cpp_name_type(typ: &syn::TypePath) -> Option<&Type> {
+    let last = typ.path.segments.last()?;
+    if last.ident != "__bindgen_marker_CppName" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    args.args.iter().find_map(|arg| match arg {
+        syn::GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    })
 }
 
 /// The C++ spelling bindgen gave a specialization's argument, if `typ` is
