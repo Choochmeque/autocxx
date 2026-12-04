@@ -393,3 +393,185 @@ fn path_string(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{} cannot be written into a manifest", path.display()))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{
+        compose_base_manifest, fixture_manifest, run_failure_report, BuildMessages, Table,
+        FIXTURE_NAME, RUN_FAILED,
+    };
+    use std::path::{Path, PathBuf};
+
+    const DEPS: &str = r#"
+        [package]
+        name = "fixture-deps"
+        version = "0.1.0"
+        edition = "2021"
+
+        [dependencies]
+        autocxx = { path = "../..", version = "=0.31.0" }
+        cxx = "1.0.161"
+
+        [dev-dependencies]
+        once_cell = "1.7"
+
+        [target.'cfg(windows)'.dependencies]
+        local = { path = "local" }
+    "#;
+
+    const WORKSPACE: &str = r#"
+        [workspace]
+        members = ["a"]
+
+        [workspace.dependencies]
+        shared = { path = "shared" }
+
+        [patch.crates-io]
+        cxx = { path = "../cxx" }
+    "#;
+
+    fn dirs() -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join("ws");
+        (root.join("it").join("deps"), root)
+    }
+
+    fn compose(deps: &str) -> Result<Table, String> {
+        let (deps_dir, root) = dirs();
+        compose_base_manifest(deps, &deps_dir, WORKSPACE, &root)
+    }
+
+    fn get<'a>(t: &'a Table, path: &[&str]) -> &'a toml::Value {
+        let (last, init) = path.split_last().unwrap();
+        let mut t = t;
+        for key in init {
+            t = t[*key].as_table().unwrap_or_else(|| panic!("{key} in {t}"));
+        }
+        &t[*last]
+    }
+
+    #[test]
+    fn relative_paths_are_made_absolute_where_they_were_written() {
+        let (deps_dir, root) = dirs();
+        let m = compose(DEPS).unwrap();
+        let path = |p: &[&str]| PathBuf::from(get(&m, p).as_str().unwrap());
+        assert_eq!(
+            path(&["dependencies", "autocxx", "path"]),
+            deps_dir.join("../..")
+        );
+        assert_eq!(
+            path(&["target", "cfg(windows)", "dependencies", "local", "path"]),
+            deps_dir.join("local")
+        );
+        assert_eq!(
+            path(&["patch", "crates-io", "cxx", "path"]),
+            root.join("../cxx")
+        );
+        assert_eq!(
+            path(&["workspace", "dependencies", "shared", "path"]),
+            root.join("shared")
+        );
+    }
+
+    #[test]
+    fn dependencies_are_carried_and_the_package_itself_added() {
+        let (deps_dir, _) = dirs();
+        let m = compose(DEPS).unwrap();
+        assert_eq!(get(&m, &["dependencies", "cxx"]).as_str(), Some("1.0.161"));
+        assert_eq!(
+            get(&m, &["dependencies", "autocxx", "version"]).as_str(),
+            Some("=0.31.0")
+        );
+        assert_eq!(
+            get(&m, &["dependencies", "once_cell"]).as_str(),
+            Some("1.7")
+        );
+        let itself = get(&m, &["dependencies", "fixture-deps"])
+            .as_table()
+            .unwrap();
+        assert_eq!(
+            itself["path"].as_str().map(Path::new),
+            Some(deps_dir.as_path())
+        );
+        assert_eq!(itself["default-features"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn the_package_is_its_own_workspace() {
+        let m = compose(DEPS).unwrap();
+        assert!(m["workspace"].as_table().unwrap().get("members").is_none());
+        assert_eq!(get(&m, &["package", "name"]).as_str(), Some(FIXTURE_NAME));
+        assert_eq!(get(&m, &["package", "edition"]).as_str(), Some("2021"));
+        assert_eq!(get(&m, &["package", "publish"]).as_bool(), Some(false));
+    }
+
+    #[test]
+    fn an_inherited_edition_is_the_workspaces() {
+        let (deps_dir, root) = dirs();
+        let deps = DEPS.replace("edition = \"2021\"", "edition.workspace = true");
+        let ws = format!("{WORKSPACE}\n[workspace.package]\nedition = \"2018\"\n");
+        let m = compose_base_manifest(&deps, &deps_dir, &ws, &root).unwrap();
+        assert_eq!(get(&m, &["package", "edition"]).as_str(), Some("2018"));
+    }
+
+    #[test]
+    fn features_are_refused_rather_than_dropped() {
+        let err = compose(&format!("{DEPS}\n[features]\nx = []\n")).unwrap_err();
+        assert!(err.contains("[features]"), "{err}");
+    }
+
+    #[test]
+    fn the_manifest_names_the_fixture_as_its_binary() {
+        let main = std::env::temp_dir().join("a dir").join("input.rs");
+        let text = fixture_manifest(compose(DEPS).unwrap(), &main).unwrap();
+        let m: Table = text.parse().unwrap();
+        let bins = m["bin"].as_array().unwrap();
+        assert_eq!(bins.len(), 1);
+        assert_eq!(bins[0]["name"].as_str(), Some(FIXTURE_NAME));
+        assert_eq!(
+            bins[0]["path"].as_str().map(Path::new),
+            Some(main.as_path())
+        );
+    }
+
+    #[test]
+    fn build_messages_keep_diagnostics_in_order_and_find_the_binary() {
+        let stdout = [
+            r#"{"reason":"compiler-artifact","target":{"name":"cxx"},"executable":null}"#,
+            r#"{"reason":"compiler-message","message":{"rendered":"warning: one\n","level":"warning"}}"#,
+            r#"{"reason":"compiler-message","message":{"rendered":"error[E0425]: two\n","level":"error"}}"#,
+            r#"{"reason":"compiler-artifact","target":{"name":"autocxx-fixture"},"executable":"/t/autocxx-fixture"}"#,
+            "not json",
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        let messages = BuildMessages::parse(&stdout);
+        assert_eq!(messages.diagnostics, ["warning: one", "error[E0425]: two"]);
+        assert_eq!(messages.other, ["not json"]);
+        assert_eq!(
+            messages.executable,
+            Some(PathBuf::from("/t/autocxx-fixture"))
+        );
+        let report = messages.build_failure(b"error: could not compile\n");
+        assert!(
+            report.ends_with("error: could not compile\n"),
+            "cargo's own words come last: {report}"
+        );
+        assert!(report.contains("error[E0425]: two"), "{report}");
+    }
+
+    #[test]
+    fn a_runtime_failure_says_so_and_keeps_what_the_binary_printed_last() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--no-such-flag-for-this-test")
+            .output()
+            .unwrap()
+            .status;
+        assert!(!status.success());
+        let report = run_failure_report(status, &["warning: w".into()], b"out\n", b"err\n");
+        assert!(report.starts_with(RUN_FAILED), "{report}");
+        assert!(report.contains("WARNINGS:\nwarning: w"), "{report}");
+        assert!(report.trim_end().ends_with("STDERR:\nerr"), "{report}");
+        let quiet = run_failure_report(status, &[], b"", b"");
+        assert!(quiet.contains("STDOUT: (empty)"), "{quiet}");
+        assert!(!quiet.contains("WARNINGS"), "{quiet}");
+    }
+}
