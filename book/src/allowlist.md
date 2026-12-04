@@ -28,6 +28,8 @@ Various other directives are possible inside this macro, most notably:
 * You might sometimes want to ask that a type is generated as 'plain old data' using
   [`generate_pod!`](https://docs.rs/autocxx/latest/autocxx/macro.generate_pod.html) instead of `generate!` -
   see the chapter on [C++ types](cpp_types.md).
+* A class with `begin` and `end` can be iterated from Rust once named in
+  [`iterable!`](iteration.md).
 * You'll probaly want to specify a [`safety!` policy](safety.md)
 
 See [the docs.rs documentation for the full list](https://docs.rs/autocxx/latest/autocxx/).

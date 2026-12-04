@@ -375,6 +375,9 @@ for what is claimed and for the members it cannot reach. Otherwise,
 to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.
 
+An instantiation with `begin` and `end` can also be walked from Rust: see
+[Iterating C++ ranges](iteration.md).
+
 Usually, such concrete types are synthesized automatically because they're
 parameters or return values from functions. Very rarely, you may
 want to synthesize them yourself - you can do this using the
