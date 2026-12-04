@@ -120,6 +120,10 @@ pub(crate) struct AutomaticOperations {
     pub(crate) container: StdContainer,
     /// `iter`, with the element it hands out.
     pub(crate) iteration: Result<Type, Withheld>,
+    /// `len`, over `size()`.
+    pub(crate) len: Result<(), Withheld>,
+    /// `is_empty`, over `empty()`.
+    pub(crate) is_empty: Result<(), Withheld>,
 }
 
 /// Whether the concrete type `api` gets the operations autocxx adds to a
@@ -145,15 +149,15 @@ pub(crate) fn automatic_operations(
         if let Some(argument) = incomplete_argument {
             return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
         }
+        let item: Type = (*element.ty).clone().into();
+        if let Some(why) = element_name(&item).and_then(|name| unstorable(&name, apis)) {
+            return Err(Withheld::UnstorableElement(element.cpp.clone(), why));
+        }
         if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
             return Err(Withheld::WrappedReferences);
         }
-        let item: Type = (*element.ty).clone().into();
         if let Some(problem) = element_problem(&item, apis) {
             return Err(problem.withheld(&element.cpp));
-        }
-        if let Some(why) = element_name(&item).and_then(|name| unstorable(&name, apis)) {
-            return Err(Withheld::UnstorableElement(element.cpp.clone(), why));
         }
         if has_method(range, "iter", apis) {
             return Err(Withheld::MethodClash("iter"));
@@ -166,9 +170,33 @@ pub(crate) fn automatic_operations(
         }
         Ok(item)
     })();
+    // Neither touches an element, but both need a container which can hold
+    // one, as iteration does.
+    let unstorable_element = match &iteration {
+        Err(why @ Withheld::UnstorableElement(..)) => Some(why.clone()),
+        _ => None,
+    };
+    let size = |method: &'static str| {
+        if let Some(argument) = incomplete_argument {
+            return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
+        }
+        if let Some(why) = &unstorable_element {
+            return Err(why.clone());
+        }
+        if has_method(range, method, apis) {
+            return Err(Withheld::MethodClash(method));
+        }
+        Ok(())
+    };
     Some(AutomaticOperations {
         container: facts.container,
         iteration,
+        len: if facts.container.has_size() {
+            size("len")
+        } else {
+            Err(Withheld::NoSize(facts.container.cpp_name()))
+        },
+        is_empty: size("is_empty"),
     })
 }
 
@@ -307,12 +335,16 @@ pub(crate) fn settle(
     apis: &ApiVec<FnPhase>,
     bridge_type_names: &BridgeTypeNames,
 ) -> Result<Iterables, ConvertErrorFromCpp> {
-    let shims = |range: &QualifiedName| {
+    let shim = |range: &QualifiedName, role: &str| {
         let bridge = bridge_type_names.get(range).to_string();
-        let shim = |role: &str| {
-            generated_names::per_bridge(config, &generated_names::iterable_companion(&bridge, role))
-        };
-        (shim("cursor"), shim("iter"), shim("next"))
+        generated_names::per_bridge(config, &generated_names::iterable_companion(&bridge, role))
+    };
+    let shims = |range: &QualifiedName| {
+        (
+            shim(range, "cursor"),
+            shim(range, "iter"),
+            shim(range, "next"),
+        )
     };
     let mut iterables = Iterables::default();
     for api in apis.iter() {
@@ -320,27 +352,35 @@ pub(crate) fn settle(
             continue;
         };
         let range = api.name().clone();
+        let mut withheld = Vec::new();
+        for (method, outcome) in [("len", operations.len), ("is_empty", operations.is_empty)] {
+            if let Err(why) = outcome {
+                withheld.push(WithheldOperation { method, why });
+            }
+        }
         match operations.iteration {
             Ok(item) => {
                 let (cursor, iter, next) = shims(&range);
                 iterables.entries.push(IterableEntry {
                     origin: IterableOrigin::Automatic(operations.container),
                     iterator: iterator_name(&range).get_final_item().to_string(),
-                    range,
+                    range: range.clone(),
                     item,
                     cursor,
                     iter,
                     next,
                 });
             }
-            Err(why) => iterables
-                .withheld
-                .entry(range)
-                .or_default()
-                .push(WithheldOperation {
+            Err(why) => withheld.insert(
+                0,
+                WithheldOperation {
                     method: "iter",
                     why,
-                }),
+                },
+            ),
+        }
+        if !withheld.is_empty() {
+            iterables.withheld.insert(range, withheld);
         }
     }
     for (request, outcome) in pending.0 {
@@ -715,6 +755,49 @@ mod tests {
             iteration(&apis, UnsafePolicy::AllFunctionsUnsafe),
             Err(Withheld::IncompleteArgument("Fwd".into()))
         );
+    }
+
+    #[test]
+    fn size_is_decided_apart_from_the_element() {
+        let mut apis = ApiVec::new();
+        apis.push(Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        });
+        apis.push(list(None));
+        let api = apis.iter().nth(1).unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(operations.iteration.is_err());
+        assert_eq!(operations.len, Ok(()));
+        assert_eq!(operations.is_empty, Ok(()));
+        let mut apis = ApiVec::new();
+        apis.push(list(Some("Fwd")));
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        let incomplete = Err(Withheld::IncompleteArgument("Fwd".into()));
+        assert_eq!(operations.len, incomplete.clone());
+        assert_eq!(operations.is_empty, incomplete);
+    }
+
+    #[test]
+    fn forward_list_has_no_len() {
+        let mut apis = ApiVec::new();
+        let mut forward_list = list(None);
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut forward_list
+        {
+            facts.container = StdContainer::ForwardList;
+        }
+        apis.push(forward_list);
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert_eq!(operations.len, Err(Withheld::NoSize("std::forward_list")));
+        assert_eq!(operations.is_empty, Ok(()));
     }
 
     #[test]

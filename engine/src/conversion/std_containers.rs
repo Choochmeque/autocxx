@@ -79,6 +79,8 @@ pub(crate) enum Withheld {
     ElementNeedsUnbound(String, String),
     /// A standard container cannot store the element.
     UnstorableElement(String, &'static str),
+    /// The container has no `size()`.
+    NoSize(&'static str),
     /// A template argument is only declared.
     IncompleteArgument(String),
     /// The `unsafe_references_wrapped` safety policy.
@@ -126,6 +128,10 @@ impl std::fmt::Display for Withheld {
             Self::UnstorableElement(element, why) => write!(
                 f,
                 "its element {element} {why}, so a standard container cannot hold one"
+            ),
+            Self::NoSize(container) => write!(
+                f,
+                "{container} has no size(): counting its elements means walking them all"
             ),
             Self::IncompleteArgument(argument) => write!(
                 f,
@@ -206,6 +212,11 @@ impl StdContainer {
             .find(|(container, _)| *container == self)
             .map(|(_, cpp)| *cpp)
             .expect("every container is in the table")
+    }
+
+    /// Whether it has `size()`: every one but `std::forward_list`.
+    pub(crate) fn has_size(self) -> bool {
+        self != Self::ForwardList
     }
 
     /// Why a shared borrow of the container keeps the references iteration
