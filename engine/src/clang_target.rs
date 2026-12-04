@@ -34,10 +34,7 @@
 //! compiles the generated C++ against libstdc++ and mangles in the Itanium
 //! ABI. Most of autocxx survives that, because calls cross the boundary
 //! through C++ shims which the same g++ compiles; what does not survive is
-//! anything naming a symbol directly, i.e. every C++ variable exposed to Rust
-//! (see [`crate::conversion::parse::linkage`], which reads the linkage of a
-//! variable out of its mangled name and cannot do so from an ABI the compiler
-//! is not using).
+//! anything naming a symbol directly, i.e. every C++ variable exposed to Rust.
 //!
 //! # What we do about it
 //!

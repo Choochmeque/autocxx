@@ -16,7 +16,7 @@ use crate::vendored_bindgen::callbacks::{
     ExceptionSpecification, ExceptionSpecifications, Explicitness, MemberFunctionTemplateInfo,
     MethodKind, NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier,
     SpecialMemberKind, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, Visibility,
+    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -476,6 +476,11 @@ pub(crate) struct UnindexedParseCallbackResults {
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
+    /// Kept apart from `names`: a variable may share its name with a type in
+    /// the same scope, and the index built from `names` answers one item per
+    /// name.
+    variable_names: HashMap<DiscoveredItemId, String>,
+    variable_linkages: HashMap<DiscoveredItemId, VariableLinkage>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
@@ -540,6 +545,19 @@ impl UnindexedParseCallbackResults {
                 })
             })
             .collect();
+        let variable_linkages = self
+            .variable_linkages
+            .iter()
+            .filter_map(|(id, linkage)| {
+                Some((
+                    NameAndParent {
+                        parent: *self.mods_for_items.get(id)?,
+                        name: self.variable_names.get(id)?.clone(),
+                    },
+                    *linkage,
+                ))
+            })
+            .collect();
 
         let bases = self
             .bases
@@ -597,6 +615,7 @@ impl UnindexedParseCallbackResults {
             results: self,
             exception_specifications_are_part_of_the_type,
             index,
+            variable_linkages,
             bases,
             using_declarations,
             template_member_functions,
@@ -669,6 +688,7 @@ pub(crate) struct ParseCallbackResults {
     /// [`Self::get_exception_specification`] can resolve a `noexcept(expr)`.
     exception_specifications_are_part_of_the_type: bool,
     index: HashMap<NameAndParent, DiscoveredItemId>,
+    variable_linkages: HashMap<NameAndParent, VariableLinkage>,
     bases: HashMap<QualifiedName, BaseClasses>,
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
@@ -766,6 +786,17 @@ impl ParseCallbackResults {
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
+    }
+
+    /// The linkage C++ gave a variable bindgen declared as an `extern` static.
+    pub(crate) fn get_variable_linkage(&self, name: &QualifiedName) -> Option<VariableLinkage> {
+        let parent = self.mod_id_by_namespace(name.get_namespace())?;
+        self.variable_linkages
+            .get(&NameAndParent {
+                parent,
+                name: name.get_final_item().to_string(),
+            })
+            .copied()
     }
 
     /// The ref-qualifier C++ declared a member function with, where it wrote
@@ -1120,6 +1151,12 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             } => {
                 self.results.borrow_mut().names.insert(id, final_name);
             }
+            DiscoveredItem::Variable { final_name } => {
+                self.results
+                    .borrow_mut()
+                    .variable_names
+                    .insert(id, final_name);
+            }
             DiscoveredItem::Mod {
                 final_name,
                 parent_id,
@@ -1182,6 +1219,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_variable_linkage(&self, id: DiscoveredItemId, linkage: VariableLinkage) {
+        self.results
+            .borrow_mut()
+            .variable_linkages
+            .insert(id, linkage);
     }
 
     fn denote_ref_qualifier(&self, id: DiscoveredItemId, ref_qualifier: RefQualifier) {
