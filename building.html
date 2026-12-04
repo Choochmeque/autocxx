@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f2ee0166.js";
+            window.path_to_searchindex_js = "searchindex-8bff8459.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-108c20ae.js"></script>
@@ -276,6 +276,10 @@ for details on the naming of the generated files.</li>
 <li>Constant evaluation. Guaranteed copy elision means <code>noexcept(noexcept(T(T{})))</code> can be false at C++14 and true at C++17, so a method’s own exception specification can differ between the two.</li>
 </ul>
 <p>Most builds are unaffected. <code>autocxx</code> parsed at C++14 while compilers have defaulted to later standards for years, so the two have rarely agreed on their own; C++17 makes them agree for anyone whose compiler defaults to C++17, and narrows the gap for everyone else. Compiler defaults move, though, so set both sides explicitly if it matters to you — that is the only way to know they agree.</p>
+<p>The build tells you when they don’t, in one direction. <code>autocxx</code> records the standard clang parsed your headers at, and the C++ it generates compares it with the standard it is being compiled at. Compiled at an older one, it prints:</p>
+<pre><code class="language-text">autocxx: these bindings were generated from headers parsed as C++17 (__cplusplus 201703L), but this file is being compiled as C++14, where the headers may declare different things. Parse and compile at the same standard: Builder::extra_clang_args sets the parse standard and cc::Build::std the compile standard. Define AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH to silence this.
+</code></pre>
+<p>It is a <code>#pragma message</code>, so it never stops a build, even one which treats warnings as errors: clang shows it as a warning, gcc as a note and MSVC as plain output. On MSVC it reads <code>_MSVC_LANG</code>, which is right whether or not you pass <code>/Zc:__cplusplus</code>. Compiling at a <em>newer</em> standard than the parse says nothing. If you compile at an older standard on purpose, define <code>AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH</code>, for example with <code>b.define("AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH", None)</code> on your <code>cc::Build</code>, or in one of your own headers.</p>
 <p>The parse standard is C++17 because that is the first standard in which a function’s exception specification is part of its type. Only there can <code>autocxx</code> tell <code>noexcept(false)</code> from <code>noexcept(true)</code>, which it needs in order to reproduce a superclass method’s specification on a <a href="rust_calls.html">subclass</a> override rather than refuse it.</p>
 <p>To compile the generated code at a later version, you need to:</p>
 <ul>

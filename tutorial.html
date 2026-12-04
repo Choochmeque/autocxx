@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f2ee0166.js";
+            window.path_to_searchindex_js = "searchindex-8bff8459.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-108c20ae.js"></script>
@@ -217,7 +217,7 @@ miette = { version = "7", features = ["fancy"] } # optional but gives nicer erro
 
     // This assumes all your C++ bindings are in main.rs
     let mut b = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path]).build()?;
-    b.std("c++14")
+    b.std("c++17")
      .compile("autocxx-demo"); // arbitrary library name, pick anything
 
     // Add instructions to link to any C++ libraries you need.
