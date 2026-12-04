@@ -215,6 +215,7 @@ dependencies = [
  "static_assertions",
  "syn 3.0.10",
  "tempfile",
+ "toml",
  "trybuild",
 ]
 

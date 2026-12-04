@@ -26,6 +26,8 @@ use quote::{format_ident, quote, TokenStreamExt};
 use syn::Token;
 use tempfile::{tempdir, TempDir};
 
+mod fixture;
+
 const KEEP_TEMPDIRS: bool = false;
 
 /// What the suite logs when `RUST_LOG` says nothing - env_logger's
@@ -584,7 +586,10 @@ impl LinkableTryBuilder {
         // Beside the fixture project trybuild will create, so that emptying the
         // suite's `tests` directory - which is what anyone short of disk space
         // does - empties these too.
-        let lanes = workspace_target_dir().join("tests").join("fixture-lanes");
+        let lanes = workspace_dirs()
+            .target_dir
+            .join("tests")
+            .join("fixture-lanes");
         (0..count)
             .map(|lane| {
                 let build_dir = lanes.join(lane.to_string());
@@ -642,30 +647,56 @@ impl LinkableTryBuilder {
             );
         }
         let asan = std::env::var_os("AUTOCXX_ASAN").is_some();
-        run_trybuild(
-            rs_path,
-            &fixture_rustflags(asan),
-            self.temp_dir.path(),
-            &self.build_dir,
-            &rs_find_env(rs_find_mode, self.temp_dir.path()),
-        )
+        let rustflags = fixture_rustflags(asan);
+        let rs_find_env = rs_find_env(rs_find_mode, self.temp_dir.path());
+        if use_trybuild() {
+            run_trybuild(
+                rs_path,
+                &rustflags,
+                self.temp_dir.path(),
+                &self.build_dir,
+                &rs_find_env,
+            )
+        } else {
+            fixture::FixtureBuild {
+                rs_path,
+                rustflags: &rustflags,
+                link_search: self.temp_dir.path(),
+                lane_dir: &self.build_dir,
+                rs_find_env: &rs_find_env,
+            }
+            .build_and_run()
+        }
     }
 }
 
-/// Where cargo puts this workspace's build output.
+/// Selects the fixture builder: unset or `cargo` drives cargo directly,
+/// `trybuild` goes through trybuild.
+const BUILDER_VAR: &str = "AUTOCXX_FIXTURE_BUILDER";
+
+fn use_trybuild() -> bool {
+    static TRYBUILD: OnceCell<bool> = OnceCell::new();
+    *TRYBUILD.get_or_init(|| match std::env::var(BUILDER_VAR).as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("cargo") => false,
+        Ok("trybuild") => true,
+        other => panic!("{BUILDER_VAR} must be `cargo` or `trybuild`, not {other:?}"),
+    })
+}
+
+/// Where cargo puts this workspace's build output, and the workspace's root.
 ///
-/// Asked of cargo rather than worked out from `CARGO_TARGET_DIR` and the
-/// workspace root, because those two are not the whole answer - `build.target-dir`
-/// in a cargo config is a third - and because this is the same question trybuild
-/// asks, the same way, so the lane directories land beside the fixture project
-/// rather than somewhere cargo has been configured out of.
-///
-/// Asked from the fixture package's directory, not this process's, because the
-/// harness is also run from the mdbook preprocessor, whose working directory is
-/// wherever the book is being built.
-fn workspace_target_dir() -> &'static Path {
-    static TARGET_DIR: OnceCell<PathBuf> = OnceCell::new();
-    TARGET_DIR.get_or_init(|| {
+/// Asked of cargo, because `CARGO_TARGET_DIR` and the workspace root are not
+/// the whole answer - `build.target-dir` in a cargo config is a third. Asked
+/// from the fixture package's directory, not this process's, because the
+/// mdbook preprocessor runs wherever the book is being built.
+struct WorkspaceDirs {
+    target_dir: PathBuf,
+    root: PathBuf,
+}
+
+fn workspace_dirs() -> &'static WorkspaceDirs {
+    static DIRS: OnceCell<WorkspaceDirs> = OnceCell::new();
+    DIRS.get_or_init(|| {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
         let output = std::process::Command::new(&cargo)
             .args(["metadata", "--no-deps", "--format-version=1"])
@@ -686,9 +717,13 @@ fn workspace_target_dir() -> &'static Path {
         );
         let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|err| panic!("`cargo metadata` was not readable JSON: {err}"));
-        match metadata["target_directory"].as_str() {
+        let dir = |key: &str| match metadata[key].as_str() {
             Some(dir) => PathBuf::from(dir),
-            None => panic!("`cargo metadata` named no target_directory"),
+            None => panic!("`cargo metadata` named no {key}"),
+        };
+        WorkspaceDirs {
+            target_dir: dir("target_directory"),
+            root: dir("workspace_root"),
         }
     })
 }
