@@ -52373,6 +52373,33 @@ fn test_elab_shadowed_union() {
     );
 }
 
+/// A shadowed type C++ defined as a `class`. The unshadowing alias names it
+/// with the same class-key.
+#[test]
+fn test_elab_shadowed_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class fx_klass {
+        public:
+            uint32_t x;
+        };
+        inline uint32_t fx_klass(uint32_t v) { return v; }
+        inline uint32_t read_klass(const class fx_klass& k) { return k.x; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["fx_klass", "read_klass"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["typedef class ::fx_klass fx_klass_autocxx_unshadowed;"],
+            &["typedef struct ::fx_klass"],
+        ))),
+        None,
+    );
+}
+
 #[test]
 fn test_pure_virtual_destructor_makes_class_abstract() {
     // A pure virtual destructor is the whole of what makes this class

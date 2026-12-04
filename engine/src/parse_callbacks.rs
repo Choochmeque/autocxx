@@ -1496,7 +1496,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_exception_specification, AutocxxParseCallbacks, ComparisonOperator,
+        resolve_exception_specification, AutocxxParseCallbacks, ClassKey, ComparisonOperator,
         ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
         ExceptionSpecifications, FunctorSpecialization, ParseCallbackResults, ParseCallbacks,
         RefQualifier, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
@@ -1678,6 +1678,62 @@ mod tests {
         assert!(results
             .get_original_name(&QualifiedName::new_from_cpp_name("stat"))
             .is_some());
+    }
+
+    /// A type's class-key is found by its name even where a function of the
+    /// same name hides it, which is when it is needed.
+    #[test]
+    fn class_keys_are_found_beside_a_function_of_the_same_name() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let (klass, function, plain) = (
+            DiscoveredItemId::new(1),
+            DiscoveredItemId::new(2),
+            DiscoveredItemId::new(3),
+        );
+        for (id, name) in [(klass, "klass"), (plain, "plain")] {
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Struct {
+                    original_name: Some(name.to_string()),
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            callbacks.denote_cpp_name(id, Some(name), Some(root));
+        }
+        callbacks.denote_class_key(klass, ClassKey::Class);
+        callbacks.denote_class_key(plain, ClassKey::Struct);
+        callbacks.new_item_found(
+            function,
+            DiscoveredItem::Function {
+                final_name: "klass_bindgen_original".to_string(),
+            },
+            None,
+        );
+        callbacks.denote_cpp_name(function, Some("klass"), Some(root));
+        drop(callbacks);
+        let results = Rc::try_unwrap(results).unwrap().into_inner().index(true);
+        for (name, class_key) in [
+            ("klass", Some(ClassKey::Class)),
+            ("plain", Some(ClassKey::Struct)),
+            ("missing", None),
+        ] {
+            assert_eq!(
+                results.get_class_key(&QualifiedName::new_from_cpp_name(name)),
+                class_key,
+                "{name}"
+            );
+        }
     }
 
     /// Results naming the enums `E` and `F`, as 1 and 2, with `reports` of
