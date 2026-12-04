@@ -1,0 +1,856 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! What iteration one block generates: each range `iterable!` asked for,
+//! accepted or refused against what analysis made of it, and each standard
+//! container in [`super::std_containers`]'s table, which iterates with no
+//! directive where nothing withholds it.
+
+use autocxx_parser::{IncludeCppConfig, UnsafePolicy};
+use indexmap::map::IndexMap;
+use indexmap::set::IndexSet as HashSet;
+use syn::Type;
+
+use super::{
+    analysis::{bridge_type_names::BridgeTypeNames, fun::FnKind, fun::FnPhase},
+    api::{Api, HolderSurface, TypeKind},
+    apivec::ApiVec,
+    convert_error::ErrorContextType,
+    generated_names,
+    iterable_probe::{Discovery, FoundRange},
+    std_containers::{StdContainer, Withheld},
+    ConvertErrorFromCpp,
+};
+use crate::known_types::known_types;
+use crate::types::QualifiedName;
+
+/// The integers autocxx gives its own newtypes, as the converted element
+/// type names them.
+const NEWTYPE_INTEGERS: &[&str] = &[
+    "c_schar",
+    "c_uchar",
+    "c_short",
+    "c_ushort",
+    "c_int",
+    "c_uint",
+    "c_long",
+    "c_ulong",
+    "c_longlong",
+    "c_ulonglong",
+];
+
+/// The Rust primitives an element may be.
+const PRIMITIVES: &[&str] = &[
+    "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize", "f32", "f64",
+];
+
+/// Why a range is iterated.
+#[derive(Debug)]
+pub(crate) enum IterableOrigin {
+    /// The first `iterable!` request which resolved to this range, as
+    /// written.
+    Requested(String),
+    /// A standard container in the table.
+    Automatic(StdContainer),
+}
+
+/// One range iteration is generated for.
+#[derive(Debug)]
+pub(crate) struct IterableEntry {
+    pub(crate) origin: IterableOrigin,
+    /// The range.
+    pub(crate) range: QualifiedName,
+    /// The element type, converted.
+    pub(crate) item: Type,
+    /// The C++ struct the shims walk the range with, the function starting a
+    /// walk and the one taking a step: C++ names, and the bridge's.
+    pub(crate) cursor: String,
+    pub(crate) iter: String,
+    pub(crate) next: String,
+    /// The Rust iterator type, beside the range in its namespace's mod.
+    pub(crate) iterator: String,
+    /// Whether the range has `len`, which makes the iterator exact.
+    pub(crate) sized: bool,
+}
+
+/// An operation autocxx adds to a standard container with no directive,
+/// withheld, and why.
+#[derive(Debug)]
+pub(crate) struct WithheldOperation {
+    /// The Rust method.
+    pub(crate) method: &'static str,
+    pub(crate) why: Withheld,
+}
+
+/// The ranges one block generates iteration for, each once, and the
+/// operations withheld from standard containers in the table.
+#[derive(Debug, Default)]
+pub(crate) struct Iterables {
+    entries: Vec<IterableEntry>,
+    withheld: IndexMap<QualifiedName, Vec<WithheldOperation>>,
+    sizes: IndexMap<QualifiedName, ContainerSize>,
+}
+
+impl Iterables {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &IterableEntry> {
+        self.entries.iter()
+    }
+
+    /// The entry for `range`, if iteration is generated for it.
+    pub(crate) fn for_range(&self, range: &QualifiedName) -> Option<&IterableEntry> {
+        self.entries.iter().find(|entry| &entry.range == range)
+    }
+
+    /// Each standard container given `len` or `is_empty`, with their shims.
+    pub(crate) fn sizes(&self) -> impl Iterator<Item = (&QualifiedName, &ContainerSize)> {
+        self.sizes.iter()
+    }
+
+    /// The shims behind `range`'s `len` and `is_empty`, where it has either.
+    pub(crate) fn size_of(&self, range: &QualifiedName) -> Option<&ContainerSize> {
+        self.sizes.get(range)
+    }
+
+    /// What is withheld from the standard container `range`.
+    pub(crate) fn withheld(&self, range: &QualifiedName) -> &[WithheldOperation] {
+        self.withheld.get(range).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The operations a standard container in the table gets with no
+/// directive, each with its reason where withheld.
+#[derive(Debug)]
+pub(crate) struct AutomaticOperations {
+    pub(crate) container: StdContainer,
+    /// `iter`, with the element it hands out.
+    pub(crate) iteration: Result<Type, Withheld>,
+    /// `len`, over `size()`.
+    pub(crate) len: Result<(), Withheld>,
+    /// `is_empty`, over `empty()`.
+    pub(crate) is_empty: Result<(), Withheld>,
+}
+
+/// The C++ functions behind a standard container's `len` and `is_empty`,
+/// each where it is generated: C++ names, and the bridge's.
+#[derive(Debug)]
+pub(crate) struct ContainerSize {
+    pub(crate) len: Option<String>,
+    pub(crate) is_empty: Option<String>,
+}
+
+/// Whether the concrete type `api` gets the operations autocxx adds to a
+/// standard container with no directive, and which. `None` for any type
+/// outside [`super::std_containers`]'s table. Every reason one is withheld
+/// is decided here.
+pub(crate) fn automatic_operations(
+    api: &Api<FnPhase>,
+    apis: &ApiVec<FnPhase>,
+    policy: &UnsafePolicy,
+) -> Option<AutomaticOperations> {
+    let Api::ConcreteType {
+        std_container: Some(facts),
+        incomplete_argument,
+        ..
+    } = api
+    else {
+        return None;
+    };
+    let range = api.name();
+    let iteration = (|| {
+        let element = facts.element.as_ref().map_err(Clone::clone)?;
+        if let Some(argument) = incomplete_argument {
+            return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
+        }
+        let item: Type = (*element.ty).clone().into();
+        if let Some(why) = element_name(&item).and_then(|name| unstorable(&name, apis)) {
+            return Err(Withheld::UnstorableElement(element.cpp.clone(), why));
+        }
+        if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
+            return Err(Withheld::WrappedReferences);
+        }
+        if let Some(problem) = element_problem(&item, apis) {
+            return Err(problem.withheld(&element.cpp));
+        }
+        if has_method(range, "iter", apis) {
+            return Err(Withheld::MethodClash("iter"));
+        }
+        let iterator = iterator_name(range);
+        if apis.iter().any(|api| api.name() == &iterator) {
+            return Err(Withheld::IteratorNameClash(
+                iterator.get_final_item().to_string(),
+            ));
+        }
+        Ok(item)
+    })();
+    // Neither touches an element, but both need a container which can hold
+    // one, as iteration does.
+    let unstorable_element = match &iteration {
+        Err(why @ Withheld::UnstorableElement(..)) => Some(why.clone()),
+        _ => None,
+    };
+    let size = |method: &'static str| {
+        if let Some(argument) = incomplete_argument {
+            return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
+        }
+        if let Some(why) = &unstorable_element {
+            return Err(why.clone());
+        }
+        if has_method(range, method, apis) {
+            return Err(Withheld::MethodClash(method));
+        }
+        Ok(())
+    };
+    Some(AutomaticOperations {
+        container: facts.container,
+        iteration,
+        len: if facts.container.has_size() {
+            size("len")
+        } else {
+            Err(Withheld::NoSize(facts.container.cpp_name()))
+        },
+        is_empty: size("is_empty"),
+    })
+}
+
+/// Settles, before garbage collection, which standard containers in the
+/// table do not iterate, so that the collector keeps no element only an
+/// iteration which is not generated would have named.
+pub(crate) fn withhold_automatic_iteration(
+    apis: ApiVec<FnPhase>,
+    policy: &UnsafePolicy,
+) -> ApiVec<FnPhase> {
+    let withheld: IndexMap<QualifiedName, Withheld> = apis
+        .iter()
+        .filter_map(|api| {
+            let why = automatic_operations(api, &apis, policy)?.iteration.err()?;
+            Some((api.name().clone(), why))
+        })
+        .collect();
+    if withheld.is_empty() {
+        return apis;
+    }
+    apis.into_iter()
+        .map(|mut api| {
+            let why = withheld.get(api.name()).cloned();
+            if let (
+                Api::ConcreteType {
+                    std_container: Some(facts),
+                    ..
+                },
+                Some(why),
+            ) = (&mut api, why)
+            {
+                facts.element = Err(why);
+            }
+            api
+        })
+        .collect()
+}
+
+/// The Rust iterator type generated beside `range`.
+fn iterator_name(range: &QualifiedName) -> QualifiedName {
+    QualifiedName::new(
+        range.get_namespace(),
+        crate::types::make_ident(generated_names::iterable_companion(
+            range.get_final_item(),
+            "iterator",
+        )),
+    )
+}
+
+/// A request whose iteration autocxx generates, between garbage collection
+/// and [`settle`].
+#[derive(Debug)]
+struct Generated {
+    range: QualifiedName,
+    item: Type,
+}
+
+/// What became of each request once maps are settled.
+#[derive(Debug)]
+pub(crate) struct PendingIterables(Vec<(String, Result<Option<Generated>, ConvertErrorFromCpp>)>);
+
+impl PendingIterables {
+    /// What garbage collection keeps for these requests: each range autocxx
+    /// generates iteration for, and its element.
+    pub(crate) fn roots(&self) -> Vec<QualifiedName> {
+        self.0
+            .iter()
+            .filter_map(|(_, outcome)| outcome.as_ref().ok().and_then(Option::as_ref))
+            .flat_map(|generated| {
+                std::iter::once(generated.range.clone()).chain(element_name(&generated.item))
+            })
+            .collect()
+    }
+}
+
+fn element_name(item: &Type) -> Option<QualifiedName> {
+    match item {
+        Type::Path(typ) if typ.qself.is_none() => Some(QualifiedName::from_type_path(typ)),
+        _ => None,
+    }
+}
+
+/// Decides, before garbage collection, which requests name a type whose own
+/// binding already iterates: a `cxx::CxxVector`, an array or a bound map
+/// whose `iter` is generated. Those generate nothing and their element is not
+/// checked. A map whose `iter` is withheld is refused, saying why.
+pub(crate) fn settle_native(
+    discoveries: Vec<Discovery>,
+    apis: &ApiVec<FnPhase>,
+    policy: &UnsafePolicy,
+) -> PendingIterables {
+    PendingIterables(
+        discoveries
+            .into_iter()
+            .map(|discovery| {
+                let request = discovery.request;
+                let outcome = match discovery.range {
+                    Err(err) => Err(err),
+                    Ok(FoundRange::Native) => Ok(None),
+                    Ok(FoundRange::Named(range)) => {
+                        let map = apis.iter().find_map(|api| match api {
+                            Api::ConcreteType {
+                                holder_surface: Some(HolderSurface::Map { lookup, .. }),
+                                ..
+                            } if api.name() == &range => Some(lookup),
+                            _ => None,
+                        });
+                        match map {
+                            Some(lookup) => match lookup.operations(policy).1 {
+                                Ok(_) => Ok(None),
+                                Err(refusal) => {
+                                    Err(ConvertErrorFromCpp::IterableNativeIteratorRefused(
+                                        request.clone(),
+                                        refusal.to_string(),
+                                    ))
+                                }
+                            },
+                            None => discovery.item.map(|item| Some(Generated { range, item })),
+                        }
+                    }
+                };
+                (request, outcome)
+            })
+            .collect(),
+    )
+}
+
+/// Each request, resolved against what survived analysis and garbage
+/// collection, and each standard container in the table. A request refused
+/// for any reason is an error; two requests resolving to one range generate
+/// its iteration once, and a request naming a container which iterates with
+/// no directive generates nothing more.
+pub(crate) fn settle(
+    pending: PendingIterables,
+    config: &IncludeCppConfig,
+    apis: &ApiVec<FnPhase>,
+    bridge_type_names: &BridgeTypeNames,
+) -> Result<Iterables, ConvertErrorFromCpp> {
+    let shim = |range: &QualifiedName, role: &str| {
+        let bridge = bridge_type_names.get(range).to_string();
+        generated_names::per_bridge(config, &generated_names::iterable_companion(&bridge, role))
+    };
+    let shims = |range: &QualifiedName| {
+        (
+            shim(range, "cursor"),
+            shim(range, "iter"),
+            shim(range, "next"),
+        )
+    };
+    let mut iterables = Iterables::default();
+    for api in apis.iter() {
+        let Some(operations) = automatic_operations(api, apis, &config.unsafe_policy) else {
+            continue;
+        };
+        let range = api.name().clone();
+        let mut withheld = Vec::new();
+        let mut generated = |method: &'static str, outcome: Result<(), Withheld>| match outcome {
+            Ok(()) => Some(shim(&range, method)),
+            Err(why) => {
+                withheld.push(WithheldOperation { method, why });
+                None
+            }
+        };
+        let len = generated("len", operations.len);
+        let is_empty = generated("is_empty", operations.is_empty);
+        let sized = len.is_some();
+        if len.is_some() || is_empty.is_some() {
+            iterables
+                .sizes
+                .insert(range.clone(), ContainerSize { len, is_empty });
+        }
+        match operations.iteration {
+            Ok(item) => {
+                let (cursor, iter, next) = shims(&range);
+                iterables.entries.push(IterableEntry {
+                    origin: IterableOrigin::Automatic(operations.container),
+                    iterator: iterator_name(&range).get_final_item().to_string(),
+                    range: range.clone(),
+                    item,
+                    cursor,
+                    iter,
+                    next,
+                    sized,
+                });
+            }
+            Err(why) => withheld.insert(
+                0,
+                WithheldOperation {
+                    method: "iter",
+                    why,
+                },
+            ),
+        }
+        if !withheld.is_empty() {
+            iterables.withheld.insert(range, withheld);
+        }
+    }
+    for (request, outcome) in pending.0 {
+        let Some(Generated { range, item }) = outcome? else {
+            continue;
+        };
+        if iterables.entries.iter().any(|entry| entry.range == range) {
+            continue;
+        }
+        if matches!(
+            config.unsafe_policy,
+            UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+        ) {
+            return Err(ConvertErrorFromCpp::IterableWrappedReferences(request));
+        }
+        check_range(&request, &range, apis)?;
+        check_element(&request, &item, apis)?;
+        if has_method(&range, "iter", apis) {
+            return Err(ConvertErrorFromCpp::IterableMethodClash(request));
+        }
+        let iterator = iterator_name(&range);
+        if apis.iter().any(|api| api.name() == &iterator) {
+            return Err(ConvertErrorFromCpp::IterableIteratorNameClash(
+                request,
+                iterator.get_final_item().to_string(),
+            ));
+        }
+        if let Some(withheld) = iterables.withheld.get_mut(&range) {
+            withheld.retain(|operation| operation.method != "iter");
+        }
+        let (cursor, iter, next) = shims(&range);
+        iterables.entries.push(IterableEntry {
+            origin: IterableOrigin::Requested(request),
+            iterator: iterator.get_final_item().to_string(),
+            range,
+            item,
+            cursor,
+            iter,
+            next,
+            sized: false,
+        });
+    }
+    Ok(iterables)
+}
+
+fn check_range(
+    request: &str,
+    range: &QualifiedName,
+    apis: &ApiVec<FnPhase>,
+) -> Result<(), ConvertErrorFromCpp> {
+    match apis.iter().find(|api| api.name() == range) {
+        Some(Api::Struct { .. } | Api::OpaqueTypedef { .. } | Api::ConcreteType { .. }) => Ok(()),
+        Some(Api::IgnoredItem { err, .. }) => {
+            if matches!(err, ConvertErrorFromCpp::NonPublicNestedType) {
+                Err(ConvertErrorFromCpp::IterableNonPublic(
+                    request.to_string(),
+                    "range",
+                ))
+            } else {
+                Err(ConvertErrorFromCpp::IterableRangeNotGenerated(
+                    request.to_string(),
+                    Box::new(err.clone()),
+                ))
+            }
+        }
+        Some(Api::ExternCppType { .. }) => Err(ConvertErrorFromCpp::IterableRangeFromAnotherBlock(
+            request.to_string(),
+        )),
+        Some(Api::ForwardDeclaration { .. }) => Err(ConvertErrorFromCpp::IterableRangeUnsupported(
+            request.to_string(),
+            "is declared but not defined by the headers this block includes".into(),
+        )),
+        Some(_) => Err(ConvertErrorFromCpp::IterableRangeUnsupported(
+            request.to_string(),
+            "is not a class, a typedef of one or a standard library container".into(),
+        )),
+        None => Err(ConvertErrorFromCpp::IterableNotFound(request.to_string())),
+    }
+}
+
+/// What is wrong with an element for a `const T&` handed to Rust to refer
+/// to it.
+enum ElementProblem {
+    Enum(String),
+    NonPublic,
+    NotGenerated(Box<ConvertErrorFromCpp>),
+    /// Only declared: `iterable!` accepts it, its promise covering it.
+    ForwardDeclared(String),
+    Pointer,
+    Array,
+    Character,
+    /// A class absent from the `Api`s.
+    Unbound(String),
+    /// Anything else, as messages name it.
+    Unsupported(String),
+}
+
+impl ElementProblem {
+    fn withheld(self, cpp: &str) -> Withheld {
+        match self {
+            Self::Enum(element) => Withheld::EnumElement(element),
+            Self::NonPublic => Withheld::NonPublicElement,
+            Self::NotGenerated(err) => {
+                Withheld::ElementNotGenerated(cpp.to_string(), err.to_string())
+            }
+            Self::ForwardDeclared(element) => Withheld::IncompleteElement(element),
+            Self::Pointer => Withheld::PointerElement,
+            Self::Array => Withheld::ArrayElement,
+            Self::Character => Withheld::CharacterElement,
+            Self::Unbound(_) => Withheld::UnboundElement(cpp.to_string()),
+            Self::Unsupported(_) => Withheld::UnsupportedElement(cpp.to_string()),
+        }
+    }
+}
+
+/// What, if anything, stops a `const T&` handed to Rust referring to the
+/// element: it may be a class or typedef autocxx binds, `std::string`,
+/// `bool`, an integer or a floating-point type.
+fn element_problem(item: &Type, apis: &ApiVec<FnPhase>) -> Option<ElementProblem> {
+    let Some(name) = element_name(item) else {
+        return Some(match item {
+            Type::Ptr(_) => ElementProblem::Pointer,
+            Type::Array(_) => ElementProblem::Array,
+            _ => ElementProblem::Unsupported(quote::ToTokens::to_token_stream(item).to_string()),
+        });
+    };
+    if let Some(api) = apis.iter().find(|api| api.name() == &name) {
+        return match api {
+            Api::ForwardDeclaration { .. }
+            | Api::OpaqueTypedef {
+                forward_declaration: true,
+                ..
+            } => Some(ElementProblem::ForwardDeclared(name.to_cpp_name())),
+            Api::Struct { .. }
+            | Api::OpaqueTypedef { .. }
+            | Api::ConcreteType { .. }
+            | Api::ExternCppType { .. } => None,
+            Api::Enum { .. } => Some(ElementProblem::Enum(name.to_cpp_name())),
+            Api::IgnoredItem { err, .. } => {
+                Some(if matches!(err, ConvertErrorFromCpp::NonPublicNestedType) {
+                    ElementProblem::NonPublic
+                } else {
+                    ElementProblem::NotGenerated(Box::new(err.clone()))
+                })
+            }
+            _ => Some(ElementProblem::Unsupported(name.to_cpp_name())),
+        };
+    }
+    let segments: Vec<&str> = name.segment_iter().collect();
+    match segments.as_slice() {
+        [primitive] if PRIMITIVES.contains(primitive) => None,
+        ["autocxx", newtype] if NEWTYPE_INTEGERS.contains(newtype) => None,
+        ["cxx", "CxxString"] => None,
+        [.., "c_char" | "c_char16_t" | "c_char32_t" | "c_char8_t" | "c_wchar_t"] => {
+            Some(ElementProblem::Character)
+        }
+        _ if !known_types().is_known_type(&name) => {
+            Some(ElementProblem::Unbound(name.to_cpp_name()))
+        }
+        _ => Some(ElementProblem::Unsupported(name.to_cpp_name())),
+    }
+}
+
+/// [`element_problem`] as `iterable!` reports it.
+fn check_element(
+    request: &str,
+    item: &Type,
+    apis: &ApiVec<FnPhase>,
+) -> Result<(), ConvertErrorFromCpp> {
+    let unsupported = |what: String| {
+        Err(ConvertErrorFromCpp::IterableElementUnsupported(
+            request.to_string(),
+            what,
+        ))
+    };
+    match element_problem(item, apis) {
+        None | Some(ElementProblem::ForwardDeclared(_)) => Ok(()),
+        Some(ElementProblem::Enum(element)) => Err(ConvertErrorFromCpp::IterableElementEnum(
+            request.to_string(),
+            element,
+        )),
+        Some(ElementProblem::NonPublic) => Err(ConvertErrorFromCpp::IterableNonPublic(
+            request.to_string(),
+            "element",
+        )),
+        Some(ElementProblem::NotGenerated(err)) => Err(
+            ConvertErrorFromCpp::IterableElementNotGenerated(request.to_string(), err),
+        ),
+        Some(ElementProblem::Pointer) => unsupported("pointers".into()),
+        Some(ElementProblem::Array) => unsupported("arrays".into()),
+        Some(ElementProblem::Character) => unsupported("character types".into()),
+        Some(ElementProblem::Unbound(what) | ElementProblem::Unsupported(what)) => {
+            unsupported(what)
+        }
+    }
+}
+
+/// Whether the range's Rust binding already has something called `method`:
+/// a method, or the stub standing for one autocxx could not generate.
+fn has_method(range: &QualifiedName, method: &str, apis: &ApiVec<FnPhase>) -> bool {
+    apis.iter().any(|api| match api {
+        Api::Function { analysis, .. } => {
+            matches!(&analysis.kind, FnKind::Method { impl_for, .. } if impl_for == range)
+                && analysis.rust_name == method
+        }
+        Api::IgnoredItem {
+            name,
+            ctx: Some(ctx),
+            ..
+        } => {
+            name.name.get_namespace() == range.get_namespace()
+                && matches!(ctx.get_type(), ErrorContextType::Method { self_ty, method: named }
+                    if self_ty == range.get_final_item() && named == method)
+        }
+        _ => false,
+    })
+}
+
+/// Withholds iteration from a standard container in the table whose element
+/// names an ignored item, or one nothing declares, saying why. Asked before
+/// the container's own dependencies are, so that the element costs the
+/// container its iteration and not its binding.
+pub(crate) fn withhold_iteration_over_ignored(
+    mut api: Api<FnPhase>,
+    ignored: &IndexMap<QualifiedName, ConvertErrorFromCpp>,
+    declared: impl Fn(&QualifiedName) -> bool,
+) -> Api<FnPhase> {
+    if let Api::ConcreteType {
+        std_container: Some(facts),
+        ..
+    } = &mut api
+    {
+        if let Ok(element) = &facts.element {
+            let why = element.deps.iter().find_map(|dep| match ignored.get(dep) {
+                Some(err) => Some(err.to_string()),
+                None if !declared(dep) => {
+                    Some(ConvertErrorFromCpp::UnknownDependentType(dep.clone()).to_string())
+                }
+                None => None,
+            });
+            if let Some(why) = why {
+                facts.element = Err(Withheld::ElementNotGenerated(element.cpp.clone(), why));
+            }
+        }
+    }
+    api
+}
+
+/// Why a standard container cannot hold the class `name`, if it cannot:
+/// walking one instantiates the node or block type holding the element,
+/// which C++ refuses for these, and the container's requirements exclude
+/// them besides. A container in the table holding such a container is the
+/// same.
+fn unstorable(name: &QualifiedName, apis: &ApiVec<FnPhase>) -> Option<&'static str> {
+    apis.iter()
+        .filter(|api| api.name() == name)
+        .find_map(|api| match api {
+            Api::Struct { analysis, .. } if analysis.pod.kind == TypeKind::Abstract => {
+                Some("is abstract")
+            }
+            Api::Struct { analysis, .. } if analysis.constructors.destructor_inaccessible => {
+                Some("has a destructor nothing outside it may call")
+            }
+            Api::ConcreteType {
+                std_container: Some(facts),
+                ..
+            } => match &facts.element {
+                Err(Withheld::UnstorableElement(..)) => Some("holds elements it cannot hold"),
+                Err(_) => None,
+                Ok(element) => {
+                    let item: Type = (*element.ty).clone().into();
+                    element_name(&item)
+                        .and_then(|inner| unstorable(&inner, apis))
+                        .map(|_| "holds elements it cannot hold")
+                }
+            },
+            _ => None,
+        })
+}
+
+/// Every name the iteration of a standard container which still stands
+/// needs, for the C types the generated C++ has to declare: unlike an
+/// `iterable!` range's, nothing roots them.
+pub(crate) fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                std_container: Some(facts),
+                ..
+            } => Some(facts.element_deps()),
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// Every element type the generated iteration names, for the C types the
+/// generated C++ has to declare.
+pub(crate) fn element_names(iterables: &PendingIterables) -> HashSet<QualifiedName> {
+    iterables
+        .0
+        .iter()
+        .filter_map(|(_, outcome)| outcome.as_ref().ok().and_then(Option::as_ref))
+        .filter_map(|generated| element_name(&generated.item))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::automatic_operations;
+    use crate::conversion::{
+        analysis::fun::FnPhase,
+        api::{Api, ApiName, ConcreteProvenance},
+        apivec::ApiVec,
+        std_containers::{ContainerElement, StdContainer, StdContainerFacts, Withheld},
+    };
+    use crate::types::QualifiedName;
+    use autocxx_parser::UnsafePolicy;
+    use syn::parse_quote;
+
+    fn name(cpp: &str) -> ApiName {
+        ApiName::new_from_qualified_name(QualifiedName::new_from_cpp_name(cpp))
+    }
+
+    fn list(incomplete_argument: Option<&str>) -> Api<FnPhase> {
+        let ty: syn::Type = parse_quote! { root::Item };
+        Api::ConcreteType {
+            name: name("ItemList"),
+            rs_definition: None,
+            cpp_definition: "std::list<Item>".into(),
+            holder_surface: None,
+            constructor_and_allocator_deps: Vec::new(),
+            incomplete_argument: incomplete_argument.map(QualifiedName::new_from_cpp_name),
+            provenance: ConcreteProvenance::Written,
+            std_container: Some(Box::new(StdContainerFacts {
+                container: StdContainer::List,
+                element: Ok(ContainerElement {
+                    ty: Box::new(ty.into()),
+                    cpp: "Item".into(),
+                    deps: std::iter::once(QualifiedName::new_from_cpp_name("Item")).collect(),
+                }),
+            })),
+        }
+    }
+
+    fn iteration(apis: &ApiVec<FnPhase>, policy: UnsafePolicy) -> Result<(), Withheld> {
+        let api = apis
+            .iter()
+            .find(|api| api.name().get_final_item() == "ItemList")
+            .unwrap();
+        automatic_operations(api, apis, &policy)
+            .unwrap()
+            .iteration
+            .map(|_| ())
+    }
+
+    #[test]
+    fn incomplete_elements_and_arguments_withhold_iteration() {
+        let mut apis = ApiVec::new();
+        apis.push(Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        });
+        apis.push(list(None));
+        assert_eq!(
+            iteration(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            Err(Withheld::IncompleteElement("Item".into()))
+        );
+        let mut apis = ApiVec::new();
+        apis.push(list(Some("Fwd")));
+        assert_eq!(
+            iteration(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            Err(Withheld::IncompleteArgument("Fwd".into()))
+        );
+    }
+
+    #[test]
+    fn size_is_decided_apart_from_the_element() {
+        let mut apis = ApiVec::new();
+        apis.push(Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        });
+        apis.push(list(None));
+        let api = apis.iter().nth(1).unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(operations.iteration.is_err());
+        assert_eq!(operations.len, Ok(()));
+        assert_eq!(operations.is_empty, Ok(()));
+        let mut apis = ApiVec::new();
+        apis.push(list(Some("Fwd")));
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        let incomplete = Err(Withheld::IncompleteArgument("Fwd".into()));
+        assert_eq!(operations.len, incomplete.clone());
+        assert_eq!(operations.is_empty, incomplete);
+    }
+
+    #[test]
+    fn forward_list_has_no_len() {
+        let mut apis = ApiVec::new();
+        let mut forward_list = list(None);
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut forward_list
+        {
+            facts.container = StdContainer::ForwardList;
+        }
+        apis.push(forward_list);
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert_eq!(operations.len, Err(Withheld::NoSize("std::forward_list")));
+        assert_eq!(operations.is_empty, Ok(()));
+    }
+
+    #[test]
+    fn wrapped_references_withhold_iteration() {
+        let mut apis = ApiVec::new();
+        apis.push(list(None));
+        assert_eq!(
+            iteration(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(Withheld::WrappedReferences)
+        );
+    }
+
+    #[test]
+    fn types_outside_the_table_get_nothing() {
+        let mut apis = ApiVec::new();
+        apis.push(Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        });
+        let api = apis.iter().next().unwrap();
+        assert!(automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).is_none());
+    }
+}

@@ -7,6 +7,7 @@
 // except according to those terms.
 
 use indexmap::map::IndexMap as HashMap;
+use indexmap::set::IndexSet as HashSet;
 
 use crate::minisyn::Ident;
 
@@ -21,10 +22,15 @@ use super::fun::FnPhase;
 /// Spot any of the C types cxx cannot spell - the variable-length integers,
 /// `void` and the C++ character types - used in the [Api]s, and append those
 /// as extra APIs so that the generated C++ declares a typedef for each.
-pub(crate) fn append_ctype_information(apis: &mut ApiVec<FnPhase>) {
+/// `also_used` are types generated code names beside the [Api]s'.
+pub(crate) fn append_ctype_information(
+    apis: &mut ApiVec<FnPhase>,
+    also_used: &HashSet<QualifiedName>,
+) {
     let ctypes: HashMap<Ident, QualifiedName> = apis
         .iter()
         .flat_map(|api| api.deps())
+        .chain(also_used.iter())
         // A dependency may name one of these types by an alias - `char16_t`
         // reaches us as bindgen's `bindgen_cchar16_t` - whereas the generated
         // code always calls it by the canonical name, which is what this

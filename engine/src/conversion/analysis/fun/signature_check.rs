@@ -7,8 +7,8 @@
 // except according to those terms.
 
 //! A check, compiled with the generated C++, that each parameter and return of
-//! a bound function which names a map specialization has the type autocxx
-//! bound it with.
+//! a bound function which names a completed specialization has the type
+//! autocxx bound it with.
 //!
 //! The expected side is autocxx's own typedef for the specialization. The
 //! actual side is read off the compiler, `decltype(&ns::f)`, so it is the type

@@ -285,6 +285,7 @@ pub(super) fn create_subclass_function(
                 calls_deprecated: superclass_fn_is_deprecated,
                 // C++ calling Rust, which reports no C++ exception.
                 catches_exceptions: false,
+                returned_instantiation: None,
             },
             superclass: superclass.clone(),
             receiver_mutability: *receiver_mutability,
@@ -359,6 +360,7 @@ pub(super) fn create_subclass_constructor(
         // The peer's constructor itself. The wrapper which constructs a peer
         // is the one which catches, where designated.
         catches_exceptions: false,
+        returned_instantiation: None,
     };
     let subclass_constructor_details = Box::new(SubclassConstructorDetails {
         subclass: sub.clone(),

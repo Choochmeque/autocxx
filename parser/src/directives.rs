@@ -57,6 +57,10 @@ pub const MOVABLE: &str = "movable";
 /// names the directive in what it reports about one.
 pub const EXCEPTION: &str = "exception";
 
+/// The name of the `iterable!` directive. Also read by the engine, which
+/// names the directive in what it reports about one.
+pub const ITERABLE: &str = "iterable";
+
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
 pub(crate) fn get_directives() -> &'static DirectivesMap {
@@ -127,6 +131,7 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
             )),
         );
         need_exclamation.insert(EXCEPTION.into(), Box::new(ExceptionDirective));
+        need_exclamation.insert(ITERABLE.into(), Box::new(IterableDirective));
         need_exclamation.insert(
             "parse_only".into(),
             Box::new(BoolFlag(
@@ -426,6 +431,55 @@ impl Directive for ExceptionDirective {
             }
         }))
     }
+}
+
+/// `iterable!`, which is a [`StringList`] except that it refuses what cannot
+/// be a C++ type written on one line of a header.
+struct IterableDirective;
+
+impl Directive for IterableDirective {
+    fn parse(
+        &self,
+        args: ParseStream,
+        config: &mut IncludeCppConfig,
+        _ident_span: &Span,
+    ) -> ParseResult<()> {
+        let val: syn::LitStr = args.parse()?;
+        let request = val.value();
+        check_iterable_request(&request).map_err(|message| syn::Error::new(val.span(), message))?;
+        config.iterables.0.push(request);
+        Ok(())
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    fn output<'a>(
+        &self,
+        config: &'a IncludeCppConfig,
+    ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
+        Box::new(config.iterables.0.iter().map(|val| {
+            quote! {
+                #val
+            }
+        }))
+    }
+}
+
+/// The request is pasted into the header bindgen parses as a type, so it may
+/// hold nothing which ends a declaration, opens a comment or a string, or
+/// starts a preprocessor line.
+fn check_iterable_request(request: &str) -> Result<(), String> {
+    if request.trim().is_empty() {
+        return Err("iterable! names a C++ type, such as iterable!(\"ns::Inventory\")".into());
+    }
+    if let Some(c) = request
+        .chars()
+        .find(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '#' | '"' | '\'' | '\\' | '/'))
+    {
+        return Err(format!(
+            "iterable! names a C++ type, as C++ would write it at global scope, and {c:?} has no place in one"
+        ));
+    }
+    Ok(())
 }
 
 /// `throws!`, which is a [`StringList`] except that it refuses a `*` anywhere

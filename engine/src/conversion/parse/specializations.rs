@@ -18,16 +18,21 @@
 //! or *completed* - written as its template applied to all of the canonical
 //! arguments, which C++ is then spelled from.
 //!
-//! Only an instantiation of an identity template
-//! ([`crate::known_types::TypeDatabase::is_identity_template`]) is completed,
+//! An instantiation of an identity template
+//! ([`crate::known_types::TypeDatabase::is_identity_template`]) is completed
 //! where it is used - a parameter, a return, an alias target, the payload of
-//! a `std::unique_ptr` or `std::shared_ptr` - and only if every argument, at
-//! every depth, is one [`allowed`] lets through. Every other marker is
-//! written back, so nothing else changes: a field, base or variable is
-//! layout, which `Written` describes; an identity template's instantiation
-//! as another template's argument is named in C++ by that template's
-//! arguments, which are as bindgen wrote them; and any other instantiation
-//! keeps the identity it always had.
+//! a `std::unique_ptr` or `std::shared_ptr` - if every argument, at every
+//! depth, is one [`allowed`] lets through. Any other class template's
+//! instantiation used there whose written form loses arguments - its
+//! template drops a parameter, or so does one instantiated among its
+//! canonical arguments at any depth - is completed too, unless it is a type
+//! autocxx knows or a directive gave the template a route of its own; not in
+//! the target of an alias the header declares, which keeps the identity it
+//! always had. Every other marker is written back, so nothing else changes:
+//! a field, base or variable is layout, which `Written` describes; an
+//! identity template's instantiation as another template's argument is named
+//! in C++ by that template's arguments, which are as bindgen wrote them; and
+//! any other instantiation keeps the identity it always had.
 //!
 //! A map's specialization may itself be an argument of another map, in the
 //! mapped type and the allocator, and of a `std::pair` or `std::vector`
@@ -40,9 +45,11 @@
 //! bindgen also marks an instantiation written through an alias template
 //! which reorders, fixes or defaults the arguments of what it aliases, as
 //! `__bindgen_marker_WrittenArgumentsDiffer<T>`: its `Written` names another
-//! specialization. The mark is dropped wherever `Written` is layout, and kept
-//! in a use for the type converter to refuse, unless the use is an identity
-//! template's instantiation which is completed from its canonical arguments.
+//! specialization. The mark is dropped wherever `Written` is layout. In a
+//! use, an instantiation completed as above is completed from its canonical
+//! arguments; one whose templates drop no parameter is written as bindgen
+//! writes that specialization spelled directly, so both spellings are one
+//! type; any other keeps the mark for the type converter to refuse.
 
 use crate::conversion::api::MapContainer;
 use crate::conversion::type_helpers::unwrap_written_arguments_differ;
@@ -138,21 +145,54 @@ pub(crate) fn strip_specialization_markers(module: &mut ItemMod) {
 /// of one: `Outer::Value` for bindgen's `Outer_Value`.
 pub(crate) type ReportedCppName<'a> = &'a dyn Fn(&QualifiedName) -> Option<String>;
 
+/// What marker resolution is told about the class templates in the bindgen
+/// mod, beyond the items themselves.
+pub(crate) struct TemplateFacts<'a> {
+    pub(crate) names: ReportedCppName<'a>,
+    /// Whether bindgen dropped a parameter of the class template it calls by
+    /// this name.
+    pub(crate) drops_parameter: &'a dyn Fn(&QualifiedName) -> bool,
+    /// Whether a directive gave the class template of this name a route of
+    /// its own, which completing its instantiations would bypass.
+    pub(crate) directed: &'a dyn Fn(&QualifiedName) -> bool,
+    /// Whether the alias of this name is autocxx's own rather than the
+    /// header's.
+    pub(crate) generated_alias: &'a dyn Fn(&str) -> bool,
+}
+
 /// The items the analysis reads: every marker completed or written back.
-pub(crate) fn items_for_analysis(items: &[Item], names: ReportedCppName) -> Vec<Item> {
+pub(crate) fn items_for_analysis(items: &[Item], facts: &TemplateFacts) -> Vec<Item> {
     let mut items = items.to_vec();
     for item in &mut items {
-        Resolve(names).visit_item_mut(item);
+        Resolve(Cx {
+            facts,
+            any_template: true,
+        })
+        .visit_item_mut(item);
     }
     items
 }
 
+#[derive(Clone, Copy)]
+struct Cx<'a> {
+    facts: &'a TemplateFacts<'a>,
+    /// Whether an instantiation of a template other than a map's may be
+    /// completed here: anywhere but in the target of a header's alias.
+    any_template: bool,
+}
+
 /// Applies [`resolve`] to every type outside a field or variable.
-struct Resolve<'a>(ReportedCppName<'a>);
+struct Resolve<'a>(Cx<'a>);
 
 impl VisitMut for Resolve<'_> {
     fn visit_item_mut(&mut self, item: &mut Item) {
         match item {
+            Item::Type(alias) => {
+                let outer = self.0.any_template;
+                self.0.any_template = (self.0.facts.generated_alias)(&alias.ident.to_string());
+                visit_mut::visit_item_type_mut(self, alias);
+                self.0.any_template = outer;
+            }
             Item::Struct(s) => strip_fields(&mut s.fields),
             Item::Union(u) => {
                 for field in u.fields.named.iter_mut() {
@@ -181,21 +221,28 @@ fn strip_fields(fields: &mut Fields) {
     }
 }
 
-/// Completes an identity template's instantiation in `ty`, which is a use,
-/// and writes back every other marker.
-fn resolve(ty: &mut Type, names: ReportedCppName) {
+/// Completes the instantiations in `ty`, which is a use, that the module
+/// documentation lists, and writes back every other marker.
+fn resolve(ty: &mut Type, cx: Cx) {
+    let names = cx.facts.names;
     match ty {
         Type::Path(typ) => {
             if let Some(inner) = unwrap_written_arguments_differ(typ) {
                 // Completing from the canonical arguments does not read the
                 // written ones.
-                let completed = match inner {
-                    Type::Path(inner) => marker_parts(inner)
-                        .filter(|(written, arguments)| completable(written, arguments, names)),
+                let parts = match inner {
+                    Type::Path(inner) => marker_parts(inner),
                     _ => None,
                 };
-                match completed {
-                    Some((written, arguments)) => *ty = complete(written, arguments),
+                let resolved = parts.and_then(|(written, arguments)| {
+                    if completable(written, arguments, names) {
+                        Some(complete(written, arguments))
+                    } else {
+                        complete_any(written, arguments, true, cx)
+                    }
+                });
+                match resolved {
+                    Some(resolved) => *ty = resolved,
                     None => strip_keeping_differ(ty),
                 }
                 return;
@@ -203,9 +250,11 @@ fn resolve(ty: &mut Type, names: ReportedCppName) {
             if let Some((written, arguments)) = marker_parts(typ) {
                 if completable(written, arguments, names) {
                     *ty = complete(written, arguments);
+                } else if let Some(resolved) = complete_any(written, arguments, false, cx) {
+                    *ty = resolved;
                 } else {
                     *ty = written.clone();
-                    resolve(ty, names);
+                    resolve(ty, cx);
                 }
                 return;
             }
@@ -215,7 +264,7 @@ fn resolve(ty: &mut Type, names: ReportedCppName) {
                     for arg in args.args.iter_mut() {
                         if let GenericArgument::Type(arg) = arg {
                             if holds_a_use {
-                                resolve(arg, names);
+                                resolve(arg, cx);
                             } else {
                                 strip_keeping_differ(arg);
                             }
@@ -224,20 +273,224 @@ fn resolve(ty: &mut Type, names: ReportedCppName) {
                 }
             }
         }
-        Type::Ptr(p) => resolve(&mut p.elem, names),
-        Type::Reference(r) => resolve(&mut r.elem, names),
-        Type::Paren(p) => resolve(&mut p.elem, names),
-        Type::Group(g) => resolve(&mut g.elem, names),
+        Type::Ptr(p) => resolve(&mut p.elem, cx),
+        Type::Reference(r) => resolve(&mut r.elem, cx),
+        Type::Paren(p) => resolve(&mut p.elem, cx),
+        Type::Group(g) => resolve(&mut g.elem, cx),
         Type::FnPtr(f) => {
             for input in f.inputs.iter_mut() {
-                resolve(&mut input.ty, names);
+                resolve(&mut input.ty, cx);
             }
             if let syn::ReturnType::Type(_, ret) = &mut f.output {
-                resolve(ret, names);
+                resolve(ret, cx);
             }
         }
         _ => strip_keeping_differ(ty),
     }
+}
+
+/// The marker `written`, `arguments` resolved as an instantiation of a
+/// template other than a map's, where [`Cx::any_template`] allows: completed
+/// if its written form loses arguments - see
+/// [`written_form_drops_a_parameter`] - written as bindgen writes it spelled
+/// directly if it is `differ`ently written or holds such an argument, else
+/// `None`. Every argument has to be a `__bindgen_marker_CppName`, so a kind
+/// of argument the marker does not spell leaves it alone.
+fn complete_any(written: &Type, arguments: &Type, differ: bool, cx: Cx) -> Option<Type> {
+    if !cx.any_template {
+        return None;
+    }
+    let Type::Path(written_path) = written else {
+        return None;
+    };
+    let template = template_in_bindgen_mod(written_path)?;
+    let known = known_types();
+    if known.is_known_type(&template)
+        || known.is_identity_template(&template)
+        || is_template_of_a_known_type(&template)
+        || (cx.facts.directed)(&template)
+    {
+        return None;
+    }
+    let Type::Tuple(tuple) = arguments else {
+        return None;
+    };
+    let rendered: Vec<&Type> = tuple
+        .elems
+        .iter()
+        .map(|element| cpp_name_parts(element).map(|(ty, _)| ty))
+        .collect::<Option<_>>()?;
+    if rendered.is_empty() {
+        return None;
+    }
+    if written_form_drops_a_parameter(written, cx.facts) {
+        return Some(complete(written, arguments));
+    }
+    if differ {
+        return written_directly(written_path, &rendered);
+    }
+    // The arguments as written hold an instantiation through such an alias.
+    if mentions(written, DIFFER) {
+        return written_directly(written_path, &rendered);
+    }
+    None
+}
+
+const DIFFER: &str = "__bindgen_marker_WrittenArgumentsDiffer";
+
+/// `written`'s template applied to `rendered`, its canonical arguments, each
+/// as bindgen writes it spelled directly: what bindgen writes for the
+/// specialization spelled directly, given that no template involved drops a
+/// parameter. `None` for an argument bindgen's spelling loses a qualifier of.
+fn written_directly(written: &TypePath, rendered: &[&Type]) -> Option<Type> {
+    let args: Punctuated<GenericArgument, syn::token::Comma> = rendered
+        .iter()
+        .map(|ty| {
+            let mut ty = (*ty).clone();
+            let mut rewrite = WriteDirectly(true);
+            rewrite.visit_type_mut(&mut ty);
+            (rewrite.0 && !mentions(&ty, CONST)).then_some(GenericArgument::Type(ty))
+        })
+        .collect::<Option<_>>()?;
+    let mut rewritten = written.clone();
+    rewritten.path.segments.last_mut()?.arguments =
+        PathArguments::AngleBracketed(AngleBracketedGenericArguments {
+            colon2_token: None,
+            lt_token: Default::default(),
+            args,
+            gt_token: Default::default(),
+        });
+    Some(Type::Path(rewritten))
+}
+
+/// Writes every marker as bindgen writes its specialization spelled
+/// directly: by [`written_directly`], or as its `Written` for a type autocxx
+/// knows. `.0` is cleared if one cannot be.
+struct WriteDirectly(bool);
+
+impl VisitMut for WriteDirectly {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Type::Path(typ) = ty {
+            if let Some(Type::Path(inner)) = unwrap_written_arguments_differ(typ) {
+                match marker_parts(inner) {
+                    Some((Type::Path(written), Type::Tuple(tuple))) => {
+                        let rendered: Option<Vec<&Type>> = tuple
+                            .elems
+                            .iter()
+                            .map(|element| cpp_name_parts(element).map(|(ty, _)| ty))
+                            .collect();
+                        match rendered.and_then(|rendered| written_directly(written, &rendered)) {
+                            Some(directly) => *ty = directly,
+                            None => self.0 = false,
+                        }
+                    }
+                    _ => self.0 = false,
+                }
+                return;
+            }
+            if let Some((Type::Path(written), Type::Tuple(tuple))) = marker_parts(typ) {
+                // bindgen writes a type it knows in full; any other marker's
+                // `Written` may be its bare template, the arguments being in
+                // the marker alone.
+                if template_in_bindgen_mod(written)
+                    .is_some_and(|template| known_types().is_known_type(&template))
+                {
+                    *ty = Type::Path(written.clone());
+                    self.visit_type_mut(ty);
+                    return;
+                }
+                let rendered: Option<Vec<&Type>> = tuple
+                    .elems
+                    .iter()
+                    .map(|element| cpp_name_parts(element).map(|(ty, _)| ty))
+                    .collect();
+                match rendered.and_then(|rendered| written_directly(written, &rendered)) {
+                    Some(directly) => *ty = directly,
+                    None => self.0 = false,
+                }
+                return;
+            }
+        }
+        visit_mut::visit_type_mut(self, ty);
+    }
+}
+
+/// The standard library templates whose specializations autocxx knows by
+/// another name: `std::string` and `std::string_view`. A specialization of
+/// one spelled through its template keeps the route that spelling always had
+/// rather than becoming a second Rust type for the same C++ type.
+const TEMPLATES_OF_KNOWN_TYPES: &[&str] = &["basic_string", "basic_string_view"];
+
+/// Whether `template` is one of [`TEMPLATES_OF_KNOWN_TYPES`], in `std` or a
+/// namespace a standard library nests within it.
+fn is_template_of_a_known_type(template: &QualifiedName) -> bool {
+    template.ns_segment_iter().next() == Some("std")
+        && TEMPLATES_OF_KNOWN_TYPES.contains(&template.get_final_item())
+}
+
+/// The template a marker's `Written` instantiates, if it is in the bindgen
+/// mod.
+fn template_in_bindgen_mod(written: &TypePath) -> Option<QualifiedName> {
+    (written.qself.is_none()
+        && written
+            .path
+            .segments
+            .first()
+            .is_some_and(|segment| segment.ident == "root"))
+    .then(|| QualifiedName::from_type_path(written))
+}
+
+/// Whether `written`, as bindgen wrote an instantiation, names at any depth a
+/// template which drops a parameter, other than a type autocxx knows or its
+/// template: the
+/// arguments that template had are lost. A marker within it is read as its
+/// own `Written`.
+fn written_form_drops_a_parameter(written: &Type, facts: &TemplateFacts) -> bool {
+    struct Find<'a> {
+        facts: &'a TemplateFacts<'a>,
+        found: bool,
+    }
+    impl VisitMut for Find<'_> {
+        fn visit_type_path_mut(&mut self, typ: &mut TypePath) {
+            if let Some((written, _)) = marker_parts(typ) {
+                self.visit_type_mut(&mut written.clone());
+                return;
+            }
+            if let Some(template) = template_in_bindgen_mod(typ) {
+                if is_template_of_a_known_type(&template) {
+                    return;
+                }
+                if !known_types().is_known_type(&template)
+                    && (self.facts.drops_parameter)(&template)
+                {
+                    self.found = true;
+                }
+            }
+            visit_mut::visit_type_path_mut(self, typ);
+        }
+    }
+    let mut find = Find {
+        facts,
+        found: false,
+    };
+    find.visit_type_mut(&mut written.clone());
+    find.found
+}
+
+/// Whether a path segment in `ty` is called `marker`.
+fn mentions(ty: &Type, marker: &str) -> bool {
+    struct Find<'a>(&'a str, bool);
+    impl VisitMut for Find<'_> {
+        fn visit_path_segment_mut(&mut self, segment: &mut syn::PathSegment) {
+            if segment.ident == self.0 {
+                self.1 = true;
+            }
+            visit_mut::visit_path_segment_mut(self, segment);
+        }
+    }
+    let mut find = Find(marker, false);
+    find.visit_type_mut(&mut ty.clone());
+    find.1
 }
 
 /// Whether the arguments of `typ` are uses of their own: those of anything
@@ -707,7 +960,7 @@ impl VisitMut for CompleteAll {
 
 #[cfg(test)]
 mod tests {
-    use super::{items_for_analysis, strip_specialization_markers};
+    use super::{items_for_analysis, strip_specialization_markers, ReportedCppName, TemplateFacts};
     use crate::types::QualifiedName;
     use quote::ToTokens;
     use syn::{parse_quote, Item, ItemMod};
@@ -718,7 +971,11 @@ mod tests {
 
     /// With `names` as what bindgen reported each class's C++ name to be.
     fn analysed_with(item: Item, names: &dyn Fn(&QualifiedName) -> Option<String>) -> String {
-        items_for_analysis(&[item], names)[0]
+        analysed_with_facts(item, &facts(names))
+    }
+
+    fn analysed_with_facts(item: Item, facts: &TemplateFacts) -> String {
+        items_for_analysis(&[item], facts)[0]
             .to_token_stream()
             .to_string()
     }
@@ -1048,25 +1305,313 @@ mod tests {
         assert!(!text.contains("__bindgen_marker"), "{text}");
     }
 
+    const DIRECT: &str = "root :: E < root :: Y , root :: X >";
+
+    /// A use of an instantiation written through a reordering alias, whose
+    /// templates drop no parameter, is written as `E<Y, X>` spelled directly
+    /// is, at any depth; but not in an array, which is never one autocxx
+    /// binds, nor in a header's alias.
     #[test]
-    fn written_arguments_differ_is_kept_in_uses() {
+    fn written_arguments_differ_is_written_directly_in_uses() {
         let flipped = flipped();
-        let uses: [syn::Type; 5] = [
+        let uses: [syn::Type; 4] = [
             parse_quote! { *const #flipped },
             parse_quote! { *const __bindgen_marker_Specialization<
             root::W<#flipped>,
             (__bindgen_marker_CppName<root::E<root::Y, root::X>, "E<Y, X>">,)> },
             parse_quote! { root::std::unique_ptr<#flipped> },
             parse_quote! { ::std::option::Option<unsafe extern "C" fn(a: *const #flipped)> },
-            parse_quote! { [#flipped; 2] },
         ];
         for ty in uses {
             let text = analysed(taker(ty));
-            assert!(text.contains(KEPT), "{text}");
-            assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+            assert!(text.contains(DIRECT), "{text}");
+            assert!(!text.contains("__bindgen_marker"), "{text}");
         }
+        let text = analysed(taker(parse_quote! { [#flipped; 2] }));
+        assert!(text.contains(KEPT), "{text}");
         let text = analysed(parse_quote! { pub type T = #flipped; });
         assert!(text.contains(KEPT), "{text}");
+        let text = analysed_with_facts(
+            parse_quote! { pub type T = #flipped; },
+            &TemplateFacts {
+                generated_alias: &|name| name == "T",
+                ..facts(&|_| None)
+            },
+        );
+        assert!(text.contains(DIRECT), "{text}");
+    }
+
+    /// `Flip<Cell<int>, char>` is `Pair<char, Cell<int>>`, whose nested
+    /// `Cell<int>` bindgen marks with its `Written` as the bare template: its
+    /// arguments come from its own canonical ones, at every depth.
+    #[test]
+    fn written_arguments_differ_over_nested_instantiations_keeps_their_arguments() {
+        let cell = |inner: &str, spelling: &str| -> String {
+            format!(
+                "__bindgen_marker_CppName<__bindgen_marker_Specialization<root::Cell, ({inner},)>, \"{spelling}\">"
+            )
+        };
+        let int = "__bindgen_marker_CppName<::std::os::raw::c_int, \"int\">";
+        let char_ = "__bindgen_marker_CppName<::std::os::raw::c_char, \"char\">";
+        for (nested, direct) in [
+            (
+                cell(int, "Cell<int>"),
+                "root :: Pair < :: std :: os :: raw :: c_char , root :: Cell < :: std :: os :: raw :: c_int > >",
+            ),
+            (
+                cell(&cell(int, "Cell<int>"), "Cell<Cell<int>>"),
+                "root :: Pair < :: std :: os :: raw :: c_char , root :: Cell < root :: Cell < :: std :: os :: raw :: c_int > > >",
+            ),
+        ] {
+            let flipped: syn::Type = syn::parse_str(&format!(
+                "__bindgen_marker_WrittenArgumentsDiffer<__bindgen_marker_Specialization<
+                    root::Pair<root::Cell, ::std::os::raw::c_char>, ({char_}, {nested},)>>"
+            ))
+            .unwrap();
+            let text = analysed(taker(parse_quote! { *const #flipped }));
+            assert!(text.contains(direct), "{text}");
+            assert!(!text.contains("__bindgen_marker"), "{text}");
+        }
+    }
+
+    /// bindgen writes a `const` argument without its qualifier, so no direct
+    /// spelling names the specialization.
+    #[test]
+    fn written_arguments_differ_over_a_const_argument_is_kept() {
+        let flipped: syn::Type = syn::parse_str(
+            "__bindgen_marker_WrittenArgumentsDiffer<__bindgen_marker_Specialization<
+                root::E<root::X, root::Y>,
+                (__bindgen_marker_CppName<__bindgen_marker_Const<root::Y>, \"const Y\">,
+                 __bindgen_marker_CppName<root::X, \"X\">,)>>",
+        )
+        .unwrap();
+        let text = analysed(taker(parse_quote! { *const #flipped }));
+        assert!(text.contains(KEPT), "{text}");
+    }
+
+    /// No template drops a parameter, no directive names one and no alias
+    /// is autocxx's own.
+    fn facts<'a>(names: ReportedCppName<'a>) -> TemplateFacts<'a> {
+        TemplateFacts {
+            names,
+            drops_parameter: &|_| false,
+            directed: &|_| false,
+            generated_alias: &|_| false,
+        }
+    }
+
+    /// A `std::set<Item>`'s marker, as clang's canonical type has it.
+    fn set_of_item() -> syn::Type {
+        parse_quote! {
+            __bindgen_marker_Specialization<root::std::set, (
+                __bindgen_marker_CppName<root::Item, "Item">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::less,
+                    (__bindgen_marker_CppName<root::Item, "Item">,)>, "std::less<Item>">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                    (__bindgen_marker_CppName<root::Item, "Item">,)>, "std::allocator<Item>">,
+            )>
+        }
+    }
+
+    fn drops_set(name: &QualifiedName) -> bool {
+        name.to_cpp_name() == "std::set"
+    }
+
+    const COMPLETED_SET: &str =
+        "root :: std :: set < __bindgen_marker_CppName < root :: Item , \"Item\" >";
+
+    /// An instantiation of a template which drops a parameter is completed
+    /// in a use, written back in a field.
+    #[test]
+    fn instantiation_of_a_dropping_template_is_completed() {
+        let set = set_of_item();
+        let dropping = TemplateFacts {
+            drops_parameter: &drops_set,
+            ..facts(&|_| None)
+        };
+        let text = analysed_with_facts(taker(parse_quote! { *const #set }), &dropping);
+        assert!(text.contains(COMPLETED_SET), "{text}");
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        let text = analysed_with_facts(parse_quote! { pub struct S { pub m: #set } }, &dropping);
+        assert!(text.contains("pub m : root :: std :: set }"), "{text}");
+        let text = analysed(taker(parse_quote! { *const #set }));
+        assert!(text.contains("m : * const root :: std :: set)"), "{text}");
+    }
+
+    /// An instantiation holding one of a template which drops a parameter,
+    /// at any depth, is completed with it.
+    #[test]
+    fn instantiation_holding_a_dropping_one_is_completed() {
+        let set = set_of_item();
+        let range: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::MyRange<root::std::set>, (
+                __bindgen_marker_CppName<#set, "std::set<Item, std::less<Item>, std::allocator<Item>>">,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #range }),
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("root :: MyRange < __bindgen_marker_CppName < root :: std :: set <"),
+            "{text}"
+        );
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+    }
+
+    /// An instantiation whose written form names a type autocxx knows, such
+    /// as `std::string_view`, is written back however that type's canonical
+    /// arguments went.
+    #[test]
+    fn known_type_in_the_written_form_is_not_a_lost_argument() {
+        let wrapper: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::Wrapper<root::std::string_view>, (
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::basic_string_view, (
+                    __bindgen_marker_CppName<::std::os::raw::c_char, "char">,
+                    __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::char_traits,
+                        (__bindgen_marker_CppName<::std::os::raw::c_char, "char">,)>,
+                        "std::char_traits<char>">,
+                )>, "std::basic_string_view<char, std::char_traits<char>>">,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #wrapper }),
+            &TemplateFacts {
+                drops_parameter: &|name| name.to_cpp_name() != "Wrapper",
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("m : * const root :: Wrapper < root :: std :: string_view >)"),
+            "{text}"
+        );
+    }
+
+    /// `std::basic_string<char>` and `std::basic_string_view<char>` are
+    /// `std::string` and `std::string_view`, which autocxx binds its own way:
+    /// such a spelling is written back, alone or as an argument, whatever the
+    /// standard library's namespace for it.
+    #[test]
+    fn templates_of_known_types_are_written_back() {
+        let string = |path: &str| -> syn::Type {
+            syn::parse_str(&format!(
+                "__bindgen_marker_Specialization<{path}<::std::os::raw::c_char, root::std::allocator>, (
+                    __bindgen_marker_CppName<::std::os::raw::c_char, \"char\">,
+                    __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::char_traits,
+                        (__bindgen_marker_CppName<::std::os::raw::c_char, \"char\">,)>, \"std::char_traits<char>\">,
+                    __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                        (__bindgen_marker_CppName<::std::os::raw::c_char, \"char\">,)>, \"std::allocator<char>\">,
+                )>"
+            ))
+            .unwrap()
+        };
+        let dropping = TemplateFacts {
+            drops_parameter: &|_| true,
+            ..facts(&|_| None)
+        };
+        for path in [
+            "root::std::basic_string",
+            "root::std::__cxx11::basic_string",
+        ] {
+            let s = string(path);
+            let text = analysed_with_facts(taker(parse_quote! { *const #s }), &dropping);
+            assert!(!text.contains("__bindgen_marker_CppName"), "{text}");
+            let w: syn::Type = parse_quote! {
+                __bindgen_marker_Specialization<root::W<#s>, (
+                    __bindgen_marker_CppName<#s, "std::basic_string<char>">,
+                )>
+            };
+            let text = analysed_with_facts(
+                taker(parse_quote! { *const #w }),
+                &TemplateFacts {
+                    drops_parameter: &|name| name.to_cpp_name() != "W",
+                    ..facts(&|_| None)
+                },
+            );
+            assert!(!text.contains("__bindgen_marker_CppName"), "{text}");
+        }
+    }
+
+    /// A header's alias keeps what it always named; autocxx's own aliases
+    /// name what a use does.
+    #[test]
+    fn only_generated_aliases_are_completed() {
+        let set = set_of_item();
+        let alias: Item = parse_quote! { pub type ItemSet = #set; };
+        let header = analysed_with_facts(
+            alias.clone(),
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(header.contains("= root :: std :: set ;"), "{header}");
+        let generated = analysed_with_facts(
+            alias,
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                generated_alias: &|name| name == "ItemSet",
+                ..facts(&|_| None)
+            },
+        );
+        assert!(generated.contains(COMPLETED_SET), "{generated}");
+    }
+
+    /// A template a directive routes, and one autocxx knows, are written
+    /// back however their parameters went.
+    #[test]
+    fn directed_and_known_templates_are_written_back() {
+        let set = set_of_item();
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #set }),
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                directed: &drops_set,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(text.contains("m : * const root :: std :: set)"), "{text}");
+        let vector: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::std::vector<root::Item>, (
+                __bindgen_marker_CppName<root::Item, "Item">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                    (__bindgen_marker_CppName<root::Item, "Item">,)>, "std::allocator<Item>">,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #vector }),
+            &TemplateFacts {
+                drops_parameter: &|_| true,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("m : * const root :: std :: vector < root :: Item >)"),
+            "{text}"
+        );
+    }
+
+    /// An argument which is not a type the marker spells leaves the
+    /// instantiation written back.
+    #[test]
+    fn unspelled_argument_is_written_back() {
+        let fixed: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::Fixed, (
+                __bindgen_marker_CppName<root::Item, "Item">,
+                root::Item,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #fixed }),
+            &TemplateFacts {
+                drops_parameter: &|_| true,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(text.contains("m : * const root :: Fixed)"), "{text}");
     }
 
     #[test]

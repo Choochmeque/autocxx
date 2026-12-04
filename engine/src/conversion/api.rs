@@ -40,6 +40,7 @@ use super::{
     convert_error::{ConvertErrorWithContext, ErrorContext},
     generated_names,
     parse::CppRefQualifier,
+    std_containers::StdContainerFacts,
     ConvertErrorFromCpp, CppEffectiveName,
 };
 
@@ -319,6 +320,44 @@ impl MapContainer {
             Self::Ordered => "map",
             Self::Unordered => "unordered_map",
         }
+    }
+}
+
+/// The template of a concrete type made from a completed specialization
+/// marker: a map, or any other class template named by all of its
+/// canonical arguments, by its C++ name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CanonicalTemplate {
+    Map(MapContainer),
+    Other(String),
+}
+
+impl CanonicalTemplate {
+    pub(crate) fn map(&self) -> Option<MapContainer> {
+        match self {
+            Self::Map(container) => Some(*container),
+            Self::Other(_) => None,
+        }
+    }
+
+    /// The template's C++ name.
+    pub(crate) fn cpp_name(&self) -> &str {
+        match self {
+            Self::Map(container) => container.cpp_name(),
+            Self::Other(template) => template,
+        }
+    }
+
+    /// Why a signature may not take a specialization by value.
+    pub(crate) fn by_value_refusal(&self) -> ConvertErrorFromCpp {
+        ConvertErrorFromCpp::SpecializationByValue(self.cpp_name().to_string())
+    }
+
+    /// Why a function may not return a specialization by value, `const` if
+    /// `is_const`, if it may not.
+    pub(crate) fn by_value_return_refusal(&self, is_const: bool) -> Option<ConvertErrorFromCpp> {
+        is_const
+            .then(|| ConvertErrorFromCpp::SpecializationByConstValue(self.cpp_name().to_string()))
     }
 }
 
@@ -1150,10 +1189,86 @@ pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig)
     generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
 }
 
-/// The C++ typedef of a bound map which its `cxx::bridge` names it by: cxx
-/// names the `std::unique_ptr` support it defines for the map after the C++
-/// name, so each bridge needs one of its own.
-pub(crate) fn map_bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+/// The holders over a completed specialization - a `std::unique_ptr` or
+/// `std::shared_ptr` of a `const` one, and so on - which, like it, are owned
+/// in more than one bridge: each bridge names such a holder, and the helpers
+/// beside it, through a [`bridge_alias_name`] of its own.
+pub(crate) fn holders_named_per_bridge<P: AnalysisPhase>(
+    apis: &super::apivec::ApiVec<P>,
+) -> HashSet<QualifiedName> {
+    let completed: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                provenance: ConcreteProvenance::CanonicalSpecialization,
+                ..
+            } => Some(api.name()),
+            _ => None,
+        })
+        .collect();
+    let names_completed = |ty: &syn::Type| {
+        let mut ty = ty;
+        loop {
+            match ty {
+                syn::Type::Ptr(pointer) => ty = &pointer.elem,
+                syn::Type::Reference(reference) => ty = &reference.elem,
+                syn::Type::Path(typ) => {
+                    return completed.contains(&QualifiedName::from_type_path(typ));
+                }
+                _ => return false,
+            }
+        }
+    };
+    let mut holders: HashSet<QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                holder_surface: Some(surface),
+                ..
+            } => match surface {
+                HolderSurface::SharedPtr { payload, .. }
+                | HolderSurface::UniquePtr { payload, .. }
+                | HolderSurface::CustomPtr { payload, .. }
+                | HolderSurface::ConstRef { payload, .. } => names_completed(&payload.0),
+                HolderSurface::VectorOfPointers { element, .. } => names_completed(&element.0),
+                HolderSurface::WeakPtr { .. } | HolderSurface::Map { .. } => false,
+            }
+            .then(|| api.name().clone()),
+            _ => None,
+        })
+        .collect();
+    let weak: Vec<QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                holder_surface: Some(HolderSurface::WeakPtr { shared_holder, .. }),
+                ..
+            } if holders.contains(shared_holder) => Some(api.name().clone()),
+            _ => None,
+        })
+        .collect();
+    holders.extend(weak);
+    holders
+}
+
+/// What a holder's helpers are named after: the holder, or its per-bridge
+/// alias for one of [`holders_named_per_bridge`].
+pub(crate) fn holder_companion_base(
+    holder: &QualifiedName,
+    per_bridge: &HashSet<QualifiedName>,
+    config: &IncludeCppConfig,
+) -> QualifiedName {
+    if per_bridge.contains(holder) {
+        QualifiedName::new_from_cpp_name(&bridge_alias_name(holder, config))
+    } else {
+        holder.clone()
+    }
+}
+
+/// The C++ typedef of a completed specialization which its `cxx::bridge`
+/// names it by: cxx names the `std::unique_ptr` support it defines for the
+/// type after the C++ name, so each bridge needs one of its own.
+pub(crate) fn bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "bridged"))
 }
 
@@ -1971,6 +2086,10 @@ pub(crate) enum Api<T: AnalysisPhase> {
         /// Where the template arguments this instantiation is named by came
         /// from.
         provenance: ConcreteProvenance,
+        /// For an instantiation of a standard container which gets
+        /// operations with no directive, what its element is. `None` for any
+        /// other concrete type, and until function analysis settles it.
+        std_container: Option<Box<StdContainerFacts>>,
     },
     /// A simple note that we want to make a constructor for
     /// a `std::string` on the heap.

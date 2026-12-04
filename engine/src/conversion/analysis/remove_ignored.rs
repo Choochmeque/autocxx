@@ -13,6 +13,7 @@ use super::deps::HasDependencies;
 use super::fun::{FnAnalysis, FnKind, FnPhase};
 use super::map_lookup::withhold_lookup_over_ignored;
 use crate::conversion::apivec::ApiVec;
+use crate::conversion::iterables::withhold_iteration_over_ignored;
 use crate::conversion::{convert_error::ErrorContext, ConvertErrorFromCpp};
 use crate::types::QualifiedName;
 use crate::{conversion::api::Api, known_types, types::make_ident};
@@ -50,6 +51,9 @@ pub(crate) fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> Ap
             .into_iter()
             .map(|api| {
                 let api = withhold_lookup_over_ignored(api, &ignored_items);
+                let api = withhold_iteration_over_ignored(api, &ignored_items, |dep| {
+                    valid_types.contains(dep) || known_types().is_known_type(dep)
+                });
                 let ignored_dependents: HashSet<_> = api
                     .deps()
                     .filter(|dep| ignored_items.contains_key(*dep))

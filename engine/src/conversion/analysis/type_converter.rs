@@ -9,16 +9,18 @@
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
-        analysis::map_lookup::{
-            construction, key_class, lookup_arguments, LookupArgument, MapArguments,
+        analysis::{
+            map_lookup::{construction, key_class, lookup_arguments, LookupArgument, MapArguments},
+            name_check::check_type_name,
         },
         api::{
-            AnalysisPhase, Api, ApiName, ConcreteProvenance, HolderSurface, MapContainer,
-            MapLookup, MapLookupRefusal, MappedClass, NullPhase, OpaqueTypedefReason, TypedefKind,
-            UnanalyzedApi,
+            AnalysisPhase, Api, ApiName, CanonicalTemplate, ConcreteProvenance, HolderSurface,
+            MapContainer, MapLookup, MapLookupRefusal, MappedClass, NullPhase, OpaqueTypedefReason,
+            TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
+        fatal_attr_besides_a_dropped_parameter,
         inner_type_traits::inner_types_required_of_params,
         parse::cpp_name_parts,
         type_helpers::{
@@ -44,8 +46,11 @@ use proc_macro2::Ident;
 use quote::ToTokens;
 use std::borrow::Borrow;
 use syn::{
-    parse_quote, punctuated::Punctuated, token::Comma, GenericArgument, PathArguments, PathSegment,
-    Type, TypePath, TypePtr,
+    parse_quote,
+    punctuated::Punctuated,
+    token::Comma,
+    visit_mut::{self, VisitMut},
+    GenericArgument, PathArguments, PathSegment, Type, TypePath, TypePtr,
 };
 
 use super::tdef::TypedefAnalysis;
@@ -430,12 +435,16 @@ pub(crate) struct TypeConverter<'a> {
     /// that a specialization refused for being one of these can say what was
     /// wrong with the template rather than only that something was.
     ignored_types: HashMap<QualifiedName, ConvertErrorFromCpp>,
+    /// Each class template bindgen dropped a parameter of, with what else
+    /// refuses it, if anything: see [`Self::find_dropping_templates`].
+    dropping_templates: HashMap<QualifiedName, Option<ConvertErrorFromCpp>>,
     /// The accessor surfaces of holders which already existed when a
     /// conversion worked one out. See [`Self::take_deferred_surfaces`].
     deferred_surfaces: HashMap<QualifiedName, HolderSurface>,
-    /// Every concrete type made for an identity template's instantiation,
-    /// none of which may be passed or returned by value, with the template.
-    canonical_specializations: HashMap<QualifiedName, MapContainer>,
+    /// Every concrete type made for a completed specialization - one named by
+    /// all of its arguments, see `conversion::parse::specializations` - none
+    /// of which may be passed by value, with the template.
+    canonical_specializations: HashMap<QualifiedName, CanonicalTemplate>,
     config: &'a IncludeCppConfig,
     original_name_map: CppNameMap,
 }
@@ -491,6 +500,7 @@ impl<'a> TypeConverter<'a> {
             alias_targets: Self::find_alias_targets(apis),
             inner_types_required: Self::find_inner_types_required(apis),
             ignored_types: Self::find_ignored_types(apis),
+            dropping_templates: Self::find_dropping_templates(apis, parse_callback_results),
             deferred_surfaces: HashMap::new(),
             canonical_specializations: apis
                 .iter()
@@ -498,8 +508,12 @@ impl<'a> TypeConverter<'a> {
                     Api::ConcreteType {
                         provenance: ConcreteProvenance::CanonicalSpecialization,
                         rs_definition: Some(rs_definition),
+                        cpp_definition,
                         ..
-                    } => Some((api.name().clone(), map_container(rs_definition))),
+                    } => Some((
+                        api.name().clone(),
+                        canonical_template(rs_definition, cpp_definition),
+                    )),
                     _ => None,
                 })
                 .collect(),
@@ -854,7 +868,8 @@ impl<'a> TypeConverter<'a> {
             // Only uses keep the mark; see `conversion::parse::specializations`.
             // A template already refused keeps its own reason.
             if let Type::Path(inner) = ty {
-                self.refuse_ignored_template(&QualifiedName::from_type_path(inner))?;
+                let qn = QualifiedName::from_type_path(inner);
+                self.refuse_ignored_template(&qn, known_types().is_identity_template(&qn))?;
             }
             Err(ConvertErrorFromCpp::WrittenArgumentsDiffer)
         } else if let Some(ty) = unwrap_float128(&typ) {
@@ -1444,13 +1459,13 @@ impl<'a> TypeConverter<'a> {
     }
 
     /// The template, if `ty`, converted for a function's signature, is a
-    /// concrete type made for an identity template's instantiation, which no
-    /// function may pass or return by value: see
+    /// concrete type made for a completed specialization, which no function
+    /// may take by value: see
     /// `FnAnalyzer::convert_boxed_type`.
     pub(crate) fn specialization_by_value(
         &self,
         ty: &Annotated<Box<Type>>,
-    ) -> Option<MapContainer> {
+    ) -> Option<CanonicalTemplate> {
         match ty.kind {
             TypeKind::Regular => self.specialization(&ty.ty),
             _ => None,
@@ -1458,12 +1473,12 @@ impl<'a> TypeConverter<'a> {
     }
 
     /// The template, if `ty`, converted for a function's signature, is an
-    /// rvalue reference to a concrete type made for an identity template's
-    /// instantiation.
+    /// rvalue reference to a concrete type made for a completed
+    /// specialization.
     pub(crate) fn specialization_by_rvalue_reference(
         &self,
         ty: &Annotated<Box<Type>>,
-    ) -> Option<MapContainer> {
+    ) -> Option<CanonicalTemplate> {
         match (&ty.kind, &*ty.ty) {
             (TypeKind::RValueReference, Type::Ptr(pointer)) => self.specialization(&pointer.elem),
             (TypeKind::RValueReference, Type::Reference(reference)) => {
@@ -1473,18 +1488,82 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
-    /// Whether `name` is a concrete type made for an identity template's
-    /// instantiation.
+    /// Refuses `typ`, an instantiation named in C++ by writing its arguments
+    /// out, for a template among them at any depth which a use of its own
+    /// would be refused for - blocked, refused by an earlier phase, or
+    /// refused for more than the parameter a completed spelling restores -
+    /// or for an argument which is a protected or private member. A
+    /// `completed` instantiation records each such template in `deps`, as a
+    /// use of its own would, unless a completed spelling of it is refused only
+    /// for a dropped parameter; one bindgen wrote keeps the dependencies it
+    /// always had.
+    fn check_nested_templates(
+        &self,
+        typ: &TypePath,
+        completed_outer: bool,
+        deps: &mut HashSet<QualifiedName>,
+    ) -> Result<(), ConvertErrorFromCpp> {
+        for path in nested_bindgen_paths(typ) {
+            let qn = QualifiedName::from_type_path(&path);
+            let known = known_types();
+            if known.is_known_type(&qn) {
+                continue;
+            }
+            let completed = known.is_identity_template(&qn) || names_a_marked_specialization(&path);
+            let is_template = completed
+                || self.dropping_templates.contains_key(&qn)
+                || path.path.segments.iter().any(|s| !s.arguments.is_empty());
+            let refused = |reason: &ConvertErrorFromCpp| {
+                Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
+                    name: qn.clone(),
+                    reason: Box::new(reason.clone()),
+                })
+            };
+            if is_template && self.config.is_on_blocklist(&qn.to_cpp_name()) {
+                return Err(ConvertErrorFromCpp::Blocked(qn));
+            }
+            match self.ignored_types.get(&qn) {
+                Some(ConvertErrorFromCpp::UnusedTemplateParam) if completed => {}
+                Some(reason)
+                    if is_template
+                        || matches!(reason, ConvertErrorFromCpp::NonPublicNestedType) =>
+                {
+                    return refused(reason);
+                }
+                _ => {}
+            }
+            match (completed, self.dropping_templates.get(&qn)) {
+                (true, Some(Some(reason))) => return refused(reason),
+                (true, Some(None)) => {}
+                _ if is_template && completed_outer => {
+                    deps.insert(qn);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `name` is a concrete type made for a completed specialization.
     pub(crate) fn is_canonical_specialization(&self, name: &QualifiedName) -> bool {
         self.canonical_specializations.contains_key(name)
     }
 
-    fn specialization(&self, ty: &Type) -> Option<MapContainer> {
+    /// Whether `name` is a concrete type made for a completed specialization
+    /// of a template other than a map's.
+    pub(crate) fn is_completed_instantiation(&self, name: &QualifiedName) -> bool {
+        matches!(
+            self.canonical_specializations.get(name),
+            Some(CanonicalTemplate::Other(_))
+        )
+    }
+
+    fn specialization(&self, ty: &Type) -> Option<CanonicalTemplate> {
         match ty {
             Type::Path(typ) => self
                 .canonical_specializations
                 .get(&QualifiedName::from_type_path(typ))
-                .copied(),
+                .cloned(),
             _ => None,
         }
     }
@@ -1822,18 +1901,31 @@ impl<'a> TypeConverter<'a> {
                 // this a bit.
                 // Ignores the generic parameters.
                 let qn = QualifiedName::from_type_path(&typ);
-                let identity = known_types().is_identity_template(&qn);
-                self.refuse_ignored_template(&qn)?;
+                let map = known_types().is_identity_template(&qn);
+                // Completed from bindgen's specialization marker, every
+                // argument named: see `conversion::parse::specializations`.
+                let completed = map || names_a_marked_specialization(&typ);
+                self.refuse_ignored_template(&qn, completed)?;
+                if let (true, Some(Some(reason))) = (completed, self.dropping_templates.get(&qn)) {
+                    return Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
+                        name: qn,
+                        reason: Box::new(reason.clone()),
+                    });
+                }
                 // Another template's instantiation is named in C++ by its
                 // arguments as bindgen wrote them, and an identity template
                 // among them is written without any: `W<std::map>` names no
-                // type. An identity template's instantiation holds another
-                // only completed, with every argument named.
-                if let Some(argument) = identity_template_argument_within(&typ, identity) {
+                // type. A completed instantiation holds another only
+                // completed, with every argument named.
+                if let Some(argument) = identity_template_argument_within(&typ, completed) {
                     return Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
                         name: argument,
                         reason: Box::new(ConvertErrorFromCpp::UnusedTemplateParam),
                     });
+                }
+                // A map's arguments are checked where it is completed.
+                if !map {
+                    self.check_nested_templates(&typ, completed, &mut deps)?;
                 }
                 if mentions_written_arguments_differ(&Type::Path(typ.clone())) {
                     return Err(ConvertErrorFromCpp::WrittenArgumentsDiffer);
@@ -1882,7 +1974,7 @@ impl<'a> TypeConverter<'a> {
                 }
                 // A map's specialization as the mapped type is interned as
                 // it would be anywhere, before the map whose `get` names it.
-                if identity {
+                if map {
                     if let Some(inner) = self.mapped_specialization(&typ)? {
                         let mut inner = self.convert_type(
                             inner,
@@ -1895,7 +1987,7 @@ impl<'a> TypeConverter<'a> {
                         deps.extend(inner.types_encountered.drain(..));
                     }
                 }
-                let provenance = if identity {
+                let provenance = if completed {
                     ConcreteProvenance::CanonicalSpecialization
                 } else {
                     ConcreteProvenance::Written
@@ -1905,10 +1997,10 @@ impl<'a> TypeConverter<'a> {
                 // Although it's tempting to remove the dep on the original type,
                 // this means we wouldn't spot cases where the original type can't
                 // be represented in C++, e.g. because it has an unused template parameter.
-                // So we keep the original dep too - except for an identity
-                // template, whose instantiation names every argument and
-                // whose template is refused only for having dropped some.
-                if identity {
+                // So we keep the original dep too - except where a completed
+                // instantiation names every argument and its template is
+                // refused only for having dropped some.
+                if map || (completed && self.dropping_templates.contains_key(&tn)) {
                     deps.swap_remove(&tn);
                 }
                 typ = new_tn.to_type_path();
@@ -2489,6 +2581,7 @@ impl<'a> TypeConverter<'a> {
                 cpp_definition,
                 incomplete_argument,
                 provenance,
+                std_container,
                 ..
             }) => extra_apis.push(Api::ConcreteType {
                 name,
@@ -2498,6 +2591,7 @@ impl<'a> TypeConverter<'a> {
                 constructor_and_allocator_deps: Vec::new(),
                 incomplete_argument,
                 provenance,
+                std_container,
             }),
             _ => {
                 if let Some(surface) = surface {
@@ -2557,7 +2651,7 @@ impl<'a> TypeConverter<'a> {
             });
         }
         // The counter numbers clashing names among the concrete types which
-        // existed before std::map specializations did, as it always has.
+        // existed before completed specializations did, as it always has.
         let count = self
             .concrete_templates
             .values()
@@ -2579,7 +2673,7 @@ impl<'a> TypeConverter<'a> {
                     .find(|s| s == &synthetic_ident)
                 {
                     None => synthetic_ident,
-                    // A std::map specialization, new here, takes a name derived
+                    // A completed specialization, new here, takes a name derived
                     // from its definition, which depends on nothing else.
                     Some(_) => match provenance {
                         ConcreteProvenance::Written => {
@@ -2597,8 +2691,12 @@ impl<'a> TypeConverter<'a> {
                 let incomplete_argument = self.incomplete_argument_of(rs_definition);
                 let holder_surface = match provenance {
                     ConcreteProvenance::Written => None,
-                    ConcreteProvenance::CanonicalSpecialization => {
-                        let container = map_container(rs_definition);
+                    ConcreteProvenance::CanonicalSpecialization => 'surface: {
+                        let Some(container) =
+                            canonical_template(rs_definition, &cpp_definition).map()
+                        else {
+                            break 'surface None;
+                        };
                         let lookup = self.map_lookup(rs_definition, container);
                         let lookup = match key_class(rs_definition, container) {
                             Some((key, key_cpp)) => MapLookup::KeyUnsettled {
@@ -2624,10 +2722,13 @@ impl<'a> TypeConverter<'a> {
                     constructor_and_allocator_deps: Vec::new(),
                     incomplete_argument: incomplete_argument.clone(),
                     provenance,
+                    std_container: None,
                 };
                 if provenance == ConcreteProvenance::CanonicalSpecialization {
-                    self.canonical_specializations
-                        .insert(api.name().clone(), map_container(rs_definition));
+                    self.canonical_specializations.insert(
+                        api.name().clone(),
+                        canonical_template(rs_definition, &cpp_definition),
+                    );
                 }
                 if let Some(argument) = incomplete_argument {
                     self.instantiations_on_incomplete_types
@@ -2737,6 +2838,36 @@ impl<'a> TypeConverter<'a> {
         Ok(Box::new(converted.ty.into()))
     }
 
+    /// A standard container's element, converted as the target of a
+    /// reference. A conversion which fails interns nothing: what it
+    /// manufactured on the way never reaches the `Api`s.
+    pub(crate) fn convert_container_element(
+        &mut self,
+        element: Type,
+    ) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
+        // Each of these only ever gains entries at its end while converting.
+        let interned = (
+            self.concrete_templates.len(),
+            self.canonical_specializations.len(),
+            self.instantiations_on_incomplete_types.len(),
+            self.deferred_surfaces.len(),
+        );
+        let converted = self.convert_type(
+            element,
+            &Namespace::new(),
+            &TypeConversionContext::WithinReference {
+                within_struct_field: false,
+            },
+        );
+        if converted.is_err() {
+            self.concrete_templates.truncate(interned.0);
+            self.canonical_specializations.truncate(interned.1);
+            self.instantiations_on_incomplete_types.truncate(interned.2);
+            self.deferred_surfaces.truncate(interned.3);
+        }
+        converted
+    }
+
     /// The first template argument of `rs_definition` which names a type we
     /// have only a stand-in for, if any.
     ///
@@ -2807,9 +2938,9 @@ impl<'a> TypeConverter<'a> {
         // A forward declaration is of the template, and says nothing of a
         // specialization of it, which may be defined: `char_traits<char>` is,
         // where libc++ declares the template alone. Such a specialization
-        // here is an argument of a std::map specialization completed from
-        // bindgen's marker, written only where every class an argument
-        // holds is complete or can be, so it needs no second look.
+        // here is an argument of a specialization completed from bindgen's
+        // marker, which names only classes it found complete, so it needs no
+        // second look.
         if !names_a_marked_specialization(typ) && self.forward_declarations.contains_key(&qn) {
             return Some(qn);
         }
@@ -3118,22 +3249,42 @@ impl<'a> TypeConverter<'a> {
 
     /// Refuses a concrete instantiation of `qn` if `qn` was itself refused.
     ///
-    /// An identity template's instantiation arrives with every argument of the
+    /// A `completed` instantiation arrives with every argument of the
     /// specialization, so what bindgen dropped is back and is no reason to
-    /// refuse it. Any other reason is.
-    fn refuse_ignored_template(&self, qn: &QualifiedName) -> Result<(), ConvertErrorFromCpp> {
+    /// refuse it. Any other reason is: see [`Self::find_dropping_templates`]
+    /// for those checked only after it.
+    fn refuse_ignored_template(
+        &self,
+        qn: &QualifiedName,
+        completed: bool,
+    ) -> Result<(), ConvertErrorFromCpp> {
         match self.ignored_types.get(qn) {
-            Some(ConvertErrorFromCpp::UnusedTemplateParam)
-                if known_types().is_identity_template(qn) =>
-            {
-                Ok(())
-            }
+            Some(ConvertErrorFromCpp::UnusedTemplateParam) if completed => Ok(()),
             Some(reason) => Err(ConvertErrorFromCpp::ConcreteVersionOfIgnoredTemplate {
                 name: qn.clone(),
                 reason: Box::new(reason.clone()),
             }),
             None => Ok(()),
         }
+    }
+
+    /// Each class template bindgen dropped a parameter of, with the first
+    /// thing besides that which refuses it: those checks come after the
+    /// dropped parameter, or in a later phase, so its refusal does not say.
+    /// A completed instantiation lifts the dropped parameter alone.
+    fn find_dropping_templates<A: AnalysisPhase>(
+        apis: &ApiVec<A>,
+        parse_callback_results: &ParseCallbackResults,
+    ) -> HashMap<QualifiedName, Option<ConvertErrorFromCpp>> {
+        apis.iter()
+            .filter(|api| parse_callback_results.discards_template_param(api.name()))
+            .map(|api| {
+                let besides =
+                    fatal_attr_besides_a_dropped_parameter(parse_callback_results, api.name())
+                        .or_else(|| check_type_name(api.name_info()).err());
+                (api.name().clone(), besides)
+            })
+            .collect()
     }
 
     fn find_ignored_types<A: AnalysisPhase>(
@@ -3254,6 +3405,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                 constructor_and_allocator_deps,
                 incomplete_argument,
                 provenance,
+                std_container,
             } => {
                 let holder_surface = surfaces.shift_remove(&name.name);
                 Api::ConcreteType {
@@ -3264,6 +3416,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                     constructor_and_allocator_deps,
                     incomplete_argument,
                     provenance,
+                    std_container,
                 }
             }
             _ => api,
@@ -3281,6 +3434,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             constructor_and_allocator_deps,
             incomplete_argument,
             provenance,
+            std_container,
         } => Api::ConcreteType {
             name,
             rs_definition,
@@ -3289,6 +3443,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             constructor_and_allocator_deps,
             incomplete_argument,
             provenance,
+            std_container,
         },
         Api::IgnoredItem { name, err, ctx } => Api::IgnoredItem { name, err, ctx },
         _ => panic!("Function analysis created an unexpected type of extra API"),
@@ -3462,14 +3617,52 @@ fn names_a_marked_specialization(typ: &TypePath) -> bool {
     })
 }
 
-/// The map template `rs_definition`, an identity template's instantiation,
-/// specializes.
-fn map_container(rs_definition: &Type) -> MapContainer {
-    match rs_definition {
-        Type::Path(typ) => MapContainer::of(&QualifiedName::from_type_path(typ)),
-        _ => None,
+/// Every path into the bindgen mod among the template arguments of `typ`, at
+/// any depth, through the markers bindgen wraps types in.
+fn nested_bindgen_paths(typ: &TypePath) -> Vec<TypePath> {
+    struct Collect(Vec<TypePath>);
+    impl VisitMut for Collect {
+        fn visit_type_path_mut(&mut self, typ: &mut TypePath) {
+            if typ.qself.is_none()
+                && typ
+                    .path
+                    .segments
+                    .first()
+                    .is_some_and(|segment| segment.ident == "root")
+            {
+                self.0.push(typ.clone());
+            }
+            visit_mut::visit_type_path_mut(self, typ);
+        }
     }
-    .expect("every identity template is a map template")
+    let mut collect = Collect(Vec::new());
+    for segment in typ.path.segments.iter() {
+        if let PathArguments::AngleBracketed(args) = &segment.arguments {
+            for arg in args.args.iter() {
+                if let GenericArgument::Type(arg) = arg {
+                    collect.visit_type_mut(&mut arg.clone());
+                }
+            }
+        }
+    }
+    collect.0
+}
+
+/// The template `rs_definition`, a completed specialization C++ spells
+/// `cpp_definition`, specializes.
+fn canonical_template(rs_definition: &Type, cpp_definition: &str) -> CanonicalTemplate {
+    let Type::Path(typ) = rs_definition else {
+        unreachable!("a completed specialization is a path")
+    };
+    match MapContainer::of(&QualifiedName::from_type_path(typ)) {
+        Some(container) => CanonicalTemplate::Map(container),
+        None => CanonicalTemplate::Other(
+            cpp_definition
+                .split_once('<')
+                .map_or(cpp_definition, |(template, _)| template)
+                .to_string(),
+        ),
+    }
 }
 
 /// An instantiation of an identity template among the template arguments of

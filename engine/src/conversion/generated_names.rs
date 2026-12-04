@@ -36,6 +36,18 @@ pub(crate) fn holder_companion(holder: &str, role: &str) -> String {
     companion(holder, role)
 }
 
+/// A companion of an `iterable!` range, `<range>_autocxx_<role>`, or
+/// `<range>autocxx_underscored_<role>` after a name ending in `_`: cxx refuses
+/// `__`, and `<range>autocxx_<role>` would be the companion of the range
+/// without the `_`.
+pub(crate) fn iterable_companion(range: &str, role: &str) -> String {
+    if range.ends_with('_') {
+        format!("{range}autocxx_underscored_{role}")
+    } else {
+        companion(range, role)
+    }
+}
+
 /// Whether `name`, from C++, lies where [`holder_companion`] names things:
 /// `AutocxxConcrete`, which every holder's name contains, and after it
 /// `_autocxx_`.
@@ -176,6 +188,18 @@ pub(crate) fn exception_slot_param(taken: impl Fn(&str) -> bool) -> String {
 /// the block's `ffi` module beside the items C++ names. C++ reserves every
 /// name containing `__`, so none of those is spelled this way.
 pub(crate) const EXCEPTION_CLASSES_STATIC: &str = "__AUTOCXX_EXCEPTION_CLASSES";
+
+/// The C++ namespace of the helpers which find a range's `begin` and `end`
+/// for `iterable!`, `autocxx_iterable_0x<hash>`.
+pub(crate) fn iterable_helpers(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_iterable")
+}
+
+/// The C++ namespace of the helper converting a standard container's
+/// `size_type` to `std::size_t`, `autocxx_size_0x<hash>`.
+pub(crate) fn size_helpers(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_size")
+}
 
 /// The C++ wrapper around `cxxbridge_name`,
 /// `<name>[_]autocxx_wrapper_0x<hash>`: no second underscore after a name

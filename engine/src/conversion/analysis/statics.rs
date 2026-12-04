@@ -234,6 +234,7 @@ fn holder_for(
         // converted, so an incomplete one was turned down before we got here.
         incomplete_argument: None,
         provenance: ConcreteProvenance::Written,
+        std_container: None,
     });
     Ok(name)
 }

@@ -1,0 +1,363 @@
+# Iterating C++ ranges
+
+A C++ class with `begin` and `end` can be walked from Rust. Name it in an
+`iterable!` directive and it gets an `iter` method and an `IntoIterator`
+implementation for a shared reference, so a `for` loop and the iterator
+adaptors work on it. Each item is a shared reference to an element the range
+holds. The standard containers in [Standard containers](#standard-containers)
+get the same with no directive; `iterable!` is for ranges of your own.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <list>
+#include <string>
+class Item {
+public:
+    Item(std::string name, int weight) : name_(name), weight_(weight) {}
+    const std::string& name() const { return name_; }
+    int weight() const { return weight_; }
+private:
+    std::string name_;
+    int weight_;
+};
+class Inventory {
+public:
+    Inventory() {
+        items_.emplace_back(\"rope\", 3);
+        items_.emplace_back(\"lamp\", 2);
+        items_.emplace_back(\"map\", 1);
+    }
+    std::list<Item>::const_iterator begin() const { return items_.begin(); }
+    std::list<Item>::const_iterator end() const { return items_.end(); }
+private:
+    std::list<Item> items_;
+};",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Inventory")
+    generate!("Item")
+    iterable!("Inventory")
+}
+
+fn main() {
+    let inventory = ffi::Inventory::new().within_unique_ptr();
+    let mut names = Vec::new();
+    for item in &*inventory {
+        names.push(item.name().to_str().unwrap().to_string());
+    }
+    assert_eq!(names, ["rope", "lamp", "map"]);
+    let heavy = inventory.iter().filter(|item| item.weight().0 > 1).count();
+    assert_eq!(heavy, 2);
+}
+}
+)
+```
+
+## Standard containers
+
+These standard containers iterate with no directive wherever a signature
+spells one directly, by reference or in the `cxx::UniquePtr` a by-value return
+arrives in:
+
+* `std::set` and `std::multiset`;
+* `std::unordered_set` and `std::unordered_multiset`;
+* `std::list`, `std::deque` and `std::forward_list`.
+
+The element is the first template argument. The comparator, hash, key equality
+and allocator may be anything: they stay part of the container's type and
+iteration never looks at them.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <set>
+class Item {
+public:
+    explicit Item(int id) : id_(id) {}
+    int id() const { return id_; }
+    bool operator<(const Item& other) const { return id_ < other.id_; }
+private:
+    int id_;
+};
+class Catalogue {
+public:
+    Catalogue() {
+        featured_.insert(Item(7));
+        featured_.insert(Item(3));
+    }
+    const std::set<Item>& featured() const { return featured_; }
+private:
+    std::set<Item> featured_;
+};",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Catalogue")
+    generate!("Item")
+}
+
+fn main() {
+    let catalogue = ffi::Catalogue::new().within_unique_ptr();
+    let ids: Vec<i32> = catalogue.featured().iter().map(|item| item.id().0).collect();
+    assert_eq!(ids, [3, 7]);
+    for item in catalogue.featured() {
+        assert!(item.id().0 > 0);
+    }
+}
+}
+)
+```
+
+Items are shared references to the elements the container holds, of the types
+[Items](#items) lists. An element which is itself one of these containers
+arrives as that container's own type and iterates in turn:
+`std::list<std::set<Item>>` yields `&` the type a `std::set<Item>` gets.
+
+No promise is asked of you. An item borrows the container: Rust can change or
+destroy the container only through `Pin<&mut>` or by dropping its owner. The
+borrow rules out both while it lives. C++ changing the container behind a
+live borrow is ruled out by the same rule as every other reference autocxx
+hands out. Nothing else moves an element of these containers: an element of a
+`std::deque` stays put because nothing which invalidates element storage can
+run during the borrow. A rehash of an unordered container cannot run either.
+It would invalidate only the cursor.
+
+Iteration is left out, never refused, where it cannot be generated. The
+container stays as usable as it was and its documentation says what is
+missing and why:
+
+* an element which is an enum, a pointer, an array or a character type;
+* an element only declared by the headers, or another template argument which
+  is;
+* an element a standard container cannot hold: an abstract class, or one with
+  a destructor nothing outside it may call;
+* an element class nothing else in the block binds, or a class an element
+  needs in turn, such as the mapped class of a `std::map` element. Name it in
+  `generate!`, or take it from another block with `extern_cpp_type!`. A
+  container never binds a class by itself, so that two blocks binding one
+  container do not both define cxx's support for the class;
+* `safety!(unsafe_references_wrapped)`;
+* a container whose binding already has a method called `iter`.
+
+### Size
+
+These containers also get `len` and `is_empty`, from `size()` and `empty()`.
+`std::forward_list` has no `size()`, so it gets `is_empty` alone. Where a
+container has `len`, its iterator is an `ExactSizeIterator`: `len` on the
+iterator counts down as items are taken, so `collect` allocates once.
+
+| Container | `iter` | `len` | `is_empty` | `ExactSizeIterator` |
+|---|---|---|---|---|
+| `std::set`, `std::multiset` | yes | yes | yes | yes |
+| `std::unordered_set`, `std::unordered_multiset` | yes | yes | yes | yes |
+| `std::list`, `std::deque` | yes | yes | yes | yes |
+| `std::forward_list` | yes | no | yes | no |
+
+Size does not depend on what the element is: a `std::set` of enums has `len`
+and `is_empty` but no `iter`. Size is withheld, with a note in the container's
+documentation as for `iter`, where the container cannot hold its element, a
+template argument is only declared or the container's binding already has a
+method of that name. `std::forward_list`'s documentation says why it has no
+`len`. A `size_type` wider than `std::size_t`, which an allocator of your own
+may declare, is clamped to `usize::MAX`: no address space holds more
+elements than that.
+
+A typedef of a container, `using ItemSet = std::set<Item>;`, is a Rust type of
+its own and gets nothing by itself: name it in `iterable!` to walk it. A
+container inside a template of your own, such as `Range<std::set<Item>>`,
+leaves that template as it is; the container iterates wherever a signature
+hands it to Rust. A container iterates in each `include_cpp!` block which binds
+it.
+
+These are not in the list, each for its reason:
+
+* `std::vector` arrives as `cxx::CxxVector` and `std::array` as a Rust array,
+  which iterate already;
+* `std::map` and `std::unordered_map` have methods of their own: see
+  [Maps](maps.md);
+* the elements of `std::multimap` and `std::unordered_multimap` are pairs;
+* `std::queue`, `std::stack` and `std::priority_queue` have no `begin` and
+  `end`;
+* `std::span` and `std::initializer_list` view storage they do not own, so
+  borrowing one says nothing about that storage;
+* `std::basic_string` other than `std::string`, `std::valarray` and
+  `std::optional`.
+
+Any of these, or a container of your own, can still be walked through
+`iterable!` where it qualifies, as the rest of this chapter describes.
+
+## Naming the range
+
+The directive takes a C++ type, spelled as C++ would spell it at global scope
+after the headers you include: `iterable!("ns::Inventory")`,
+`iterable!("Outer::Inner")` or `iterable!("Grid<Cell>")`. The range may be:
+
+* a class or struct, including one nested in another class;
+* an instantiation of a class template;
+* a typedef of a standard library container.
+
+`begin` and `end` are called on a `const` range. autocxx uses member functions
+where the class has them, else free functions found by argument-dependent
+lookup with `std::begin` and `std::end` in scope. `end` may return a sentinel
+of a different type from the iterator: the two are only compared with `!=`.
+
+A typedef of a standard container is a Rust type of its own beside the
+container spelled directly, as
+[Generic (templated) types](cpp_types.md#templates-bindgen-writes-without-some-of-their-parameters)
+describes. It gets no iteration by itself: `iterable!("ItemSet")` adds it to
+the type a `const ItemSet&` return gets.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <set>
+class Item {
+public:
+    explicit Item(int id) : id_(id) {}
+    int id() const { return id_; }
+    bool operator<(const Item& other) const { return id_ < other.id_; }
+private:
+    int id_;
+};
+using ItemSet = std::set<Item>;
+class Catalogue {
+public:
+    Catalogue() {
+        featured_.insert(Item(7));
+        featured_.insert(Item(3));
+    }
+    const ItemSet& featured() const { return featured_; }
+private:
+    ItemSet featured_;
+};",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Catalogue")
+    generate!("Item")
+    iterable!("ItemSet")
+}
+
+fn main() {
+    let catalogue = ffi::Catalogue::new().within_unique_ptr();
+    let ids: Vec<i32> = catalogue.featured().iter().map(|item| item.id().0).collect();
+    assert_eq!(ids, [3, 7]);
+}
+}
+)
+```
+
+Naming a range twice, or through two typedefs which name the same type,
+generates its iteration once.
+
+A type whose binding already iterates keeps its own iteration. Naming one in
+`iterable!` generates nothing. These are:
+
+* `std::vector`, which arrives as `cxx::CxxVector`;
+* `std::array`, which arrives as a Rust array;
+* a bound `std::map` or `std::unordered_map`: see
+  [Iteration](maps.md#iteration) in the maps chapter. A map whose `iter` is
+  withheld is refused, with the reason;
+* a container in [Standard containers](#standard-containers). One whose
+  iteration is withheld is refused, with the reason.
+
+## Items
+
+Items are always shared references, `&T`, to the objects the range holds.
+Nothing is copied. A range whose `const` iterator yields `T&` rather than
+`const T&` still yields `&T`.
+
+`T` is what dereferencing the iterator yields, without its reference and its
+`const`. It may be:
+
+* a class, or a typedef of one, which autocxx binds;
+* `std::string`, which arrives as `cxx::CxxString`;
+* `bool`, an integer type, `float` or `double`. An integer type arrives as the
+  type autocxx gives it in a function signature: `int` is `autocxx::c_int`.
+
+C++ reports an integer element without its typedef. A range of `uint32_t`
+therefore yields `&autocxx::c_uint`, not `&u32`. `.copied()` gives the
+`c_uint` values and `.map(|n| n.0)` the `u32`s:
+
+```rust,ignore
+let codes: Vec<u32> = ffi::codes().iter().map(|n| n.0).collect();
+let raw: Vec<autocxx::c_uint> = ffi::codes().iter().copied().collect();
+```
+
+The element class is generated along with the range, but not its methods: name
+it in `generate!` too to call them on an item, as the first example does.
+
+These are refused, with an error naming the directive:
+
+* enums, whose Rust binding could not hold every value C++ may store;
+* pointers, characters and anything else not listed above;
+* an iterator which yields a value or a proxy object rather than a reference,
+  as `std::vector<bool>`'s does;
+* `volatile` elements;
+* an element type which is a protected or private member of a class.
+
+## The iterator
+
+`iter` returns an iterator borrowing the range. It is a `FusedIterator` and is
+neither `Send` nor `Sync`. For a range named in `iterable!` it has no `len` and
+is not an `ExactSizeIterator`: a `size()` the range may have says nothing
+about how many items its iterators walk. A standard container's is, as
+[Size](#size) describes.
+Each call to `iter` makes one C++ allocation for the cursor. Each item is one
+call into C++.
+
+The iterator borrows the range until the iterator is dropped, so the range
+cannot be dropped or moved before it. Items borrow the range rather than the
+iterator, so an item may outlive the iterator it came from, but not the range. Through a `UniquePtr`, write
+`&*range` or `range.as_ref().unwrap()` for the `for` loop, or call `iter`
+directly.
+
+## What you promise
+
+autocxx cannot see what a range's iterators point at, so `iterable!` is an
+unchecked promise. The standard containers which iterate with no directive ask
+none of you, for the reason [Standard containers](#standard-containers) gives. Naming a range is your word that, for every object of it
+and every iterator over it, while Rust borrows the range:
+
+1. each object the iterator yields stays valid at the same address, also after
+   the iterator moves past it and after the iterator is gone, whatever other
+   iterators, callbacks or C++ code do meanwhile;
+2. its storage outlives the borrow, also where the range does not own it, as a
+   view over another container does not;
+3. nothing mutates it;
+4. it is a valid value of the element type.
+
+A standard container keeps all four as long as no C++ code changes the
+container while Rust borrows it, as does a class handing out its own
+container's iterators. A range which builds each element on the fly into a buffer inside the
+iterator, or which a callback may clear, does not. Breaking the promise is
+undefined behaviour reachable from safe Rust.
+
+The C++ build fails with a message naming the directive where the iterator
+declares an `iterator_category` weaker than `std::forward_iterator_tag`, such
+as a stream iterator's, whose element need not outlive the step past it. These
+checks catch mistakes. They do not prove the promise.
+
+## Limits
+
+* Iteration is read-only.
+* An exception thrown by `begin`, `end` or an iterator operation terminates the
+  process.
+* A range is iterable in the `include_cpp!` block which generates it. One taken
+  from another block through `extern_cpp_type!` is refused: name it in the
+  block which generates it.
+* The range may not already have a method called `iter` in Rust.
+* `iterable!` is refused under `safety!(unsafe_references_wrapped)`, which
+  passes references as `CppRef` where iteration hands out plain Rust
+  references.

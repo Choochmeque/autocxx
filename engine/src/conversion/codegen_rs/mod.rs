@@ -18,6 +18,7 @@ mod utils;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
+use crate::conversion::iterables::{ContainerSize, IterableEntry, IterableOrigin, Iterables};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -57,10 +58,11 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        map_bridge_alias_name, map_cursor_name, map_iterator_name, AnalysisPhase, Api,
-        ConcreteProvenance, ConstRefShim, CopiedEnum, CustomPtrShim, HolderSurface, InsertedValue,
-        MapConstruction, MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        bridge_alias_name, holder_companion_base, holders_named_per_bridge, map_cursor_name,
+        map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CopiedEnum,
+        CustomPtrShim, HolderSurface, InsertedValue, MapConstruction, MapContainer, MapLookup,
+        MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
+        WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -291,6 +293,9 @@ pub(crate) struct RsCodeGenerator<'a> {
     bridge_type_names: &'a BridgeTypeNames,
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
+    iterables: &'a Iterables,
+    /// See [`holders_named_per_bridge`].
+    holders_named_per_bridge: HashSet<QualifiedName>,
 }
 
 impl<'a> RsCodeGenerator<'a> {
@@ -304,6 +309,7 @@ impl<'a> RsCodeGenerator<'a> {
         header_name: Option<String>,
         inputs: &'a RsCodegenInputs<'a>,
     ) -> Vec<Item> {
+        let holders_named_per_bridge = holders_named_per_bridge(&all_apis);
         let c = Self {
             unsafe_policy,
             include_list,
@@ -319,6 +325,8 @@ impl<'a> RsCodeGenerator<'a> {
             bridge_type_names: inputs.bridge_type_names,
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
+            iterables: inputs.iterables,
+            holders_named_per_bridge,
         };
         c.rs_codegen(all_apis)
     }
@@ -353,6 +361,12 @@ impl<'a> RsCodeGenerator<'a> {
                         gen.output_mod_items
                             .push(Self::generate_layout_assertion(&name, assertion));
                     }
+                }
+                if let Some(entry) = self.iterables.for_range(&name) {
+                    self.generate_iterable(entry, &mut gen);
+                }
+                if let Some(size) = self.iterables.size_of(&name) {
+                    self.generate_container_size(&name, size, &mut gen);
                 }
                 ((name, gen), more_cpp_needed)
             })
@@ -399,6 +413,8 @@ impl<'a> RsCodeGenerator<'a> {
             || !array_element_witnesses.is_empty()
             // As are the `exception!` classes' holder and its functions.
             || !self.exception_classes.is_empty()
+            // And the `iterable!` shims.
+            || !self.iterables.is_empty()
             // Each type's C++ half is written into that header too.
             || layout_assertions
                 .values()
@@ -593,6 +609,220 @@ impl<'a> RsCodeGenerator<'a> {
             },
         ));
         (bridge_items, items)
+    }
+
+    /// The Rust half of an `iterable!` range, beside the range in its
+    /// namespace's mod.
+    fn generate_iterable(&self, entry: &IterableEntry, result: &mut RsCodegenResult) {
+        let range = entry.range.get_final_ident();
+        let bridge_range = self.bridge_type_names.get(&entry.range);
+        let item = &entry.item;
+        let bridge_item = unqualify_type(item.clone(), self.bridge_type_names);
+        let cursor = make_ident(&entry.cursor);
+        let iter = make_ident(&entry.iter);
+        let next = make_ident(&entry.next);
+        let iterator = make_ident(&entry.iterator);
+        result.extern_c_mod_items.push(parse_quote! {
+            #[doc(hidden)]
+            type #cursor;
+        });
+        result.extern_c_mod_items.push(parse_quote! {
+            #[doc(hidden)]
+            fn #iter(range: &#bridge_range) -> UniquePtr<#cursor>;
+        });
+        result.extern_c_mod_items.push(parse_quote! {
+            #[doc(hidden)]
+            fn #next(cursor: Pin<&mut #cursor>) -> *const #bridge_item;
+        });
+        let (iterator_doc, iter_doc) = match &entry.origin {
+            IterableOrigin::Requested(request) => (
+                format!(
+                    " The iterator `iter` returns for the range `iterable!(\"{request}\")` names. \
+                     Yields a shared reference to each element in the order C++ iterates them. \
+                     Neither Send nor Sync."
+                ),
+                format!(
+                    " Every element of the range, in the order C++ iterates them, as references \
+                     to the objects the range holds; `for item in &range` does the same.\n\n \
+                     Generated by `iterable!(\"{request}\")`, whose promise covers every reference \
+                     it yields. One C++ allocation per call, for the cursor. The iterator borrows \
+                     the range until it is dropped; items borrow the range, not the iterator, so \
+                     they may outlive it."
+                ),
+            ),
+            IterableOrigin::Automatic(container) => {
+                let container_name = container.cpp_name();
+                let storage = container.storage_note();
+                (
+                    format!(
+                        " The iterator `iter` returns for this `{container_name}`. Yields a shared \
+                         reference to each element in the order C++ iterates them. Neither Send \
+                         nor Sync.{}",
+                        if entry.sized {
+                            " An `ExactSizeIterator`: its `len` starts at the container's and \
+                             counts down with each item."
+                        } else {
+                            ""
+                        }
+                    ),
+                    format!(
+                        " Every element of this `{container_name}`, in the order C++ iterates them, \
+                         as references to the elements it holds; `for item in &container` does \
+                         the same.\n\n Each reference borrows the container. Rust can mutate or \
+                         destroy the container only through `Pin<&mut Self>` or by dropping its \
+                         owner, and the borrow excludes both while it lives; C++ changing it behind \
+                         a live borrow is excluded by autocxx's references policy. {storage} One C++ \
+                         allocation per call, for the cursor. The iterator borrows the container \
+                         until it is dropped; items borrow the container, not the iterator, so \
+                         they may outlive it."
+                    ),
+                )
+            }
+        };
+        // A container with `len` counts down what it has left to yield, as a
+        // map's iterator does.
+        let (remaining_field, remaining_init, yielded, exhausted, size_hint) = if entry.sized {
+            (
+                quote! { remaining: ::core::primitive::usize, },
+                quote! { remaining: self.len(), },
+                quote! { self.remaining = self.remaining.saturating_sub(1); },
+                quote! { self.remaining = 0; },
+                quote! {
+                    fn size_hint(&self) -> (::core::primitive::usize, ::core::option::Option<::core::primitive::usize>) {
+                        (self.remaining, ::core::option::Option::Some(self.remaining))
+                    }
+                },
+            )
+        } else {
+            Default::default()
+        };
+        result.output_mod_items.push(parse_quote! {
+            #[doc = #iterator_doc]
+            pub struct #iterator<'a> {
+                cursor: ::cxx::UniquePtr<cxxbridge::#cursor>,
+                done: ::core::primitive::bool,
+                #remaining_field
+                range: ::core::marker::PhantomData<&'a #range>,
+            }
+        });
+        result.output_mod_items.push(parse_quote! {
+            impl<'a> ::core::iter::Iterator for #iterator<'a> {
+                type Item = &'a #item;
+
+                fn next(&mut self) -> ::core::option::Option<Self::Item> {
+                    if self.done {
+                        return ::core::option::Option::None;
+                    }
+                    let item = cxxbridge::#next(self.cursor.pin_mut());
+                    if item.is_null() {
+                        self.done = true;
+                        #exhausted
+                        return ::core::option::Option::None;
+                    }
+                    #yielded
+                    // SAFETY: non-null, so the address of the lvalue the
+                    // iterator yielded before advancing. For a range
+                    // `iterable!` names, its promise makes that a valid,
+                    // unmutated object of this type at that address for as
+                    // long as the range is borrowed, which `'a` covers. For a
+                    // standard container it is an element the container
+                    // holds, which `'a` borrows shared: Rust reaches its
+                    // mutation or destruction only through `Pin<&mut>` or by
+                    // dropping its owner, both excluded for 'a; C++ doing
+                    // either behind the borrow is excluded by the references
+                    // policy; nothing else moves or frees an element of these
+                    // containers (`StdContainer::storage_note`).
+                    ::core::option::Option::Some(unsafe { &*item })
+                }
+
+                #size_hint
+            }
+        });
+        if entry.sized {
+            // `size()` counts the elements `begin` to `end` walks.
+            result.output_mod_items.push(parse_quote! {
+                impl<'a> ::core::iter::ExactSizeIterator for #iterator<'a> {}
+            });
+        }
+        // Once `next` answers null the iterator never calls it again.
+        result.output_mod_items.push(parse_quote! {
+            impl<'a> ::core::iter::FusedIterator for #iterator<'a> {}
+        });
+        // Keeps the range borrowed until the cursor, whose iterators a
+        // checked standard library registers with the range, is destroyed.
+        // Empty: the cursor is a field, destroyed as part of this drop.
+        result.output_mod_items.push(parse_quote! {
+            impl<'a> ::core::ops::Drop for #iterator<'a> {
+                fn drop(&mut self) {}
+            }
+        });
+        result.output_mod_items.push(parse_quote! {
+            impl<'a> ::core::iter::IntoIterator for &'a #range {
+                type Item = &'a #item;
+                type IntoIter = #iterator<'a>;
+
+                fn into_iter(self) -> Self::IntoIter {
+                    self.iter()
+                }
+            }
+        });
+        result.output_mod_items.push(parse_quote! {
+            impl #range {
+                #[doc = #iter_doc]
+                pub fn iter(&self) -> #iterator<'_> {
+                    #iterator {
+                        cursor: cxxbridge::#iter(self),
+                        done: false,
+                        #remaining_init
+                        range: ::core::marker::PhantomData,
+                    }
+                }
+            }
+        });
+    }
+
+    /// `len` and `is_empty` of a standard container, beside it in its
+    /// namespace's mod.
+    fn generate_container_size(
+        &self,
+        range: &QualifiedName,
+        size: &ContainerSize,
+        result: &mut RsCodegenResult,
+    ) {
+        let id = range.get_final_ident();
+        let bridge_range = self.bridge_type_names.get(range);
+        let mut methods: Vec<ImplItem> = Vec::new();
+        if let Some(len) = &size.len {
+            let len = make_ident(len);
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #len(container: &#bridge_range) -> usize;
+            });
+            methods.push(parse_quote! {
+                #[doc = " The number of elements, as the container's `size()` counts them."]
+                pub fn len(&self) -> ::core::primitive::usize {
+                    cxxbridge::#len(self)
+                }
+            });
+        }
+        if let Some(is_empty) = &size.is_empty {
+            let is_empty = make_ident(is_empty);
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #is_empty(container: &#bridge_range) -> bool;
+            });
+            methods.push(parse_quote! {
+                #[doc = " Whether the container has no elements, as its `empty()` says."]
+                pub fn is_empty(&self) -> ::core::primitive::bool {
+                    cxxbridge::#is_empty(self)
+                }
+            });
+        }
+        result.output_mod_items.push(parse_quote! {
+            impl #id {
+                #(#methods)*
+            }
+        });
     }
 
     fn accumulate_superclass_methods(
@@ -979,16 +1209,21 @@ impl<'a> RsCodeGenerator<'a> {
                         argument.to_cpp_name(),
                     )));
                 }
+                for withheld in self.iterables.withheld(&name) {
+                    doc_attrs.extend(make_doc_attrs(format!(
+                        "autocxx has not generated `{}` for this type, because {}.",
+                        withheld.method, withheld.why
+                    )));
+                }
                 let mut result = self.generate_type(
                     &name,
                     bridge_id.clone(),
                     TypeKind::Abstract,
                     false, // assume for now that these types can't be kept in a Vector
-                    // A std::map's destructor destroys its keys and values,
-                    // which may not be destructible: it is instantiated only
-                    // where the bridge's own signatures hold the map in a
-                    // smart pointer, for which cxx writes the support
-                    // itself.
+                    // A completed specialization's destructor destroys what it
+                    // holds, which may not be destructible: it is instantiated
+                    // only where the bridge's own signatures hold one in a
+                    // smart pointer, for which cxx writes the support itself.
                     incomplete_argument.is_none()
                         && provenance != ConcreteProvenance::CanonicalSpecialization,
                     || None,
@@ -996,14 +1231,16 @@ impl<'a> RsCodeGenerator<'a> {
                     associated_methods,
                     0,
                 );
-                if let Some(HolderSurface::Map { .. }) = &holder_surface {
+                if provenance == ConcreteProvenance::CanonicalSpecialization
+                    || self.holders_named_per_bridge.contains(&name)
+                {
                     // cxx defines `UniquePtr` support in every bridge that
-                    // holds the map in one, named after the C++ name.
+                    // holds the type in one, named after the C++ name.
                     result.extern_c_mod_items = vec![self.generate_cxxbridge_type_as(
                         &name,
                         false,
                         doc_attrs,
-                        Some(map_bridge_alias_name(&name, self.config)),
+                        Some(bridge_alias_name(&name, self.config)),
                     )];
                 }
                 match holder_surface {
@@ -1507,6 +1744,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // The bridge mod has a flat namespace and spells cxx's own types
         // unqualified, so every type in a declaration there needs the same
         // treatment a function signature gets. The output mod, where the
@@ -1519,7 +1757,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in SharedPtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             // A `CppRef` is the one return here which safe code may go on to
             // *dereference*: under this policy it is what a C++ `const T&`
@@ -1592,6 +1830,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1603,7 +1842,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in UniquePtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             // `std::shared_ptr::get`'s reasoning, unchanged: under this policy
             // a `CppRef` is what safe code may go on to dereference, and the
@@ -1667,6 +1906,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1678,7 +1918,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in ConstRefShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             // `std::shared_ptr::get`'s reasoning, less the nullness half:
             // under this policy a `CppRef` is what safe code may go on to
@@ -1739,6 +1979,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload_is_const: bool,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1750,7 +1991,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in CustomPtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             let unsafety: Option<syn::token::Unsafe> =
                 matches!(shim, CustomPtrShim::Get if wrapped).then(|| parse_quote! { unsafe });
@@ -1822,6 +2063,7 @@ impl<'a> RsCodeGenerator<'a> {
         shared_holder: &QualifiedName,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         let holder = name.get_final_ident();
         // Both holders live in the root namespace, so within the output mod
         // the sibling is reached by its own name; the bridge mod, being flat,
@@ -1829,7 +2071,7 @@ impl<'a> RsCodeGenerator<'a> {
         let shared_id = shared_holder.get_final_ident();
         let shared_bridge_id = self.bridge_type_names.get(shared_holder);
         for shim in WeakPtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             result.extern_c_mod_items.push(match shim {
                 WeakPtrShim::Lock => parse_quote! {
                     fn #shim_id(self_: &#bridge_id) -> UniquePtr<#shared_bridge_id>;
@@ -1839,8 +2081,8 @@ impl<'a> RsCodeGenerator<'a> {
                 },
             });
         }
-        let lock_id = make_ident(WeakPtrShim::Lock.cpp_name(name));
-        let use_count_id = make_ident(WeakPtrShim::UseCount.cpp_name(name));
+        let lock_id = make_ident(WeakPtrShim::Lock.cpp_name(&base));
+        let use_count_id = make_ident(WeakPtrShim::UseCount.cpp_name(&base));
         let holder_doc = weak_ptr_holder_doc();
         let lock_doc = weak_ptr_lock_doc();
         let use_count_doc = weak_ptr_use_count_doc();
@@ -1896,13 +2138,14 @@ impl<'a> RsCodeGenerator<'a> {
         element: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
         let holder = name.get_final_ident();
         let bridge_element = unqualify_type(element.clone(), self.bridge_type_names);
         for shim in VectorShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             result.extern_c_mod_items.push(match shim {
                 VectorShim::Len => parse_quote! {
                     fn #shim_id(self_: &#bridge_id) -> usize;
@@ -1918,8 +2161,8 @@ impl<'a> RsCodeGenerator<'a> {
                 },
             });
         }
-        let len_id = make_ident(VectorShim::Len.cpp_name(name));
-        let get_unchecked_id = make_ident(VectorShim::GetUnchecked.cpp_name(name));
+        let len_id = make_ident(VectorShim::Len.cpp_name(&base));
+        let get_unchecked_id = make_ident(VectorShim::GetUnchecked.cpp_name(&base));
         let holder_doc = vector_holder_doc();
         let len_doc = vector_len_doc();
         let is_empty_doc = vector_is_empty_doc();
@@ -4359,6 +4602,7 @@ mod map_surface_tests {
         analysis::bridge_type_names::BridgeTypeNames,
         derives::DeriveRequests,
         exception_classes::{ExceptionClasses, ExceptionEntry},
+        iterables::Iterables,
     };
     use crate::types::{make_ident, Namespace, QualifiedName};
     use autocxx_parser::{IncludeCppConfig, UnsafePolicy};
@@ -4402,6 +4646,8 @@ mod map_surface_tests {
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
+            iterables: &Iterables::default(),
+            holders_named_per_bridge: HashSet::new(),
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
         let mut result = RsCodegenResult::default();
@@ -4528,6 +4774,7 @@ mod map_surface_tests {
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
+        let no_iterables = Iterables::default();
         let generator = |exception_classes| RsCodeGenerator {
             unsafe_policy: &policy,
             include_list: &[],
@@ -4539,6 +4786,8 @@ mod map_surface_tests {
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes,
+            iterables: &no_iterables,
+            holders_named_per_bridge: HashSet::new(),
         };
         let none = ExceptionClasses::default();
         let (bridge, items) = generator(&none).generate_exception_classes();
@@ -4629,6 +4878,8 @@ mod map_surface_tests {
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &entries,
+            iterables: &Iterables::default(),
+            holders_named_per_bridge: HashSet::new(),
         };
         let (_, items) = generator.generate_exception_classes();
         let items: Vec<String> = items

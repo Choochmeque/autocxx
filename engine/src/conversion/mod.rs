@@ -21,8 +21,11 @@ mod error_reporter;
 mod exception_classes;
 pub(crate) mod generated_names;
 mod inner_type_traits;
+pub(crate) mod iterable_probe;
+pub(crate) mod iterables;
 mod layout_assertions;
 mod parse;
+mod std_containers;
 mod type_helpers;
 mod utilities;
 
@@ -71,7 +74,10 @@ use self::{
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
-    parse::{find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen},
+    parse::{
+        find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen,
+        TemplateFacts,
+    },
 };
 
 const LOG_APIS: bool = true;
@@ -136,6 +142,33 @@ impl<'a> BridgeConverter<'a> {
         }
     }
 
+    /// Whether a `smart_pointer!` or `concrete!` directive names the class
+    /// template bindgen calls `template`, by its flattened or its reported
+    /// C++ name.
+    fn directed_template(
+        &self,
+        template: &QualifiedName,
+        reported: &dyn Fn(&QualifiedName) -> Option<String>,
+    ) -> bool {
+        let flattened = template.to_cpp_name();
+        let spelled = reported(template).map(|cpp| {
+            template
+                .ns_segment_iter()
+                .chain(std::iter::once(cpp.as_str()))
+                .join("::")
+        });
+        [Some(flattened), spelled]
+            .into_iter()
+            .flatten()
+            .any(|name| {
+                self.config.is_smart_pointer_template(&name)
+                    || self
+                        .config
+                        .concrete_templates()
+                        .any(|(_, concrete)| concrete == name)
+            })
+    }
+
     /// Convert a TokenStream of bindgen-generated bindings to a form
     /// suitable for cxx.
     ///
@@ -151,15 +184,33 @@ impl<'a> BridgeConverter<'a> {
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
     ) -> Result<CodegenResults, ConvertError> {
+        let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
+        let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
+        let raw_iterable_items =
+            iterable_probe::read_raw_items(&mut bindgen_mod, &iterable_probe_names);
         let analysis_items = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
-            Some((_, items)) => items_for_analysis(items, &|name| {
-                parse_callback_results
-                    .get_original_name(name)
-                    .map(|cpp| cpp.for_original_name_map().to_string())
-            }),
+            Some((_, items)) => {
+                let reported = |name: &QualifiedName| {
+                    parse_callback_results
+                        .get_original_name(name)
+                        .map(|cpp| cpp.for_original_name_map().to_string())
+                };
+                items_for_analysis(
+                    items,
+                    &TemplateFacts {
+                        names: &reported,
+                        drops_parameter: &|name| {
+                            parse_callback_results.discards_template_param(name)
+                        },
+                        directed: &|name| self.directed_template(name, &reported),
+                        generated_alias: &|name| iterable_probe_names.is_alias(name),
+                    },
+                )
+            }
         };
         strip_specialization_markers(&mut bindgen_mod);
+        iterable_probe::strip_from_bindgen_mod(&mut bindgen_mod, &iterable_probe_names);
         match &bindgen_mod.content {
             None => Err(ConvertError::NoContent),
             Some((_, items)) => {
@@ -215,6 +266,14 @@ impl<'a> BridgeConverter<'a> {
                 let analyzed_apis = expose_statics(analyzed_apis);
                 Self::dump_apis("static data", &analyzed_apis);
                 let analyzed_apis = replace_hopeless_typedef_targets(self.config, analyzed_apis);
+                // What `iterable!` asked about, read now that the probe's
+                // aliases name what a signature would.
+                let (analyzed_apis, iterable_discoveries) = iterable_probe::discover(
+                    analyzed_apis,
+                    &iterable_probe_names,
+                    &iterable_requests,
+                    &raw_iterable_items,
+                );
                 let analyzed_apis = add_casts(analyzed_apis);
                 let analyzed_apis =
                     add_field_accessors(analyzed_apis, self.config, &parse_callback_results);
@@ -276,12 +335,25 @@ impl<'a> BridgeConverter<'a> {
                 let analyzed_apis = filter_apis_by_ignored_dependents(analyzed_apis);
                 Self::dump_apis("removing ignored dependents", &analyzed_apis);
                 let analyzed_apis = note_discarded_pure_virtual_overrides(analyzed_apis);
+                // Before garbage collection, which keeps an element only an
+                // iteration which is generated names.
+                let analyzed_apis =
+                    iterables::withhold_automatic_iteration(analyzed_apis, &unsafe_policy);
 
+                // After maps are settled, which says whether a map's own
+                // iterator stands.
+                let pending_iterables =
+                    iterables::settle_native(iterable_discoveries, &analyzed_apis, &unsafe_policy);
                 // We now garbage collect the ones we don't need...
-                let mut analyzed_apis =
-                    filter_apis_by_following_edges_from_allowlist(analyzed_apis, self.config);
+                let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
+                    analyzed_apis,
+                    self.config,
+                    &pending_iterables.roots(),
+                );
                 // Determine what variably-sized C types (e.g. int) we need to include
-                analysis::ctypes::append_ctype_information(&mut analyzed_apis);
+                let mut iterated_elements = iterables::element_names(&pending_iterables);
+                iterated_elements.extend(iterables::automatic_element_names(&analyzed_apis));
+                analysis::ctypes::append_ctype_information(&mut analyzed_apis, &iterated_elements);
                 Self::dump_apis("GC", &analyzed_apis);
                 // The parse phase confirmed that each explicitly requested item
                 // was present in the bindgen output, but the analysis phases above
@@ -321,6 +393,13 @@ impl<'a> BridgeConverter<'a> {
                 confirm_name_matching_directives_matched(self.config).map_err(ConvertError::Cpp)?;
                 let exception_classes = ExceptionClasses::find(self.config, &analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
+                let iterables = iterables::settle(
+                    pending_iterables,
+                    self.config,
+                    &analyzed_apis,
+                    &bridge_type_names,
+                )
+                .map_err(ConvertError::Cpp)?;
                 // And finally pass them to the code gen phases, which outputs
                 // code suitable for cxx to consume.
                 let cxxgen_header_name = codegen_options
@@ -339,6 +418,7 @@ impl<'a> BridgeConverter<'a> {
                         wchar_t_size: self.wchar_t_size,
                         parse_cplusplus: self.parse_cplusplus,
                         exception_classes: &exception_classes,
+                        iterables: &iterables,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -354,6 +434,7 @@ impl<'a> BridgeConverter<'a> {
                         bridge_type_names: &bridge_type_names,
                         derive_requests: &derive_requests,
                         exception_classes: &exception_classes,
+                        iterables: &iterables,
                     },
                 );
                 Ok(CodegenResults {
@@ -394,6 +475,8 @@ pub(crate) struct CppCodegenInputs<'a> {
     pub(crate) parse_cplusplus: Option<u32>,
     /// See [`ExceptionClasses`].
     pub(crate) exception_classes: &'a ExceptionClasses,
+    /// See [`iterables::Iterables`].
+    pub(crate) iterables: &'a iterables::Iterables,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
@@ -407,6 +490,8 @@ pub(crate) struct RsCodegenInputs<'a> {
     pub(crate) derive_requests: &'a derives::DeriveRequests,
     /// See [`ExceptionClasses`].
     pub(crate) exception_classes: &'a ExceptionClasses,
+    /// See [`iterables::Iterables`].
+    pub(crate) iterables: &'a iterables::Iterables,
 }
 
 /// The names which bindgen defined more than once, and which `ApiVec` therefore
@@ -872,6 +957,31 @@ fn check_for_fatal_attrs(
     callback_results: &ParseCallbackResults,
     name: &QualifiedName,
 ) -> Result<(), ConvertErrorWithContext> {
+    let err = match fatal_attr_besides_a_dropped_parameter(callback_results, name) {
+        Some(
+            err @ (ConvertErrorFromCpp::UnsupportedVaList
+            | ConvertErrorFromCpp::UnsupportedStdFunction),
+        ) => Some(err),
+        _ if callback_results.discards_template_param(name) => {
+            Some(ConvertErrorFromCpp::UnusedTemplateParam)
+        }
+        other => other,
+    };
+    match err {
+        Some(err) => Err(ConvertErrorWithContext(
+            err,
+            Some(ErrorContext::new_for_item(name.get_final_ident())),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// What [`check_for_fatal_attrs`] refuses `name` for, other than bindgen
+/// having dropped one of its template parameters.
+pub(crate) fn fatal_attr_besides_a_dropped_parameter(
+    callback_results: &ParseCallbackResults,
+    name: &QualifiedName,
+) -> Option<ConvertErrorFromCpp> {
     if is_va_list(name) {
         // Refused here, where the type is, rather than at each use: which
         // uses are even representable is decided by the target's choice of
@@ -880,12 +990,9 @@ fn check_for_fatal_attrs(
         // name, which autocxx turns into an opaque type good enough for
         // `va_list*` and `va_list&` parameters - so those bound there and
         // nowhere else until this fired first.
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::UnsupportedVaList,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
+        Some(ConvertErrorFromCpp::UnsupportedVaList)
     } else if is_std_function(name) {
-        // Checked before the general template-parameter case below, which is
+        // Checked before the general template-parameter case, which is
         // how MSVC's std::function arrives here: its standard library spells
         // the type as a partial specialization over a function type, which
         // bindgen keeps as a named class whose template parameter it has
@@ -896,24 +1003,13 @@ fn check_for_fatal_attrs(
         // implementation-detail names, so bindgen erases the whole thing to
         // an opaque blob and `InvalidIdentError::BindgenOpaqueType` speaks
         // for it instead.)
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::UnsupportedStdFunction,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
-    } else if callback_results.discards_template_param(name) {
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::UnusedTemplateParam,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
+        Some(ConvertErrorFromCpp::UnsupportedStdFunction)
     } else if !matches!(
         callback_results.get_cpp_visibility(name),
         CppVisibility::Public
     ) {
-        Err(ConvertErrorWithContext(
-            ConvertErrorFromCpp::NonPublicNestedType,
-            Some(ErrorContext::new_for_item(name.get_final_ident())),
-        ))
+        Some(ConvertErrorFromCpp::NonPublicNestedType)
     } else {
-        Ok(())
+        None
     }
 }

@@ -16,6 +16,7 @@ pub(crate) mod type_to_cpp;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
+use crate::conversion::iterables::{IterableOrigin, Iterables};
 use crate::{
     conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
     types::QualifiedName,
@@ -48,9 +49,10 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        map_bridge_alias_name, map_cursor_name, Api, ConstRefShim, CustomPtrShim, EnumRepr,
-        HolderSurface, InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        bridge_alias_name, holder_companion_base, holders_named_per_bridge, map_cursor_name, Api,
+        ConcreteProvenance, ConstRefShim, CustomPtrShim, EnumRepr, HolderSurface, InsertedValue,
+        MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -272,6 +274,10 @@ pub(crate) struct CppCodeGenerator<'a> {
     /// The classes whose thrown objects each `throws!` function's wrapper
     /// copies. See [`Self::generate_exception_capture`].
     exception_classes: &'a ExceptionClasses,
+    /// See [`Self::generate_iterables`].
+    iterables: &'a Iterables,
+    /// See [`holders_named_per_bridge`].
+    holders_named_per_bridge: HashSet<QualifiedName>,
 }
 
 struct SubclassFunction<'a> {
@@ -310,6 +316,23 @@ struct MapShims {
     copied_value: Option<EnumRepr>,
 }
 
+/// The C++ namespace `namespace` converting any container's `size_type` to
+/// `std::size_t`: a type no wider is cast, a wider one clamped to
+/// `SIZE_MAX`. No address space holds more elements than that, so the clamp
+/// never changes a real count. Chosen by width through overloads, so that no
+/// compiler sees a comparison it can prove always false, nor a narrowing
+/// conversion.
+fn size_helpers(namespace: &str) -> String {
+    [
+        format!("namespace {namespace} {{"),
+        "template <typename S> ::std::size_t clamp(S size, ::std::true_type) noexcept { return static_cast<::std::size_t>(size); }".to_string(),
+        "template <typename S> ::std::size_t clamp(S size, ::std::false_type) noexcept { return size > static_cast<S>((::std::numeric_limits<::std::size_t>::max)()) ? (::std::numeric_limits<::std::size_t>::max)() : static_cast<::std::size_t>(size); }".to_string(),
+        format!("template <typename S> ::std::size_t to_size_t(S size) noexcept {{ return {namespace}::clamp(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>()); }}"),
+        "}".to_string(),
+    ]
+    .join("\n")
+}
+
 impl<'a> CppCodeGenerator<'a> {
     pub(crate) fn generate_cpp_code(
         inclusions: String,
@@ -333,6 +356,8 @@ impl<'a> CppCodeGenerator<'a> {
             wchar_t_size: inputs.wchar_t_size,
             parse_cplusplus: inputs.parse_cplusplus,
             exception_classes: inputs.exception_classes,
+            iterables: inputs.iterables,
+            holders_named_per_bridge: holders_named_per_bridge(apis),
         };
         // These have to come first: everything else may refer to them, and the
         // type definitions are emitted in the order they're pushed.
@@ -342,6 +367,9 @@ impl<'a> CppCodeGenerator<'a> {
         // The 'filter' on the following line is designed to ensure we don't accidentally
         // end up out of sync with needs_cpp_codegen
         gen.add_needs(apis.iter().filter(|api| api.needs_cpp_codegen()))?;
+        // After the typedefs naming concrete types, which a range may be.
+        gen.generate_iterables()?;
+        gen.generate_container_sizes();
         gen.generate_array_element_witnesses(apis);
         gen.generate_layout_assertions(apis);
         gen.generate_signature_checks(apis);
@@ -542,6 +570,121 @@ impl<'a> CppCodeGenerator<'a> {
         )
     }
 
+    /// The C++ behind each `iterable!` range: a cursor holding the iterator
+    /// and the sentinel, `iter` and `next`. `begin` and `end` are found as the
+    /// probe found them; only they are looked up by argument-dependent lookup.
+    /// The address is taken before advancing; the sentinel is only compared
+    /// with `!=`.
+    fn generate_iterables(&mut self) -> Result<(), ConvertErrorFromCpp> {
+        if self.iterables.is_empty() {
+            return Ok(());
+        }
+        let helpers = generated_names::iterable_helpers(self.config);
+        let mut lines = vec![
+            format!("namespace {helpers} {{"),
+            "using ::std::begin;".to_string(),
+            "using ::std::end;".to_string(),
+            "template <typename R> auto adl_begin(const R& r) -> decltype(begin(r)) { return begin(r); }".to_string(),
+            "template <typename R> auto adl_end(const R& r) -> decltype(end(r)) { return end(r); }".to_string(),
+            "template <typename R> auto first(const R& r, int) -> decltype(r.begin()) { return r.begin(); }".to_string(),
+            format!("template <typename R> auto first(const R& r, long) -> decltype({helpers}::adl_begin(r)) {{ return {helpers}::adl_begin(r); }}"),
+            "template <typename R> auto last(const R& r, int) -> decltype(r.end()) { return r.end(); }".to_string(),
+            format!("template <typename R> auto last(const R& r, long) -> decltype({helpers}::adl_end(r)) {{ return {helpers}::adl_end(r); }}"),
+            "template <typename...> struct voider { typedef void type; };".to_string(),
+            "template <typename It, typename = void> struct at_least_forward : ::std::true_type {};".to_string(),
+            format!("template <typename It> struct at_least_forward<It, typename {helpers}::voider<typename ::std::iterator_traits<It>::iterator_category>::type> : ::std::is_base_of<::std::forward_iterator_tag, typename ::std::iterator_traits<It>::iterator_category> {{}};"),
+            "}".to_string(),
+        ];
+        for entry in self.iterables.iter() {
+            let range = format!("::{}", self.original_name_map.map(&entry.range));
+            let item = self.original_name_map.type_to_cpp(&entry.item)?;
+            let cursor = &entry.cursor;
+            let (directive, resolved) = match &entry.origin {
+                IterableOrigin::Requested(request) => {
+                    let directive = format!("autocxx: iterable!(\\\"{request}\\\")");
+                    let resolved = format!(
+                        "static_assert(::std::is_same<{range}, ::std::remove_cv<{request}>::type>::value, \"{directive} resolved to another type than {request}\");"
+                    );
+                    (directive, Some(resolved))
+                }
+                IterableOrigin::Automatic(container) => (
+                    format!("autocxx: iterating the {} {range}", container.cpp_name()),
+                    None,
+                ),
+            };
+            lines.push(format!(
+                "struct {cursor} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
+            ));
+            lines.extend(resolved);
+            lines.extend([
+                format!(
+                    "static_assert(::std::is_lvalue_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::value, \"{directive}: dereferencing the iterator does not yield an lvalue reference, so there is no object for a Rust reference to refer to\");"
+                ),
+                format!(
+                    "static_assert(!::std::is_volatile<::std::remove_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::type>::value, \"{directive}: the elements are volatile, which a Rust reference cannot refer to\");"
+                ),
+                format!(
+                    "static_assert({helpers}::at_least_forward<decltype({cursor}::current)>::value, \"{directive}: the iterator's iterator_category is weaker than std::forward_iterator_tag, so an element need not outlive the step past it\");"
+                ),
+                format!(
+                    "static_assert(::std::is_same<{item}, ::std::remove_cv<::std::remove_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::type>::type>::value, \"{directive}: the iterator yields another type than the one autocxx found\");"
+                ),
+                format!(
+                    "inline ::std::unique_ptr<{cursor}> {}(const {range}& range) noexcept {{ return ::std::unique_ptr<{cursor}>(new {cursor}{{{helpers}::first(range, 0), {helpers}::last(range, 0)}}); }}",
+                    entry.iter
+                ),
+                format!(
+                    "inline const {item}* {}({cursor}& cursor) noexcept {{ if (!(cursor.current != cursor.end)) {{ return nullptr; }} const {item}* item = ::std::addressof(*cursor.current); ++cursor.current; return item; }}",
+                    entry.next
+                ),
+            ]);
+        }
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(lines.join("\n")),
+            headers: vec![
+                Header::System("iterator"),
+                Header::System("memory"),
+                Header::System("type_traits"),
+                Header::System("utility"),
+            ],
+            ..Default::default()
+        });
+        Ok(())
+    }
+
+    /// `len` and `is_empty` of each standard container given them: `size()`,
+    /// converted to `std::size_t` by [`size_helpers`], and `empty()`.
+    fn generate_container_sizes(&mut self) {
+        let helpers = generated_names::size_helpers(self.config);
+        let mut lines = Vec::new();
+        for (range, size) in self.iterables.sizes() {
+            let range = format!("::{}", self.original_name_map.map(range));
+            if let Some(len) = &size.len {
+                lines.push(format!(
+                    "inline ::std::size_t {len}(const {range}& container) noexcept {{ return {helpers}::to_size_t(container.size()); }}"
+                ));
+            }
+            if let Some(is_empty) = &size.is_empty {
+                lines.push(format!(
+                    "inline bool {is_empty}(const {range}& container) noexcept {{ return container.empty(); }}"
+                ));
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        lines.insert(0, size_helpers(&helpers));
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(lines.join("\n")),
+            headers: vec![
+                Header::System("cstddef"),
+                Header::System("limits"),
+                Header::System("type_traits"),
+            ],
+            ..Default::default()
+        });
+    }
+
     // It's important to keep this in sync with Api::needs_cpp_codegen.
     fn add_needs<'b>(
         &mut self,
@@ -576,6 +719,7 @@ impl<'a> CppCodeGenerator<'a> {
                     rs_definition,
                     cpp_definition,
                     holder_surface,
+                    provenance,
                     ..
                 } => {
                     let effective_cpp_definition = match rs_definition {
@@ -586,6 +730,9 @@ impl<'a> CppCodeGenerator<'a> {
                     };
 
                     self.generate_typedef(api.name(), &effective_cpp_definition);
+                    if self.holders_named_per_bridge.contains(api.name()) {
+                        self.generate_bridge_alias(api.name());
+                    }
                     match holder_surface {
                         Some(HolderSurface::SharedPtr { .. }) => {
                             self.generate_shared_ptr_shims(api.name())
@@ -642,6 +789,10 @@ impl<'a> CppCodeGenerator<'a> {
                                 copied_value: copied_value.map(|copied| copied.repr),
                             };
                             self.generate_map_shims(api.name(), &shims)
+                        }
+                        // As a map's, which its shims name.
+                        None if *provenance == ConcreteProvenance::CanonicalSpecialization => {
+                            self.generate_bridge_alias(api.name())
                         }
                         None => {}
                     }
@@ -1407,6 +1558,37 @@ impl<'a> CppCodeGenerator<'a> {
                 true,
             ),
         };
+        let returned_check = match (&details.returned_instantiation, &conversion_direction) {
+            (Some(declared), ConversionDirection::RustCallsCpp) => {
+                let expected = self.declared_type_to_cpp(declared).ok_or_else(|| {
+                    ConvertErrorFromCpp::UnsupportedType(
+                        quote::ToTokens::to_token_stream(&declared.ty).to_string(),
+                    )
+                })?;
+                let function = details.original_cpp_name.to_string_for_cpp_generation();
+                let destructible = match &declared.ty {
+                    syn::Type::Path(by_value)
+                        if crate::conversion::type_helpers::extract_pinned_mutable_reference_type(
+                            by_value,
+                        )
+                        .is_none() =>
+                    {
+                        format!(
+                        "static_assert(std::is_destructible<{expected}>::value, \
+                         \"autocxx binds the return of {function} as a std::unique_ptr, which \
+                         destroys it: {expected} has no destructor this code may call.\"); "
+                        )
+                    }
+                    _ => String::new(),
+                };
+                format!(
+                    "static_assert(std::is_same<decltype({underlying_function_call}), {expected}>::value, \
+                     \"autocxx bound the return of {function} as {expected}, which is what clang said it was \
+                     when it read this header. This compiler gives it another type.\"); {destructible}"
+                )
+            }
+            _ => String::new(),
+        };
         if let Some(ret) = &details.return_conversion {
             let call_itself = match conversion_direction {
                 ConversionDirection::RustCallsCpp => {
@@ -1455,7 +1637,8 @@ impl<'a> CppCodeGenerator<'a> {
                  catch (...) {{ {capture}throw ::std::runtime_error(\"{FOREIGN_EXCEPTION_MESSAGE}\"); }}"
             );
         }
-        let underlying_function_call = format!("{callee_declaration}{underlying_function_call}");
+        let underlying_function_call =
+            format!("{callee_declaration}{returned_check}{underlying_function_call}");
         let field_assignments =
             if let CppFunctionBody::ConstructSuperclass(superclass_name) = &details.payload {
                 let superclass_assignments = if field_assignments.is_empty() {
@@ -1590,11 +1773,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// says what a `const` payload is without the qualifier being written
     /// again. See google/autocxx#799.
     fn generate_shared_ptr_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = SharedPtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     // A `std::shared_ptr` may be empty, and `get` says so by
                     // answering null. That is why this returns a pointer and
@@ -1632,11 +1816,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// refuses to bind it, exactly as it does for `std::vector`'s allocator.
     /// See google/autocxx#799.
     fn generate_unique_ptr_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = UniquePtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     // A `std::unique_ptr` may hold nothing, so this returns a
                     // pointer rather than the reference which would be nicer
@@ -1670,12 +1855,13 @@ impl<'a> CppCodeGenerator<'a> {
     /// nothing: it is the same object C++ would have got, and `get` on it is
     /// null. See google/autocxx#799.
     fn generate_weak_ptr_shims(&mut self, tn: &QualifiedName, shared_holder: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let shared = shared_holder.get_final_item();
         let declaration = WeakPtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     WeakPtrShim::Lock => format!(
                         "inline ::std::unique_ptr<{shared}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{shared}>(new {shared}(self.lock())); }}"
@@ -1704,11 +1890,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// copies it out - so the caller holds an address rather than a borrow of
     /// the slot a later mutation would move. See google/autocxx#330.
     fn generate_vector_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = VectorShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     VectorShim::Len => format!(
                         "inline ::std::size_t {name}(const {holder}& self) {{ return self.size(); }}"
@@ -1793,13 +1980,20 @@ impl<'a> CppCodeGenerator<'a> {
     /// `new` value-initializes a map on the heap: its comparator, hasher,
     /// key equality and allocator are the standard library's, so that runs no
     /// code of the header's, and the allocation failing aborts.
+    /// The typedef the `cxx::bridge` names a completed specialization other
+    /// than a map's, or a holder over one, by: see [`bridge_alias_name`].
+    fn generate_bridge_alias(&mut self, tn: &QualifiedName) {
+        let alias = QualifiedName::new_from_cpp_name(&bridge_alias_name(tn, self.config));
+        self.generate_typedef(&alias, tn.get_final_item());
+    }
+
     fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = Vec::new();
         let mut lines = vec![format!(
             "typedef {holder} {};",
-            map_bridge_alias_name(tn, self.config)
+            bridge_alias_name(tn, self.config)
         )];
         if which.new {
             shims.push(MapShim::New);
@@ -2083,11 +2277,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// `operator&` and one which does would hand back whatever it likes. See
     /// google/autocxx#94.
     fn generate_const_ref_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = ConstRefShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     ConstRefShim::Get => format!(
                         "inline {holder}::type* {name}(const {holder}& self) {{ return ::std::addressof(self.get()); }}"
@@ -2126,11 +2321,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// promises, autocxx being unable to inspect a specialization. See
     /// google/autocxx#670.
     fn generate_custom_ptr_shims(&mut self, tn: &QualifiedName, payload_cpp: &str) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = CustomPtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 let member = shim.cpp_member_name();
                 match shim {
                     CustomPtrShim::Get => format!(
@@ -2314,5 +2510,30 @@ impl<'a> CppCodeGenerator<'a> {
             ..Default::default()
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_helpers;
+
+    /// A `size_type` no wider than `std::size_t` is cast, a wider one
+    /// clamped; the width picks the overload, so neither is compiled for a
+    /// type it does not fit.
+    #[test]
+    fn size_type_is_converted_by_width() {
+        let text = size_helpers("autocxx_size_0x1");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[1].contains("clamp(S size, ::std::true_type)"));
+        assert!(lines[1].contains("return static_cast<::std::size_t>(size);"));
+        assert!(lines[2].contains("clamp(S size, ::std::false_type)"));
+        assert!(lines[2].contains(
+            "size > static_cast<S>((::std::numeric_limits<::std::size_t>::max)()) ? (::std::numeric_limits<::std::size_t>::max)()"
+        ));
+        assert!(lines[3].contains(
+            "autocxx_size_0x1::clamp(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>())"
+        ));
+        assert!(!text.contains("static_assert"));
     }
 }

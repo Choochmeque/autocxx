@@ -13,6 +13,7 @@ mod overload_ambiguity;
 pub(crate) use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod signature_check;
+mod std_container_elements;
 mod subclass;
 pub(crate) use signature_check::{
     CheckedPosition, DeclaredType, Position, SignatureCheck, SignatureCheckTarget,
@@ -33,7 +34,7 @@ use crate::{
             },
         },
         api::{
-            ApiName, CastMutability, FuncToConvert, MapContainer, NestedCppNames, NullPhase,
+            ApiName, CanonicalTemplate, CastMutability, FuncToConvert, NestedCppNames, NullPhase,
             Provenance, SubclassName, TraitImplSignature, TraitSynthesis, UnsafetyNeeded,
         },
         apivec::ApiVec,
@@ -179,15 +180,16 @@ pub(crate) enum RustRenameStrategy {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FnAnalysis {
-    /// The template, if a parameter or the return is a map specialization
-    /// by value, whatever else refused the function. Nothing generated from
+    /// The template, if a parameter or the return is a completed
+    /// specialization by value, whatever else refused the function. Nothing generated from
     /// the function - an override, a `_super` helper - may take or return
     /// one; only the function's own wrapper returns one, as a
     /// `std::unique_ptr`.
-    pub(crate) passes_specialization_by_value: Option<MapContainer>,
-    /// The template, if a parameter or the return is a map specialization
-    /// by rvalue reference, which a subclass override would take by value.
-    pub(crate) passes_specialization_by_rvalue_reference: Option<MapContainer>,
+    pub(crate) passes_specialization_by_value: Option<CanonicalTemplate>,
+    /// The template, if a parameter or the return is a completed
+    /// specialization by rvalue reference, which a subclass override would
+    /// take by value.
+    pub(crate) passes_specialization_by_rvalue_reference: Option<CanonicalTemplate>,
     /// Each entry in the cxx::bridge needs to have a unique name, even if
     /// (from the perspective of Rust and C++) things are in different
     /// namespaces/mods.
@@ -262,7 +264,7 @@ pub(crate) struct ArgumentAnalysis {
     /// How C++ declared this parameter, for telling overloads apart.
     passing: ParamPassing,
     /// The type a signature check holds this parameter to, where it names a
-    /// map specialization.
+    /// completed specialization.
     declared: Option<DeclaredType>,
 }
 
@@ -289,9 +291,11 @@ pub(crate) struct ReturnTypeAnalysis {
     was_volatile: bool,
     deps: HashSet<QualifiedName>,
     placement_param_needed: Option<(FnArg, ArgumentAnalysis)>,
-    /// The type a signature check holds the return to, where it names a map
-    /// specialization.
+    /// The type a signature check holds the return to, where it names a
+    /// completed specialization.
     declared: Option<DeclaredType>,
+    /// See [`CppFunction::returned_instantiation`].
+    returned_instantiation: Option<DeclaredType>,
 }
 
 impl Default for ReturnTypeAnalysis {
@@ -307,6 +311,7 @@ impl Default for ReturnTypeAnalysis {
             deps: Default::default(),
             placement_param_needed: None,
             declared: None,
+            returned_instantiation: None,
         }
     }
 }
@@ -531,10 +536,10 @@ pub(crate) struct FnAnalyzer<'a> {
     /// resolve.
     ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
     /// The template, if a type converted since this was last cleared is a
-    /// map specialization by value. See [`Self::convert_boxed_type`].
-    specialization_by_value: Option<MapContainer>,
-    /// The same for a map specialization by rvalue reference.
-    specialization_by_rvalue_reference: Option<MapContainer>,
+    /// completed specialization by value. See [`Self::convert_boxed_type`].
+    specialization_by_value: Option<CanonicalTemplate>,
+    /// The same for a completed specialization by rvalue reference.
+    specialization_by_rvalue_reference: Option<CanonicalTemplate>,
     /// The `_super` helpers made for each virtual method.
     super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
     /// For each subclass, the overrides it was given of pure virtual methods.
@@ -737,7 +742,12 @@ impl<'a> FnAnalyzer<'a> {
         let results = me.add_imports_beside_own_members(results, beside_own_members);
         let results = me.add_constructors_present(results);
         let mut results = me.add_subclass_constructors(results);
-        results.extend(me.extra_apis.into_iter().map(add_analysis));
+        results.extend(
+            std::mem::take(&mut me.extra_apis)
+                .into_iter()
+                .map(add_analysis),
+        );
+        let results = me.settle_std_container_elements(results);
         // Again, because the passes above convert types of their own and may
         // have worked out a surface for a holder since.
         attach_deferred_holder_surfaces(&mut me.type_converter, results)
@@ -1278,7 +1288,7 @@ impl<'a> FnAnalyzer<'a> {
         rust_name: &str,
         returns_reference: bool,
         unsettled_reference_return: Option<&ConvertErrorFromCpp>,
-        passes_specialization: Option<MapContainer>,
+        passes_specialization: Option<CanonicalTemplate>,
         is_volatile: bool,
     ) -> Option<ConvertErrorFromCpp> {
         let reference_refusal = (returns_reference
@@ -1293,9 +1303,9 @@ impl<'a> FnAnalyzer<'a> {
         });
         reference_refusal
             .or_else(|| {
-                passes_specialization.map(|container| {
-                    ConvertErrorFromCpp::SpecializationByValue(container.cpp_name())
-                })
+                passes_specialization
+                    .as_ref()
+                    .map(CanonicalTemplate::by_value_refusal)
             })
             .or_else(|| is_volatile.then_some(ConvertErrorFromCpp::VolatileMemberFunction))
     }
@@ -1344,7 +1354,8 @@ impl<'a> FnAnalyzer<'a> {
                     returns_reference,
                     unsettled_reference_return,
                     self.specialization_by_value
-                        .or(self.specialization_by_rvalue_reference),
+                        .clone()
+                        .or(self.specialization_by_rvalue_reference.clone()),
                     fun.is_volatile,
                 )
                 .is_none()
@@ -1555,7 +1566,8 @@ impl<'a> FnAnalyzer<'a> {
             analysis.unsettled_reference_return.as_ref(),
             analysis
                 .passes_specialization_by_value
-                .or(analysis.passes_specialization_by_rvalue_reference),
+                .clone()
+                .or(analysis.passes_specialization_by_rvalue_reference.clone()),
             fun.is_volatile,
         );
         if let (
@@ -3422,11 +3434,9 @@ impl<'a> FnAnalyzer<'a> {
                 Ok(_) => panic!("No error in the error"),
                 Err(problem) => set_ignore_reason(problem),
             }
-        } else if let Some(container) = self.specialization_by_value {
+        } else if let Some(template) = &self.specialization_by_value {
             // Parameters only: the return is converted further down.
-            set_ignore_reason(ConvertErrorFromCpp::SpecializationByValue(
-                container.cpp_name(),
-            ))
+            set_ignore_reason(template.by_value_refusal())
         } else if is_assignment_operator {
             // Be careful with the order of this if-else tree. Anything above here means we won't
             // treat it as an assignment operator, but anything below we still consider when
@@ -3562,6 +3572,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
         let declared_return = return_analysis.declared.take();
+        let returned_instantiation = return_analysis.returned_instantiation.take();
 
         // Sometimes, the return type will actually be a value type
         // for which we instead want to _pass_ a pointer into which the value
@@ -4091,6 +4102,7 @@ impl<'a> FnAnalyzer<'a> {
                 is_virtual_override: false,
                 calls_deprecated: fun.deprecation.is_some(),
                 catches_exceptions: may_throw,
+                returned_instantiation,
             })
         } else {
             None
@@ -5019,11 +5031,25 @@ impl<'a> FnAnalyzer<'a> {
                 let declared = signature_check::declared_type(&annotated_type, |name| {
                     self.type_converter.is_canonical_specialization(name)
                 });
+                let returned_instantiation = matches!(
+                    annotated_type.kind,
+                    type_converter::TypeKind::Regular
+                        | type_converter::TypeKind::Reference
+                        | type_converter::TypeKind::MutableReference
+                        | type_converter::TypeKind::Pointer
+                )
+                .then(|| {
+                    signature_check::declared_type(&annotated_type, |name| {
+                        self.type_converter.is_completed_instantiation(name)
+                    })
+                })
+                .flatten();
                 let map_by_value = self.type_converter.specialization_by_value(&annotated_type);
-                if let (Some(container), true) = (map_by_value, was_const) {
-                    return Err(ConvertErrorFromCpp::SpecializationByConstValue(
-                        container.cpp_name(),
-                    ));
+                if let Some(refusal) = map_by_value
+                    .as_ref()
+                    .and_then(|template| template.by_value_return_refusal(was_const))
+                {
+                    return Err(refusal);
                 }
                 let is_map_by_value = map_by_value.is_some();
                 let boxed_type = annotated_type.ty;
@@ -5089,6 +5115,7 @@ impl<'a> FnAnalyzer<'a> {
                         deps: annotated_type.types_encountered,
                         placement_param_needed: None,
                         declared,
+                        returned_instantiation: None,
                     });
                 }
                 match ty {
@@ -5152,6 +5179,7 @@ impl<'a> FnAnalyzer<'a> {
                                 was_volatile,
                                 deps: annotated_type.types_encountered,
                                 declared,
+                                returned_instantiation,
                                 ..Default::default()
                             }
                         }
@@ -5201,6 +5229,7 @@ impl<'a> FnAnalyzer<'a> {
                             deps: annotated_type.types_encountered,
                             placement_param_needed: None,
                             declared,
+                            returned_instantiation,
                         }
                     }
                 }

@@ -10,6 +10,7 @@
 - [Storage - stack and heaps](storage.md)
 - [Built-in types: integers, characters and strings](primitives.md)
 - [`std::map` and `std::unordered_map`](maps.md)
+- [Iterating C++ ranges](iteration.md)
 - [C++ type and function names](naming.md)
 - [C++ functions](cpp_functions.md)
 - [C++ exceptions](exceptions.md)

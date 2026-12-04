@@ -177,6 +177,38 @@ pub enum ConvertErrorFromCpp {
     ExceptionClassIncomplete(String),
     #[error("exception!(\"{0}\") names a class Rust cannot own through a cxx::UniquePtr, which is how take_as hands over a copy: {1}.")]
     ExceptionClassNotOwnable(String, &'static str),
+    #[error("iterable!(\"{0}\") resolved to nothing autocxx found. Name the range type as C++ spells it at global scope, with its namespaces and any enclosing classes, as in iterable!(\"ns::Inventory\").")]
+    IterableNotFound(String),
+    #[error(
+        "iterable!(\"{0}\") names a type autocxx cannot represent: {1} could not be bound ({2})."
+    )]
+    IterableRangeUnrepresentable(String, String, Box<ConvertErrorFromCpp>),
+    #[error("iterable!(\"{0}\") names a type autocxx could not generate bindings for: {1}")]
+    IterableRangeNotGenerated(String, Box<ConvertErrorFromCpp>),
+    #[error("iterable!(\"{0}\") names a type which {1}. iterable! adds iteration to a class, a class template instantiation or a typedef of a standard library container which this include_cpp! block generates.")]
+    IterableRangeUnsupported(String, String),
+    #[error("iterable!(\"{0}\") names a type this block takes from another through extern_cpp_type! or extern_cpp_opaque_type!. Name it in the include_cpp! block which generates it.")]
+    IterableRangeFromAnotherBlock(String),
+    #[error("iterable!(\"{0}\") names a type whose own iterator autocxx does not generate: {1}")]
+    IterableNativeIteratorRefused(String, String),
+    #[error("iterable!(\"{0}\") names a range whose {1} type is a protected or private member of a class, which autocxx cannot name.")]
+    IterableNonPublic(String, &'static str),
+    #[error("iterable!(\"{0}\") names a range whose iterator does not yield an lvalue reference when dereferenced. iterable! hands out references to the objects the range holds, so an iterator which yields a value or a proxy, such as std::vector<bool>'s, is not supported.")]
+    IterableElementNotLvalue(String),
+    #[error("iterable!(\"{0}\") names a range whose elements are volatile, which a Rust reference cannot refer to.")]
+    IterableElementVolatile(String),
+    #[error("iterable!(\"{0}\") names a range of the enum {1}. A Rust reference to a C++ enum would let Rust read a value which is none of its enumerators, so ranges of enums are not supported.")]
+    IterableElementEnum(String, String),
+    #[error("iterable!(\"{0}\") names a range of {1}, which iterable! does not hand out. Elements may be a class or typedef autocxx binds, std::string, bool, an integer type, float or double.")]
+    IterableElementUnsupported(String, String),
+    #[error("iterable!(\"{0}\") names a range whose element type autocxx could not generate bindings for: {1}")]
+    IterableElementNotGenerated(String, Box<ConvertErrorFromCpp>),
+    #[error("iterable!(\"{0}\") would give its range a method called iter, and the range already has one in Rust.")]
+    IterableMethodClash(String),
+    #[error("iterable!(\"{0}\") would generate an iterator type called {1}, and the header already has an item of that name beside the range.")]
+    IterableIteratorNameClash(String, String),
+    #[error("iterable!(\"{0}\") is not supported under the unsafe_references_wrapped safety policy, which passes C++ references between Rust and C++ as CppRef, where iteration hands out plain Rust references.")]
+    IterableWrappedReferences(String),
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the pure virtual method {method}, which C++ requires a subclass to override before an object of it can be created, and autocxx cannot generate that override: {err}", .superclass.to_cpp_name())]
     SubclassCannotOverridePureVirtual {
         subclass: String,
@@ -279,7 +311,7 @@ pub enum ConvertErrorFromCpp {
     /// non-type, template-template - it cannot write at all (see
     /// `third_party/patches/14-alias-template.patch`). That path arrives here
     /// too, through the same typedef propagation.
-    #[error("bindgen did not write all of the template parameters C++ declared for this type, or for one it is an alias of: it writes only the ones it found used in a definition, and cannot represent some kinds of parameter at all. autocxx cannot tell which specialization the arguments that are left belong to, so it will not name one.")]
+    #[error("bindgen did not write all of the template parameters C++ declared for this type, or for one it is an alias of: it writes only the ones it found used in a definition, and cannot represent some kinds of parameter at all. autocxx cannot tell which specialization the arguments that are left belong to, so it will not name one by them. Where a signature uses a specialization, autocxx names it by all of its arguments instead if clang can spell each as a builtin type, a pointer to a complete type or a complete class or enum declared public in a namespace or in a class which is not a template. It cannot where an argument is a protected or private member of a class, a non-type argument or a function type, nor where the template is a member template of a class.")]
     UnusedTemplateParam,
     #[error("This is a C++ alias template: C++ declared {declared} template parameter(s) for it, of which {type_params} are type parameters. bindgen represents no other kind, so it emitted the alias as a plain typedef - but naming the alias in C++ requires the template arguments that typedef has lost, so autocxx cannot generate C++ which uses it. Naming the type the alias points at in a 'generate!' directive is usually what was wanted.")]
     AliasTemplate { declared: usize, type_params: usize },
@@ -439,14 +471,14 @@ pub enum ConvertErrorFromCpp {
     /// arguments itself.
     #[error("concrete!(\"{0}\") names a {1} specialization. autocxx names each {1} specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates. Its `new()` makes an empty one where the comparator, hasher, key equality and allocator are the standard library's.")]
     ConcreteDirectiveForIdentityTemplate(String, String),
-    /// An identity template's specialization passed by value, or taken or
-    /// returned by value or by rvalue reference by an overridable method.
+    /// A completed specialization passed by value, or taken or returned by
+    /// value or by rvalue reference by an overridable method.
     #[error("A {0} is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
-    SpecializationByValue(&'static str),
-    /// An identity template's specialization returned by `const` value, which
-    /// the wrapper could only copy into its `std::unique_ptr`.
-    #[error("A {0} returned by const value is not supported: the const return cannot be moved from, so binding it would copy every element and would not compile for a move-only value. Return it non-const.")]
-    SpecializationByConstValue(&'static str),
+    SpecializationByValue(String),
+    /// A completed specialization returned by `const` value, which the
+    /// wrapper could only copy into its `std::unique_ptr`.
+    #[error("A {0} returned by const value is not supported: the const return cannot be moved from, so binding it would copy it with every element it holds, which would not compile for a type that cannot be copied. Return it non-const.")]
+    SpecializationByConstValue(String),
     #[error("This is a typedef to a type in an anonymous namespace, not currently supported.")]
     TypedefToTypeInAnonymousNamespace,
     #[error("This type refers to a generic type parameter of an outer type, which is not yet supported.")]

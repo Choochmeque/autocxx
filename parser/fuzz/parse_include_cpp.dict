@@ -27,6 +27,7 @@ smart_pointer="smart_pointer!(\""
 throws="throws!(\""
 movable="movable!(\""
 exception="exception!(\""
+iterable="iterable!(\""
 
 # Directives taking a string literal, a comma, and then an identifier or a
 # type path.
