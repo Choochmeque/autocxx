@@ -344,6 +344,110 @@ directive naming it fails the build. The `const` form of such a field used to
 be accepted while the unqualified one was refused. `generate!` still binds the
 struct, as an opaque type.
 
+## `std::pair`
+
+A `std::pair` autocxx binds has `first()` and `second()`. Each returns a shared
+reference to that member of the pair, which borrows the pair:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <string>
+#include <utility>
+struct Item {
+    explicit Item(int id) : id(id) {}
+    int id;
+};
+inline int id_of(const Item& item) { return item.id; }
+class Inventory {
+public:
+    Inventory() : best_{3, Item(7)} {}
+    std::pair<int, Item> best() const { return best_; }
+private:
+    std::pair<int, Item> best_;
+};
+inline const std::pair<std::string, int>* named() {
+    static const std::pair<std::string, int> p{std::string(\"ada\"), 4};
+    return &p;
+}
+inline int total(const std::pair<int, Item>& p) { return p.first + p.second.id; }",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Inventory")
+    generate!("named")
+    generate!("id_of")
+    generate!("total")
+}
+
+fn main() {
+    let inventory = ffi::Inventory::new().within_unique_ptr();
+    let best = inventory.best();
+    assert_eq!(best.first().0, 3);
+    assert_eq!(ffi::id_of(best.second()).0, 7);
+    assert_eq!(ffi::total(&best).0, 10);
+    // SAFETY: points at a static which is never mutated.
+    let named = unsafe { &*ffi::named() };
+    assert_eq!(named.first().to_str().unwrap(), "ada");
+    assert_eq!(named.second().0, 4);
+}
+}
+)
+```
+
+A member arrives as an item of a range does, as [Items](iteration.md#items)
+lists: a class autocxx binds, `std::string` as `cxx::CxxString`, `bool`, an
+integer type, `float` or `double`. A member which is itself a `std::pair` or a
+standard container arrives as that type, with its own accessors or operations.
+A member's top-level `const` is dropped: `first()` of
+`std::pair<const int, Item>` returns `&autocxx::c_int`. `std::pair<const int,
+Item>` and `std::pair<int, Item>` stay two types all the same.
+
+A pair is one Rust type however it is reached: by reference, in the
+`cxx::UniquePtr` a by-value return arrives in, as an element of a standard
+container or an item of an `iterable!` range, or through a typedef. It stays
+the C++ object, so a pair Rust holds can be passed to a C++ function taking
+one. Two exceptions:
+
+* a pair with a `std::string` member which is the element of a standard
+  container is a Rust type of its own beside the one a signature spelling
+  `std::pair<std::string, Item>` gets. An item of the container cannot be
+  passed to a function taking the other, though both have their accessors;
+* a pair a `concrete!` directive names gets `first()` and `second()` only
+  where a signature reaches it as well: the directive spells the type as text
+  and autocxx reads no members from it.
+
+An accessor is left out, never refused, where it cannot be generated. The pair
+stays as usable as it was and its documentation says what is missing and why:
+
+* a member which is an enum, a pointer, an array, a character type or
+  `volatile` costs the pair that member's accessor alone: `std::pair<int,
+  Colour>` keeps `first()`. A typedef is seen through: a member whose type is
+  `using Register = volatile int;` is `volatile`;
+* so does a member class nothing else in the block binds, or a class or
+  instantiation the member needs in turn. Name a class in `generate!` or take
+  it from another block with `extern_cpp_type!`. Name an instantiation in
+  `concrete!`;
+* both accessors are left out where a member is a reference, only declared,
+  abstract or has a destructor nothing outside it may call, typedefs again
+  seen through. The pair keeps
+  working by reference and pointer as before;
+* both are left out under `safety!(unsafe_references_wrapped)`;
+* a pair whose binding already has a method of that name keeps that method.
+
+An accessor needs the C++ definition of the pair. A header which names a pair
+only by pointer, over a type whose instantiation does not compile, builds
+without that definition. With the accessors generated the build fails
+instead, with the compiler's error for that instantiation.
+
+`first()` and `second()` are methods of the generated type itself. A method of
+either name you add to a pair type in an `impl` block of your own no longer
+compiles beside them and has to go. One from a trait of your own still
+compiles but is no longer the one a call reaches.
+
 ## Forward declarations
 
 A type which is incomplete in the C++ headers (i.e. represented only by a forward

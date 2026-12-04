@@ -119,7 +119,9 @@ fn main() {
 Items are shared references to the elements the container holds, of the types
 [Items](#items) lists. An element which is itself one of these containers
 arrives as that container's own type and iterates in turn:
-`std::list<std::set<Item>>` yields `&` the type a `std::set<Item>` gets.
+`std::list<std::set<Item>>` yields `&` the type a `std::set<Item>` gets. An
+element which is a `std::pair` arrives as the pair's type, with `first()` and
+`second()`.
 
 No promise is asked of you. An item borrows the container: Rust can change or
 destroy the container only through `Pin<&mut>` or by dropping its owner. The
@@ -284,7 +286,17 @@ Nothing is copied. A range whose `const` iterator yields `T&` rather than
 * a class, or a typedef of one, which autocxx binds;
 * `std::string`, which arrives as `cxx::CxxString`;
 * `bool`, an integer type, `float` or `double`. An integer type arrives as the
-  type autocxx gives it in a function signature: `int` is `autocxx::c_int`.
+  type autocxx gives it in a function signature: `int` is `autocxx::c_int`;
+* a `std::pair`, which arrives as the pair's type with `first()` and
+  `second()`, as [`std::pair`](cpp_types.md#stdpair) describes. The item is
+  still the C++ object, so it can be passed to a C++ function taking the pair:
+
+```rust,ignore
+for entry in ledger.iter() {
+    let key: &autocxx::c_int = entry.first();
+    ffi::record(entry);
+}
+```
 
 C++ reports an integer element without its typedef. A range of `uint32_t`
 therefore yields `&autocxx::c_uint`, not `&u32`. `.copied()` gives the
