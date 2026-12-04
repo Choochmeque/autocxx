@@ -64288,16 +64288,27 @@ fn test_generated_header_checks_the_compile_standard_against_the_parse() {
         #include <string>
         inline std::string make_name() { return std::string(\"n\"); }
     "};
-    for (adder, value) in [
-        (make_cpp14_adder(), "201402L"),
-        (make_cpp17_adder(), "201703L"),
-        (make_cpp20_adder(), "202002L"),
-    ] {
-        let check = format!(
-            "#if !defined(AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH) && \
-             ((defined(_MSVC_LANG) && _MSVC_LANG < {value}) || \
-             (!defined(_MSVC_LANG) && __cplusplus < {value}))"
-        );
+    // The text is a literal so that the checker, boxed as `'static`, borrows
+    // nothing which would have to be leaked to live that long.
+    macro_rules! check {
+        ($value:literal) => {{
+            const CHECK: &[&str] = &[concat!(
+                "#if !defined(AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH) && ",
+                "((defined(_MSVC_LANG) && _MSVC_LANG < ",
+                $value,
+                ") || (!defined(_MSVC_LANG) && __cplusplus < ",
+                $value,
+                "))"
+            )];
+            CHECK
+        }};
+    }
+    let cases: [(Option<BuilderModifier>, &'static [&'static str]); 3] = [
+        (make_cpp14_adder(), check!("201402L")),
+        (make_cpp17_adder(), check!("201703L")),
+        (make_cpp20_adder(), check!("202002L")),
+    ];
+    for (adder, check) in cases {
         run_test_ex(
             "",
             hdr,
@@ -64306,11 +64317,7 @@ fn test_generated_header_checks_the_compile_standard_against_the_parse() {
             },
             directives_from_lists(&["make_name"], &[], None),
             adder,
-            // A checker is boxed as `'static`.
-            Some(Box::new(CppMatcher::new(
-                Box::leak(Box::new([&*Box::leak(check.into_boxed_str())])),
-                &[],
-            ))),
+            Some(Box::new(CppMatcher::new(check, &[]))),
             None,
         );
     }
