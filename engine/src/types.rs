@@ -554,4 +554,15 @@ mod tests {
         // one isn't mistaken for an overload.
         assert_eq!(dedup_name_stem("foo_autocxx_dedup_1_bar"), None);
     }
+
+    #[test]
+    fn test_dedup_name_stem_ending_in_underscore() {
+        let deduped = strip_bindgen_original_suffix("Range__Range__bindgen_original1");
+        assert!(!deduped.ends_with("__autocxx_dedup_1"));
+        assert_eq!(dedup_name_stem(&deduped), Some("Range__Range_"));
+        assert_ne!(
+            deduped,
+            strip_bindgen_original_suffix("Range__Range_bindgen_original1")
+        );
+    }
 }

@@ -32684,6 +32684,379 @@ fn test_keyword_method() {
 }
 
 #[test]
+fn test_class_name_with_trailing_underscore_default_constructor() {
+    let hdr = indoc! {"
+        class Range_ {
+        public:
+            Range_() : v(1) {}
+            int x() const { return v; }
+        private:
+            int v;
+        };
+    "};
+    let rs = quote! {
+        let r = ffi::Range_::new().within_unique_ptr();
+        assert_eq!(r.x(), autocxx::c_int(1));
+    };
+    run_test("", hdr, rs, &["Range_"], &[]);
+}
+
+/// Every member of a class whose name ends in an underscore: the names autocxx
+/// builds from the class's carry no `__`, which cxx would refuse.
+#[test]
+fn test_class_name_with_trailing_underscore_members() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t& destroyed_count() { static uint32_t n = 0; return n; }
+        inline uint32_t destroyed() { return destroyed_count(); }
+        class Range_ {
+        public:
+            Range_() : v(1) {}
+            Range_(uint32_t a, uint32_t b) : v(a + b) {}
+            Range_(const Range_& other) : v(other.v + 100) {}
+            ~Range_() { destroyed_count()++; }
+            uint32_t x() const { return v; }
+            uint32_t y_() const { return v + 1; }
+            uint32_t y_(uint32_t a) const { return v + a; }
+            void move() { v = 0; }
+            static uint32_t s() { return 7; }
+            static uint32_t t_() { return 8; }
+            uint32_t v;
+        };
+    "};
+    let rs = quote! {
+        let mut r = ffi::Range_::new().within_unique_ptr();
+        assert_eq!(r.x(), 1);
+        assert_eq!(r.y_(), 2);
+        assert_eq!(r.y_1(5), 6);
+        let b = ffi::Range_::new1(2, 3).within_box();
+        assert_eq!(b.x(), 5);
+        moveit! { let copied = autocxx::moveit::new::copy(&*b); }
+        assert_eq!(copied.x(), 105);
+        assert_eq!(ffi::Range_::s(), 7);
+        assert_eq!(ffi::Range_::t_(), 8);
+        r.pin_mut().move_();
+        assert_eq!(r.x(), 0);
+        drop(r);
+        drop(b);
+        assert_eq!(ffi::destroyed(), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Range_", "destroyed"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A namespace whose name ends in an underscore, around a class and a free
+/// function of the same kind, and a class whose name starts with one in a
+/// namespace whose name does not.
+#[test]
+fn test_namespace_name_with_trailing_underscore() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ns_ {
+            class Inner_ {
+            public:
+                Inner_() : v(3) {}
+                uint32_t g() const { return v; }
+                uint32_t v;
+            };
+            inline uint32_t free_(uint32_t a) { return a + 1; }
+        }
+        namespace ns {
+            class _Lead {
+            public:
+                _Lead() {}
+                uint32_t h() const { return 4; }
+            };
+        }
+    "};
+    let rs = quote! {
+        let i = ffi::ns_::Inner_::new().within_unique_ptr();
+        assert_eq!(i.g(), 3);
+        moveit! { let copied = autocxx::moveit::new::copy(&*i); }
+        assert_eq!(copied.g(), 3);
+        assert_eq!(ffi::ns_::free_(1), 2);
+        assert_eq!(ffi::ns::_Lead::new().within_box().h(), 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["ns_::Inner_", "ns_::free_", "ns::_Lead"], &[], None),
+        None,
+        Some(make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string()
+        ])),
+        None,
+    );
+}
+
+/// Two classes and two functions told apart only by a trailing underscore,
+/// each needing what autocxx generates beside it: allocators, a destructor,
+/// a wrapper.
+#[test]
+fn test_names_differing_by_trailing_underscore() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        inline uint32_t& destroyed_count() { static uint32_t n = 0; return n; }
+        inline uint32_t destroyed() { return destroyed_count(); }
+        class Range { public: Range() {} ~Range() { destroyed_count() += 1; } uint32_t x() const { return 1; } };
+        class Range_ { public: Range_() {} ~Range_() { destroyed_count() += 10; } uint32_t x() const { return 2; } };
+        inline std::string foo(std::string s) { return s + \"!\"; }
+        inline std::string foo_(std::string s) { return s + \"_\"; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Range::new().within_unique_ptr().x(), 1);
+        assert_eq!(ffi::Range_::new().within_unique_ptr().x(), 2);
+        assert_eq!(ffi::destroyed(), 11);
+        assert_eq!(ffi::foo("a").to_str().unwrap(), "a!");
+        assert_eq!(ffi::foo_("a").to_str().unwrap(), "a_");
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["Range", "Range_", "destroyed", "foo", "foo_"],
+        &[],
+    );
+}
+
+/// A Rust subclass of a class whose name ends in an underscore, with virtual
+/// methods whose names do too: the peer's casts to the superclass and the
+/// means of calling the superclass's own methods carry no `__`.
+#[test]
+fn test_subclass_of_class_name_with_trailing_underscore() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        class Base_ {
+        public:
+            Base_() {}
+            virtual ~Base_() {}
+            virtual uint32_t value_() const { return 1; }
+            virtual uint32_t value() const { return 10; }
+            virtual uint32_t pure_() const = 0;
+            uint32_t plain_() const { return 3; }
+        };
+        inline uint32_t ask(const Base_& b) { return b.value_() + b.value() + b.pure_(); }
+        inline uint32_t own(std::unique_ptr<Base_> b) { return b->pure_(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = MySub::default_rust_owned();
+            assert_eq!(ffi::ask(sub.borrow().as_ref()), 2 + 20 + 100);
+            assert_eq!(sub.borrow().as_ref().plain_(), 3);
+            assert_eq!(sub.borrow().peer().value_autocxx_underscored_super(), 1);
+            assert_eq!(sub.borrow().peer().value_super(), 10);
+            let owned = MySub::new_cpp_owned(MySub::default());
+            assert_eq!(ffi::own(MySub::as_Base_unique_ptr(owned)), 100);
+        },
+        quote! {
+            generate!("ask")
+            generate!("own")
+            subclass!("Base_", MySub)
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "BindingGenerationFailure".to_string()
+        ])),
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+            impl ffi::Base__methods for MySub {
+                fn value_(&self) -> u32 {
+                    2
+                }
+                fn value(&self) -> u32 {
+                    20
+                }
+                fn pure_(&self) -> u32 {
+                    100
+                }
+            }
+        }),
+    );
+}
+
+/// A member named after a Rust keyword and one named with its escape, in
+/// either order, static or not: the escape always reaches the keyword, and the
+/// member C++ names with the escape is numbered.
+#[test]
+fn test_keyword_member_beside_its_escaped_twin() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct KwFirst {
+            KwFirst() {}
+            uint32_t type() const { return 1; }
+            uint32_t type_() const { return 2; }
+            static uint32_t match() { return 3; }
+            static uint32_t match_() { return 4; }
+        };
+        struct EscFirst {
+            EscFirst() {}
+            uint32_t type_() const { return 2; }
+            uint32_t type() const { return 1; }
+            static uint32_t match_() { return 4; }
+            static uint32_t match() { return 3; }
+        };
+    "};
+    let rs = quote! {
+        let a = ffi::KwFirst::new().within_unique_ptr();
+        assert_eq!(a.type_(), 1);
+        assert_eq!(a.type_1(), 2);
+        assert_eq!(ffi::KwFirst::match_(), 3);
+        assert_eq!(ffi::KwFirst::match_1(), 4);
+        let b = ffi::EscFirst::new().within_unique_ptr();
+        assert_eq!(b.type_(), 1);
+        assert_eq!(b.type_1(), 2);
+        assert_eq!(ffi::EscFirst::match_(), 3);
+        assert_eq!(ffi::EscFirst::match_1(), 4);
+    };
+    run_test("", hdr, rs, &["KwFirst", "EscFirst"], &[]);
+}
+
+/// Overloads of a member whose name ends in an underscore which a call could
+/// not tell apart by its arguments: the first declaration is numbered after
+/// the rest, which keep the names they had when it was named by bindgen, and
+/// so do constructors of a class whose name ends in one.
+#[test]
+fn test_same_arity_overloads_ending_in_underscore() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct A {
+            A() {}
+            uint32_t bar_(uint32_t) const { return 1; }
+            uint32_t bar_(uint64_t) const { return 2; }
+            uint32_t bar_(uint16_t) const { return 3; }
+            uint32_t baz_() const { return 4; }
+            uint32_t baz_() { return 5; }
+        };
+        class C_ {
+        public:
+            C_(uint32_t) : v(1) {}
+            C_(uint64_t) : v(2) {}
+            uint32_t v;
+        };
+        inline uint32_t get(const C_& c) { return c.v; }
+    "};
+    let rs = quote! {
+        let mut a = ffi::A::new().within_unique_ptr();
+        assert_eq!(a.bar_(0u64), 2);
+        assert_eq!(a.bar_1(0u16), 3);
+        assert_eq!(a.bar_2(0u32), 1);
+        assert_eq!(a.pin_mut().baz_(), 5);
+        assert_eq!(a.baz_1(), 4);
+        assert_eq!(ffi::get(&ffi::C_::new(0u64).within_unique_ptr()), 2);
+        assert_eq!(ffi::get(&ffi::C_::new1(0u32).within_unique_ptr()), 1);
+    };
+    run_test("", hdr, rs, &["A", "C_", "get"], &[]);
+}
+
+/// What autocxx generates for ranges, standard containers and completed
+/// instantiations, around classes and templates whose names end in an
+/// underscore: an `iterable!` range, a `std::set` reached by a signature, and a
+/// template bindgen writes without one of its parameters, by reference and by
+/// value.
+#[test]
+fn test_trailing_underscore_names_in_ranges_and_instantiations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <set>
+        #include <vector>
+        class Item_ {
+        public:
+            explicit Item_(uint32_t v) : v_(v) {}
+            uint32_t value() const { return v_; }
+            bool operator<(const Item_& other) const { return v_ < other.v_; }
+        private:
+            uint32_t v_;
+        };
+        class Range_ {
+        public:
+            Range_() : featured_{Item_(3), Item_(4), Item_(5)} {
+                items_.emplace_back(1);
+                items_.emplace_back(2);
+            }
+            std::vector<Item_>::const_iterator begin() const { return items_.begin(); }
+            std::vector<Item_>::const_iterator end() const { return items_.end(); }
+            const std::set<Item_>& featured() const { return featured_; }
+        private:
+            std::vector<Item_> items_;
+            std::set<Item_> featured_;
+        };
+        inline const std::set<Item_>& featured(const Range_& r) { return r.featured(); }
+        struct Tag {};
+        template <typename T, typename Unused> struct Box_ { T t; };
+        inline Box_<Item_, Tag> boxed(uint32_t v) { return Box_<Item_, Tag>{Item_(v)}; }
+        inline uint32_t unbox(const Box_<Item_, Tag>& b) { return b.t.value(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let range = ffi::Range_::new().within_unique_ptr();
+            let values: Vec<u32> = range.iter().map(|item| item.value()).collect();
+            assert_eq!(values, [1, 2]);
+            let set = ffi::featured(&range);
+            assert_eq!(set.len(), 3);
+            assert!(!set.is_empty());
+            let values: Vec<u32> = set.iter().map(|item| item.value()).collect();
+            assert_eq!(values, [3, 4, 5]);
+            let b = ffi::boxed(6);
+            assert_eq!(ffi::unbox(&b), 6);
+        },
+        quote! {
+            generate!("Range_")
+            generate!("Item_")
+            generate!("featured")
+            generate!("boxed")
+            generate!("unbox")
+            iterable!("Range_")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "Names containing __".to_string()
+        ])),
+        None,
+    );
+}
+
+/// A public data member of an opaque class, whose name ends in an underscore,
+/// read through the accessor autocxx generates for it.
+#[test]
+fn test_field_name_with_trailing_underscore_on_opaque_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        class Holder_ {
+        public:
+            Holder_() : count_(5) {}
+            std::string name_;
+            uint32_t count_;
+        };
+    "};
+    let rs = quote! {
+        let h = ffi::Holder_::new().within_unique_ptr();
+        assert_eq!(h.count_(), 5);
+        assert!(h.name_().is_empty());
+    };
+    run_test("", hdr, rs, &["Holder_"], &[]);
+}
+
+#[test]
 fn test_doc_passthru() {
     let hdr = indoc! {"
         #include <cstdint>

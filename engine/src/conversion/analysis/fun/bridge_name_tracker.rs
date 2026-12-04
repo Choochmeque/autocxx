@@ -155,4 +155,36 @@ mod tests {
             "A_B_ty_do"
         );
     }
+
+    #[test]
+    fn test_names_ending_or_starting_in_underscore() {
+        let mut bnt = BridgeNameTracker::new();
+        let ns_root = Namespace::new();
+        let ns_underscored = Namespace::from_user_input("ns_");
+        let ns = Namespace::from_user_input("ns");
+        for _ in 0..2 {
+            bnt.get_unique_cxx_bridge_name(None, "y_", &ns_root);
+            bnt.get_unique_cxx_bridge_name(None, "new", &ns_root);
+        }
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Range_"), "y_", &ns_root),
+            "Range_y_"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Range_"), "y_", &ns_root),
+            "Range_y_autocxx_underscored1"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Inner"), "new", &ns_underscored),
+            "ns_Inner_new_autocxx"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("_Lead"), "new", &ns),
+            "ns_Lead_new_autocxx"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Lead"), "new", &ns),
+            "ns_Lead_new_autocxx_autocxx1"
+        );
+    }
 }

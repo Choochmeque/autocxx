@@ -258,7 +258,7 @@ impl OverloadTracker {
 
 #[cfg(test)]
 mod tests {
-    use super::OverloadTracker;
+    use super::{NotedMember, OverloadTracker};
 
     /// The name assigned, plus the ordinal reported alongside it: `None` where
     /// the function kept the name it asked for, and otherwise how many
@@ -281,6 +281,33 @@ mod tests {
 
     fn method(ot: &mut OverloadTracker, ty: &str, name: &str) -> (String, Option<usize>) {
         ot.get_method_real_name(ty, name.into(), Some(name))
+    }
+
+    #[test]
+    fn test_keyword_escape_keeps_escaped_name_in_either_order() {
+        for keyword_first in [true, false] {
+            let mut ot = OverloadTracker::default();
+            for (was_named_by_bindgen, is_keyword_escape) in [(false, true), (true, false)] {
+                ot.note_member(
+                    "A",
+                    "type_",
+                    NotedMember {
+                        was_named_by_bindgen,
+                        is_keyword_escape,
+                        arity: 1,
+                    },
+                );
+            }
+            let mut name_of = |cpp: &str| ot.get_method_real_name("A", "type_".into(), Some(cpp)).0;
+            let (keyword, genuine) = if keyword_first {
+                let keyword = name_of("type");
+                (keyword, name_of("type_"))
+            } else {
+                let genuine = name_of("type_");
+                (name_of("type"), genuine)
+            };
+            assert_eq!((keyword.as_str(), genuine.as_str()), ("type_", "type_1"));
+        }
     }
 
     #[test]

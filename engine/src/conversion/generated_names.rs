@@ -298,9 +298,52 @@ pub(crate) fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, S
 #[cfg(test)]
 mod tests {
     use super::{
-        concrete_type, concrete_type_hashed, concrete_type_is_hashed_for_length, holder_companion,
-        is_reserved_for_holder_companions, CONCRETE_TYPE_NAME_CAP,
+        companion, concrete_type, concrete_type_hashed, concrete_type_is_hashed_for_length,
+        holder_companion, is_reserved_for_holder_companions, join_without_double_underscores,
+        numbered_bridge_name, subclass_as, subclass_as_unique_ptr, super_fn,
+        CONCRETE_TYPE_NAME_CAP,
     };
+
+    #[test]
+    fn subclass_names_after_a_trailing_underscore_have_no_double_underscore() {
+        assert_eq!(subclass_as("Base", "_mut"), "As_Base_mut");
+        assert_eq!(subclass_as("Base_", ""), "As_Base_");
+        assert_eq!(subclass_as("Base_", "_mut"), "As_Base_mut");
+        assert_eq!(
+            subclass_as_unique_ptr("MySubCpp", "Base_"),
+            (
+                "MySubCpp_As_Base_UniquePtr".to_string(),
+                "as_Base_unique_ptr".to_string()
+            )
+        );
+        assert_eq!(super_fn("value", ""), "value_super");
+        assert_eq!(super_fn("value_", ""), "value_autocxx_underscored_super");
+        assert_eq!(
+            super_fn("value_", "_autocxx"),
+            "value_autocxx_underscored_autocxx_super"
+        );
+    }
+
+    #[test]
+    fn names_after_a_trailing_underscore_have_no_double_underscore() {
+        assert_eq!(companion("Range", "alloc"), "Range_autocxx_alloc");
+        assert_eq!(
+            companion("Range_", "alloc"),
+            "Range_autocxx_underscored_alloc"
+        );
+        assert_ne!(companion("Range_", "alloc"), companion("Range", "alloc"));
+        assert_eq!(numbered_bridge_name("y", 1), "y_autocxx1");
+        assert_eq!(numbered_bridge_name("y_", 1), "y_autocxx_underscored1");
+        assert_eq!(join_without_double_underscores(["a", "b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["a_", "b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["a", "_b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["a_", "__b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["_a", "b_"]), "_a_b_");
+        assert_eq!(
+            join_without_double_underscores(["As", "Base", ""]),
+            "As_Base"
+        );
+    }
 
     /// A definition whose flattened name is `len` characters long.
     fn definition_named_at(len: usize) -> String {
