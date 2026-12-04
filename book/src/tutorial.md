@@ -35,7 +35,7 @@ fn main() -> miette::Result<()> {
 
     // This assumes all your C++ bindings are in main.rs
     let mut b = autocxx_build::Builder::new("src/main.rs", &[&include_path]).build()?;
-    b.std("c++14")
+    b.std("c++17")
      .compile("autocxx-demo"); // arbitrary library name, pick anything
 
     // Add instructions to link to any C++ libraries you need.

@@ -2150,8 +2150,10 @@ fn test_enum_style_newtype_needs_generate_pod() {
 #[test]
 /// A styled enum arrives from bindgen looking like a struct, so autocxx used
 /// to synthesize the implicit constructors and destructor a class would have.
-/// C++ has none of those for an enum, and for a nested one the generated
-/// `p->Inner::~Inner()` doesn't even compile.
+/// C++ has none of those for an enum. The destructor wrapper's call,
+/// `::autocxx_destroyer::destroy(p)`, names no type and would compile for an
+/// enum as a no-op; the `p->Inner::~Inner()` it replaced did not compile for a
+/// nested one.
 fn test_enum_style_nested_enum_has_no_synthesized_members() {
     let hdr = indoc! {"
         #include <cstdint>

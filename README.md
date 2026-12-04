@@ -64,7 +64,7 @@ miette = { version = "7", features = ["fancy"] }
 ```rust,ignore
 fn main() -> miette::Result<()> {
     let mut b = autocxx_build::Builder::new("src/main.rs", ["src"]).build()?;
-    b.std("c++14").compile("my-crate");
+    b.std("c++17").compile("my-crate");
     println!("cargo:rerun-if-changed=src/main.rs");
     Ok(())
 }
