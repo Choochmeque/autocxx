@@ -1,0 +1,88 @@
+Subject: Report the ref-qualifier of every member function
+
+bindgen generates the `this` argument of a method the same way whether or
+not the method is ref-qualified, so in its output `void f() &` and
+`void f() &&` look exactly like `void f()`. The qualifier survives only in
+the mangled name a `#[link_name]` carries, which is a different encoding
+for each ABI. A consumer which names a member back to C++ through a pointer
+to member cannot point at a ref-qualified one without spelling the
+qualifier, and a class may declare both qualifications of one name.
+
+`Function` already records the qualifier from
+`clang_Type_getCXXRefQualifier` on the method's type, for the members of
+class templates it reports without generating. Report it for every
+function bindgen does generate through an additive
+`ParseCallbacks::denote_ref_qualifier`, called only where C++ wrote a
+qualifier. The generated code is unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -603,6 +603,24 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// would name, or call, a different one.
+     fn denote_volatile_member(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report the ref-qualifier of a C++ member function declared with one:
++    /// `void f() &` or `void f() &&`.
++    ///
++    /// bindgen generates the `this` argument of a method the same way whether
++    /// or not it is ref-qualified, so the qualifier survives only in the
++    /// mangled name a `#[link_name]` carries, which differs from one ABI to
++    /// the next. A class may declare both qualifications of one name, and a
++    /// pointer to member cannot point at a ref-qualified one without saying
++    /// so, so a consumer which names the member back to C++ needs to know.
++    ///
++    /// Not reported for a member declared without a ref-qualifier.
++    fn denote_ref_qualifier(
++        &self,
++        _id: DiscoveredItemId,
++        _ref_qualifier: RefQualifier,
++    ) {
++    }
++
+     /// Report one declaration that qualified name lookup at namespace scope
+     /// finds under a function's name: a function, a function template or a
+     /// using-declaration.
+@@ -980,13 +998,12 @@ pub struct TemplateMemberFunctionInfo<'a> {
+     /// generate.
+     pub deprecation: Option<&'a Deprecation>,
+ 
+-    /// The ref-qualifier C++ declared the member with, which bindgen records
+-    /// for no other member: for one it generates, the qualifier survives in
+-    /// the mangled name a `#[link_name]` carries. A class may declare both
+-    /// qualifications of one name, and they differ in nothing else reported
+-    /// here, so a consumer which emits a call has to be told which it is
+-    /// calling - and a `&&`-qualified member cannot be called on an lvalue at
+-    /// all.
++    /// The ref-qualifier C++ declared the member with, as
++    /// [`ParseCallbacks::denote_ref_qualifier`] reports for one bindgen did
++    /// generate. A class may declare both qualifications of one name, and
++    /// they differ in nothing else reported here, so a consumer which emits a
++    /// call has to be told which it is calling - and a `&&`-qualified member
++    /// cannot be called on an lvalue at all.
+     pub ref_qualifier: RefQualifier,
+ 
+     /// Whether the member takes a C++23 explicit object parameter, as
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -43,7 +43,7 @@ use crate::ir::dot;
+ use crate::ir::enum_ty::{Enum, EnumVariant, EnumVariantValue};
+ use crate::ir::function::{
+     ClangAbi, ExceptionSpecification, Function, FunctionKind, FunctionSig,
+-    Linkage,
++    Linkage, RefQualifier,
+ };
+ use crate::ir::int::IntKind;
+ use crate::ir::item::{IsOpaque, Item, ItemCanonicalName, ItemCanonicalPath};
+@@ -6542,6 +6542,12 @@ impl CodeGenerator for Function {
+                 cb.denote_volatile_member(discovered_id);
+             });
+         }
++        let ref_qualifier = self.ref_qualifier();
++        if ref_qualifier != RefQualifier::None {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_ref_qualifier(discovered_id, ref_qualifier);
++            });
++        }
+         let exception_specifications = self.exception_specifications();
+         if exception_specifications.declared != ExceptionSpecification::None {
+             ctx.options().for_each_callback(|cb| {

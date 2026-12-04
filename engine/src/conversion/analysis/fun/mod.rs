@@ -21,7 +21,7 @@ pub(crate) use signature_check::{
 use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
-    Explicitness, MethodKind as CppMethodKind, RefQualifier, SpecialMemberKind, Virtualness,
+    Explicitness, MethodKind as CppMethodKind, SpecialMemberKind, Virtualness,
 };
 use crate::{
     conversion::{
@@ -5744,11 +5744,6 @@ fn template_member_function(
         }),
         is_deleted: member.explicitness,
         deprecation: member.deprecation.clone(),
-        // Reported rather than recovered from the `#[link_name]` mangling, as
-        // it is for a member bindgen generates: there is no function for one of
-        // these to carry a mangled name at all. It has to come from somewhere,
-        // because a class may declare both qualifications of one name and the
-        // shim would call whichever the lvalue it holds selects.
         // bindgen reports a class template's members through a callback of its
         // own, which carries no exception specification. Nothing reads this
         // today: a member bound from that callback reaches `analyze_and_add`,
@@ -5756,11 +5751,9 @@ fn template_member_function(
         exception_specification: ExceptionSpecification::None,
         explicit_object: member.explicit_object,
         is_volatile: member.is_volatile,
-        ref_qualifier: match member.ref_qualifier {
-            RefQualifier::None => CppRefQualifier::None,
-            RefQualifier::LValue => CppRefQualifier::LValue,
-            RefQualifier::RValue => CppRefQualifier::RValue,
-        },
+        // A class may declare both qualifications of one name, and the shim
+        // would call whichever the lvalue it holds selects.
+        ref_qualifier: member.ref_qualifier.into(),
     }))
 }
 

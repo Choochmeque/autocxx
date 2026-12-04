@@ -34,7 +34,7 @@ use syn::{
 
 use super::linkage::{linkage_from_link_name, CppLinkage};
 use super::parse_bindgen::api_name;
-use super::ref_qualifier::{ref_qualifier_from_mangled_name, CppRefQualifier};
+use super::ref_qualifier::CppRefQualifier;
 
 /// Parses a given bindgen-generated 'mod' into suitable
 /// [Api]s. In bindgen output, a given mod concerns
@@ -106,7 +106,11 @@ impl<'a> ParseForeignMod<'a> {
                     deprecation: self.parse_callback_results.get_deprecation(&qn),
                     synthetic_cpp: None,
                     variadic: item.sig.variadic.is_some(),
-                    ref_qualifier: ref_qualifier_from_attrs(&item.attrs),
+                    ref_qualifier: self
+                        .parse_callback_results
+                        .get_ref_qualifier(&qn)
+                        .map(CppRefQualifier::from)
+                        .unwrap_or_default(),
                     exception_specification: self
                         .parse_callback_results
                         .get_exception_specification(&qn),
@@ -345,20 +349,6 @@ fn link_name_from_attrs(attrs: &[Attribute]) -> Option<String> {
         }) if path.is_ident("link_name") => Some(link_name.value()),
         _ => None,
     })
-}
-
-/// Work out whether a function is ref-qualified (`void foo() &` /
-/// `void foo() &&`).
-///
-/// bindgen has no idea about ref-qualifiers, so its Rust output for a
-/// ref-qualified method is identical to that for an unqualified one. The
-/// mangled name in the `#[link_name]` attribute is the only place the
-/// information survives, so that's where we look. See
-/// [`super::ref_qualifier`] for the gory details.
-fn ref_qualifier_from_attrs(attrs: &[Attribute]) -> CppRefQualifier {
-    link_name_from_attrs(attrs)
-        .map(|link_name| ref_qualifier_from_mangled_name(&link_name))
-        .unwrap_or_default()
 }
 
 /// Find the function which the body of a method in one of bindgen's `impl`

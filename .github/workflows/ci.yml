@@ -73,7 +73,7 @@ jobs:
     env:
       CXXFLAGS: ${{matrix.flags}}
       # Replaced wholesale before the first step that compiles any of the
-      # workspace - see "Exclude failing targets and tests" below - so what
+      # workspace - see "Drop -Dwarnings for the suite" below - so what
       # this value says about warnings never reaches a build here, and
       # `deny_warnings` is explained at the examples job, which does use it.
       # Not spare, though: rust-cache runs before the replacement and hashes
@@ -117,7 +117,7 @@ jobs:
         # See https://github.com/rust-lang/rust-bindgen/issues/1797
         if: matrix.os == 'windows'
         run: echo "LIBCLANG_PATH=$((gcm clang).source -replace "clang.exe")" >> $env:GITHUB_ENV
-      - name: Exclude failing targets and tests
+      - name: Drop -Dwarnings for the suite
         # This deliberately drops -Dwarnings from the job-level RUSTFLAGS for
         # the suite itself, and --cfg deny_warnings with it, leaving cxx.cc's
         # -Werror check to the examples job, while keeping the workflow's
@@ -125,15 +125,12 @@ jobs:
         # integration-tests composes itself (fixture_rustflags), which replace
         # the run's RUSTFLAGS and do not carry -Dwarnings. What is left under
         # these is the workspace's own build and test targets.
-        run: |
-          echo RUSTFLAGS=$RUSTFLAGS >> $GITHUB_ENV
-          echo exclude= >> "$GITHUB_OUTPUT"
+        run: echo RUSTFLAGS=$RUSTFLAGS >> $GITHUB_ENV
         env:
           RUSTFLAGS: "-Cdebuginfo=1"
-        id: testsuite
         shell: bash
       - if: ${{ !matrix.shards }}
-        run: cargo test --workspace ${{steps.testsuite.outputs.exclude}}
+        run: cargo test --workspace
       - name: Run shard ${{matrix.shard}} of ${{matrix.shards}} of the tests
         if: ${{ matrix.shards }}
         shell: bash
@@ -141,7 +138,7 @@ jobs:
         # starts a Windows program, which turns /EHsc into a file name.
         env:
           MSYS2_ENV_CONV_EXCL: CXXFLAGS
-        run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo test -- ${{steps.testsuite.outputs.exclude}}
+        run: bash .github/ci/test-shard.sh ${{matrix.shard}} ${{matrix.shards}} cargo test
 
   # Every other job runs on nightly, beta or stable, so nothing checks that we
   # still build on the version `rust-version` in Cargo.toml promises. Compile

@@ -324,13 +324,6 @@ impl<T: ?Sized> AsCppRef<T> for CppMutRef<T> {
     }
 }
 
-/// Workaround for the inability to use std::ptr::addr_of! on the contents
-/// of a box. Now that the accessors below take the address of `(*boxed).0`
-/// directly, this newtype does nothing a plain `Box<T>` wouldn't; removing it
-/// would take the transmutes in `from_box` and `extract` with it.
-#[repr(transparent)]
-struct CppPinContents<T: ?Sized>(T);
-
 /// A newtype wrapper which causes the contained object to obey C++ reference
 /// semantics rather than Rust reference semantics. That is, multiple aliasing
 /// mutable C++ references may exist to the contents.
@@ -382,7 +375,7 @@ struct CppPinContents<T: ?Sized>(T);
 /// a [`cxx::UniquePtr`].
 // We also keep a `CppMutRef` to the contents for the sake of our `Deref`
 // implementation.
-pub struct CppPin<T: ?Sized>(Box<CppPinContents<T>>, CppMutRef<T>);
+pub struct CppPin<T: ?Sized>(Box<T>, CppMutRef<T>);
 
 impl<T: ?Sized> CppPin<T> {
     /// Imprison the Rust data within a `CppPin`. This eliminates any remaining
@@ -393,9 +386,7 @@ impl<T: ?Sized> CppPin<T> {
     where
         T: Sized,
     {
-        let mut contents = Box::new(CppPinContents(item));
-        let ptr = std::ptr::addr_of_mut!((*contents).0);
-        Self(contents, CppMutRef(ptr))
+        Self::from_box(Box::new(item))
     }
 
     /// Imprison the boxed Rust data within a `CppPin`. This eliminates any remaining
@@ -405,16 +396,9 @@ impl<T: ?Sized> CppPin<T> {
     ///
     /// If the item is already in a `Box`, this is slightly more efficient than
     /// `new` because it will avoid moving/reallocating it.
-    pub fn from_box(item: Box<T>) -> Self {
-        // Safety: CppPinContents<T> is #[repr(transparent)] so
-        // this transmute from
-        //   Box<T>
-        // to
-        //   Box<CppPinContents<T>>
-        // is safe.
-        let mut contents = unsafe { std::mem::transmute::<Box<T>, Box<CppPinContents<T>>>(item) };
-        let ptr = std::ptr::addr_of_mut!((*contents).0);
-        Self(contents, CppMutRef(ptr))
+    pub fn from_box(mut item: Box<T>) -> Self {
+        let ptr = std::ptr::addr_of_mut!(*item);
+        Self(item, CppMutRef(ptr))
     }
 
     // Imprison the boxed Rust data within a `CppPin`.  This eliminates any remaining
@@ -442,22 +426,21 @@ impl<T: ?Sized> CppPin<T> {
         // cached pointer which the `DerefMut` below could not replace: a
         // change to this type's shape rather than to any caller, and so one to
         // make deliberately rather than in passing.
-        std::ptr::addr_of!((*self.0).0)
+        std::ptr::addr_of!(*self.0)
     }
 
     /// Get a mutable pointer to the underlying object.
     pub fn as_mut_ptr(&mut self) -> *mut T {
         // The address of a place, taken without a Rust reference to the
-        // contents ever existing. Reaching the contents through one - as a
-        // `self.0.addr_of_mut()` helper on `CppPinContents` would - creates a
-        // `&mut` covering the whole `T` for an instant, even where `addr_of!`
-        // then avoids a second one to the field. Under Stacked Borrows that
+        // contents ever existing. Reaching the contents through one - as
+        // `self.0.as_mut()` would - creates a `&mut` covering the whole `T`
+        // for an instant. Under Stacked Borrows that
         // retag invalidates raw pointers handed out earlier, whereas the
         // mutable raw reborrows this makes coexist with each other - and
         // handing out several aliasing pointers to one object is precisely
         // what this type is for. Two calls to `as_cpp_mut_ref` would otherwise
         // leave the first answer questionable.
-        std::ptr::addr_of_mut!((*self.0).0)
+        std::ptr::addr_of_mut!(*self.0)
     }
 
     /// Get a normal Rust reference to the underlying object. This is unsafe.
@@ -501,13 +484,7 @@ impl<T: ?Sized> CppPin<T> {
     /// in the form of Rust [`CppRef`]/[`CppMutRef`] or any remaining pointers/
     /// references within C++.
     pub unsafe fn extract(self) -> Box<T> {
-        // Safety: CppPinContents<T> is #[repr(transparent)] so
-        // this transmute from
-        //   Box<CppPinContents<T>>
-        // to
-        //   Box<T>
-        // is safe.
-        unsafe { std::mem::transmute(self.0) }
+        self.0
     }
 }
 
