@@ -95,6 +95,32 @@ pub(crate) struct Iterables {
     entries: Vec<IterableEntry>,
     withheld: IndexMap<QualifiedName, Vec<WithheldOperation>>,
     sizes: IndexMap<QualifiedName, ContainerSize>,
+    accessors: IndexMap<QualifiedName, PairAccessors>,
+}
+
+/// The accessors generated for a pair, each where it is.
+#[derive(Debug)]
+pub(crate) struct PairAccessors {
+    pub(crate) first: Option<PairAccessor>,
+    pub(crate) second: Option<PairAccessor>,
+}
+
+impl PairAccessors {
+    /// Each accessor generated, with the member it hands out.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&'static str, &PairAccessor)> {
+        [("first", &self.first), ("second", &self.second)]
+            .into_iter()
+            .filter_map(|(member, accessor)| Some((member, accessor.as_ref()?)))
+    }
+}
+
+/// One accessor of a pair.
+#[derive(Debug)]
+pub(crate) struct PairAccessor {
+    /// The C++ function behind it: its C++ name, and the bridge's.
+    pub(crate) shim: String,
+    /// The member's type, converted.
+    pub(crate) member: Type,
 }
 
 impl Iterables {
@@ -119,6 +145,11 @@ impl Iterables {
     /// The shims behind `range`'s `len` and `is_empty`, where it has either.
     pub(crate) fn size_of(&self, range: &QualifiedName) -> Option<&ContainerSize> {
         self.sizes.get(range)
+    }
+
+    /// Each pair given `first` or `second`, with their shims.
+    pub(crate) fn accessors(&self) -> impl Iterator<Item = (&QualifiedName, &PairAccessors)> {
+        self.accessors.iter()
     }
 
     /// What is withheld from the standard container or pair `range`.
@@ -487,10 +518,23 @@ pub(crate) fn settle(
         };
         let pair = api.name().clone();
         let mut withheld = Vec::new();
-        for (method, outcome) in [first, second] {
-            if let Err(why) = outcome {
-                withheld.push(WithheldOperation { method, why });
-            }
+        let mut generated =
+            |(method, outcome): (&'static str, Result<Type, Withheld>)| match outcome {
+                Ok(member) => Some(PairAccessor {
+                    shim: shim(&pair, method),
+                    member,
+                }),
+                Err(why) => {
+                    withheld.push(WithheldOperation { method, why });
+                    None
+                }
+            };
+        let first = generated(first);
+        let second = generated(second);
+        if first.is_some() || second.is_some() {
+            iterables
+                .accessors
+                .insert(pair.clone(), PairAccessors { first, second });
         }
         if !withheld.is_empty() {
             iterables.withheld.insert(pair, withheld);

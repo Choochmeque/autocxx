@@ -410,6 +410,7 @@ impl<'a> CppCodeGenerator<'a> {
         // After the typedefs naming concrete types, which a range may be.
         gen.generate_iterables()?;
         gen.generate_container_sizes();
+        gen.generate_pair_accessors()?;
         gen.generate_array_element_witnesses(apis);
         gen.generate_layout_assertions(apis);
         gen.generate_signature_checks(apis);
@@ -724,6 +725,42 @@ impl<'a> CppCodeGenerator<'a> {
             ],
             ..Default::default()
         });
+    }
+
+    /// `first` and `second` of each pair given them, each returning its member
+    /// by reference. Each asserts that the member is the type autocxx found,
+    /// neither a reference nor volatile.
+    fn generate_pair_accessors(&mut self) -> Result<(), ConvertErrorFromCpp> {
+        let mut lines = Vec::new();
+        for (pair, accessors) in self.iterables.accessors() {
+            let pair = format!("::{}", self.original_name_map.map(pair));
+            for (member, accessor) in accessors.iter() {
+                let member_type = self.original_name_map.type_to_cpp(&accessor.member)?;
+                let declared = format!("decltype({pair}::{member})");
+                let directive = format!("autocxx: {member}() of {pair}");
+                lines.extend([
+                    format!(
+                        "static_assert(!::std::is_reference<{declared}>::value && !::std::is_volatile<{declared}>::value, \"{directive}: the member is a reference or volatile, which a Rust reference cannot refer to\");"
+                    ),
+                    format!(
+                        "static_assert(::std::is_same<{member_type}, ::std::remove_cv<{declared}>::type>::value, \"{directive}: the member has another type than the one autocxx found\");"
+                    ),
+                    format!(
+                        "inline const {member_type}& {}(const {pair}& pair) noexcept {{ return *::std::addressof(pair.{member}); }}",
+                        accessor.shim
+                    ),
+                ]);
+            }
+        }
+        if lines.is_empty() {
+            return Ok(());
+        }
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(lines.join("\n")),
+            headers: vec![Header::System("memory"), Header::System("type_traits")],
+            ..Default::default()
+        });
+        Ok(())
     }
 
     // It's important to keep this in sync with Api::needs_cpp_codegen.
