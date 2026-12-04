@@ -117,7 +117,7 @@
             <!-- populated by js -->
             <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
             <noscript>
-                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+                <div class="sidebar-scrollbox"><ol class="chapter"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="index.html"><strong aria-hidden="true">1.</strong> Rust ❤️  pre-existing C++</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tutorial.html"><strong aria-hidden="true">2.</strong> Tutorial</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="workflow.html"><strong aria-hidden="true">3.</strong> Workflow</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="allowlist.html"><strong aria-hidden="true">4.</strong> Allowlist and include_cpp! syntax</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="building.html"><strong aria-hidden="true">5.</strong> Building with Cargo and other build systems</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="cpp_types.html"><strong aria-hidden="true">6.</strong> C++ structs, enums and classes</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="references_etc.html"><strong aria-hidden="true">7.</strong> Pointers, references, values</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="storage.html"><strong aria-hidden="true">8.</strong> Storage - stack and heaps</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="primitives.html"><strong aria-hidden="true">9.</strong> Built-in types: integers, characters and strings</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="maps.html"><strong aria-hidden="true">10.</strong> std::map and std::unordered_map</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="naming.html"><strong aria-hidden="true">11.</strong> C++ type and function names</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="cpp_functions.html"><strong aria-hidden="true">12.</strong> C++ functions</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="exceptions.html"><strong aria-hidden="true">13.</strong> C++ exceptions</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="rust_calls.html"><strong aria-hidden="true">14.</strong> Callbacks into Rust</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="other_features.html"><strong aria-hidden="true">15.</strong> Other C++ features</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="safety.html"><strong aria-hidden="true">16.</strong> Safety</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="rustic.html"><strong aria-hidden="true">17.</strong> Rustic bindings</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="large_codebase.html"><strong aria-hidden="true">18.</strong> Large codebases</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="examples.html"><strong aria-hidden="true">19.</strong> Examples</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="credits.html"><strong aria-hidden="true">20.</strong> Credits</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="reporting_bugs.html"><strong aria-hidden="true">21.</strong> Reporting bugs</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="contributing.html"><strong aria-hidden="true">22.</strong> Contributing</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="code-of-conduct.html"><strong aria-hidden="true">23.</strong> Code of Conduct</a></span></li></ol></div>
             </noscript>
             <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
                 <div class="sidebar-resize-indicator"></div>
@@ -256,7 +256,7 @@ typedef, in a virtual method a Rust subclass overrides, and as the element of a
 <p>Two uses are common. An out-parameter, which C++ fills in with a pointer, is
 given the address of a Rust pointer variable. An array of pointers is given the
 address of its first element.</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Widget {
     uint32_t id;
@@ -270,7 +270,7 @@ inline uint32_t sum_through(const uint32_t* const* items, int count) {
 }
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -300,7 +300,7 @@ fn main() {
 <a href="https://docs.rs/autocxx/latest/autocxx/struct.ArgvHolder.html"><code>ArgvHolder</code></a>
 builds the pair from Rust strings and owns the storage C++ is pointed at, so
 keep it alive for as long as C++ keeps the pointer.</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">inline int count_flags(int argc, char** argv) {
     int flags = 0;
     for (int i = 1; i &lt; argc; i++)
@@ -309,7 +309,7 @@ keep it alive for as long as C++ keeps the pointer.</p>
 }
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::ArgvHolder;

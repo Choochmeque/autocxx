@@ -117,7 +117,7 @@
             <!-- populated by js -->
             <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
             <noscript>
-                <iframe class="sidebar-iframe-outer" src="toc.html"></iframe>
+                <div class="sidebar-scrollbox"><ol class="chapter"><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="index.html"><strong aria-hidden="true">1.</strong> Rust ❤️  pre-existing C++</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="tutorial.html"><strong aria-hidden="true">2.</strong> Tutorial</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="workflow.html"><strong aria-hidden="true">3.</strong> Workflow</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="allowlist.html"><strong aria-hidden="true">4.</strong> Allowlist and include_cpp! syntax</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="building.html"><strong aria-hidden="true">5.</strong> Building with Cargo and other build systems</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="cpp_types.html"><strong aria-hidden="true">6.</strong> C++ structs, enums and classes</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="references_etc.html"><strong aria-hidden="true">7.</strong> Pointers, references, values</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="storage.html"><strong aria-hidden="true">8.</strong> Storage - stack and heaps</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="primitives.html"><strong aria-hidden="true">9.</strong> Built-in types: integers, characters and strings</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="maps.html"><strong aria-hidden="true">10.</strong> std::map and std::unordered_map</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="naming.html"><strong aria-hidden="true">11.</strong> C++ type and function names</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="cpp_functions.html"><strong aria-hidden="true">12.</strong> C++ functions</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="exceptions.html"><strong aria-hidden="true">13.</strong> C++ exceptions</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="rust_calls.html"><strong aria-hidden="true">14.</strong> Callbacks into Rust</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="other_features.html"><strong aria-hidden="true">15.</strong> Other C++ features</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="safety.html"><strong aria-hidden="true">16.</strong> Safety</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="rustic.html"><strong aria-hidden="true">17.</strong> Rustic bindings</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="large_codebase.html"><strong aria-hidden="true">18.</strong> Large codebases</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="examples.html"><strong aria-hidden="true">19.</strong> Examples</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="credits.html"><strong aria-hidden="true">20.</strong> Credits</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="reporting_bugs.html"><strong aria-hidden="true">21.</strong> Reporting bugs</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="contributing.html"><strong aria-hidden="true">22.</strong> Contributing</a></span></li><li class="chapter-item expanded "><span class="chapter-link-wrapper"><a href="code-of-conduct.html"><strong aria-hidden="true">23.</strong> Code of Conduct</a></span></li></ol></div>
             </noscript>
             <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
                 <div class="sidebar-resize-indicator"></div>
@@ -195,7 +195,7 @@
 <p>Functions taking <a href="cpp_types.html">non-POD</a> value parameters can take a <code>cxx::UniquePtr&lt;T&gt;</code>
 or a <code>&amp;T</code>. This gives you the choice of Rust semantics - where a parameter
 is absorbed and destroyed - or C++ semantics where the parameter is copied.</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Goat {
@@ -206,7 +206,7 @@ struct Goat {
 void feed_goat(Goat g); // takes goat by value
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -231,7 +231,7 @@ fn main() {
 </code></pre>
 <p>Specifically, you can pass anything which implements <a href="https://docs.rs/autocxx/latest/autocxx/trait.ValueParam.html"><code>ValueParam&lt;T&gt;</code></a>.</p>
 <p>If you’re keeping non-POD values on the Rust stack, you need to explicitly use <a href="https://docs.rs/autocxx/latest/autocxx/prelude/fn.as_mov.html"><code>as_mov</code></a> to indicate that you want to consume the object using move semantics:</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Blimp {
@@ -243,7 +243,7 @@ void burst(Blimp b); // consumes blimp,
     // but because C++ is amazing, may copy the blimp first.
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -265,7 +265,7 @@ fn main() {
 </code></pre>
 <p>RValue parameters are a little simpler, because (as you’d hope) they consume
 the object you’re passing in.</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Cake {
@@ -276,7 +276,7 @@ struct Cake {
 void eat(Cake&amp;&amp; c); // consumes the cake. You can't have your cake and eat it.
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -321,7 +321,7 @@ order <code>autocxx</code> met the declarations, which is usually the header’s
 not guaranteed to be - a member function template, for one, is met after every
 ordinary method. The same note names the C++ function behind a name Rust would
 not accept as an identifier, where <code>type</code> reaches you as <code>type_</code>.</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 #include &lt;string&gt;
 struct View {
@@ -336,7 +336,7 @@ void saw(const View&amp;);
 void saw(const Tree&amp;);
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -362,7 +362,7 @@ we can pass tuples of different parameter types into a single function
 implementation.</p>
 <h2 id="methods"><a class="header" href="#methods">Methods</a></h2>
 <p>Calling a <em>const</em> method is simple:</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 class Sloth {
 public:
@@ -370,7 +370,7 @@ public:
 };
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -390,7 +390,7 @@ fn main() {
 references to C++ objects must be <a href="https://doc.rust-lang.org/std/pin/">pinned</a>.
 In practice, this means you must call <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html#method.pin_mut"><code>.pin_mut()</code></a>
 every time you call a method:</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 class Sloth {
 public:
@@ -399,7 +399,7 @@ public:
 };
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -419,7 +419,7 @@ fn main() {
 <p>A method qualified with <code>&amp;</code> is called just like any other method - autocxx
 always has an lvalue to call it on, so the qualifier makes no difference to
 how you use it.</p>
-<p><strong>C++ header:</strong></p>
+<p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
 #include &lt;cstdint&gt;
 class Sloth {
@@ -428,7 +428,7 @@ public:
 };
 
 </code></pre>
-<p><strong>Rust:</strong></p>
+<p><em>Rust:</em></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
