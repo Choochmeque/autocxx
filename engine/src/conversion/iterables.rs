@@ -74,6 +74,8 @@ pub(crate) struct IterableEntry {
     pub(crate) next: String,
     /// The Rust iterator type, beside the range in its namespace's mod.
     pub(crate) iterator: String,
+    /// Whether the range has `len`, which makes the iterator exact.
+    pub(crate) sized: bool,
 }
 
 /// An operation autocxx adds to a standard container with no directive,
@@ -111,6 +113,11 @@ impl Iterables {
     /// Each standard container given `len` or `is_empty`, with their shims.
     pub(crate) fn sizes(&self) -> impl Iterator<Item = (&QualifiedName, &ContainerSize)> {
         self.sizes.iter()
+    }
+
+    /// The shims behind `range`'s `len` and `is_empty`, where it has either.
+    pub(crate) fn size_of(&self, range: &QualifiedName) -> Option<&ContainerSize> {
+        self.sizes.get(range)
     }
 
     /// What is withheld from the standard container `range`.
@@ -376,6 +383,7 @@ pub(crate) fn settle(
         };
         let len = generated("len", operations.len);
         let is_empty = generated("is_empty", operations.is_empty);
+        let sized = len.is_some();
         if len.is_some() || is_empty.is_some() {
             iterables
                 .sizes
@@ -392,6 +400,7 @@ pub(crate) fn settle(
                     cursor,
                     iter,
                     next,
+                    sized,
                 });
             }
             Err(why) => withheld.insert(
@@ -443,6 +452,7 @@ pub(crate) fn settle(
             cursor,
             iter,
             next,
+            sized: false,
         });
     }
     Ok(iterables)

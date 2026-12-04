@@ -18,7 +18,7 @@ mod utils;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
-use crate::conversion::iterables::{IterableEntry, IterableOrigin, Iterables};
+use crate::conversion::iterables::{ContainerSize, IterableEntry, IterableOrigin, Iterables};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -365,6 +365,9 @@ impl<'a> RsCodeGenerator<'a> {
                 if let Some(entry) = self.iterables.for_range(&name) {
                     self.generate_iterable(entry, &mut gen);
                 }
+                if let Some(size) = self.iterables.size_of(&name) {
+                    self.generate_container_size(&name, size, &mut gen);
+                }
                 ((name, gen), more_cpp_needed)
             })
             .unzip();
@@ -654,7 +657,13 @@ impl<'a> RsCodeGenerator<'a> {
                     format!(
                         " The iterator `iter` returns for this `{container_name}`. Yields a shared \
                          reference to each element in the order C++ iterates them. Neither Send \
-                         nor Sync."
+                         nor Sync.{}",
+                        if entry.sized {
+                            " An `ExactSizeIterator`: its `len` starts at the container's and \
+                             counts down with each item."
+                        } else {
+                            ""
+                        }
                     ),
                     format!(
                         " Every element of this `{container_name}`, in the order C++ iterates them, \
@@ -670,11 +679,29 @@ impl<'a> RsCodeGenerator<'a> {
                 )
             }
         };
+        // A container with `len` counts down what it has left to yield, as a
+        // map's iterator does.
+        let (remaining_field, remaining_init, yielded, exhausted, size_hint) = if entry.sized {
+            (
+                quote! { remaining: ::core::primitive::usize, },
+                quote! { remaining: self.len(), },
+                quote! { self.remaining = self.remaining.saturating_sub(1); },
+                quote! { self.remaining = 0; },
+                quote! {
+                    fn size_hint(&self) -> (::core::primitive::usize, ::core::option::Option<::core::primitive::usize>) {
+                        (self.remaining, ::core::option::Option::Some(self.remaining))
+                    }
+                },
+            )
+        } else {
+            Default::default()
+        };
         result.output_mod_items.push(parse_quote! {
             #[doc = #iterator_doc]
             pub struct #iterator<'a> {
                 cursor: ::cxx::UniquePtr<cxxbridge::#cursor>,
                 done: ::core::primitive::bool,
+                #remaining_field
                 range: ::core::marker::PhantomData<&'a #range>,
             }
         });
@@ -689,8 +716,10 @@ impl<'a> RsCodeGenerator<'a> {
                     let item = cxxbridge::#next(self.cursor.pin_mut());
                     if item.is_null() {
                         self.done = true;
+                        #exhausted
                         return ::core::option::Option::None;
                     }
+                    #yielded
                     // SAFETY: non-null, so the address of the lvalue the
                     // iterator yielded before advancing. For a range
                     // `iterable!` names, its promise makes that a valid,
@@ -705,8 +734,16 @@ impl<'a> RsCodeGenerator<'a> {
                     // containers (`StdContainer::storage_note`).
                     ::core::option::Option::Some(unsafe { &*item })
                 }
+
+                #size_hint
             }
         });
+        if entry.sized {
+            // `size()` counts the elements `begin` to `end` walks.
+            result.output_mod_items.push(parse_quote! {
+                impl<'a> ::core::iter::ExactSizeIterator for #iterator<'a> {}
+            });
+        }
         // Once `next` answers null the iterator never calls it again.
         result.output_mod_items.push(parse_quote! {
             impl<'a> ::core::iter::FusedIterator for #iterator<'a> {}
@@ -736,9 +773,54 @@ impl<'a> RsCodeGenerator<'a> {
                     #iterator {
                         cursor: cxxbridge::#iter(self),
                         done: false,
+                        #remaining_init
                         range: ::core::marker::PhantomData,
                     }
                 }
+            }
+        });
+    }
+
+    /// `len` and `is_empty` of a standard container, beside it in its
+    /// namespace's mod.
+    fn generate_container_size(
+        &self,
+        range: &QualifiedName,
+        size: &ContainerSize,
+        result: &mut RsCodegenResult,
+    ) {
+        let id = range.get_final_ident();
+        let bridge_range = self.bridge_type_names.get(range);
+        let mut methods: Vec<ImplItem> = Vec::new();
+        if let Some(len) = &size.len {
+            let len = make_ident(len);
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #len(container: &#bridge_range) -> usize;
+            });
+            methods.push(parse_quote! {
+                #[doc = " The number of elements, as the container's `size()` counts them."]
+                pub fn len(&self) -> ::core::primitive::usize {
+                    cxxbridge::#len(self)
+                }
+            });
+        }
+        if let Some(is_empty) = &size.is_empty {
+            let is_empty = make_ident(is_empty);
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #is_empty(container: &#bridge_range) -> bool;
+            });
+            methods.push(parse_quote! {
+                #[doc = " Whether the container has no elements, as its `empty()` says."]
+                pub fn is_empty(&self) -> ::core::primitive::bool {
+                    cxxbridge::#is_empty(self)
+                }
+            });
+        }
+        result.output_mod_items.push(parse_quote! {
+            impl #id {
+                #(#methods)*
             }
         });
     }
