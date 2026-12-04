@@ -32866,9 +32866,6 @@ fn test_blocklist_not_overly_broad() {
 // which is about to be discarded, and autocxx only ever holds a C++ object
 // behind a reference or a smart pointer. Those are therefore skipped, with an
 // explanation in the generated docs.
-//
-// bindgen doesn't tell us which methods are ref-qualified, so we work it out
-// from the mangled name; see engine/src/conversion/parse/ref_qualifier.rs.
 
 #[test]
 fn test_ref_qualified_method() {

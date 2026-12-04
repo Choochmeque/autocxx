@@ -1419,7 +1419,7 @@ mod tests {
         resolve_exception_specification, AutocxxParseCallbacks, ComparisonOperator,
         ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
         ExceptionSpecifications, FunctorSpecialization, ParseCallbackResults, ParseCallbacks,
-        SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+        RefQualifier, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
         UnindexedParseCallbackResults,
     };
     use crate::types::QualifiedName;
@@ -1479,6 +1479,51 @@ mod tests {
             results.enum_comparison_operators(&QualifiedName::new_from_cpp_name("G")),
             None
         );
+    }
+
+    /// Each overload answers with the ref-qualifier reported for it, found by
+    /// the name autocxx knows it by; a function reported with none has none.
+    #[test]
+    fn ref_qualifiers_are_found_by_name() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        let functions = [
+            (1, "A_get", Some(RefQualifier::LValue)),
+            (2, "A_get1", Some(RefQualifier::RValue)),
+            (3, "A_plain", None),
+        ];
+        for (id, name, ref_qualifier) in functions {
+            let id = DiscoveredItemId::new(id);
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Function {
+                    final_name: format!("{name}_bindgen_original"),
+                },
+                None,
+            );
+            callbacks.denote_cpp_name(id, Some(name), Some(root));
+            if let Some(ref_qualifier) = ref_qualifier {
+                callbacks.denote_ref_qualifier(id, ref_qualifier);
+            }
+        }
+        drop(callbacks);
+        let results = Rc::try_unwrap(results).unwrap().into_inner().index(true);
+        for (_, name, ref_qualifier) in functions {
+            assert_eq!(
+                results.get_ref_qualifier(&QualifiedName::new_from_cpp_name(name)),
+                ref_qualifier,
+                "{name}"
+            );
+        }
     }
 
     /// Results naming the enums `E` and `F`, as 1 and 2, with `reports` of
