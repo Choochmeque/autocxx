@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::analysis::fun::signature_check::DeclaredType;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::parse::CppRefQualifier;
 use crate::conversion::{ConvertErrorFromCpp, CppEffectiveName};
@@ -865,6 +866,11 @@ pub(crate) struct CppFunction {
     /// designated by `throws!`. cxx turns only a `std::exception` into an
     /// `Err`; anything else would meet its `noexcept` shim and terminate.
     pub(crate) catches_exceptions: bool,
+    /// The type the call this wraps returns, where it is a reference or a
+    /// pointer to a specialization autocxx names by all of its template
+    /// arguments, other than a map's: the wrapper's own return would convert
+    /// another type to it without a word, so the C++ build checks the call.
+    pub(crate) returned_instantiation: Option<DeclaredType>,
 }
 
 /// Every combination of conversions which the rest of autocxx builds, and what

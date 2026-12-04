@@ -293,6 +293,8 @@ pub(crate) struct ReturnTypeAnalysis {
     /// The type a signature check holds the return to, where it names a
     /// completed specialization.
     declared: Option<DeclaredType>,
+    /// See [`CppFunction::returned_instantiation`].
+    returned_instantiation: Option<DeclaredType>,
 }
 
 impl Default for ReturnTypeAnalysis {
@@ -308,6 +310,7 @@ impl Default for ReturnTypeAnalysis {
             deps: Default::default(),
             placement_param_needed: None,
             declared: None,
+            returned_instantiation: None,
         }
     }
 }
@@ -3563,6 +3566,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
         let declared_return = return_analysis.declared.take();
+        let returned_instantiation = return_analysis.returned_instantiation.take();
 
         // Sometimes, the return type will actually be a value type
         // for which we instead want to _pass_ a pointer into which the value
@@ -4092,6 +4096,7 @@ impl<'a> FnAnalyzer<'a> {
                 is_virtual_override: false,
                 calls_deprecated: fun.deprecation.is_some(),
                 catches_exceptions: may_throw,
+                returned_instantiation,
             })
         } else {
             None
@@ -5020,6 +5025,18 @@ impl<'a> FnAnalyzer<'a> {
                 let declared = signature_check::declared_type(&annotated_type, |name| {
                     self.type_converter.is_canonical_specialization(name)
                 });
+                let returned_instantiation = matches!(
+                    annotated_type.kind,
+                    type_converter::TypeKind::Reference
+                        | type_converter::TypeKind::MutableReference
+                        | type_converter::TypeKind::Pointer
+                )
+                .then(|| {
+                    signature_check::declared_type(&annotated_type, |name| {
+                        self.type_converter.is_completed_instantiation(name)
+                    })
+                })
+                .flatten();
                 let map_by_value = self.type_converter.specialization_by_value(&annotated_type);
                 if let Some(refusal) = map_by_value
                     .as_ref()
@@ -5091,6 +5108,7 @@ impl<'a> FnAnalyzer<'a> {
                         deps: annotated_type.types_encountered,
                         placement_param_needed: None,
                         declared,
+                        returned_instantiation: None,
                     });
                 }
                 match ty {
@@ -5203,6 +5221,7 @@ impl<'a> FnAnalyzer<'a> {
                             deps: annotated_type.types_encountered,
                             placement_param_needed: None,
                             declared,
+                            returned_instantiation,
                         }
                     }
                 }

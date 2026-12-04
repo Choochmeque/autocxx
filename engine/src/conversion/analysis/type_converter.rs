@@ -1549,6 +1549,15 @@ impl<'a> TypeConverter<'a> {
         self.canonical_specializations.contains_key(name)
     }
 
+    /// Whether `name` is a concrete type made for a completed specialization
+    /// of a template other than a map's.
+    pub(crate) fn is_completed_instantiation(&self, name: &QualifiedName) -> bool {
+        matches!(
+            self.canonical_specializations.get(name),
+            Some(CanonicalTemplate::Other(_))
+        )
+    }
+
     /// Refuses `ty`, a smart pointer's payload, if it is a specialization a
     /// signature may only borrow.
     fn refuse_owned_specialization(&self, ty: &Type) -> Result<(), ConvertErrorFromCpp> {

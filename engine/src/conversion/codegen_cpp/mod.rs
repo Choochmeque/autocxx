@@ -1486,6 +1486,22 @@ impl<'a> CppCodeGenerator<'a> {
                 true,
             ),
         };
+        let returned_check = match (&details.returned_instantiation, &conversion_direction) {
+            (Some(declared), ConversionDirection::RustCallsCpp) => {
+                let expected = self.declared_type_to_cpp(declared).ok_or_else(|| {
+                    ConvertErrorFromCpp::UnsupportedType(
+                        quote::ToTokens::to_token_stream(&declared.ty).to_string(),
+                    )
+                })?;
+                format!(
+                    "static_assert(std::is_same<decltype({underlying_function_call}), {expected}>::value, \
+                     \"autocxx bound the return of {} as {expected}, which is what clang said it was \
+                     when it read this header. This compiler gives it another type.\"); ",
+                    details.original_cpp_name.to_string_for_cpp_generation()
+                )
+            }
+            _ => String::new(),
+        };
         if let Some(ret) = &details.return_conversion {
             let call_itself = match conversion_direction {
                 ConversionDirection::RustCallsCpp => {
@@ -1534,7 +1550,8 @@ impl<'a> CppCodeGenerator<'a> {
                  catch (...) {{ {capture}throw ::std::runtime_error(\"{FOREIGN_EXCEPTION_MESSAGE}\"); }}"
             );
         }
-        let underlying_function_call = format!("{callee_declaration}{underlying_function_call}");
+        let underlying_function_call =
+            format!("{callee_declaration}{returned_check}{underlying_function_call}");
         let field_assignments =
             if let CppFunctionBody::ConstructSuperclass(superclass_name) = &details.payload {
                 let superclass_assignments = if field_assignments.is_empty() {
