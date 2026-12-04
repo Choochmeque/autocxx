@@ -18,9 +18,9 @@ repository = "https://github.com/Choochmeque/autocxx"
 build = "build.rs"
 
 # Every dependency here is unused by this crate's own (empty) library and is
-# meant to be: trybuild composes each fixture's manifest out of the
-# dependencies of the package it is pointed at, so this list IS the fixture
-# manifest. See `fixture_package_dir` in the integration-test harness.
+# meant to be: the integration-test harness composes each fixture's manifest
+# out of them, so this list IS the fixture manifest. See
+# `integration-tests/src/fixture.rs`.
 #
 # What belongs here is what a generated fixture names. `autocxx` and `cxx` are
 # what `include_cpp!` expands to; `moveit` is what a non-trivial type's

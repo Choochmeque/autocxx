@@ -10,7 +10,6 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{Read, Write},
-    panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     sync::{Condvar, Mutex, PoisonError},
 };
@@ -25,6 +24,8 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, TokenStreamExt};
 use syn::Token;
 use tempfile::{tempdir, TempDir};
+
+mod fixture;
 
 const KEEP_TEMPDIRS: bool = false;
 
@@ -72,14 +73,8 @@ fn init_logging() {
 /// API to run a documentation test. Panics if the test fails.
 /// Guarantees not to emit anything to stdout and so can be run in an mdbook context.
 ///
-/// Neither this nor [`doctest_with_std`] takes the directory of the package to
-/// build against any more, and neither writes `CARGO_MANIFEST_DIR` or
-/// `CARGO_PKG_NAME` into this process. Nothing read either: the package a
-/// fixture is built against is the one named by this crate's
-/// `FIXTURE_PACKAGE_DIR`, whoever is calling. Nor may they still write that
-/// variable - the mdbook preprocessor calls these from several threads at once,
-/// so a writer here would be racing the one in `build_in_process`, and a doctest
-/// could be built against the wrong package's dependencies.
+/// Writes nothing into this process's environment: the mdbook preprocessor
+/// calls this from several threads at once.
 pub fn doctest(cxx_code: &str, header_code: &str, rust_code: TokenStream) -> Result<(), TestError> {
     doctest_with_std(cxx_code, header_code, rust_code, None)
 }
@@ -421,7 +416,6 @@ pub fn build_from_folder(
         .include(folder)
         .include(folder.join("demo"));
     build_cpp(b, "autocxx-demo").map_err(TestError::CppBuild)?;
-    // use the trybuild crate to build the Rust file.
     acquire_lane()
         .build(
             &target_dir,
@@ -442,7 +436,7 @@ pub fn build_from_folder(
 /// directory of its own, holding its own copy of the fixture dependencies. Two
 /// lanes cannot share one, for two independent reasons - cargo takes an
 /// exclusive lock on a build directory, so the second build would wait rather
-/// than overlap, and trybuild runs `cargo clean --package` before each fixture,
+/// than overlap, and each fixture build starts with `cargo clean --package`,
 /// which in a shared directory would delete a build another lane was in the
 /// middle of.
 ///
@@ -458,7 +452,7 @@ const LANES_VAR: &str = "AUTOCXX_FIXTURE_LANES";
 
 /// The lanes not currently building something, and whoever is waiting for one.
 struct LanePool {
-    free: Mutex<Vec<LinkableTryBuilder>>,
+    free: Mutex<Vec<LaneDirs>>,
     freed: Condvar,
 }
 
@@ -480,7 +474,7 @@ struct LanePool {
 fn acquire_lane() -> Lane {
     static POOL: OnceCell<LanePool> = OnceCell::new();
     let pool = POOL.get_or_init(|| LanePool {
-        free: Mutex::new(LinkableTryBuilder::lanes()),
+        free: Mutex::new(LaneDirs::lanes()),
         freed: Condvar::new(),
     });
     let mut free = pool.free.lock().unwrap_or_else(PoisonError::into_inner);
@@ -505,12 +499,12 @@ fn acquire_lane() -> Lane {
 struct Lane {
     pool: &'static LanePool,
     /// Taken out only by `Drop`, which is the one place it may be `None`.
-    builder: Option<LinkableTryBuilder>,
+    builder: Option<LaneDirs>,
 }
 
 impl std::ops::Deref for Lane {
-    type Target = LinkableTryBuilder;
-    fn deref(&self) -> &LinkableTryBuilder {
+    type Target = LaneDirs;
+    fn deref(&self) -> &LaneDirs {
         self.builder
             .as_ref()
             .expect("a lane leaves its guard only as the guard is dropped")
@@ -541,7 +535,7 @@ impl Drop for Lane {
 /// the same rustc flags, since a change in those rebuilds all of a fixture's
 /// dependencies. That is now true by construction - see [`fixture_rustflags`],
 /// which no longer names this directory or any other.
-struct LinkableTryBuilder {
+struct LaneDirs {
     /// Directory in which we'll keep any linkable libraries
     temp_dir: TempDir,
     /// The cargo build directory this lane's fixtures are built in, which is
@@ -549,27 +543,17 @@ struct LinkableTryBuilder {
     build_dir: PathBuf,
 }
 
-impl LinkableTryBuilder {
+impl LaneDirs {
     /// The lanes, built once for the process.
     ///
     /// The directories are named by number, not after the process, so that a
     /// second test binary reuses what the first one built - which is the point,
     /// since what is in them is the fixture dependencies.
     ///
-    /// Two suite processes running at the same time against one target directory
-    /// therefore share a lane's trybuild project, where each fixture starts with
-    /// a `cargo clean --package`. Within one `cargo test` invocation that cannot
-    /// happen: cargo runs test binaries one after another, so this suite, the
-    /// `builder_e2e_test` binary and `autocxx-gen`'s `cmd_test` never overlap.
-    /// Independent invocations - two `cargo test`s at once, or a suite alongside
-    /// the mdbook preprocessor - are not covered by that, and fall back on
-    /// trybuild's own lock on the project directory (`Lock::acquire` in its
-    /// `run.rs`), held across the whole run. That lock is best-effort: a lock
-    /// file with a heartbeat, broken by anyone who finds it 1.5 seconds stale,
-    /// and skipped entirely where the filesystem will not support it
-    /// (`flock.rs`). So two suites at once against one target directory is
-    /// unsupported here rather than merely slow.
-    fn lanes() -> Vec<LinkableTryBuilder> {
+    /// Two suite processes at once against one target directory share these
+    /// lanes and are not supported. Within one `cargo test` invocation they
+    /// cannot overlap: cargo runs test binaries one after another.
+    fn lanes() -> Vec<LaneDirs> {
         let count = match std::env::var(LANES_VAR) {
             Ok(count) => count
                 .parse()
@@ -581,15 +565,17 @@ impl LinkableTryBuilder {
             ),
         };
         assert!(count > 0, "{LANES_VAR} has to leave at least one lane");
-        // Beside the fixture project trybuild will create, so that emptying the
-        // suite's `tests` directory - which is what anyone short of disk space
-        // does - empties these too.
-        let lanes = workspace_target_dir().join("tests").join("fixture-lanes");
+        // Under `tests`, so that emptying it - which is what anyone short of
+        // disk space does - empties these too.
+        let lanes = workspace_dirs()
+            .target_dir
+            .join("tests")
+            .join("fixture-lanes");
         (0..count)
             .map(|lane| {
                 let build_dir = lanes.join(lane.to_string());
                 std::fs::create_dir_all(&build_dir).unwrap();
-                LinkableTryBuilder {
+                LaneDirs {
                     temp_dir: tempdir().unwrap(),
                     build_dir,
                 }
@@ -614,10 +600,8 @@ impl LinkableTryBuilder {
         }
     }
 
-    /// Builds `rs_path` using trybuild. On failure, the `Err` carries the report
-    /// trybuild printed - i.e. rustc's diagnostics - because that is the only
-    /// place they exist, and without them a build failure (particularly one that
-    /// only reproduces on one platform's CI) is impossible to diagnose.
+    /// Builds `rs_path` and runs it. The `Err` is the report: rustc's
+    /// diagnostics, or what the fixture printed when it failed.
     #[allow(clippy::too_many_arguments)]
     fn build<P1: AsRef<Path>, P2: AsRef<Path>>(
         &self,
@@ -642,30 +626,33 @@ impl LinkableTryBuilder {
             );
         }
         let asan = std::env::var_os("AUTOCXX_ASAN").is_some();
-        run_trybuild(
+        let rustflags = fixture_rustflags(asan);
+        let rs_find_env = rs_find_env(rs_find_mode, self.temp_dir.path());
+        fixture::FixtureBuild {
             rs_path,
-            &fixture_rustflags(asan),
-            self.temp_dir.path(),
-            &self.build_dir,
-            &rs_find_env(rs_find_mode, self.temp_dir.path()),
-        )
+            rustflags: &rustflags,
+            link_search: self.temp_dir.path(),
+            lane_dir: &self.build_dir,
+            rs_find_env: &rs_find_env,
+        }
+        .build_and_run()
     }
 }
 
-/// Where cargo puts this workspace's build output.
+/// Where cargo puts this workspace's build output, and the workspace's root.
 ///
-/// Asked of cargo rather than worked out from `CARGO_TARGET_DIR` and the
-/// workspace root, because those two are not the whole answer - `build.target-dir`
-/// in a cargo config is a third - and because this is the same question trybuild
-/// asks, the same way, so the lane directories land beside the fixture project
-/// rather than somewhere cargo has been configured out of.
-///
-/// Asked from the fixture package's directory, not this process's, because the
-/// harness is also run from the mdbook preprocessor, whose working directory is
-/// wherever the book is being built.
-fn workspace_target_dir() -> &'static Path {
-    static TARGET_DIR: OnceCell<PathBuf> = OnceCell::new();
-    TARGET_DIR.get_or_init(|| {
+/// Asked of cargo, because `CARGO_TARGET_DIR` and the workspace root are not
+/// the whole answer - `build.target-dir` in a cargo config is a third. Asked
+/// from the fixture package's directory, not this process's, because the
+/// mdbook preprocessor runs wherever the book is being built.
+struct WorkspaceDirs {
+    target_dir: PathBuf,
+    root: PathBuf,
+}
+
+fn workspace_dirs() -> &'static WorkspaceDirs {
+    static DIRS: OnceCell<WorkspaceDirs> = OnceCell::new();
+    DIRS.get_or_init(|| {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
         let output = std::process::Command::new(&cargo)
             .args(["metadata", "--no-deps", "--format-version=1"])
@@ -686,9 +673,13 @@ fn workspace_target_dir() -> &'static Path {
         );
         let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|err| panic!("`cargo metadata` was not readable JSON: {err}"));
-        match metadata["target_directory"].as_str() {
+        let dir = |key: &str| match metadata[key].as_str() {
             Some(dir) => PathBuf::from(dir),
-            None => panic!("`cargo metadata` named no target_directory"),
+            None => panic!("`cargo metadata` named no {key}"),
+        };
+        WorkspaceDirs {
+            target_dir: dir("target_directory"),
+            root: dir("workspace_root"),
         }
     })
 }
@@ -697,7 +688,7 @@ fn workspace_target_dir() -> &'static Path {
 /// element.
 ///
 /// These REPLACE whatever RUSTFLAGS the run was started with, so a choice made
-/// there has to be restated here or the child falls back to the profile
+/// there has to be restated here or the fixture falls back to the profile
 /// default - for debug info, the dev profile's 2. `=1` is what CI asks of
 /// workspace builds, for reasons that hold here too: the file and line in a
 /// panic backtrace, which is how a fixture that builds and then fails at
@@ -712,15 +703,11 @@ fn workspace_target_dir() -> &'static Path {
 /// staging directory used to be here, as a `-L`, and it varies - see
 /// [`FIXTURE_LINK_SEARCH_VAR`] for where it went instead.
 ///
-/// `--cfg trybuild -A dead_code` is trybuild's own contribution, restated here
-/// for the reason given in [`encoded_rustflags`].
-///
-/// No `-Dwarnings`: fixtures are not warning-clean and are not meant to be. The
-/// one fixture which holds the code autocxx *generates* to that standard asks for
-/// it with a crate-level attribute instead, which leaves these flags - and so
-/// every fixture's dependencies - alone. See
-/// `test_generated_code_is_warning_free`, which records what the `dead_code`
-/// allow above does to it.
+/// `-A dead_code`: a fixture binds more than it calls. No `-Dwarnings`:
+/// fixtures are not warning-clean and are not meant to be; the one fixture
+/// held to that standard asks with a crate-level attribute, which leaves these
+/// flags - and so every fixture's dependencies - alone. See
+/// `test_generated_code_is_warning_free`.
 fn fixture_rustflags(asan: bool) -> Vec<OsString> {
     let mut flags = vec![OsString::from("-Cdebuginfo=1")];
     if asan {
@@ -734,34 +721,17 @@ fn fixture_rustflags(asan: bool) -> Vec<OsString> {
             .map(OsString::from),
         );
     }
-    flags.extend(["--cfg", "trybuild", "-A", "dead_code"].map(OsString::from));
+    flags.extend(["-A", "dead_code"].map(OsString::from));
     flags
 }
 
 /// Joins flags with the `0x1f` separator `CARGO_ENCODED_RUSTFLAGS` uses.
 ///
-/// That variable rather than `RUSTFLAGS`, which cargo splits on whitespace with
-/// no quoting or escaping of any kind. That used to be the whole reason: the
-/// `-L` naming the staging directory could not be expressed there at all once
-/// the path contained a space, and a Windows profile under `C:\Users\First
-/// Last` or a `TMPDIR` with a space in it gave `error: multiple input filenames
-/// provided`, every fixture, always. No path goes through here any more - see
-/// [`FIXTURE_LINK_SEARCH_VAR`] - but the second reason below stands on its own,
-/// and a channel with no splitting rule keeps the question from coming back.
-///
-/// Cargo takes extra flags from exactly one of four sources - the first of
-/// `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, `target.*.rustflags`,
-/// `build.rustflags` that is set - and never merges them. That is why
-/// [`fixture_rustflags`] ends with `--cfg trybuild -A dead_code`: trybuild adds
-/// those two itself, by reading `$RUSTFLAGS` and re-exporting it with them
-/// appended (1.0.81 `src/rustflags.rs`) and by writing them into the fixture
-/// crate's `build.rustflags`, and taking the encoded channel makes cargo ignore
-/// both. Restating them keeps what rustc sees identical. The dependency is
-/// pinned to `=1.0.81` - see `Cargo.toml` - so that list cannot change
-/// underneath this.
-///
-/// `RUSTFLAGS` is cleared from the child rather than left for cargo to ignore,
-/// so that only one answer to the question is present.
+/// Not `RUSTFLAGS`, which cargo splits on whitespace with no quoting, so an
+/// argument containing a space would not survive it. Cargo takes extra flags
+/// from exactly one of `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`,
+/// `target.*.rustflags` and `build.rustflags`, never merging them, so
+/// `RUSTFLAGS` is cleared from the build to leave one answer.
 fn encoded_rustflags(flags: &[OsString]) -> OsString {
     let mut encoded = OsString::new();
     for (i, flag) in flags.iter().enumerate() {
@@ -805,34 +775,10 @@ fn rs_find_env(rs_find_mode: RsFindMode, temp_dir: &Path) -> RsFindEnv {
     }
 }
 
-/// Name of the binary this harness runs to build generated Rust code. It is a
-/// `[[bin]]` of this same crate, so cargo builds it into the profile directory
-/// of whatever target directory is in use. See [`find_trybuild_child_bin`] for
-/// how it is located from there.
-const TRYBUILD_CHILD_BIN_NAME: &str = "autocxx-trybuild-child";
-
-/// Carries the path of the Rust file to build. Its presence is what puts the
-/// child binary into build mode.
-const TRYBUILD_CHILD_RS_PATH: &str = "AUTOCXX_TRYBUILD_CHILD_RS_PATH";
-
 /// The package whose `[dependencies]` become every fixture's.
 ///
-/// trybuild builds a fixture as a crate of its own, and composes that crate's
-/// manifest out of the dependencies of the package `CARGO_MANIFEST_DIR` names.
-/// Unset, that is whichever package is running the test - this harness, or
-/// `autocxx-gen`, or the mdbook preprocessor - so each fixture was built
-/// against that package's entire dependency set. For this harness that meant
-/// the engine and the bindgen vendored into it, `syn`, `cc`, `tempfile`,
-/// `env_logger`; for `autocxx-gen`, `clap` and `miette`. No fixture names any
-/// of them, and each caller paid for its own copy in its own trybuild project
-/// directory.
-///
-/// `autocxx-fixture-deps` lists what a fixture does name, so pointing every
-/// caller at it both shrinks that build and makes it one build rather than
-/// three.
-///
-/// Taken from this crate's manifest directory at compile time. The runtime
-/// value cannot be used: it belongs to whoever is running.
+/// Taken from this crate's manifest directory at compile time: the runtime
+/// value belongs to whoever is running. See `fixture.rs`.
 const FIXTURE_PACKAGE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixture-deps");
 
 /// Tells the fixture where the library staged for it is.
@@ -850,319 +796,10 @@ const FIXTURE_PACKAGE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixture-
 /// dependencies are compiled once.
 const FIXTURE_LINK_SEARCH_VAR: &str = "AUTOCXX_FIXTURE_LINK_SEARCH";
 
-/// Printed by the child the moment it enters build mode, so that the parent can
-/// tell "the build ran and succeeded" apart from "whatever ran under that name
-/// was not the child, and did nothing at all". Without it a missing or wrong
-/// child would look exactly like a passing test.
-const TRYBUILD_CHILD_SENTINEL: &str = "@@ autocxx trybuild child running @@";
-
-/// Body of the `autocxx-trybuild-child` binary: builds the Rust file named by
-/// the `AUTOCXX_TRYBUILD_CHILD_RS_PATH` environment variable, and returns `true`
-/// if it did. `false` means the variable was unset, so nobody asked for a build
-/// and the caller has nothing to do.
-///
-/// It lives here, rather than in the binary, so that both ends of the protocol -
-/// the variable, the sentinel, what an exit status means - are written down
-/// once, next to the code that starts the child.
-#[doc(hidden)]
-pub fn run_trybuild_child_if_requested() -> bool {
-    let rs_path = match std::env::var_os(TRYBUILD_CHILD_RS_PATH) {
-        Some(rs_path) => PathBuf::from(rs_path),
-        None => return false,
-    };
-    // Before anything is allowed to spawn a process. trybuild's cargo, and every
-    // rustc and build script under it, inherit this environment, and nothing
-    // underneath a build has any business being told to start one of its own.
-    std::env::remove_var(TRYBUILD_CHILD_RS_PATH);
-    println!("{TRYBUILD_CHILD_SENTINEL}");
-    let test_cases = trybuild::TestCases::new();
-    test_cases.pass(rs_path);
-    // `TestCases` runs the build - and panics if it fails - when it drops. The
-    // panic is deliberately not caught: it is what gives this process the
-    // non-zero exit status that tells the parent the build failed.
-    drop(test_cases);
-    true
-}
-
-/// Builds `rs_path` with trybuild in a child process, and on failure returns the
-/// child's output - i.e. rustc's diagnostics as trybuild rendered them.
-///
-/// The build has to happen in a separate process because of where trybuild's
-/// report goes. trybuild prints it through its *own* `println!` macro
-/// (`trybuild::term`), which writes to a `termcolor::StandardStream::stderr` and
-/// therefore straight to file descriptor 2. libtest's per-test output capture is
-/// a thread-local that only `std::io::_print`/`_eprint` - the *std* `print!` and
-/// `eprint!` macros - consult, so trybuild's diagnostics bypass it entirely:
-/// they land in the raw process stderr, unattributed to any test and nowhere
-/// near the `failures:` block that names the test which produced them. On a
-/// suite this size that makes a build failure effectively undiagnosable, which
-/// is exactly the position a platform-specific CI failure leaves you in.
-///
-/// Giving the build its own process is what makes capturing it safe. Redirecting
-/// this process's own fd 2 would be much less code, but fd 2 is process-global
-/// and these tests run in parallel while spawning compiler children constantly,
-/// so it would swallow output belonging to unrelated tests. A child's pipe
-/// belongs to that child alone.
-///
-/// The child is the [`TRYBUILD_CHILD_BIN_NAME`] binary, whose entire job this
-/// is. It used to be this same executable re-entered, which meant every test
-/// binary had to expose a pseudo-test for the harness to filter on - and then
-/// carry it in every listing of its tests, and in every ignored count, forever.
-fn run_trybuild(
-    rs_path: &Path,
-    rustflags: &[OsString],
-    link_search: &Path,
-    build_dir: &Path,
-    rs_find_env: &[(String, OsString)],
-) -> Result<(), String> {
-    let child_bin = match find_trybuild_child_bin() {
-        Ok(child_bin) => child_bin,
-        Err(reason) => {
-            return build_in_process(
-                rs_path,
-                rustflags,
-                link_search,
-                build_dir,
-                rs_find_env,
-                &reason,
-            )
-        }
-    };
-    let mut cmd = std::process::Command::new(child_bin);
-    cmd.env(TRYBUILD_CHILD_RS_PATH, rs_path)
-        .env("CARGO_MANIFEST_DIR", FIXTURE_PACKAGE_DIR)
-        .env(FIXTURE_LINK_SEARCH_VAR, link_search)
-        // What makes this lane's builds independent of the others': trybuild
-        // takes its project directory, and the build directory under it, from
-        // what cargo reports here.
-        .env("CARGO_TARGET_DIR", build_dir)
-        .env("CARGO_ENCODED_RUSTFLAGS", encoded_rustflags(rustflags))
-        .env_remove("RUSTFLAGS")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    // Clear the lot before setting what this build wants, so that a variable
-    // inherited from our own environment cannot redirect the child.
-    for key in RS_FIND_KEYS {
-        cmd.env_remove(key);
-    }
-    for (key, value) in rs_find_env {
-        cmd.env(key, value);
-    }
-    let output = match cmd.output() {
-        Ok(output) => output,
-        Err(err) => {
-            return build_in_process(
-                rs_path,
-                rustflags,
-                link_search,
-                build_dir,
-                rs_find_env,
-                &format!("the `{TRYBUILD_CHILD_BIN_NAME}` helper could not be run ({err})"),
-            )
-        }
-    };
-    let mut report = String::from_utf8_lossy(&output.stdout).into_owned();
-    report.push_str(&String::from_utf8_lossy(&output.stderr));
-    if !report.contains(TRYBUILD_CHILD_SENTINEL) {
-        // Whatever ran never announced itself as the child, so its exit status
-        // says nothing about the build and must not be trusted.
-        return build_in_process(
-            rs_path,
-            rustflags,
-            link_search,
-            build_dir,
-            rs_find_env,
-            &format!(
-                "the executable found as `{TRYBUILD_CHILD_BIN_NAME}` did not announce \
-                 itself as this harness's child process, so it is not the helper this \
-                 harness expects"
-            ),
-        );
-    }
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(summarize_rs_build_failure(&report))
-    }
-}
-
-/// How far above the running executable to look for the helper. Cargo's classic
-/// layout needs two levels - a test binary sits in `<profile>/deps` and the
-/// helper in `<profile>` - but the per-unit layout cargo uses on nightly puts
-/// that same test binary in `<profile>/build/<package>/<hash>/out`, five levels
-/// down. Eight leaves room for the layout to change again without the search
-/// wandering out of the target directory.
-const TRYBUILD_CHILD_SEARCH_DEPTH: usize = 8;
-
-/// Locates the [`TRYBUILD_CHILD_BIN_NAME`] binary.
-///
-/// Cargo hands a package's own test binaries the path to each of its binaries in
-/// `CARGO_BIN_EXE_<name>`, and that is the answer whenever there is one: it is
-/// cargo's own, so no layout of the target directory can invalidate it. Only the
-/// test targets of the crate that *owns* the helper get it, though, and the
-/// harness is also used from another package's tests and from the mdbook
-/// preprocessor - so failing that, look for the file, from the running
-/// executable's own directory upwards.
-///
-/// Nothing here reads a variable that this process might have set for itself.
-/// The harness and its tests write to the environment (`OUT_DIR`,
-/// `CARGO_ENCODED_RUSTFLAGS`, the `AUTOCXX_RS*` family) while other tests are
-/// running, and a search that
-/// consulted those would find whatever the last test happened to leave behind.
-///
-/// The `Err` is the reason to show whoever ends up reading a build failure
-/// without diagnostics, so it says what would have to be built to get them.
-fn find_trybuild_child_bin() -> Result<PathBuf, String> {
-    let file_name = format!("{TRYBUILD_CHILD_BIN_NAME}{}", std::env::consts::EXE_SUFFIX);
-    // Checked rather than trusted: an inherited value could name a binary from
-    // some other build, and falling through to the search is better than running
-    // whatever that is.
-    let from_cargo = std::env::var_os(format!("CARGO_BIN_EXE_{TRYBUILD_CHILD_BIN_NAME}"))
-        .map(PathBuf::from)
-        .filter(|path| path.is_file());
-    if let Some(child_bin) = from_cargo {
-        return Ok(child_bin);
-    }
-    let current_exe = std::env::current_exe()
-        .map_err(|err| format!("this executable's own path could not be determined ({err})"))?;
-    let dir = current_exe.parent().ok_or_else(|| {
-        format!(
-            "this executable's own path ({}) names no directory to look in",
-            current_exe.display()
-        )
-    })?;
-    find_bin_in_ancestors(dir, &file_name).ok_or_else(|| {
-        format!(
-            "cargo did not say where the `{TRYBUILD_CHILD_BIN_NAME}` helper is, and there is \
-             no `{file_name}` in {} or the {} directories above it. It is a binary of the \
-             `autocxx-integration-tests` package, which cargo builds only when asked to build \
-             that package - so a run confined to some other package, such as \
-             `cargo test -p autocxx-gen`, does not have it. Building the \
-             `autocxx-integration-tests` package (in this workspace, \
-             `cargo build -p autocxx-integration-tests`) puts it there",
-            dir.display(),
-            TRYBUILD_CHILD_SEARCH_DEPTH - 1
-        )
-    })
-}
-
-/// The first `<ancestor>/<file_name>` that is a file, starting at `dir` itself
-/// and climbing at most [`TRYBUILD_CHILD_SEARCH_DEPTH`] directories.
-fn find_bin_in_ancestors(dir: &Path, file_name: &str) -> Option<PathBuf> {
-    dir.ancestors()
-        .take(TRYBUILD_CHILD_SEARCH_DEPTH)
-        .map(|ancestor| ancestor.join(file_name))
-        .find(|candidate| candidate.is_file())
-}
-
-/// Last resort for when the child cannot be run: build here, the way this
-/// harness always used to. The diagnostics go wherever trybuild puts them and
-/// cannot be recovered, so the error says why.
-fn build_in_process(
-    rs_path: &Path,
-    rustflags: &[OsString],
-    link_search: &Path,
-    build_dir: &Path,
-    rs_find_env: &[(String, OsString)],
-    reason: &str,
-) -> Result<(), String> {
-    // Say so, once per process. Losing the compiler's diagnostics is the whole
-    // thing the child process exists to prevent, and a build that then passes
-    // says nothing at all - so whoever eventually hits a failure here would have
-    // to work out from scratch why it came without them.
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        // Written straight to the process's stderr, not via eprintln!:
-        // libtest's per-test capture hooks the std macros, so under
-        // `cargo test` the macro form would land in a captured buffer
-        // that is only shown for failing tests - and the whole point is
-        // to be seen before anything fails. Write errors are ignored;
-        // a warning that cannot be delivered has nowhere better to go.
-        use std::io::Write;
-        let _ = writeln!(
-            std::io::stderr(),
-            "warning: building generated Rust in this process, without capturing \
-             the compiler's diagnostics, because {reason}."
-        );
-    });
-    // Unlike the child, this has to go through the process environment, which
-    // there is only one of - so this path takes a lock of its own. Holding a
-    // lane is not enough: lanes are what let two fixture builds overlap, and two
-    // of these overlapping would each see the other's variables.
-    static IN_PROCESS: OnceCell<Mutex<()>> = OnceCell::new();
-    let _serialized = IN_PROCESS
-        .get_or_init(|| Mutex::new(()))
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    // The variables are visible to the rest of the process for as long as this
-    // takes, so each is put back afterwards, on the panicking path too. Leaving
-    // `CARGO_ENCODED_RUSTFLAGS` behind would be worse than leaving `RUSTFLAGS`
-    // behind: it outranks `RUSTFLAGS`, so a later unrelated build that set its
-    // own would silently keep getting these instead. `CARGO_MANIFEST_DIR` is on
-    // the list for the same reason - it is what the rest of this process is
-    // told its own package is.
-    let restore_env = [
-        (
-            "CARGO_ENCODED_RUSTFLAGS",
-            std::env::var_os("CARGO_ENCODED_RUSTFLAGS"),
-        ),
-        ("RUSTFLAGS", std::env::var_os("RUSTFLAGS")),
-        ("CARGO_MANIFEST_DIR", std::env::var_os("CARGO_MANIFEST_DIR")),
-        (
-            FIXTURE_LINK_SEARCH_VAR,
-            std::env::var_os(FIXTURE_LINK_SEARCH_VAR),
-        ),
-        ("CARGO_TARGET_DIR", std::env::var_os("CARGO_TARGET_DIR")),
-    ];
-    std::env::set_var("CARGO_MANIFEST_DIR", FIXTURE_PACKAGE_DIR);
-    std::env::set_var(FIXTURE_LINK_SEARCH_VAR, link_search);
-    std::env::set_var("CARGO_TARGET_DIR", build_dir);
-    std::env::set_var("CARGO_ENCODED_RUSTFLAGS", encoded_rustflags(rustflags));
-    std::env::remove_var("RUSTFLAGS");
-    for key in RS_FIND_KEYS {
-        std::env::remove_var(key);
-    }
-    for (key, value) in rs_find_env {
-        std::env::set_var(key, value);
-    }
-    // `TestCases` runs the build, and panics if it fails, when it drops - so the
-    // drop has to happen inside the `catch_unwind`.
-    let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        let test_cases = trybuild::TestCases::new();
-        test_cases.pass(rs_path);
-    }));
-    for (key, value) in restore_env {
-        match value {
-            Some(value) => std::env::set_var(key, value),
-            None => std::env::remove_var(key),
-        }
-    }
-    match outcome {
-        Ok(()) => Ok(()),
-        Err(_) => Err(format!(
-            "the generated Rust failed to build. The compiler's diagnostics could \
-             not be captured because {reason}, so trybuild printed them to this \
-             process's stderr - look for them there."
-        )),
-    }
-}
-
 /// Build failures can run to thousands of lines once every warning in the
 /// generated code is included. Keep the tail, which is where the errors and any
 /// summary are.
 const MAX_DIAGNOSTIC_LINES: usize = 200;
-
-fn summarize_rs_build_failure(child_output: &str) -> String {
-    let lines: Vec<&str> = child_output
-        .lines()
-        // Our own handshake with the child, of no interest to whoever is reading
-        // the failure.
-        .filter(|line| line.trim() != TRYBUILD_CHILD_SENTINEL)
-        .collect();
-    keep_last_lines(&lines)
-        .unwrap_or_else(|| "the build failed, but the child process printed nothing.".to_string())
-}
 
 /// The last [`MAX_DIAGNOSTIC_LINES`] of `lines`, without the blank lines at
 /// either end, and saying how many were dropped off the front. `None` if there
@@ -1189,7 +826,7 @@ fn keep_last_lines(lines: &[&str]) -> Option<String> {
 /// it returns says only "command did not execute successfully" and repeats the
 /// command line. A C++ build failure therefore used to arrive with no
 /// indication of what the compiler had objected to: the same hole the Rust side
-/// had before this harness started capturing trybuild's output, and the reason
+/// had before this harness started capturing rustc's output, and the reason
 /// a test could assert that the C++ build failed but never assert *why*.
 ///
 /// So, on failure, compile each source again here, with as close a command as
@@ -1467,9 +1104,9 @@ pub fn run_test_expect_fail_with_error_ex(
 /// `main` - a `#[subclass]` struct and its trait impls, say.
 ///
 /// The failure a test pins this way need not be a build failure: the harness
-/// builds the generated Rust in a child process and runs it, so a test whose
+/// builds the generated Rust and runs it, so a test whose
 /// C++ is *meant* to kill the process at runtime lands here too, and the
-/// child's own output is part of what `expected` is matched against. See
+/// fixture's own output is part of what `expected` is matched against. See
 /// `test_throwing_copy_constructor_terminates_the_process`.
 pub fn run_test_expect_fail_with_errors_ex(
     cxx_code: &str,
@@ -1545,9 +1182,9 @@ pub enum TestError {
     /// C++ compiler's diagnostics as `build_cpp` recovered them, truncated to
     /// the last `MAX_DIAGNOSTIC_LINES` lines.
     CppBuild(String),
-    /// The generated Rust code failed to build. Carries rustc's diagnostics as
-    /// trybuild rendered them, truncated to the last `MAX_DIAGNOSTIC_LINES`
-    /// lines.
+    /// The generated Rust code failed to build, or built and then failed when
+    /// run. Carries rustc's diagnostics or the fixture's output, truncated to
+    /// the last `MAX_DIAGNOSTIC_LINES` lines.
     RsBuild(String),
     NoRs,
     RsFileOpen(std::io::Error),
@@ -1734,7 +1371,7 @@ pub fn do_run_test_manual(
     if KEEP_TEMPDIRS {
         println!("Generated .rs files: {generated_rs_files:?}");
     }
-    // Step 8: use the trybuild crate to build the Rust file.
+    // Step 8: build the Rust file and run it.
     let r = acquire_lane().build(
         &target_dir,
         "autocxx-demo",
@@ -1786,95 +1423,17 @@ impl BuilderModifierFns for ForceWrapperGeneration {
     }
 }
 
-/// Tests for how the harness finds the process it builds generated Rust in.
-///
-/// These build directory trees by hand rather than looking at a real one,
-/// because the shapes that matter are cargo's and change between releases: the
-/// per-unit layout below is the one cargo started using on nightly, where a test
-/// binary that used to sit in `<profile>/deps` is five directories further down.
+/// Tests for the rustc flags a fixture is built with.
 #[cfg(test)]
 mod tests {
-    use super::{
-        encoded_rustflags, find_bin_in_ancestors, find_trybuild_child_bin, fixture_rustflags,
-        OsString, TRYBUILD_CHILD_SEARCH_DEPTH,
-    };
+    use super::{encoded_rustflags, fixture_rustflags, OsString};
     use std::path::MAIN_SEPARATOR;
-    use tempfile::tempdir;
-
-    /// Lays out `dirs` under a temporary root and puts `helper` in the root's
-    /// `debug` directory, the way cargo puts a package's binaries there.
-    fn profile_dir_with(exe_dir: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let root = tempdir().unwrap();
-        let profile = root.path().join("target").join("debug");
-        std::fs::create_dir_all(profile.join(exe_dir)).unwrap();
-        std::fs::write(profile.join("autocxx-trybuild-child"), "").unwrap();
-        let exe_dir = profile.join(exe_dir);
-        (root, exe_dir)
-    }
-
-    #[test]
-    fn finds_the_helper_in_cargos_classic_layout() {
-        let (_root, exe_dir) = profile_dir_with("deps");
-        assert!(find_bin_in_ancestors(&exe_dir, "autocxx-trybuild-child").is_some());
-    }
-
-    /// The layout that broke this: `<profile>/build/<package>/<hash>/out`.
-    #[test]
-    fn finds_the_helper_in_cargos_per_unit_layout() {
-        let (_root, exe_dir) = profile_dir_with("build/autocxx-integration-tests/8966641ba8/out");
-        assert!(find_bin_in_ancestors(&exe_dir, "autocxx-trybuild-child").is_some());
-    }
-
-    /// The search is bounded, so that a stray file further up the filesystem is
-    /// never mistaken for the helper. The tree here is deeper than
-    /// [`TRYBUILD_CHILD_SEARCH_DEPTH`], and raising that would rightly break it.
-    #[test]
-    fn does_not_climb_out_of_the_target_directory() {
-        let root = tempdir().unwrap();
-        let mut deep = root.path().to_owned();
-        for level in 0..=TRYBUILD_CHILD_SEARCH_DEPTH {
-            deep.push(format!("level{level}"));
-        }
-        std::fs::create_dir_all(&deep).unwrap();
-        std::fs::write(root.path().join("autocxx-trybuild-child"), "").unwrap();
-        assert!(find_bin_in_ancestors(&deep, "autocxx-trybuild-child").is_none());
-    }
-
-    #[test]
-    fn does_not_mistake_a_directory_for_the_helper() {
-        let root = tempdir().unwrap();
-        std::fs::create_dir_all(root.path().join("autocxx-trybuild-child")).unwrap();
-        assert!(find_bin_in_ancestors(root.path(), "autocxx-trybuild-child").is_none());
-    }
-
-    /// The harness and its tests write to the environment while other tests are
-    /// running, so discovery must not depend on anything they could have left
-    /// there. `OUT_DIR` is the one that names a directory of exactly the shape
-    /// the helper lives in, and `gen/cmd`'s tests set it to a temporary
-    /// directory of their own.
-    #[test]
-    fn a_polluted_environment_does_not_change_what_is_found() {
-        let before = find_trybuild_child_bin();
-        let elsewhere = tempdir().unwrap();
-        let restore = std::env::var_os("OUT_DIR");
-        std::env::set_var("OUT_DIR", elsewhere.path());
-        let polluted = find_trybuild_child_bin();
-        match restore {
-            Some(restore) => std::env::set_var("OUT_DIR", restore),
-            None => std::env::remove_var("OUT_DIR"),
-        }
-        assert_eq!(
-            before.as_ref().map(|found| found.as_path()),
-            polluted.as_ref().map(|found| found.as_path()),
-            "OUT_DIR changed where the helper was looked for"
-        );
-    }
 
     /// The arguments cargo will hand rustc: what the harness composed, put
     /// through the encoding and taken back out again. Compared as a list rather
     /// than as one joined string, because joining is exactly what loses the
-    /// boundaries these tests are about - `["--cfg trybuild"]` and `["--cfg",
-    /// "trybuild"]` join to the same thing and encode to different ones.
+    /// boundaries these tests are about - `["-A dead_code"]` and `["-A",
+    /// "dead_code"]` join to the same thing and encode to different ones.
     fn decoded(flags: &[OsString]) -> Vec<String> {
         encoded_rustflags(flags)
             .to_str()
@@ -1935,15 +1494,12 @@ mod tests {
         }
     }
 
-    /// Exactly the arguments this harness passed when it composed `$RUSTFLAGS`
-    /// by hand and cargo split it again, less the search path - including the
-    /// two trybuild used to append for us, which the encoded channel makes
-    /// cargo ignore.
+    /// Exactly the arguments a fixture builds with.
     #[test]
     fn the_flags_are_the_ones_a_fixture_always_built_with() {
         assert_eq!(
             decoded(&fixture_rustflags(false)),
-            ["-Cdebuginfo=1", "--cfg", "trybuild", "-A", "dead_code"]
+            ["-Cdebuginfo=1", "-A", "dead_code"]
         );
         assert_eq!(
             decoded(&fixture_rustflags(true)),
@@ -1953,8 +1509,6 @@ mod tests {
                 "sanitizer=address",
                 "-Clinker=clang++",
                 "-Clink-arg=-fuse-ld=lld",
-                "--cfg",
-                "trybuild",
                 "-A",
                 "dead_code"
             ]

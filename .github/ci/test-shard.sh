@@ -24,7 +24,7 @@
 #
 # One test process per runner, as with a plain `cargo test`: the suite's
 # fixture lanes are directories shared by every process using the target
-# directory (integration-tests/src/lib.rs, `LinkableTryBuilder::lanes`), so two
+# directory (integration-tests/src/lib.rs, `LaneDirs::lanes`), so two
 # at once would corrupt each other's builds.
 #
 # bash 3.2 compatible: it is what macOS runs as `bash`.
@@ -156,8 +156,7 @@ done < "$work/selection"
 
 if [ "$shard" -eq 1 ]; then
     echo "Workspace tests outside the integration suite (shard 1 only)"
-    # Everything an unsharded run builds, examples and helper binaries
-    # included: autocxx-gen's cmd_test needs $package's autocxx-trybuild-child.
+    # Everything an unsharded run builds, examples and binaries included.
     ws --no-run ||
         problem "Building the workspace's tests failed; see the output above."
     if [ ${#rest[@]} -gt 0 ]; then

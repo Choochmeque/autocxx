@@ -64,7 +64,7 @@ package() {
 }
 packages=(
     "$(package autocxx-integration-tests "$(target lib autocxx_integration_tests true true)" \
-        "$(target bin autocxx-trybuild-child false)" "$(target test integration_tests)" \
+        "$(target bin some-helper false)" "$(target test integration_tests)" \
         "$(target test builder_e2e_test)")"
     "$(package autocxx-gen "$(target bin autocxx-gen)" "$(target test cmd_test)")"
     "$(package autocxx-macro "$(target proc-macro autocxx_macro true true)")"
@@ -126,7 +126,7 @@ check "shard 1 runs the doctests" \
 check "no target of an excluded package is requested" \
     "$(cat "$work"/log.* | grep -c extra_test)" 0
 check "no target with test = false is requested" \
-    "$(cat "$work"/log.* | grep -c trybuild-child)" 0
+    "$(cat "$work"/log.* | grep -c some-helper)" 0
 check "shards 2 and 3 run only the suite" \
     "$(cat "$work/log.2" "$work/log.3" | grep '^test ' | grep -v -c -e '--test integration_tests')" 0
 check "batches fit a Windows command line" \

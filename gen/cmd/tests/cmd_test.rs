@@ -347,11 +347,6 @@ fn test_gen() -> Result<(), Box<dyn std::error::Error>> {
 /// A no-op unless `AUTOCXX_ASAN` is set, exactly as the integration suite's two
 /// doom tests are. It insists on a *sanitizer report*, not merely a failure: a
 /// fixture which failed to compile would satisfy the second and prove nothing.
-///
-/// Reading that report needs the `autocxx-trybuild-child` helper, which cargo
-/// builds only for a run that includes the `autocxx-integration-tests` package -
-/// so `cargo test -p autocxx-gen` on its own leaves it on this process's stderr
-/// and fails here saying so.
 #[test]
 fn test_asan_working_as_expected_for_cpp_from_folder() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("AUTOCXX_ASAN").is_none() {
@@ -372,7 +367,7 @@ fn test_asan_working_as_expected_for_cpp_from_folder() -> Result<(), Box<dyn std
     )
     .expect_err("the C++ wrote past the end of a heap allocation and nothing objected");
     let report = format!("{err:?}");
-    // The first says trybuild built the fixture and went on to run it, which
+    // The first says the fixture was built and then run, which
     // rules out the whole build-failure path: a C++ compiler's own diagnostics
     // come back through this same error, and a compiler that was itself
     // sanitized could otherwise supply the other two words.
