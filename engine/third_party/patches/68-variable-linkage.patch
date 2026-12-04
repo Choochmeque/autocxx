@@ -12,11 +12,8 @@ one.
 
 Record `clang_getCursorLinkage` on `Var` for a variable C++ declared and
 report it through an additive `ParseCallbacks::denote_variable_linkage`,
-with a public `VariableLinkage` mirroring libclang's kinds. The variable's
-original name and enclosing module are reported through
-`ParseCallbacks::denote_cpp_name`, as they are for a type or a function, so
-that a consumer can tell apart variables of one name in different
-namespaces. The generated code is unchanged.
+with a public `VariableLinkage` mirroring libclang's kinds. The generated
+code is unchanged.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
@@ -53,11 +50,10 @@ namespaces. The generated code is unchanged.
      /// using-declaration.
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -907,6 +907,13 @@ impl CodeGenerator for Var {
+@@ -907,6 +907,12 @@ impl CodeGenerator for Var {
                      final_name: canonical_name.clone(),
                  }
              });
-+            utils::callback_with_cpp_name(ctx, item, Some(self.name()));
 +            if let Some(linkage) = self.linkage() {
 +                let id = DiscoveredItemId::new(item.id().as_usize());
 +                ctx.options().for_each_callback(|cb| {
