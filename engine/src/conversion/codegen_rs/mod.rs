@@ -58,10 +58,11 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        bridge_alias_name, map_cursor_name, map_iterator_name, AnalysisPhase, Api,
-        ConcreteProvenance, ConstRefShim, CopiedEnum, CustomPtrShim, HolderSurface, InsertedValue,
-        MapConstruction, MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        bridge_alias_name, holder_companion_base, holders_named_per_bridge, map_cursor_name,
+        map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CopiedEnum,
+        CustomPtrShim, HolderSurface, InsertedValue, MapConstruction, MapContainer, MapLookup,
+        MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
+        WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -293,6 +294,8 @@ pub(crate) struct RsCodeGenerator<'a> {
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
     iterables: &'a Iterables,
+    /// See [`holders_named_per_bridge`].
+    holders_named_per_bridge: HashSet<QualifiedName>,
 }
 
 impl<'a> RsCodeGenerator<'a> {
@@ -306,6 +309,7 @@ impl<'a> RsCodeGenerator<'a> {
         header_name: Option<String>,
         inputs: &'a RsCodegenInputs<'a>,
     ) -> Vec<Item> {
+        let holders_named_per_bridge = holders_named_per_bridge(&all_apis);
         let c = Self {
             unsafe_policy,
             include_list,
@@ -322,6 +326,7 @@ impl<'a> RsCodeGenerator<'a> {
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
+            holders_named_per_bridge,
         };
         c.rs_codegen(all_apis)
     }
@@ -1095,11 +1100,10 @@ impl<'a> RsCodeGenerator<'a> {
                     bridge_id.clone(),
                     TypeKind::Abstract,
                     false, // assume for now that these types can't be kept in a Vector
-                    // A std::map's destructor destroys its keys and values,
-                    // which may not be destructible: it is instantiated only
-                    // where the bridge's own signatures hold the map in a
-                    // smart pointer, for which cxx writes the support
-                    // itself.
+                    // A completed specialization's destructor destroys what it
+                    // holds, which may not be destructible: it is instantiated
+                    // only where the bridge's own signatures hold one in a
+                    // smart pointer, for which cxx writes the support itself.
                     incomplete_argument.is_none()
                         && provenance != ConcreteProvenance::CanonicalSpecialization,
                     || None,
@@ -1107,9 +1111,11 @@ impl<'a> RsCodeGenerator<'a> {
                     associated_methods,
                     0,
                 );
-                if let Some(HolderSurface::Map { .. }) = &holder_surface {
+                if provenance == ConcreteProvenance::CanonicalSpecialization
+                    || self.holders_named_per_bridge.contains(&name)
+                {
                     // cxx defines `UniquePtr` support in every bridge that
-                    // holds the map in one, named after the C++ name.
+                    // holds the type in one, named after the C++ name.
                     result.extern_c_mod_items = vec![self.generate_cxxbridge_type_as(
                         &name,
                         false,
@@ -1618,6 +1624,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // The bridge mod has a flat namespace and spells cxx's own types
         // unqualified, so every type in a declaration there needs the same
         // treatment a function signature gets. The output mod, where the
@@ -1630,7 +1637,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in SharedPtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             // A `CppRef` is the one return here which safe code may go on to
             // *dereference*: under this policy it is what a C++ `const T&`
@@ -1703,6 +1710,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1714,7 +1722,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in UniquePtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             // `std::shared_ptr::get`'s reasoning, unchanged: under this policy
             // a `CppRef` is what safe code may go on to dereference, and the
@@ -1778,6 +1786,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1789,7 +1798,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in ConstRefShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             // `std::shared_ptr::get`'s reasoning, less the nullness half:
             // under this policy a `CppRef` is what safe code may go on to
@@ -1850,6 +1859,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload_is_const: bool,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1861,7 +1871,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         let mut methods: Vec<ImplItem> = Vec::new();
         for shim in CustomPtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             let method_id = make_ident(shim.rust_name());
             let unsafety: Option<syn::token::Unsafe> =
                 matches!(shim, CustomPtrShim::Get if wrapped).then(|| parse_quote! { unsafe });
@@ -1933,6 +1943,7 @@ impl<'a> RsCodeGenerator<'a> {
         shared_holder: &QualifiedName,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         let holder = name.get_final_ident();
         // Both holders live in the root namespace, so within the output mod
         // the sibling is reached by its own name; the bridge mod, being flat,
@@ -1940,7 +1951,7 @@ impl<'a> RsCodeGenerator<'a> {
         let shared_id = shared_holder.get_final_ident();
         let shared_bridge_id = self.bridge_type_names.get(shared_holder);
         for shim in WeakPtrShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             result.extern_c_mod_items.push(match shim {
                 WeakPtrShim::Lock => parse_quote! {
                     fn #shim_id(self_: &#bridge_id) -> UniquePtr<#shared_bridge_id>;
@@ -1950,8 +1961,8 @@ impl<'a> RsCodeGenerator<'a> {
                 },
             });
         }
-        let lock_id = make_ident(WeakPtrShim::Lock.cpp_name(name));
-        let use_count_id = make_ident(WeakPtrShim::UseCount.cpp_name(name));
+        let lock_id = make_ident(WeakPtrShim::Lock.cpp_name(&base));
+        let use_count_id = make_ident(WeakPtrShim::UseCount.cpp_name(&base));
         let holder_doc = weak_ptr_holder_doc();
         let lock_doc = weak_ptr_lock_doc();
         let use_count_doc = weak_ptr_use_count_doc();
@@ -2007,13 +2018,14 @@ impl<'a> RsCodeGenerator<'a> {
         element: &Type,
         result: &mut RsCodegenResult,
     ) {
+        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
         let holder = name.get_final_ident();
         let bridge_element = unqualify_type(element.clone(), self.bridge_type_names);
         for shim in VectorShim::ALL {
-            let shim_id = make_ident(shim.cpp_name(name));
+            let shim_id = make_ident(shim.cpp_name(&base));
             result.extern_c_mod_items.push(match shim {
                 VectorShim::Len => parse_quote! {
                     fn #shim_id(self_: &#bridge_id) -> usize;
@@ -2029,8 +2041,8 @@ impl<'a> RsCodeGenerator<'a> {
                 },
             });
         }
-        let len_id = make_ident(VectorShim::Len.cpp_name(name));
-        let get_unchecked_id = make_ident(VectorShim::GetUnchecked.cpp_name(name));
+        let len_id = make_ident(VectorShim::Len.cpp_name(&base));
+        let get_unchecked_id = make_ident(VectorShim::GetUnchecked.cpp_name(&base));
         let holder_doc = vector_holder_doc();
         let len_doc = vector_len_doc();
         let is_empty_doc = vector_is_empty_doc();
@@ -4515,6 +4527,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
             iterables: &Iterables::default(),
+            holders_named_per_bridge: HashSet::new(),
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
         let mut result = RsCodegenResult::default();
@@ -4654,6 +4667,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes,
             iterables: &no_iterables,
+            holders_named_per_bridge: HashSet::new(),
         };
         let none = ExceptionClasses::default();
         let (bridge, items) = generator(&none).generate_exception_classes();
@@ -4745,6 +4759,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes: &entries,
             iterables: &Iterables::default(),
+            holders_named_per_bridge: HashSet::new(),
         };
         let (_, items) = generator.generate_exception_classes();
         let items: Vec<String> = items
