@@ -1,0 +1,29 @@
+Subject: Derive no Default for a Rust enum
+
+With `--with-derive-default`, a rustified enum gets `Default` in its
+derive list whenever the derive analysis says it can derive it, and
+nothing marks a variant `#[default]`, so the derive is E0665 and the
+bindings do not compile. The analysis says no for an ordinary enum, but
+yes for one it treats as an opaque blob (one matched by `--opaque-type`,
+such as an enum declared inside a class made opaque) and for one it never
+visited, which it assumes can derive anything.
+
+Leave `Default` out of the derives of a rustified enum. A newtype or
+bitfield enum is a struct and keeps it.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -5213,6 +5213,13 @@ impl CodeGenerator for Enum {
+         if !variation.is_const() {
+             let packed = false; // Enums can't be packed in Rust.
+             let mut derives = derives_of_item(item, ctx, packed);
++            // A Rust enum derives `Default` only with a variant marked
++            // `#[default]`, which nothing here writes, so the derive could
++            // only fail to compile (E0665). The derive analysis says yes for
++            // an enum it treats as an opaque blob, or never visited.
++            if variation.is_rust() {
++                derives.remove(DerivableTraits::DEFAULT);
++            }
+             // For backwards compat, enums always derive
+             // Clone/Eq/PartialEq/Hash, even if we don't generate those by
+             // default.
