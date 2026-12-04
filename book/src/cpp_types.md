@@ -666,6 +666,25 @@ deleted[^explicitly-defaulted]. Clang's
 [-Wdefaulted-function-deleted](https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted)
 flag (enabled by default) will warn about types like this.
 
+A member whose type bindgen cannot represent, such as a `std::istringstream`
+or a `std::atomic<int>`, is one `autocxx` cannot see inside. It assumes such a
+member can be copied and moved, which is right for most standard containers
+but not for those two. The generated C++ asks the compiler before it copies or
+moves the class, so where the assumption is wrong the build stops with a
+message such as `autocxx assumed Stream is copyable, as it does when it cannot
+see inside one of its members, and C++ says it is not`. For a copy or move
+constructor C++ declares implicitly, the message names the directive which
+removes it, here `block_constructors!("Stream")`. That directive withdraws
+every special member C++ declares implicitly for the class: its default, copy
+and move constructors and its destructor, as far as autocxx would otherwise
+generate them. The message lists the ones this class loses. Constructors and a
+destructor the header declares stay. Where the destructor was an implicit one,
+a `Stream` held in a `Box` or on the stack is then never destroyed: keep one in
+a `UniquePtr`. A copy constructor the header declares `= default` has no such
+directive.
+A class C++ cannot move at all, such as one holding a `std::atomic<int>`, also
+fails in the `std::vector` support `cxx` generates for it.
+
 A C++ type whose destructor is inaccessible - `private`, `protected`, or
 `= delete`d, whether declared that way or made so by a base or member - is one
 Rust could never destroy. `autocxx` therefore does not generate any way for
