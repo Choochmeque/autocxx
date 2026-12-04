@@ -23824,10 +23824,6 @@ fn test_pod_constant() {
 
 /// A namespace-scope variable with internal linkage has no symbol to link
 /// against, so we must say so rather than emitting Rust which fails to link.
-///
-/// We can only say it where the ABI tells us: MSVC decorates internal and
-/// external linkage identically, so there the failure is the link error we
-/// were trying to spare the user.
 #[test]
 fn test_pod_constant_internal_linkage() {
     let hdr = indoc! {"
@@ -23838,25 +23834,14 @@ fn test_pod_constant_internal_linkage() {
         const Bob BOB = Bob { 10 };
     "};
     let rs = quote! {};
-    if cfg!(target_env = "msvc") {
-        // MSVC mangling can't distinguish internal from external linkage,
-        // so autocxx is permissive there — and the build then SUCCEEDS,
-        // because the generated C++ TU includes this header and so owns
-        // its very own internal-linkage copy of the variable, which
-        // satisfies the link. That copy is a distinct object from any
-        // other TU's (the address-identity caveat documented in the
-        // book); with everything in one TU here, it simply works.
-        run_test("", hdr, rs, &["BOB"], &["Bob"]);
-    } else {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            rs,
-            &["BOB"],
-            &["Bob"],
-            "StaticDataWithInternalLinkage",
-        );
-    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        rs,
+        &["BOB"],
+        &["Bob"],
+        "StaticDataWithInternalLinkage",
+    );
 }
 
 #[test]
@@ -23912,25 +23897,36 @@ fn test_pod_static_internal_linkage() {
         static Bob BOB = Bob { 10 };
     "};
     let rs = quote! {};
-    if cfg!(target_env = "msvc") {
-        // MSVC mangling can't distinguish internal from external linkage,
-        // so autocxx is permissive there — and the build then SUCCEEDS,
-        // because the generated C++ TU includes this header and so owns
-        // its very own internal-linkage copy of the variable, which
-        // satisfies the link. That copy is a distinct object from any
-        // other TU's (the address-identity caveat documented in the
-        // book); with everything in one TU here, it simply works.
-        run_test("", hdr, rs, &["BOB"], &["Bob"]);
-    } else {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            rs,
-            &["BOB"],
-            &["Bob"],
-            "StaticDataWithInternalLinkage",
-        );
-    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        rs,
+        &["BOB"],
+        &["Bob"],
+        "StaticDataWithInternalLinkage",
+    );
+}
+
+/// As `test_pod_static_internal_linkage`, inside a namespace.
+#[test]
+fn test_namespaced_pod_static_internal_linkage() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Bob {
+            uint32_t a;
+        };
+        namespace A {
+            static Bob BOB = Bob { 10 };
+        }
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["A::BOB"],
+        &["Bob"],
+        "StaticDataWithInternalLinkage",
+    );
 }
 
 #[test]
@@ -24138,12 +24134,7 @@ fn test_non_pod_constant_of_templated_type_is_refused() {
 }
 
 /// The internal-linkage story for a variable of non-POD type, which is the POD
-/// one unchanged: autocxx says so where the ABI tells it, and on MSVC - where
-/// internal and external linkage decorate alike - it cannot, so the getter is
-/// generated and reads the generated C++ TU's own copy of the variable. That
-/// copy is a distinct object from any other TU's, which is the same
-/// address-identity caveat `test_pod_constant_internal_linkage` records; with
-/// everything in one TU here, it simply works.
+/// one unchanged.
 #[test]
 fn test_non_pod_constant_internal_linkage() {
     let hdr = indoc! {"
@@ -24155,23 +24146,14 @@ fn test_non_pod_constant_internal_linkage() {
         };
         const Bob BOB(\"hello\");
     "};
-    if cfg!(target_env = "msvc") {
-        let rs = quote! {
-            let bob = ffi::BOB();
-            let bob = unsafe { &*bob.as_ref().unwrap().get() };
-            assert_eq!(bob.get().to_str().unwrap(), "hello");
-        };
-        run_test("", hdr, rs, &["BOB", "Bob"], &[]);
-    } else {
-        run_test_expect_fail_with_error(
-            "",
-            hdr,
-            quote! {},
-            &["BOB", "Bob"],
-            &[],
-            "StaticDataWithInternalLinkage",
-        );
-    }
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["BOB", "Bob"],
+        &[],
+        "StaticDataWithInternalLinkage",
+    );
 }
 
 /// A static data member of non-POD type is turned down. Its getter would have
@@ -32430,11 +32412,7 @@ fn test_private_inheritance() {
 // explicit `generate!` (google/autocxx#1269) - and use a variable as a
 // convenient ungeneratable item. The variable is an array, which no target can
 // re-export and no getter can be written for, so the reason is the same
-// everywhere. An internal-linkage variable would not do: MSVC decorates
-// internal and external linkage alike, so autocxx cannot tell there, and the
-// generated C++ TU's own copy of such a variable satisfies the build - see
-// `test_pod_constant_internal_linkage` and
-// `test_non_pod_constant_internal_linkage`.
+// everywhere.
 
 #[test]
 fn test_error_generated_for_static_data() {

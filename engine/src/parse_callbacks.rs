@@ -1464,7 +1464,7 @@ mod tests {
         ComparisonOperatorInfo, DiscoveredItem, DiscoveredItemId, ExceptionSpecification,
         ExceptionSpecifications, FunctorSpecialization, ParseCallbackResults, ParseCallbacks,
         RefQualifier, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
-        UnindexedParseCallbackResults,
+        UnindexedParseCallbackResults, VariableLinkage,
     };
     use crate::types::QualifiedName;
     use std::{cell::RefCell, rc::Rc};
@@ -1568,6 +1568,80 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// A variable's linkage is found by its name and namespace, beside a type
+    /// of the same name and a variable of the same name elsewhere; one
+    /// reported with none has none.
+    #[test]
+    fn variable_linkages_are_found_by_name_and_namespace() {
+        let results = Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
+        let callbacks = AutocxxParseCallbacks::new(None, results.clone());
+        let root = DiscoveredItemId::new(0);
+        let ns = DiscoveredItemId::new(1);
+        callbacks.new_item_found(
+            root,
+            DiscoveredItem::Mod {
+                final_name: "root".to_string(),
+                parent_id: None,
+            },
+            None,
+        );
+        callbacks.new_item_found(
+            ns,
+            DiscoveredItem::Mod {
+                final_name: "ns".to_string(),
+                parent_id: Some(root),
+            },
+            None,
+        );
+        let stat = DiscoveredItemId::new(2);
+        callbacks.new_item_found(
+            stat,
+            DiscoveredItem::Struct {
+                original_name: Some("stat".to_string()),
+                final_name: "stat".to_string(),
+            },
+            None,
+        );
+        callbacks.denote_cpp_name(stat, Some("stat"), Some(root));
+        for (id, parent, name, linkage) in [
+            (3, root, "stat", Some(VariableLinkage::External)),
+            (4, ns, "stat", Some(VariableLinkage::Internal)),
+            (5, ns, "anon", Some(VariableLinkage::UniqueExternal)),
+            (6, root, "unreported", None),
+        ] {
+            let id = DiscoveredItemId::new(id);
+            callbacks.new_item_found(
+                id,
+                DiscoveredItem::Variable {
+                    final_name: name.to_string(),
+                },
+                None,
+            );
+            callbacks.denote_cpp_name(id, Some(name), Some(parent));
+            if let Some(linkage) = linkage {
+                callbacks.denote_variable_linkage(id, linkage);
+            }
+        }
+        drop(callbacks);
+        let results = Rc::try_unwrap(results).unwrap().into_inner().index(true);
+        for (name, linkage) in [
+            ("stat", Some(VariableLinkage::External)),
+            ("ns::stat", Some(VariableLinkage::Internal)),
+            ("ns::anon", Some(VariableLinkage::UniqueExternal)),
+            ("unreported", None),
+            ("ns::missing", None),
+        ] {
+            assert_eq!(
+                results.get_variable_linkage(&QualifiedName::new_from_cpp_name(name)),
+                linkage,
+                "{name}"
+            );
+        }
+        assert!(results
+            .get_original_name(&QualifiedName::new_from_cpp_name("stat"))
+            .is_some());
     }
 
     /// Results naming the enums `E` and `F`, as 1 and 2, with `reports` of

@@ -61,8 +61,7 @@ anonymous namespace, is a *different object in every translation unit* that
 includes the header - and in a translation unit which never uses it, the
 compiler emits nothing at all. There is no single symbol for Rust to link
 against, so `autocxx` reports the problem instead of generating code which
-fails to link. (On MSVC, where the decorated name is the same either way,
-`autocxx` can't tell, and you get the link error.)
+fails to link.
 
 A variable of non-POD type is reached differently, because there is no
 non-POD value `autocxx` can hand Rust at all. Such a variable appears as a
