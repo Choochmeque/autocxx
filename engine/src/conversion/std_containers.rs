@@ -207,6 +207,25 @@ impl StdContainer {
             .map(|(_, cpp)| *cpp)
             .expect("every container is in the table")
     }
+
+    /// Why a shared borrow of the container keeps the references iteration
+    /// hands out valid, beyond the borrow itself: what could otherwise move
+    /// or free an element, and why it cannot run.
+    pub(crate) fn storage_note(self) -> &'static str {
+        match self {
+            Self::Deque => {
+                "No operation invalidating element storage or iterators can run during the borrow."
+            }
+            Self::UnorderedSet | Self::UnorderedMultiset => {
+                "A rehash would invalidate the cursor, not the references, and cannot run \
+                 during the borrow either."
+            }
+            Self::Set | Self::Multiset | Self::List | Self::ForwardList => {
+                "Each element stays in its node until it is erased, which cannot happen \
+                 during the borrow."
+            }
+        }
+    }
 }
 
 /// The element of `rs_definition`, an instantiation of a template in the

@@ -647,10 +647,28 @@ impl<'a> RsCodeGenerator<'a> {
                      they may outlive it."
                 ),
             ),
-            IterableOrigin::Automatic(_) => (
-                " The iterator `iter` returns. Neither Send nor Sync.".to_string(),
-                " Every element, in the order C++ iterates them.".to_string(),
-            ),
+            IterableOrigin::Automatic(container) => {
+                let container_name = container.cpp_name();
+                let storage = container.storage_note();
+                (
+                    format!(
+                        " The iterator `iter` returns for this `{container_name}`. Yields a shared \
+                         reference to each element in the order C++ iterates them. Neither Send \
+                         nor Sync."
+                    ),
+                    format!(
+                        " Every element of this `{container_name}`, in the order C++ iterates them, \
+                         as references to the elements it holds; `for item in &container` does \
+                         the same.\n\n Each reference borrows the container. Rust can mutate or \
+                         destroy the container only through `Pin<&mut Self>` or by dropping its \
+                         owner, and the borrow excludes both while it lives; C++ changing it behind \
+                         a live borrow is excluded by autocxx's references policy. {storage} One C++ \
+                         allocation per call, for the cursor. The iterator borrows the container \
+                         until it is dropped; items borrow the container, not the iterator, so \
+                         they may outlive it."
+                    ),
+                )
+            }
         };
         result.output_mod_items.push(parse_quote! {
             #[doc = #iterator_doc]
@@ -674,10 +692,17 @@ impl<'a> RsCodeGenerator<'a> {
                         return ::core::option::Option::None;
                     }
                     // SAFETY: non-null, so the address of the lvalue the
-                    // iterator yielded before advancing. `iterable!` promises
-                    // it is a valid, unmutated object of this type at that
-                    // address for as long as the range is borrowed, which
-                    // `'a` covers.
+                    // iterator yielded before advancing. For a range
+                    // `iterable!` names, its promise makes that a valid,
+                    // unmutated object of this type at that address for as
+                    // long as the range is borrowed, which `'a` covers. For a
+                    // standard container it is an element the container
+                    // holds, which `'a` borrows shared: Rust reaches its
+                    // mutation or destruction only through `Pin<&mut>` or by
+                    // dropping its owner, both excluded for 'a; C++ doing
+                    // either behind the borrow is excluded by the references
+                    // policy; nothing else moves or frees an element of these
+                    // containers (`StdContainer::storage_note`).
                     ::core::option::Option::Some(unsafe { &*item })
                 }
             }
