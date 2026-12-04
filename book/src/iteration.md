@@ -66,11 +66,13 @@ arrives in:
 
 * `std::set` and `std::multiset`;
 * `std::unordered_set` and `std::unordered_multiset`;
-* `std::list`, `std::deque` and `std::forward_list`.
+* `std::list`, `std::deque` and `std::forward_list`;
+* `std::multimap` and `std::unordered_multimap`.
 
-The element is the first template argument. The comparator, hash, key equality
-and allocator may be anything: they stay part of the container's type and
-iteration never looks at them.
+The element is the first template argument, except for the two multimaps:
+their element is the pair `std::pair<const K, V>` of their first two
+arguments. The comparator, hash, key equality and allocator may be anything:
+they stay part of the container's type and iteration never looks at them.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -132,6 +134,32 @@ hands out. Nothing else moves an element of these containers: an element of a
 run during the borrow. A rehash of an unordered container cannot run either.
 It would invalidate only the cursor.
 
+### Multimaps
+
+A multimap's items are its entries, every entry of a key that has several,
+each a `&` to the `std::pair<const K, V>` it holds. That is the Rust type a
+signature spelling `std::pair<const K, V>` gets, through any typedef and
+`std::string` included, so an item can be passed to a C++ function taking the
+entry. A pointer key is `K* const` in the entry: its `first()` is withheld as
+any pointer member's is, and `second()` stands. `first()` and
+`second()` read its key and value, as [`std::pair`](cpp_types.md#stdpair)
+describes:
+
+```rust,ignore
+for entry in inventory.by_shelf() {
+    let shelf: &autocxx::c_int = entry.first();
+    let item: &ffi::Item = entry.second();
+    ffi::audit(entry);
+}
+```
+
+A multimap is not a map here: it has no `get`, no insertion and no erasure,
+and its items are pairs rather than `(&K, &V)`. Iteration does not depend on
+the value class being bound in the block. Where it is not, the items have
+`first()` alone and the pair's documentation says how to get `second()`.
+
+### Withheld iteration
+
 Iteration is left out, never refused, where it cannot be generated. The
 container stays as usable as it was and its documentation says what is
 missing and why:
@@ -149,6 +177,13 @@ missing and why:
 * `safety!(unsafe_references_wrapped)`;
 * a container whose binding already has a method called `iter`.
 
+Iterating a container, or reading a pair's member, needs the C++ definition of
+the element or the pair. A header which names a container or pair only by
+pointer, over a type whose instantiation does not compile, builds without
+that definition. With these operations generated the build fails instead,
+with the compiler's error for that instantiation. Such a type is not one a
+program can use: fix the instantiation or `block!` what names it.
+
 ### Size
 
 These containers also get `len` and `is_empty`, from `size()` and `empty()`.
@@ -162,6 +197,7 @@ iterator counts down as items are taken, so `collect` allocates once.
 | `std::unordered_set`, `std::unordered_multiset` | yes | yes | yes | yes |
 | `std::list`, `std::deque` | yes | yes | yes | yes |
 | `std::forward_list` | yes | no | yes | no |
+| `std::multimap`, `std::unordered_multimap` | yes | yes | yes | yes |
 
 Size does not depend on what the element is: a `std::set` of enums has `len`
 and `is_empty` but no `iter`. Size is withheld, with a note in the container's
@@ -185,7 +221,6 @@ These are not in the list, each for its reason:
   which iterate already;
 * `std::map` and `std::unordered_map` have methods of their own: see
   [Maps](maps.md);
-* the elements of `std::multimap` and `std::unordered_multimap` are pairs;
 * `std::queue`, `std::stack` and `std::priority_queue` have no `begin` and
   `end`;
 * `std::span` and `std::initializer_list` view storage they do not own, so

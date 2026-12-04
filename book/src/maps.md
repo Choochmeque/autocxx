@@ -596,6 +596,11 @@ can be walked the same way once named in
 [Standard containers](iteration.md#standard-containers) lists iterate with no
 directive.
 
+`std::multimap` and `std::unordered_multimap` are among those containers, not
+maps in the sense of this chapter. They have no `get` or other method taking a
+key, and their items are the pairs they hold rather than `(&K, &V)`: see
+[Multimaps](iteration.md#multimaps).
+
 `iter` is withheld for the same key and mapped types as the methods taking a
 key. It stays where only the comparator, hasher or key equality withholds those
 methods, since walking a map compares no keys. An enum key whose ordering,
