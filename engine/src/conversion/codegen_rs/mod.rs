@@ -18,7 +18,9 @@ mod utils;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
-use crate::conversion::iterables::{ContainerSize, IterableEntry, IterableOrigin, Iterables};
+use crate::conversion::iterables::{
+    ContainerSize, IterableEntry, IterableOrigin, Iterables, PairAccessors,
+};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -368,6 +370,9 @@ impl<'a> RsCodeGenerator<'a> {
                 }
                 if let Some(size) = self.iterables.size_of(&name) {
                     self.generate_container_size(&name, size, &mut gen);
+                }
+                if let Some(accessors) = self.iterables.accessors_of(&name) {
+                    self.generate_pair_accessors(&name, accessors, &mut gen);
                 }
                 ((name, gen), more_cpp_needed)
             })
@@ -819,6 +824,43 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             });
         }
+        result.output_mod_items.push(parse_quote! {
+            impl #id {
+                #(#methods)*
+            }
+        });
+    }
+
+    /// `first` and `second` of a pair, beside it in its namespace's mod.
+    fn generate_pair_accessors(
+        &self,
+        pair: &QualifiedName,
+        accessors: &PairAccessors,
+        result: &mut RsCodegenResult,
+    ) {
+        let id = pair.get_final_ident();
+        let bridge_pair = self.bridge_type_names.get(pair);
+        let methods = accessors.iter().map(|(member, accessor)| -> ImplItem {
+            let shim = make_ident(&accessor.shim);
+            let method = make_ident(member);
+            let member_type = &accessor.member;
+            let bridge_member = unqualify_type(member_type.clone(), self.bridge_type_names);
+            // Safe to declare: the member is a subobject of the pair, so it
+            // lives as long as the pair's borrow; the C++ asserts it is
+            // neither a reference nor volatile, and no enum member gets here.
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #shim(pair: &#bridge_pair) -> &#bridge_member;
+            });
+            let doc = format!(" The pair's `{member}`. Borrows the pair, of which it is a part.");
+            parse_quote! {
+                #[doc = #doc]
+                pub fn #method(&self) -> &#member_type {
+                    cxxbridge::#shim(self)
+                }
+            }
+        });
+        let methods: Vec<ImplItem> = methods.collect();
         result.output_mod_items.push(parse_quote! {
             impl #id {
                 #(#methods)*

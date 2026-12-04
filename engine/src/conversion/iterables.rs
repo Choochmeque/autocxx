@@ -152,6 +152,11 @@ impl Iterables {
         self.accessors.iter()
     }
 
+    /// The accessors of the pair `pair`, where it has either.
+    pub(crate) fn accessors_of(&self, pair: &QualifiedName) -> Option<&PairAccessors> {
+        self.accessors.get(pair)
+    }
+
     /// What is withheld from the standard container or pair `range`.
     pub(crate) fn withheld(&self, range: &QualifiedName) -> &[WithheldOperation] {
         self.withheld.get(range).map_or(&[], Vec::as_slice)
