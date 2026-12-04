@@ -316,6 +316,23 @@ struct MapShims {
     copied_value: Option<EnumRepr>,
 }
 
+/// The C++ namespace `namespace` converting any container's `size_type` to
+/// `std::size_t`: a type no wider is cast, a wider one clamped to
+/// `SIZE_MAX`. No address space holds more elements than that, so the clamp
+/// never changes a real count. Chosen by width through overloads, so that no
+/// compiler sees a comparison it can prove always false, nor a narrowing
+/// conversion.
+fn size_helpers(namespace: &str) -> String {
+    [
+        format!("namespace {namespace} {{"),
+        "template <typename S> ::std::size_t clamp(S size, ::std::true_type) noexcept { return static_cast<::std::size_t>(size); }".to_string(),
+        "template <typename S> ::std::size_t clamp(S size, ::std::false_type) noexcept { return size > static_cast<S>((::std::numeric_limits<::std::size_t>::max)()) ? (::std::numeric_limits<::std::size_t>::max)() : static_cast<::std::size_t>(size); }".to_string(),
+        format!("template <typename S> ::std::size_t to_size_t(S size) noexcept {{ return {namespace}::clamp(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>()); }}"),
+        "}".to_string(),
+    ]
+    .join("\n")
+}
+
 impl<'a> CppCodeGenerator<'a> {
     pub(crate) fn generate_cpp_code(
         inclusions: String,
@@ -352,6 +369,7 @@ impl<'a> CppCodeGenerator<'a> {
         gen.add_needs(apis.iter().filter(|api| api.needs_cpp_codegen()))?;
         // After the typedefs naming concrete types, which a range may be.
         gen.generate_iterables()?;
+        gen.generate_container_sizes();
         gen.generate_array_element_witnesses(apis);
         gen.generate_layout_assertions(apis);
         gen.generate_signature_checks(apis);
@@ -632,6 +650,39 @@ impl<'a> CppCodeGenerator<'a> {
             ..Default::default()
         });
         Ok(())
+    }
+
+    /// `len` and `is_empty` of each standard container given them: `size()`,
+    /// converted to `std::size_t` by [`size_helpers`], and `empty()`.
+    fn generate_container_sizes(&mut self) {
+        let helpers = generated_names::size_helpers(self.config);
+        let mut lines = Vec::new();
+        for (range, size) in self.iterables.sizes() {
+            let range = format!("::{}", self.original_name_map.map(range));
+            if let Some(len) = &size.len {
+                lines.push(format!(
+                    "inline ::std::size_t {len}(const {range}& container) noexcept {{ return {helpers}::to_size_t(container.size()); }}"
+                ));
+            }
+            if let Some(is_empty) = &size.is_empty {
+                lines.push(format!(
+                    "inline bool {is_empty}(const {range}& container) noexcept {{ return container.empty(); }}"
+                ));
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        lines.insert(0, size_helpers(&helpers));
+        self.additional_functions.push(ExtraCpp {
+            declaration: Some(lines.join("\n")),
+            headers: vec![
+                Header::System("cstddef"),
+                Header::System("limits"),
+                Header::System("type_traits"),
+            ],
+            ..Default::default()
+        });
     }
 
     // It's important to keep this in sync with Api::needs_cpp_codegen.
@@ -2459,5 +2510,30 @@ impl<'a> CppCodeGenerator<'a> {
             ..Default::default()
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_helpers;
+
+    /// A `size_type` no wider than `std::size_t` is cast, a wider one
+    /// clamped; the width picks the overload, so neither is compiled for a
+    /// type it does not fit.
+    #[test]
+    fn size_type_is_converted_by_width() {
+        let text = size_helpers("autocxx_size_0x1");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[1].contains("clamp(S size, ::std::true_type)"));
+        assert!(lines[1].contains("return static_cast<::std::size_t>(size);"));
+        assert!(lines[2].contains("clamp(S size, ::std::false_type)"));
+        assert!(lines[2].contains(
+            "size > static_cast<S>((::std::numeric_limits<::std::size_t>::max)()) ? (::std::numeric_limits<::std::size_t>::max)()"
+        ));
+        assert!(lines[3].contains(
+            "autocxx_size_0x1::clamp(size, ::std::integral_constant<bool, sizeof(S) <= sizeof(::std::size_t)>())"
+        ));
+        assert!(!text.contains("static_assert"));
     }
 }

@@ -91,6 +91,7 @@ pub(crate) struct WithheldOperation {
 pub(crate) struct Iterables {
     entries: Vec<IterableEntry>,
     withheld: IndexMap<QualifiedName, Vec<WithheldOperation>>,
+    sizes: IndexMap<QualifiedName, ContainerSize>,
 }
 
 impl Iterables {
@@ -105,6 +106,11 @@ impl Iterables {
     /// The entry for `range`, if iteration is generated for it.
     pub(crate) fn for_range(&self, range: &QualifiedName) -> Option<&IterableEntry> {
         self.entries.iter().find(|entry| &entry.range == range)
+    }
+
+    /// Each standard container given `len` or `is_empty`, with their shims.
+    pub(crate) fn sizes(&self) -> impl Iterator<Item = (&QualifiedName, &ContainerSize)> {
+        self.sizes.iter()
     }
 
     /// What is withheld from the standard container `range`.
@@ -124,6 +130,14 @@ pub(crate) struct AutomaticOperations {
     pub(crate) len: Result<(), Withheld>,
     /// `is_empty`, over `empty()`.
     pub(crate) is_empty: Result<(), Withheld>,
+}
+
+/// The C++ functions behind a standard container's `len` and `is_empty`,
+/// each where it is generated: C++ names, and the bridge's.
+#[derive(Debug)]
+pub(crate) struct ContainerSize {
+    pub(crate) len: Option<String>,
+    pub(crate) is_empty: Option<String>,
 }
 
 /// Whether the concrete type `api` gets the operations autocxx adds to a
@@ -353,10 +367,19 @@ pub(crate) fn settle(
         };
         let range = api.name().clone();
         let mut withheld = Vec::new();
-        for (method, outcome) in [("len", operations.len), ("is_empty", operations.is_empty)] {
-            if let Err(why) = outcome {
+        let mut generated = |method: &'static str, outcome: Result<(), Withheld>| match outcome {
+            Ok(()) => Some(shim(&range, method)),
+            Err(why) => {
                 withheld.push(WithheldOperation { method, why });
+                None
             }
+        };
+        let len = generated("len", operations.len);
+        let is_empty = generated("is_empty", operations.is_empty);
+        if len.is_some() || is_empty.is_some() {
+            iterables
+                .sizes
+                .insert(range.clone(), ContainerSize { len, is_empty });
         }
         match operations.iteration {
             Ok(item) => {

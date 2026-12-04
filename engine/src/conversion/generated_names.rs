@@ -195,6 +195,12 @@ pub(crate) fn iterable_helpers(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_iterable")
 }
 
+/// The C++ namespace of the helper converting a standard container's
+/// `size_type` to `std::size_t`, `autocxx_size_0x<hash>`.
+pub(crate) fn size_helpers(config: &IncludeCppConfig) -> String {
+    per_bridge(config, "autocxx_size")
+}
+
 /// The C++ wrapper around `cxxbridge_name`,
 /// `<name>[_]autocxx_wrapper_0x<hash>`: no second underscore after a name
 /// ending in one, which cxx would refuse.
