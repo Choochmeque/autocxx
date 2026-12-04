@@ -177,6 +177,36 @@ pub enum ConvertErrorFromCpp {
     ExceptionClassIncomplete(String),
     #[error("exception!(\"{0}\") names a class Rust cannot own through a cxx::UniquePtr, which is how take_as hands over a copy: {1}.")]
     ExceptionClassNotOwnable(String, &'static str),
+    #[error("iterable!(\"{0}\") resolved to nothing autocxx found. Name the range type as C++ spells it at global scope, with its namespaces and any enclosing classes, as in iterable!(\"ns::Inventory\").")]
+    IterableNotFound(String),
+    #[error("iterable!(\"{0}\") names a type autocxx cannot represent: {1} could not be bound ({2}). A standard library sequence container named directly, such as std::list<T>, std::set<T> or std::deque<T>, is one: give it a typedef in the header, use that typedef in the signatures which hand the container to Rust, and name the typedef here, as in using ItemSet = std::set<Item>; and iterable!(\"ItemSet\").")]
+    IterableRangeUnrepresentable(String, String, Box<ConvertErrorFromCpp>),
+    #[error("iterable!(\"{0}\") names a type autocxx could not generate bindings for: {1}")]
+    IterableRangeNotGenerated(String, Box<ConvertErrorFromCpp>),
+    #[error("iterable!(\"{0}\") names a type which {1}. iterable! adds iteration to a class, a class template instantiation or a typedef of a standard library container which this include_cpp! block generates.")]
+    IterableRangeUnsupported(String, String),
+    #[error("iterable!(\"{0}\") names a type this block takes from another through extern_cpp_type! or extern_cpp_opaque_type!. Name it in the include_cpp! block which generates it.")]
+    IterableRangeFromAnotherBlock(String),
+    #[error("iterable!(\"{0}\") names a type whose own iterator autocxx does not generate: {1}")]
+    IterableNativeIteratorRefused(String, String),
+    #[error("iterable!(\"{0}\") names a range whose {1} type is a protected or private member of a class, which autocxx cannot name.")]
+    IterableNonPublic(String, &'static str),
+    #[error("iterable!(\"{0}\") names a range whose iterator does not yield an lvalue reference when dereferenced. iterable! hands out references to the objects the range holds, so an iterator which yields a value or a proxy, such as std::vector<bool>'s, is not supported.")]
+    IterableElementNotLvalue(String),
+    #[error("iterable!(\"{0}\") names a range whose elements are volatile, which a Rust reference cannot refer to.")]
+    IterableElementVolatile(String),
+    #[error("iterable!(\"{0}\") names a range of the enum {1}. A Rust reference to a C++ enum would let Rust read a value which is none of its enumerators, so ranges of enums are not supported.")]
+    IterableElementEnum(String, String),
+    #[error("iterable!(\"{0}\") names a range of {1}, which iterable! does not hand out. Elements may be a class or typedef autocxx binds, std::string, bool, an integer type, float or double.")]
+    IterableElementUnsupported(String, String),
+    #[error("iterable!(\"{0}\") names a range whose element type autocxx could not generate bindings for: {1}")]
+    IterableElementNotGenerated(String, Box<ConvertErrorFromCpp>),
+    #[error("iterable!(\"{0}\") would give its range a method called iter, and the range already has one in Rust.")]
+    IterableMethodClash(String),
+    #[error("iterable!(\"{0}\") would generate an iterator type called {1}, and the header already has an item of that name beside the range.")]
+    IterableIteratorNameClash(String, String),
+    #[error("iterable!(\"{0}\") is not supported under the unsafe_references_wrapped safety policy, which passes C++ references between Rust and C++ as CppRef, where iteration hands out plain Rust references.")]
+    IterableWrappedReferences(String),
     #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the pure virtual method {method}, which C++ requires a subclass to override before an object of it can be created, and autocxx cannot generate that override: {err}", .superclass.to_cpp_name())]
     SubclassCannotOverridePureVirtual {
         subclass: String,

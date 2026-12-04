@@ -21,6 +21,8 @@ mod error_reporter;
 mod exception_classes;
 pub(crate) mod generated_names;
 mod inner_type_traits;
+pub(crate) mod iterable_probe;
+mod iterables;
 mod layout_assertions;
 mod parse;
 mod type_helpers;
@@ -151,6 +153,10 @@ impl<'a> BridgeConverter<'a> {
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
     ) -> Result<CodegenResults, ConvertError> {
+        let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
+        let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
+        let raw_iterable_items =
+            iterable_probe::read_raw_items(&mut bindgen_mod, &iterable_probe_names);
         let analysis_items = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
             Some((_, items)) => items_for_analysis(items, &|name| {
@@ -160,6 +166,7 @@ impl<'a> BridgeConverter<'a> {
             }),
         };
         strip_specialization_markers(&mut bindgen_mod);
+        iterable_probe::strip_from_bindgen_mod(&mut bindgen_mod, &iterable_probe_names);
         match &bindgen_mod.content {
             None => Err(ConvertError::NoContent),
             Some((_, items)) => {
@@ -215,6 +222,14 @@ impl<'a> BridgeConverter<'a> {
                 let analyzed_apis = expose_statics(analyzed_apis);
                 Self::dump_apis("static data", &analyzed_apis);
                 let analyzed_apis = replace_hopeless_typedef_targets(self.config, analyzed_apis);
+                // What `iterable!` asked about, read now that the probe's
+                // aliases name what a signature would.
+                let (analyzed_apis, iterable_discoveries) = iterable_probe::discover(
+                    analyzed_apis,
+                    &iterable_probe_names,
+                    &iterable_requests,
+                    &raw_iterable_items,
+                );
                 let analyzed_apis = add_casts(analyzed_apis);
                 let analyzed_apis =
                     add_field_accessors(analyzed_apis, self.config, &parse_callback_results);
@@ -277,11 +292,21 @@ impl<'a> BridgeConverter<'a> {
                 Self::dump_apis("removing ignored dependents", &analyzed_apis);
                 let analyzed_apis = note_discarded_pure_virtual_overrides(analyzed_apis);
 
+                // After maps are settled, which says whether a map's own
+                // iterator stands.
+                let pending_iterables =
+                    iterables::settle_native(iterable_discoveries, &analyzed_apis, &unsafe_policy);
                 // We now garbage collect the ones we don't need...
-                let mut analyzed_apis =
-                    filter_apis_by_following_edges_from_allowlist(analyzed_apis, self.config);
+                let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
+                    analyzed_apis,
+                    self.config,
+                    &pending_iterables.roots(),
+                );
                 // Determine what variably-sized C types (e.g. int) we need to include
-                analysis::ctypes::append_ctype_information(&mut analyzed_apis);
+                analysis::ctypes::append_ctype_information(
+                    &mut analyzed_apis,
+                    &iterables::element_names(&pending_iterables),
+                );
                 Self::dump_apis("GC", &analyzed_apis);
                 // The parse phase confirmed that each explicitly requested item
                 // was present in the bindgen output, but the analysis phases above
@@ -321,6 +346,13 @@ impl<'a> BridgeConverter<'a> {
                 confirm_name_matching_directives_matched(self.config).map_err(ConvertError::Cpp)?;
                 let exception_classes = ExceptionClasses::find(self.config, &analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
+                let iterables = iterables::settle(
+                    pending_iterables,
+                    self.config,
+                    &analyzed_apis,
+                    &bridge_type_names,
+                )
+                .map_err(ConvertError::Cpp)?;
                 // And finally pass them to the code gen phases, which outputs
                 // code suitable for cxx to consume.
                 let cxxgen_header_name = codegen_options
@@ -339,6 +371,7 @@ impl<'a> BridgeConverter<'a> {
                         wchar_t_size: self.wchar_t_size,
                         parse_cplusplus: self.parse_cplusplus,
                         exception_classes: &exception_classes,
+                        iterables: &iterables,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -354,6 +387,7 @@ impl<'a> BridgeConverter<'a> {
                         bridge_type_names: &bridge_type_names,
                         derive_requests: &derive_requests,
                         exception_classes: &exception_classes,
+                        iterables: &iterables,
                     },
                 );
                 Ok(CodegenResults {
@@ -394,6 +428,8 @@ pub(crate) struct CppCodegenInputs<'a> {
     pub(crate) parse_cplusplus: Option<u32>,
     /// See [`ExceptionClasses`].
     pub(crate) exception_classes: &'a ExceptionClasses,
+    /// See [`iterables::Iterables`].
+    pub(crate) iterables: &'a iterables::Iterables,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
@@ -407,6 +443,8 @@ pub(crate) struct RsCodegenInputs<'a> {
     pub(crate) derive_requests: &'a derives::DeriveRequests,
     /// See [`ExceptionClasses`].
     pub(crate) exception_classes: &'a ExceptionClasses,
+    /// See [`iterables::Iterables`].
+    pub(crate) iterables: &'a iterables::Iterables,
 }
 
 /// The names which bindgen defined more than once, and which `ApiVec` therefore

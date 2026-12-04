@@ -154,6 +154,53 @@ pub enum Error {
     Conversion(conversion::ConvertError),
     #[error("Using `unsafe_references_wrapped` requires the Rust nightly `arbitrary_self_types` feature")]
     WrappedReferencesButNoArbitrarySelfTypes,
+    #[error("iterable!(\"{request}\") {problem} clang reported:\n{diagnostics}")]
+    IterableProbe {
+        request: String,
+        problem: &'static str,
+        diagnostics: String,
+    },
+    #[error("autocxx declares {names} in the header it parses to find what iterable! iterates, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
+    IterableProbeNameTaken { names: String, diagnostics: String },
+}
+
+/// The name bindgen is given for the header it parses, which clang reports
+/// errors in.
+const PARSED_HEADER: &str = "example.hpp";
+
+/// The `iterable!` request clang refused, where an error it reported sits on
+/// the probe autocxx appended for one, starting on line `probe_line`.
+fn iterable_probe_failure(
+    err: &BindgenError,
+    probe_line: usize,
+    names: &conversion::iterable_probe::ProbeNames,
+    requests: &[&str],
+) -> Option<Error> {
+    use conversion::iterable_probe::{FailedAlias, ProbeFailure};
+    let BindgenError::ClangDiagnostic(diagnostics) = err else {
+        return None;
+    };
+    let (request, problem) = match names.failure(diagnostics, PARSED_HEADER, probe_line)? {
+        ProbeFailure::NameTaken => {
+            return Some(Error::IterableProbeNameTaken {
+                names: names.describe(),
+                diagnostics: diagnostics.clone(),
+            })
+        }
+        ProbeFailure::Request(index, FailedAlias::Range) => (
+            requests[index],
+            "is not a type C++ can name at global scope after the headers this include_cpp! block includes, which is where autocxx names it. Name the type as C++ spells it there, with its namespaces and any enclosing classes; a protected or private member class cannot be named there.",
+        ),
+        ProbeFailure::Request(index, FailedAlias::Item) => (
+            requests[index],
+            "names a type C++ cannot iterate as const: autocxx calls begin and end on a const object, as member functions where the type has them, else as free functions found by argument-dependent lookup with std::begin and std::end in scope, and dereferences what begin returns.",
+        ),
+    };
+    Some(Error::IterableProbe {
+        request: request.to_string(),
+        problem,
+        diagnostics: diagnostics.clone(),
+    })
 }
 
 /// Result type.
@@ -660,6 +707,9 @@ impl IncludeCppEngine {
                     .allowlist_var(&a);
             }
             builder = builder.allowlist_var(cpp_standard::PARSE_STANDARD_PROBE);
+            for alias in conversion::iterable_probe::ProbeNames::new(&self.config).all_aliases() {
+                builder = builder.allowlist_type(alias);
+            }
         }
 
         // Per-enum overrides of `default_enum_style` above, from `enum_style!`.
@@ -813,10 +863,25 @@ impl IncludeCppEngine {
             header_contents,
             cpp_standard::parse_standard_probe()
         );
+        let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
+        let iterable_probe_names = conversion::iterable_probe::ProbeNames::new(&self.config);
+        let iterable_probe_line = header_and_prelude.lines().count() + 1;
+        let header_and_prelude = format!(
+            "{header_and_prelude}{}",
+            iterable_probe_names.probe_text(&iterable_requests)
+        );
         log::info!("Header and prelude for bindgen:\n{}", header_and_prelude);
-        builder = builder.header_contents("example.hpp", &header_and_prelude);
+        builder = builder.header_contents(PARSED_HEADER, &header_and_prelude);
 
-        let bindings = builder.generate().map_err(Error::Bindgen)?;
+        let bindings = builder.generate().map_err(|err| {
+            iterable_probe_failure(
+                &err,
+                iterable_probe_line,
+                &iterable_probe_names,
+                &iterable_requests,
+            )
+            .unwrap_or(Error::Bindgen(err))
+        })?;
         let mut bindings = self.parse_bindings(bindings)?;
         let parse_cplusplus = cpp_standard::take_parse_standard(&mut bindings);
         let parse_callback_results = parse_callback_results.take();

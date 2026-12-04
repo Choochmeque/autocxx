@@ -26,7 +26,7 @@ pub(crate) mod remove_ignored;
 mod replace_hopeless_typedef_targets;
 pub(crate) mod statics;
 pub(crate) mod tdef;
-mod type_converter;
+pub(crate) mod type_converter;
 
 pub(crate) use name_check::check_names;
 pub(crate) use replace_hopeless_typedef_targets::replace_hopeless_typedef_targets;

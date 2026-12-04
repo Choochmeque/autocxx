@@ -36,6 +36,18 @@ pub(crate) fn holder_companion(holder: &str, role: &str) -> String {
     companion(holder, role)
 }
 
+/// A companion of an `iterable!` range, `<range>_autocxx_<role>`, or
+/// `<range>autocxx_underscored_<role>` after a name ending in `_`: cxx refuses
+/// `__`, and `<range>autocxx_<role>` would be the companion of the range
+/// without the `_`.
+pub(crate) fn iterable_companion(range: &str, role: &str) -> String {
+    if range.ends_with('_') {
+        format!("{range}autocxx_underscored_{role}")
+    } else {
+        companion(range, role)
+    }
+}
+
 /// Whether `name`, from C++, lies where [`holder_companion`] names things:
 /// `AutocxxConcrete`, which every holder's name contains, and after it
 /// `_autocxx_`.

@@ -41,6 +41,7 @@ use super::{deps::HasDependencies, fun::FnPhase, tdef::instantiable_concrete_typ
 pub(crate) fn filter_apis_by_following_edges_from_allowlist(
     apis: ApiVec<FnPhase>,
     config: &IncludeCppConfig,
+    iterable_roots: &[QualifiedName],
 ) -> ApiVec<FnPhase> {
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
     // A concrete template instantiation the user declared `instantiable!` is
@@ -61,6 +62,7 @@ pub(crate) fn filter_apis_by_following_edges_from_allowlist(
             api.allowlist_names(&nested_cpp_names)
                 .any(|name| config.is_on_allowlist(&name))
                 || instantiable.contains(&api.name_for_allowlist())
+                || iterable_roots.contains(api.name())
         })
         .map(Api::name)
         .cloned()
