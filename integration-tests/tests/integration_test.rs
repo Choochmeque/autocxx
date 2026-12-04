@@ -3007,57 +3007,99 @@ fn test_ref_qualified_methods_for_specialized_types() {
     );
 }
 
+/// The template and alias templates of the shape reported upstream:
+/// `base::flat_set<url::Origin>` is an alias for a `base::flat_tree` whose
+/// key, key-extractor and comparator parameters no member's type mentions, so
+/// bindgen writes the class with the container parameter alone.
+const FLAT_TREE: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    #include <vector>
+    namespace url {
+    class Origin {
+    public:
+        int id;
+    };
+    }
+    namespace base {
+    struct identity {};
+    template <class Key, class GetKeyFromValue, class KeyCompare, class Container>
+    class flat_tree {
+    public:
+        Container body_;
+    };
+    template <class Key, class Compare = std::less<void>>
+    using flat_set = flat_tree<Key, identity, Compare, std::vector<Key>>;
+    }
+"};
+
 /// A parameter whose type is a specialization of a template bindgen wrote
-/// without all of the parameters C++ declared for it. Refusing it is right -
-/// with three of four parameters gone there is no telling which specialization
-/// the argument that is left belongs to - but the refusal has to say
-/// which template and what was wrong with it, since
-/// that is the only part which tells the user what to change. It used to say
-/// neither: "we found an error handling the template" named no template and no
-/// error, so the reported symptom was a signature which looked bindable and a
-/// binding which never appeared.
+/// without all of the parameters C++ declared for it is named by all of its
+/// arguments, which bindgen's specialization marker carries.
 ///
-/// The shape is the one reported: `base::flat_set<url::Origin>` is an alias for
-/// a `base::flat_tree` whose key, key-extractor and comparator parameters no
-/// member's type mentions, so bindgen writes the class with the container
-/// parameter alone.
-///
-/// Binding such a function is a separate matter and not what this pins: it
-/// needs the arguments bindgen dropped, which nothing in its output carries.
+/// Addresses the bug reported upstream as google/autocxx#687.
+#[test]
+fn test_specialization_of_template_with_dropped_parameters_binds() {
+    let hdr = format!(
+        "{FLAT_TREE}{}",
+        indoc! {"
+            inline uint32_t take(const base::flat_set<url::Origin>& origins, bool now) {
+                return static_cast<uint32_t>(origins.body_.size()) + (now ? 10u : 0u);
+            }
+            inline const base::flat_set<url::Origin>* origins() {
+                static const base::flat_set<url::Origin> s{{url::Origin{1}, url::Origin{2}}};
+                return &s;
+            }
+        "}
+    );
+    run_test(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::take(unsafe { &*ffi::origins() }, true), 12);
+        },
+        &["take", "origins"],
+        &[],
+    );
+}
+
+/// Where such a specialization cannot be named by its arguments, here
+/// because one is a private member class, the refusal says which template
+/// and what was wrong with it, since that is the only part which tells the
+/// user what to change. It used to say neither: "we found an error handling
+/// the template" named no template and no error, so the reported symptom was
+/// a signature which looked bindable and a binding which never appeared.
 ///
 /// Addresses the bug reported upstream as google/autocxx#687.
 #[test]
 fn test_specialization_of_refused_template_says_which_and_why() {
-    let hdr = indoc! {"
-        #include <functional>
-        #include <vector>
-        namespace url {
-        class Origin {
-        public:
-            int id;
-        };
-        }
-        namespace base {
-        struct identity {};
-        template <class Key, class GetKeyFromValue, class KeyCompare, class Container>
-        class flat_tree {
-            Container body_;
-        };
-        template <class Key, class Compare = std::less<void>>
-        using flat_set = flat_tree<Key, identity, Compare, std::vector<Key>>;
-        }
-        void take(const base::flat_set<url::Origin>& origins, bool now);
-    "};
-    run_test_expect_fail_with_errors(
+    let hdr = format!(
+        "{FLAT_TREE}{}",
+        indoc! {"
+            class Registry {
+                struct Hidden { int id; };
+            public:
+                uint32_t take(const base::flat_set<Hidden>& hidden) const {
+                    return static_cast<uint32_t>(hidden.body_.size());
+                }
+                uint32_t count() const { return 1; }
+            };
+        "}
+    );
+    run_test_ex(
         "",
-        hdr,
-        quote! {},
-        &["take"],
-        &[],
-        &[
-            "base::flat_tree",
-            "only the ones it found used in a definition",
-        ],
+        &hdr,
+        quote! {
+            assert_eq!(ffi::Registry::new().within_unique_ptr().count(), 1);
+        },
+        directives_from_lists(&["Registry"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "base::flat_tree".to_string(),
+            "only the ones it found used in a definition".to_string(),
+            "a protected or private member of a class".to_string(),
+        ])),
+        None,
     );
 }
 
@@ -4626,25 +4668,29 @@ fn test_map_identity_map_as_a_map_key_is_refused() {
     }
 }
 
-/// A user template around a map of maps stays refused as one around any
-/// map is.
+/// A user template around a map of maps is named by all of its arguments
+/// as one around any map is.
 #[test]
-fn test_map_identity_user_template_around_a_map_of_maps_is_refused() {
+fn test_map_identity_user_template_around_a_map_of_maps() {
     let hdr = indoc! {"
         #include <map>
         template <class T> struct W { T value; };
-        inline int wrapped(const W<std::map<int, std::map<int, int>>>&) { return 7; }
+        inline int wrapped(const W<std::map<int, std::map<int, int>>>& w) {
+            return static_cast<int>(w.value.size()) + 7;
+        }
+        inline const W<std::map<int, std::map<int, int>>>* make_wrapped() {
+            static const W<std::map<int, std::map<int, int>>> w{};
+            return &w;
+        }
     "};
-    run_test_expect_fail_with_errors(
+    run_test(
         "",
         hdr,
-        quote! {},
-        &["wrapped"],
+        quote! {
+            assert_eq!(ffi::wrapped(unsafe { &*ffi::make_wrapped() }).0, 7);
+        },
+        &["wrapped", "make_wrapped"],
         &[],
-        &[
-            "directive for 'wrapped' did not result in any usable code",
-            "Found an attempt at using a specialization of std::map, a template autocxx could not generate",
-        ],
     );
 }
 
@@ -5111,11 +5157,12 @@ fn test_map_identity_value_which_cannot_be_completed_is_declined() {
 }
 
 /// A std::map inside a user template, which bindgen writes as `W<std::map>`,
-/// naming no type, and a user template - here written through an alias
-/// template which reorders its arguments - as a std::map's value: neither is
-/// named, so each is refused.
+/// is named by all of its arguments, with the map's. A user template - here
+/// written through an alias template which reorders its arguments - as a
+/// std::map's value is not an argument a map is named over, so that map is
+/// refused.
 #[test]
-fn test_map_identity_user_templates_around_and_inside_a_map_are_refused() {
+fn test_map_identity_user_templates_around_and_inside_a_map() {
     let hdr = indoc! {"
         #include <map>
         #include <string>
@@ -5125,19 +5172,18 @@ fn test_map_identity_user_templates_around_and_inside_a_map_are_refused() {
         template <class A, class B> using Flip = E<B, A>;
         template <class T> struct W { T value; };
         template <class V> using StrMap = std::map<std::string, V>;
-        inline int strmap(const W<StrMap<int>>&) { return 7; }
+        inline int strmap(const W<StrMap<int>>& w) { return static_cast<int>(w.value.size()) + 7; }
+        inline const W<StrMap<int>>* make_strmap() { static const W<StrMap<int>> w{}; return &w; }
         inline int mapflip(const std::map<int, Flip<X, Y>>&) { return 8; }
     "};
-    run_test_expect_fail_with_errors(
+    run_test(
         "",
         hdr,
-        quote! {},
-        &["strmap"],
+        quote! {
+            assert_eq!(ffi::strmap(unsafe { &*ffi::make_strmap() }).0, 7);
+        },
+        &["strmap", "make_strmap"],
         &[],
-        &[
-            "directive for 'strmap' did not result in any usable code",
-            "Found an attempt at using a specialization of std::map, a template autocxx could not generate",
-        ],
     );
     assert_map_marker_declined(hdr, &["mapflip"], "mapflip");
 }
@@ -7674,75 +7720,14 @@ fn test_map_identity_beside_global_template_named_map_binds() {
     );
 }
 
-/// Wants a binding `.0` whose parameter list ends in one of `.1`: the direct
-/// bridge and a generated wrapper spell the type differently.
-struct BindingTakes(String, Vec<String>);
-
-impl CodeCheckerFns for BindingTakes {
-    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
-        let toks = rs.to_token_stream().to_string();
-        let opening = format!("fn {} (", self.0);
-        let found = toks.match_indices(&opening).any(|(i, _)| {
-            toks[i..]
-                .split_once(')')
-                .is_some_and(|(params, _)| self.1.iter().any(|ty| params.ends_with(ty)))
-        });
-        if found {
-            Ok(())
-        } else {
-            Err(TestError::RsCodeExaminationFail(format!(
-                "no binding {} taking any of {:?}",
-                self.0, self.1
-            )))
-        }
-    }
-}
-
 // User templates, whose arguments bindgen keeps unless their own parameters
 // go unused.
 
-/// Runs `generate` over `hdr` and insists that every one of them takes
-/// `concrete`, whose one typedef is `typedef`, and that the C++ fails to
-/// compile.
-fn assert_collapsed_typedef_fails_to_compile(
-    hdr: &str,
-    generate: &[&str],
-    concrete: &str,
-    typedef: &'static [&'static str],
-) {
-    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
-        Box::new(CppMatcher::new(typedef, &[])),
-        Box::new(CppLineCount(&["typedef ", "AutocxxConcrete;"], 1)),
-    ];
-    for fun in generate {
-        checks.push(Box::new(BindingTakes(
-            fun.to_string(),
-            vec![format!("& {concrete}"), format!("& output :: {concrete}")],
-        )));
-    }
-    let err = do_run_test(
-        "",
-        hdr,
-        quote! {},
-        directives_from_lists(generate, &[], None),
-        None,
-        Some(make_checks(checks)),
-        None,
-        "unsafe_ffi",
-        None,
-    )
-    .expect_err("Unexpected success");
-    assert!(
-        matches!(err, TestError::CppBuild(_)),
-        "expected the C++ build to fail, but got: {err:?}"
-    );
-}
-
 /// `W<int, E<int>>` and `W<int, E<long>>`, where bindgen drops `E`'s unused
-/// parameter: distinct instantiations share one generated typedef, which
-/// names `E` without arguments.
+/// parameter, are named by all of their arguments: two types, each call
+/// reaching its own function.
 #[test]
-fn test_map_identity_dropped_parameter_in_template_argument_collapses() {
+fn test_map_identity_dropped_parameter_in_template_argument_keeps_specializations_apart() {
     let hdr = indoc! {"
         #include <cstddef>
         #include <cstdint>
@@ -7753,20 +7738,32 @@ fn test_map_identity_dropped_parameter_in_template_argument_collapses() {
         };
         inline uint32_t h_int(const W<int, E<int>>&) { return 1; }
         inline uint32_t h_long(const W<int, E<long>>&) { return 2; }
+        inline const W<int, E<int>>* w_int() { static const W<int, E<int>> w{}; return &w; }
+        inline const W<int, E<long>>* w_long() { static const W<int, E<long>> w{}; return &w; }
     "};
-    assert_collapsed_typedef_fails_to_compile(
+    run_test_ex(
+        "",
         hdr,
-        &["h_int", "h_long"],
-        "W_int_E_AutocxxConcrete",
-        &["typedef W<int, E> W_int_E_AutocxxConcrete;"],
+        quote! {
+            assert_eq!(ffi::h_int(unsafe { &*ffi::w_int() }), 1);
+            assert_eq!(ffi::h_long(unsafe { &*ffi::w_long() }), 2);
+        },
+        directives_from_lists(&["h_int", "h_long", "w_int", "w_long"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["typedef W<int, E<int>> "], 1)),
+            Box::new(CppLineCount(&["typedef W<int, E<long>> "], 1)),
+        ])),
+        None,
     );
 }
 
 /// `M<int, int>`, `M<int, int, std::less<int>>` and `M<int, int,
-/// std::less<>>`: distinct instantiations share one generated typedef, which
-/// names `std::less` without arguments.
+/// std::less<>>`: the first two are one specialization and the third
+/// another, whichever route the standard library's `std::less` takes, and
+/// each call reaches its own function.
 #[test]
-fn test_map_identity_comparator_template_argument_collapses() {
+fn test_map_identity_comparator_template_argument_keeps_specializations_apart() {
     let hdr = indoc! {"
         #include <cstddef>
         #include <cstdint>
@@ -7779,12 +7776,29 @@ fn test_map_identity_comparator_template_argument_collapses() {
         inline uint32_t f_default(const M<int, int>&) { return 1; }
         inline uint32_t f_explicit(const M<int, int, std::less<int>>&) { return 2; }
         inline uint32_t f_transparent(const M<int, int, std::less<>>&) { return 3; }
+        inline const M<int, int>* m_default() { static const M<int, int> m{}; return &m; }
+        inline const M<int, int, std::less<>>* m_transparent() {
+            static const M<int, int, std::less<>> m{};
+            return &m;
+        }
     "};
-    assert_collapsed_typedef_fails_to_compile(
+    run_test(
+        "",
         hdr,
-        &["f_default", "f_explicit", "f_transparent"],
-        "M_int_int_std_less_AutocxxConcrete",
-        &["typedef M<int, int, std::less> M_int_int_std_less_AutocxxConcrete;"],
+        quote! {
+            let default = unsafe { &*ffi::m_default() };
+            assert_eq!(ffi::f_default(default), 1);
+            assert_eq!(ffi::f_explicit(default), 2);
+            assert_eq!(ffi::f_transparent(unsafe { &*ffi::m_transparent() }), 3);
+        },
+        &[
+            "f_default",
+            "f_explicit",
+            "f_transparent",
+            "m_default",
+            "m_transparent",
+        ],
+        &[],
     );
 }
 
@@ -39408,13 +39422,15 @@ const WRITTEN_ARGUMENTS_TEMPLATES: &str = "
 const WRITTEN_ARGUMENTS_REFUSAL: &str =
     "bindgen writes such a use with the alias's own arguments in the aliased template's parameters";
 
-/// `Flip<X, Y>` is `E<Y, X>`, and would be named back to C++ as `E<X, Y>`.
-/// Each use of a reordering, fixing or defaulting alias is refused, so none
-/// reaches a function taking the specialization the wrong spelling names:
-/// `pick`'s overload for `W<E<X, Y>>` is the one `pick1` binds. `Same` maps
-/// its argument as written and still binds.
+/// `Flip<X, Y>` is `E<Y, X>`. A use of a reordering, fixing or defaulting
+/// alias is the specialization it names, spelled as directly: one type with
+/// that spelling, so each call reaches the overload for it. `pick`'s overload
+/// for `W<Flip<X, Y>>` takes a `W<E<Y, X>>`, and its overload for
+/// `W<E<X, Y>>` the type `dflt` takes, as `Dflt<Y>` is `E<X, Y>`. One over
+/// an argument the marker does not spell, a function pointer, is still
+/// refused.
 #[test]
-fn test_alias_template_reordering_arguments_is_refused() {
+fn test_alias_template_reordering_arguments_binds_as_the_direct_spelling() {
     let hdr = format!(
         "{WRITTEN_ARGUMENTS_TEMPLATES}{}",
         indoc! {"
@@ -39429,25 +39445,29 @@ fn test_alias_template_reordering_arguments_is_refused() {
             inline uint32_t flip2(const W<Flip2<X, Y>>&) { return 8; }
             inline uint32_t second(const W<Second<X, Y>>&) { return 9; }
             inline uint32_t second(const W<One<X>>&) { return 10; }
-            inline std::unique_ptr<W<E<X, Y>>> make_w_xy() {
-                return std::unique_ptr<W<E<X, Y>>>(new W<E<X, Y>>());
-            }
-            inline std::unique_ptr<E<X, Y>> make_e_xy() {
-                return std::unique_ptr<E<X, Y>>(new E<X, Y>());
-            }
-            inline std::unique_ptr<W<E<X, X>>> make_w_xx() {
-                return std::unique_ptr<W<E<X, X>>>(new W<E<X, X>>());
-            }
-            inline std::unique_ptr<W<One<X>>> make_w_one_x() {
-                return std::unique_ptr<W<One<X>>>(new W<One<X>>());
-            }
+            inline uint32_t fnptr(const Flip<int (*)(int), X>&) { return 11; }
+            template <class T> std::unique_ptr<T> make() { return std::unique_ptr<T>(new T()); }
+            inline std::unique_ptr<W<E<X, Y>>> make_w_xy() { return make<W<E<X, Y>>>(); }
+            inline std::unique_ptr<W<E<Y, X>>> make_w_yx() { return make<W<E<Y, X>>>(); }
+            inline std::unique_ptr<E<X, Y>> make_e_xy() { return make<E<X, Y>>(); }
+            inline std::unique_ptr<E<Y, X>> make_e_yx() { return make<E<Y, X>>(); }
+            inline std::unique_ptr<W<E<int, X>>> make_w_int_x() { return make<W<E<int, X>>>(); }
+            inline std::unique_ptr<W<E<X, X>>> make_w_xx() { return make<W<E<X, X>>>(); }
+            inline std::unique_ptr<W<One<X>>> make_w_one_x() { return make<W<One<X>>>(); }
+            inline std::unique_ptr<W<One<Y>>> make_w_one_y() { return make<W<One<Y>>>(); }
             }
         "}
     );
     let rs = quote! {
+        assert_eq!(ffi::al::pick(&ffi::al::make_w_yx()), 1);
         assert_eq!(ffi::al::pick1(&ffi::al::make_w_xy()), 2);
+        assert_eq!(ffi::al::top(&ffi::al::make_e_yx()), 3);
         assert_eq!(ffi::al::top_plain(&ffi::al::make_e_xy()), 4);
+        assert_eq!(ffi::al::fix(&ffi::al::make_w_int_x()), 5);
         assert_eq!(ffi::al::same(&ffi::al::make_w_xx()), 6);
+        assert_eq!(ffi::al::dflt(&ffi::al::make_w_xy()), 7);
+        assert_eq!(ffi::al::flip2(&ffi::al::make_w_yx()), 8);
+        assert_eq!(ffi::al::second(&ffi::al::make_w_one_y()), 9);
         assert_eq!(ffi::al::second1(&ffi::al::make_w_one_x()), 10);
     };
     for builder_modifier in [
@@ -39461,12 +39481,7 @@ fn test_alias_template_reordering_arguments_is_refused() {
             quote! { generate_ns!("al") },
             builder_modifier,
             Some(make_checks(vec![
-                make_error_finder("pick"),
-                make_error_finder("top"),
-                make_error_finder("fix"),
-                make_error_finder("dflt"),
-                make_error_finder("flip2"),
-                make_error_finder("second"),
+                make_error_finder("fnptr"),
                 make_string_finder(vec![WRITTEN_ARGUMENTS_REFUSAL.to_string()]),
             ])),
             None,
@@ -39475,11 +39490,11 @@ fn test_alias_template_reordering_arguments_is_refused() {
 }
 
 /// `PFlip<Y, X>` is `P<X, Y>`, which C++ makes from the partial
-/// specialization `P<X, B>`: a use of it is refused as written with another
-/// specialization's arguments, as one of a primary template's is. A
-/// std::map whose value comes from a partial specialization still binds.
+/// specialization `P<X, B>`: a use of it is that specialization spelled
+/// directly, so the two are one type. A std::map whose value comes from a
+/// partial specialization still binds.
 #[test]
-fn test_alias_template_reordering_over_a_partial_specialization_is_refused() {
+fn test_alias_template_reordering_over_a_partial_specialization_binds() {
     let hdr = format!(
         "{WRITTEN_ARGUMENTS_TEMPLATES}{}",
         indoc! {"
@@ -39489,6 +39504,7 @@ fn test_alias_template_reordering_over_a_partial_specialization_is_refused() {
             template <class A, class B> using PFlip = P<B, A>;
             namespace pa {
             inline uint32_t flipped(const W<PFlip<Y, X>>&) { return 1; }
+            inline uint32_t direct(const W<P<X, Y>>&) { return 2; }
             inline std::unique_ptr<std::map<int, std::vector<bool>>> make_map() {
                 auto m = std::make_unique<std::map<int, std::vector<bool>>>();
                 (*m)[1] = std::vector<bool>(2, false);
@@ -39514,8 +39530,8 @@ fn test_alias_template_reordering_over_a_partial_specialization_is_refused() {
             quote! { generate_ns!("pa") },
             builder_modifier,
             Some(make_checks(vec![
-                make_error_finder("flipped"),
-                make_string_finder(vec![WRITTEN_ARGUMENTS_REFUSAL.to_string()]),
+                make_string_absence_finder(vec![WRITTEN_ARGUMENTS_REFUSAL.to_string()]),
+                Box::new(CppLineCount(&["typedef W<P<X, Y>> "], 1)),
                 Box::new(CppLineCount(&[MAP_INT_VECTOR_BOOL_TYPEDEF], 1)),
             ])),
             None,
@@ -42153,7 +42169,7 @@ fn test_subclass_refused_for_pure_virtual_method_with_ambiguous_reference_return
 }
 
 /// A pure virtual method whose parameter type autocxx cannot generate - here
-/// a template whose parameter bindgen drops - has no override a Rust subclass
+/// a template over a function type whose parameter bindgen drops - has no override a Rust subclass
 /// could be given, so the `subclass!` directive is refused, carrying the
 /// reason the type could not be generated.
 #[test]
@@ -42164,7 +42180,7 @@ fn test_subclass_refused_for_pure_virtual_method_taking_ungeneratable_type() {
         class Observer {
         public:
             Observer() {}
-            virtual uint32_t note(const Tag<int>& t) const = 0;
+            virtual uint32_t note(const Tag<int(int)>& t) const = 0;
             virtual ~Observer() {}
         };
         inline void bar() {}
@@ -42202,7 +42218,7 @@ fn test_subclass_refused_for_pure_virtual_method_returning_ungeneratable_type() 
         class Observer {
         public:
             Observer() {}
-            virtual Tag<int> note() const = 0;
+            virtual Tag<int(int)> note() const = 0;
             virtual ~Observer() {}
         };
         inline void bar() {}
@@ -42241,9 +42257,9 @@ fn virtual_taking_ungeneratable_type_hdr(access: &str) -> String {
              Observer() {{}}\n\
              virtual ~Observer() {{}}\n\
              virtual uint32_t ping() const {{ return 1; }}\n\
-             uint32_t ask() const {{ return note(Tag<int>{{7}}); }}\n\
+             uint32_t ask() const {{ return note(Tag<int(int)>{{7}}); }}\n\
          {access}:\n\
-             virtual uint32_t note(const Tag<int>& t) const {{ return t.x; }}\n\
+             virtual uint32_t note(const Tag<int(int)>& t) const {{ return t.x; }}\n\
          }};\n\
          inline uint32_t ask_of(Observer* o) {{ return o->ask(); }}\n\
          inline uint32_t ping_of(Observer* o) {{ return o->ping(); }}\n"
@@ -61418,7 +61434,7 @@ fn test_using_declaration_beside_a_refused_own_member_of_the_same_arity_leaves_a
         };
         struct uo_D : public uo_B {
             using uo_B::pick;
-            uint32_t pick(const uo_Tpl<int>& t) const { return t.v; }
+            uint32_t pick(const uo_Tpl<int(int)>& t) const { return t.v; }
         };
     "};
     run_test_ex(
@@ -72083,35 +72099,56 @@ fn test_iterable_range_from_another_block_refused() {
     );
 }
 
-/// A standard sequence container named directly is refused, saying how to
-/// name it instead.
+/// A standard container named directly is iterable, as the type the
+/// signatures spelling it hand to Rust.
 #[test]
-fn test_iterable_std_container_named_directly_refused() {
+fn test_iterable_std_container_named_directly() {
     let hdr = format!(
         "{ITERABLE_ITEM}{}",
         indoc! {"
+            #include <deque>
             #include <list>
             #include <set>
-            #include <deque>
-            inline void touch() {}
+            class Shelf {
+            public:
+                Shelf() : set_{Item(7), Item(3)}, list_{Item(1), Item(2)}, deque_{Item(5)} {}
+                const std::set<Item>& set() const { return set_; }
+                const std::list<Item>& list() const { return list_; }
+                const std::deque<Item>& deque() const { return deque_; }
+            private:
+                std::set<Item> set_;
+                std::list<Item> list_;
+                std::deque<Item> deque_;
+            };
         "}
     );
-    for request in ["std::list<Item>", "std::set<Item>", "std::deque<Item>"] {
-        run_test_expect_fail_with_errors_ex(
-            "",
-            &hdr,
-            quote! {},
-            quote! {
-                generate!("touch")
-                iterable!(#request)
-            },
-            None,
-            &[
-                &format!("iterable!(\"{request}\") names a type autocxx cannot represent"),
-                "give it a typedef in the header",
-            ],
-        );
-    }
+    let rs = quote! {
+        let shelf = ffi::Shelf::new().within_unique_ptr();
+        let set: Vec<i32> = shelf.set().iter().map(|item| item.value().0).collect();
+        assert_eq!(set, [3, 7]);
+        let list: Vec<i32> = shelf.list().iter().map(|item| item.value().0).collect();
+        assert_eq!(list, [1, 2]);
+        let mut deque = Vec::new();
+        for item in shelf.deque() {
+            deque.push(item.value().0);
+        }
+        assert_eq!(deque, [5]);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("Shelf")
+            generate!("Item")
+            iterable!("std::set<Item>")
+            iterable!("std::list<Item>")
+            iterable!("std::deque<Item>")
+        },
+        None,
+        Some(iterable_probe_absent()),
+        None,
+    );
 }
 
 /// A request naming no type, or a type without `begin` and `end`, fails
@@ -72529,4 +72566,894 @@ fn test_iterable_exhaustion_is_latched() {
         None,
         None,
     );
+}
+
+// Instantiations named by all of their arguments: a class template whose
+// parameters bindgen dropped, or which holds such an instantiation, is named
+// by every argument of the specialization. Opaque, behind references and
+// pointers.
+
+/// The element type the instantiation tests hold.
+const NAMED_ITEM: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    struct Item {
+        explicit Item(int v) : value(v) {}
+        bool operator<(const Item& other) const { return value < other.value; }
+        bool operator==(const Item& other) const { return value == other.value; }
+        int value;
+    };
+    struct ItemHash {
+        std::size_t operator()(const Item& item) const { return static_cast<std::size_t>(item.value); }
+    };
+    struct TagA {};
+"};
+
+/// What a by-value or owning use of a `template` instantiation named by all
+/// of its arguments is refused with.
+fn unownable(template: &str) -> String {
+    format!(
+        "A {template} specialization which autocxx names by all of its template arguments is bound by reference or pointer only"
+    )
+}
+
+/// Each standard container whose template bindgen writes without some of
+/// its parameters is bound as a reference returned from a method, as a
+/// method's and a function's parameter and through a pointer.
+#[test]
+fn test_instantiation_std_containers_by_reference() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <deque>
+            #include <forward_list>
+            #include <iterator>
+            #include <list>
+            #include <set>
+            #include <unordered_set>
+            class Shelf {
+            public:
+                Shelf()
+                    : set_{Item(1), Item(3)}, multiset_{Item(2), Item(2), Item(2)}, list_{Item(4)},
+                      flist_{Item(5), Item(6)}, deque_{Item(7)}, uset_{Item(8), Item(9)} {}
+                const std::set<Item>& set() const { return set_; }
+                const std::multiset<Item>& multiset() const { return multiset_; }
+                std::list<Item>& list() { return list_; }
+                const std::forward_list<Item>& flist() const { return flist_; }
+                const std::deque<Item>* deque() const { return &deque_; }
+                const std::unordered_set<Item, ItemHash>& uset() const { return uset_; }
+                uint32_t count_set(const std::set<Item>& s) const { return static_cast<uint32_t>(s.size()); }
+            private:
+                std::set<Item> set_;
+                std::multiset<Item> multiset_;
+                std::list<Item> list_;
+                std::forward_list<Item> flist_;
+                std::deque<Item> deque_;
+                std::unordered_set<Item, ItemHash> uset_;
+            };
+            inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+            inline uint32_t multiset_size(const std::multiset<Item>& s) { return static_cast<uint32_t>(s.size()); }
+            inline void push(std::list<Item>& l, int v) { l.push_back(Item(v)); }
+            inline uint32_t list_size(const std::list<Item>& l) { return static_cast<uint32_t>(l.size()); }
+            inline uint32_t flist_size(const std::forward_list<Item>& l) {
+                return static_cast<uint32_t>(std::distance(l.begin(), l.end()));
+            }
+            inline uint32_t deque_size(const std::deque<Item>& d) { return static_cast<uint32_t>(d.size()); }
+            inline uint32_t uset_size(const std::unordered_set<Item, ItemHash>& s) {
+                return static_cast<uint32_t>(s.size());
+            }
+        "}
+    );
+    let rs = quote! {
+        let mut shelf = ffi::Shelf::new().within_unique_ptr();
+        assert_eq!(ffi::set_size(shelf.set()), 2);
+        assert_eq!(shelf.count_set(shelf.set()), 2);
+        assert_eq!(ffi::multiset_size(shelf.multiset()), 3);
+        assert_eq!(ffi::flist_size(shelf.flist()), 2);
+        assert_eq!(ffi::deque_size(unsafe { &*shelf.deque() }), 1);
+        assert_eq!(ffi::uset_size(shelf.uset()), 2);
+        ffi::push(shelf.pin_mut().list(), autocxx::c_int(9));
+        assert_eq!(ffi::list_size(&shelf.pin_mut().list()), 2);
+    };
+    run_test(
+        "",
+        &hdr,
+        rs,
+        &[
+            "Shelf",
+            "set_size",
+            "multiset_size",
+            "push",
+            "list_size",
+            "flist_size",
+            "deque_size",
+            "uset_size",
+        ],
+        &[],
+    );
+}
+
+/// A user template whose second parameter nothing uses, an instantiation of
+/// one among another's arguments at any depth and a template bindgen
+/// represents holding one are each named by their arguments.
+#[test]
+fn test_instantiation_hidden_parameter_and_nesting() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <set>
+            template <typename T, typename Unused> struct Tagged { T value; };
+            template <typename T> struct Range { const T* target; };
+            class Nest {
+            public:
+                Nest() : inner_{Item(1), Item(2)}, outer_{inner_}, range_{&inner_}, tagged_{Item(5)} {}
+                const std::set<std::set<Item>>& outer() const { return outer_; }
+                const Range<std::set<Item>>& range() const { return range_; }
+                const Tagged<Item, TagA>& tagged() const { return tagged_; }
+            private:
+                std::set<Item> inner_;
+                std::set<std::set<Item>> outer_;
+                Range<std::set<Item>> range_;
+                Tagged<Item, TagA> tagged_;
+            };
+            inline uint32_t outer_size(const std::set<std::set<Item>>& s) {
+                return static_cast<uint32_t>(s.size() * 10 + s.begin()->size());
+            }
+            inline uint32_t range_size(const Range<std::set<Item>>& r) {
+                return static_cast<uint32_t>(r.target->size());
+            }
+            inline int tagged_value(const Tagged<Item, TagA>& t) { return t.value.value; }
+        "}
+    );
+    let rs = quote! {
+        let nest = ffi::Nest::new().within_unique_ptr();
+        assert_eq!(ffi::outer_size(nest.outer()), 12);
+        assert_eq!(ffi::range_size(nest.range()), 2);
+        assert_eq!(ffi::tagged_value(nest.tagged()).0, 5);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &["Nest", "outer_size", "range_size", "tagged_value"],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "typedef Tagged<Item, TagA> ",
+                "typedef Range<std::set<Item, std::less<Item>, std::allocator<Item>>> ",
+            ],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// Every spelling of one specialization is one type: repeated, with the
+/// default arguments omitted or written, and passed from one function to
+/// another.
+#[test]
+fn test_instantiation_spellings_are_one_type() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <memory>
+            #include <set>
+            inline const std::set<Item>* first() { static const std::set<Item> s{Item(1)}; return &s; }
+            inline const std::set<Item, std::less<Item>>* second() { return first(); }
+            inline const std::set<Item, std::less<Item>, std::allocator<Item>>* third() { return first(); }
+            inline uint32_t size_of(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+            inline uint32_t size_of_written(const std::set<Item, std::less<Item>, std::allocator<Item>>& s) {
+                return static_cast<uint32_t>(s.size() + 10);
+            }
+        "}
+    );
+    let rs = quote! {
+        let (first, second, third) = unsafe { (&*ffi::first(), &*ffi::second(), &*ffi::third()) };
+        assert_eq!(ffi::size_of(first), 1);
+        assert_eq!(ffi::size_of(second), 1);
+        assert_eq!(ffi::size_of(third), 1);
+        assert_eq!(ffi::size_of_written(first), 11);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &["first", "second", "third", "size_of", "size_of_written"],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(CppLineCount(
+            &["typedef std::set<Item, std::less<Item>, std::allocator<Item>> "],
+            1,
+        ))),
+        None,
+    );
+}
+
+/// `E<Y, X>` spelled directly and through a reordering alias template is one
+/// type, whichever the header declares first.
+#[test]
+fn test_instantiation_alias_template_and_direct_spelling_in_either_order() {
+    let declarations = [
+        "inline const E<Y, X>* direct() { static const E<Y, X> e{Y{1}, X{2}}; return &e; }",
+        "inline const Flip<X, Y>* flipped() { return direct(); }",
+    ];
+    for order in [[0, 1], [1, 0]] {
+        let forward = if order[0] == 1 {
+            "inline const E<Y, X>* direct();"
+        } else {
+            ""
+        };
+        let hdr = format!(
+            "{WRITTEN_ARGUMENTS_TEMPLATES}{forward}\n{}\n{}\n{}",
+            declarations[order[0]],
+            declarations[order[1]],
+            "inline uint32_t sum(const E<Y, X>& e) { return e.a.y + e.b.x; }",
+        );
+        let rs = quote! {
+            assert_eq!(ffi::sum(unsafe { &*ffi::direct() }), 3);
+            assert_eq!(ffi::sum(unsafe { &*ffi::flipped() }), 3);
+        };
+        run_test_ex(
+            "",
+            &hdr,
+            rs,
+            directives_from_lists(&["direct", "flipped", "sum"], &[], None),
+            None,
+            Some(make_string_absence_finder(vec![
+                WRITTEN_ARGUMENTS_REFUSAL.to_string()
+            ])),
+            None,
+        );
+    }
+}
+
+/// A header's typedef of a specialization keeps its own Rust type beside the
+/// one its direct spelling gets, and a C++ function converting one to the
+/// other hands either to a function taking the other.
+#[test]
+fn test_instantiation_public_typedef_is_another_type() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <set>
+            using ItemSet = std::set<Item>;
+            inline const ItemSet* typed() { static const ItemSet s{Item(1), Item(2)}; return &s; }
+            inline const std::set<Item>* direct() { return typed(); }
+            inline uint32_t typed_size(const ItemSet& s) { return static_cast<uint32_t>(s.size()); }
+            inline const ItemSet& as_item_set(const std::set<Item>& s) { return s; }
+        "}
+    );
+    let rs = quote! {
+        assert_eq!(ffi::typed_size(unsafe { &*ffi::typed() }), 2);
+        assert_eq!(ffi::typed_size(ffi::as_item_set(unsafe { &*ffi::direct() })), 2);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["typed", "direct", "typed_size", "as_item_set"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "() -> * const ItemSet".to_string(),
+            "() -> * const std_set_Item_std_less_Item_std_allocator_Item_AutocxxConcrete"
+                .to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A specialization whose destructor only a derived class may call is bound
+/// by reference: nothing autocxx generates destroys one.
+#[test]
+fn test_instantiation_with_inaccessible_destructor_by_reference() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            template <typename T, typename Unused> class Pinned {
+            public:
+                T value;
+            protected:
+                explicit Pinned(T v) : value(v) {}
+                ~Pinned() = default;
+            };
+            class Holder : public Pinned<Item, TagA> {
+            public:
+                Holder() : Pinned<Item, TagA>(Item(4)) {}
+                const Pinned<Item, TagA>& base() const { return *this; }
+            };
+            inline int pinned_value(const Pinned<Item, TagA>& p) { return p.value.value; }
+        "}
+    );
+    let rs = quote! {
+        let holder = ffi::Holder::new().within_unique_ptr();
+        assert_eq!(ffi::pinned_value(holder.base()).0, 4);
+    };
+    run_test("", &hdr, rs, &["Holder", "pinned_value"], &[]);
+}
+
+/// An overloaded function and a constructor each take a specialization
+/// named by its arguments, and calls reach the overload that takes it.
+#[test]
+fn test_instantiation_in_overloads_and_constructors() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <set>
+            inline const std::set<Item>* items() { static const std::set<Item> s{Item(1), Item(2)}; return &s; }
+            inline uint32_t over(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+            inline uint32_t over(int x) { return static_cast<uint32_t>(x) + 100; }
+            class FromSet {
+            public:
+                explicit FromSet(const std::set<Item>& s) : n_(static_cast<uint32_t>(s.size())) {}
+                uint32_t count() const { return n_; }
+            private:
+                uint32_t n_;
+            };
+        "}
+    );
+    let rs = quote! {
+        let items = unsafe { &*ffi::items() };
+        assert_eq!(ffi::over(items), 2);
+        assert_eq!(ffi::over1(autocxx::c_int(1)), 101);
+        let from = ffi::FromSet::new(items).within_unique_ptr();
+        assert_eq!(from.count(), 2);
+    };
+    run_test("", &hdr, rs, &["items", "over", "FromSet"], &[]);
+}
+
+/// One specialization named by its arguments in two `include_cpp!` blocks of
+/// one crate: each bridge has its own type, and both build, link and run.
+#[test]
+fn test_instantiation_in_two_bridges_by_reference() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <list>
+            inline const std::list<Item>* the_list() { static const std::list<Item> l{Item(1)}; return &l; }
+            inline const std::list<Item>* list_one() { return the_list(); }
+            inline const std::list<Item>* list_two() { return the_list(); }
+            inline uint32_t size_one(const std::list<Item>& l) { return static_cast<uint32_t>(l.size()); }
+            inline uint32_t size_two(const std::list<Item>& l) { return static_cast<uint32_t>(l.size() + 10); }
+        "}
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("list_one")
+            generate!("size_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("list_two")
+            generate!("size_two")
+        }
+        fn main() {
+            assert_eq!(ffi::size_one(unsafe { &*ffi::list_one() }), 1);
+            assert_eq!(ffi2::size_two(unsafe { &*ffi2::list_two() }), 11);
+        }
+    };
+    do_run_test_manual("", &hdr, rs, None, None).unwrap();
+}
+
+/// A wrapper returning a reference to a specialization named by its
+/// arguments checks, in the C++ build, that the call it wraps returns that
+/// type.
+#[test]
+fn test_instantiation_reference_return_is_checked() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <set>
+            class Shelf {
+            public:
+                Shelf() : set_{Item(1)} {}
+                const std::set<Item>& set() const { return set_; }
+                std::set<Item>& set_mut() { return set_; }
+            private:
+                std::set<Item> set_;
+            };
+            inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+        "}
+    );
+    let rs = quote! {
+        let mut shelf = ffi::Shelf::new().within_unique_ptr();
+        assert_eq!(ffi::set_size(shelf.set()), 1);
+        assert_eq!(ffi::set_size(&shelf.pin_mut().set_mut()), 1);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Shelf", "set_size"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &[
+                "{ static_assert(std::is_same<decltype(autocxx_gen_this.set()), const std_set_Item_",
+                "\"autocxx bound the return of set as const std_set_Item_",
+            ],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// The check fails the C++ build where the compiler gives the call another
+/// type than clang gave it reading the header: here, the defines differ. The
+/// method is overloaded, so the signature check taking its address does not
+/// apply.
+#[test]
+fn test_instantiation_reference_return_mismatch_fails_the_build() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <functional>
+            #include <set>
+            class Shelf {
+            public:
+            #ifdef BINDGEN
+                const std::set<Item>& set() const { return set_; }
+            #else
+                const std::set<Item, std::greater<Item>>& set() const { return other_; }
+            #endif
+                const std::set<Item>& set(int) const { return set_; }
+            private:
+                std::set<Item> set_;
+                std::set<Item, std::greater<Item>> other_;
+            };
+        "}
+    );
+    let err = do_run_test(
+        "",
+        &hdr,
+        quote! {},
+        directives_from_lists(&["Shelf"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    let reported = format!("{err:?}");
+    assert!(
+        reported.contains("autocxx bound the return of set"),
+        "{reported}"
+    );
+}
+
+/// `std::optional` and `std::pair` bind by reference by whichever route the
+/// standard library's declaration of them takes.
+#[test]
+fn test_instantiation_optional_and_pair_by_reference() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <optional>
+            #include <utility>
+            inline const std::optional<Item>* maybe() { static const std::optional<Item> o{Item(4)}; return &o; }
+            inline int maybe_value(const std::optional<Item>& o) { return o->value; }
+            inline const std::pair<int, Item>* both() { static const std::pair<int, Item> p{1, Item(2)}; return &p; }
+            inline int both_value(const std::pair<int, Item>& p) { return p.first + p.second.value; }
+        "}
+    );
+    let rs = quote! {
+        assert_eq!(ffi::maybe_value(unsafe { &*ffi::maybe() }).0, 4);
+        assert_eq!(ffi::both_value(unsafe { &*ffi::both() }).0, 3);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["maybe", "maybe_value", "both", "both_value"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// The C++ types autocxx binds natively, spelled through their templates or
+/// with their default arguments written: each binds as it does spelled the
+/// usual way, or is refused, and none becomes an opaque type of its own.
+#[test]
+fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        #include <string_view>
+        #include <vector>
+        struct Item { int v; };
+        namespace kn {
+        inline uint32_t string_through_template(const std::basic_string<char>& s) {
+            return static_cast<uint32_t>(s.size());
+        }
+        inline uint32_t string_with_defaults(
+            const std::basic_string<char, std::char_traits<char>, std::allocator<char>>& s) {
+            return static_cast<uint32_t>(s.size());
+        }
+        inline uint32_t view_through_template(std::basic_string_view<char> s) {
+            return static_cast<uint32_t>(s.size());
+        }
+        inline uint32_t vector_with_defaults(const std::vector<int, std::allocator<int>>& v) {
+            return static_cast<uint32_t>(v.size());
+        }
+        inline std::unique_ptr<Item, std::default_delete<Item>> unique_with_defaults() {
+            return std::unique_ptr<Item>(new Item{3});
+        }
+        inline std::shared_ptr<Item> shared() { return std::make_shared<Item>(Item{4}); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::kn::unique_with_defaults().v, 3);
+            assert_eq!(ffi::kn::shared().v, 4);
+        },
+        quote! {
+            generate_ns!("kn")
+            generate_pod!("Item")
+        },
+        make_cpp17_adder(),
+        Some(make_checks(vec![
+            make_error_finder("string_through_template"),
+            make_error_finder("string_with_defaults"),
+            make_error_finder("view_through_template"),
+            make_string_finder(vec![
+                "(v : & CxxVector < c_int >)".to_string(),
+                "() -> UniquePtr < Item >".to_string(),
+            ]),
+            Box::new(CppMatcher::new(
+                &[],
+                &[
+                    "basic_string_char_std_char_traits",
+                    "basic_string_view_char",
+                    "std_vector_int_std_allocator",
+                    "std_unique_ptr_Item_std_default_delete",
+                ],
+            )),
+        ])),
+        None,
+    );
+}
+
+/// Templates for the tests of alias templates over nested instantiations.
+const NESTED_ALIAS_TEMPLATES: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    #include <set>
+    struct Item {
+        int v;
+        bool operator<(const Item& other) const { return v < other.v; }
+    };
+    template <class T> struct Cell { T value; };
+    template <class A, class B> struct Pair { A first; B second; };
+    template <class A, class B> using Flip = Pair<B, A>;
+    template <class A, class B> using Flip2 = Flip<A, B>;
+    template <class A, class B = Cell<Cell<int>>> using DFlip = Pair<B, A>;
+"};
+
+/// An alias template which reorders arguments that are themselves
+/// instantiations - at depth, through another alias, defaulted, or a set or
+/// map - names the specialization its direct spelling does, whichever is
+/// declared first: one Rust type, each object passing to the function
+/// spelled the other way.
+#[test]
+fn test_alias_template_over_nested_instantiations_is_the_direct_spelling() {
+    let cases = [
+        ("Pair<char, Cell<int>>", "Flip<Cell<int>, char>"),
+        (
+            "Pair<char, Cell<Cell<int>>>",
+            "Flip2<Cell<Cell<int>>, char>",
+        ),
+        ("Pair<Cell<Cell<int>>, char>", "DFlip<char>"),
+        ("Pair<char, std::set<Item>>", "Flip<std::set<Item>, char>"),
+        (
+            "Pair<char, std::map<int, int>>",
+            "Flip<std::map<int, int>, char>",
+        ),
+    ];
+    for (direct, aliased) in cases {
+        for direct_first in [true, false] {
+            let direct_fns = format!(
+                "inline const {direct}* make_direct() {{ static const {direct} p{{}}; return &p; }}\n\
+                 inline uint32_t take_direct(const {direct}&) {{ return 1; }}\n"
+            );
+            let aliased_fns = format!(
+                "inline const {aliased}* make_aliased() {{ static const {aliased} p{{}}; return &p; }}\n\
+                 inline uint32_t take_aliased(const {aliased}&) {{ return 2; }}\n"
+            );
+            let (first, second) = if direct_first {
+                (direct_fns, aliased_fns)
+            } else {
+                (aliased_fns, direct_fns)
+            };
+            let hdr = format!("{NESTED_ALIAS_TEMPLATES}{first}{second}");
+            run_test_ex(
+                "",
+                &hdr,
+                quote! {
+                    let direct = unsafe { &*ffi::make_direct() };
+                    let aliased = unsafe { &*ffi::make_aliased() };
+                    assert_eq!(ffi::take_aliased(direct), 2);
+                    assert_eq!(ffi::take_direct(aliased), 1);
+                },
+                directives_from_lists(
+                    &["make_direct", "take_direct", "make_aliased", "take_aliased"],
+                    &[],
+                    None,
+                ),
+                None,
+                Some(make_string_absence_finder(vec![
+                    WRITTEN_ARGUMENTS_REFUSAL.to_string()
+                ])),
+                None,
+            );
+        }
+    }
+}
+
+/// A template named among the arguments of an instantiation, at any depth,
+/// is refused as a use of its own would be: blocked, named by a Rust keyword
+/// or `std::function`, and so is a protected or private member class there.
+#[test]
+fn test_instantiation_refusals_reach_nested_templates() {
+    let hdr = indoc! {"
+        #include <functional>
+        struct Tag {};
+        template <class T, class Unused> struct Bad { T value; };
+        template <class T> struct Wrapper { T value; };
+        namespace a { template <class T, class Unused> struct loop { T t; }; }
+        inline int blocked(const Wrapper<Bad<int, Tag>>&) { return 1; }
+        inline int keyword(const Wrapper<a::loop<int, Tag>>&) { return 2; }
+        inline int function(const Wrapper<std::function<int(int)>>&) { return 3; }
+        inline int function_deeper(const Wrapper<Bad<std::function<int(int)>, Tag>>&) { return 4; }
+        class Holder {
+            struct Hidden { int x; };
+        public:
+            int hidden(const Wrapper<Hidden>&) const { return 5; }
+            int hidden_deeper(const Wrapper<Bad<Hidden, Tag>>&) const { return 6; }
+            int count() const { return 7; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("blocked")
+            block!("Bad")
+        },
+        None,
+        &["using a type marked as blocked! (Bad)"],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("keyword") },
+        None,
+        &["'loop' is a reserved word in Rust"],
+    );
+    for function in ["function", "function_deeper"] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &[&format!(
+                "directive for '{function}' did not result in any usable code"
+            )],
+        );
+    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Holder::new().within_unique_ptr().count().0, 7);
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "fn hidden (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "fn hidden_deeper (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            ]),
+            Box::new(CppMatcher::new(&[], &["Holder_Hidden"])),
+        ])),
+        None,
+    );
+}
+
+/// Templates and functions over them for the refusal tests.
+const NAMED_REFUSALS: &str = indoc! {"
+    #include <functional>
+    #include <list>
+    #include <memory>
+    #include <set>
+    template <typename T, int N> struct Fixed { T values[N]; };
+    template <typename F, typename Unused> struct FnBox { F* f; };
+    template <typename T, typename Unused> struct Partial { T t; };
+    template <typename T> struct Partial<T*, TagA> { T* p; int extra; };
+    namespace a { namespace b {
+    template <typename T, typename Unused> struct loop { T t; };
+    } }
+    class Outer {
+    public:
+        template <typename T, typename Unused> struct Inner { T t; };
+    };
+    inline std::list<Item> by_value_return() { return {}; }
+    inline void by_value_param(std::list<Item> l) { (void)l; }
+    inline const std::list<Item> const_return() { return {}; }
+    inline std::unique_ptr<std::set<Item>> unique_return() { return nullptr; }
+    inline void unique_param(std::unique_ptr<std::set<Item>> s) { (void)s; }
+    inline std::unique_ptr<const std::set<Item>> unique_const_return() { return nullptr; }
+    inline std::shared_ptr<std::set<Item>> shared_return() { return nullptr; }
+    inline uint32_t fixed(const Fixed<Item, 2>&) { return 1; }
+    inline uint32_t fn_box(const FnBox<int(int), TagA>&) { return 2; }
+    inline uint32_t function(const std::function<int(int)>&) { return 3; }
+    inline uint32_t partial(const Partial<Item*, TagA>& p) { return static_cast<uint32_t>(p.extra); }
+    inline uint32_t keyword(const a::b::loop<Item, TagA>&) { return 5; }
+    inline uint32_t member(const Outer::Inner<Item, TagA>&) { return 6; }
+    inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+"};
+
+/// Owning a specialization named by its arguments is refused: by value, as
+/// a return or a parameter, and in a `std::unique_ptr` or `std::shared_ptr`.
+#[test]
+fn test_instantiation_owned_is_refused() {
+    let hdr = format!("{NAMED_ITEM}{NAMED_REFUSALS}");
+    for (function, template) in [
+        ("by_value_return", "std::list"),
+        ("by_value_param", "std::list"),
+        ("const_return", "std::list"),
+        ("unique_return", "std::set"),
+        ("unique_param", "std::set"),
+        ("unique_const_return", "std::set"),
+        ("shared_return", "std::set"),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &[&unownable(template)],
+        );
+    }
+}
+
+/// A specialization the marker cannot spell stays refused, as do templates
+/// refused for something besides a dropped parameter: a non-type or function
+/// type argument, `std::function`, an instantiated partial specialization,
+/// which bindgen makes an opaque blob, a template named by a Rust keyword, a
+/// member template and a blocked template.
+#[test]
+fn test_instantiation_unnameable_shapes_are_refused() {
+    let hdr = format!("{NAMED_ITEM}{NAMED_REFUSALS}");
+    for (function, expected) in [
+        ("fixed", "replaced it with an opaque blob of bytes"),
+        ("fn_box", "a function type, nor where"),
+        ("function", "std::function is not supported"),
+        ("partial", "replaced it with an opaque blob of bytes"),
+        ("keyword", "'loop' is a reserved word in Rust"),
+        ("member", "a member template of a class"),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &[expected],
+        );
+    }
+    run_test_expect_fail_with_errors_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! {
+            generate!("set_size")
+            block!("std::set")
+        },
+        None,
+        &["using a type marked as blocked! (std::set)"],
+    );
+}
+
+/// A specialization over a private member class is refused, saying that is
+/// why.
+#[test]
+fn test_instantiation_over_a_private_argument_is_refused() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <set>
+            class Store {
+                struct Secret {
+                    int x;
+                    bool operator<(const Secret& other) const { return x < other.x; }
+                };
+            public:
+                const std::set<Secret>& secrets() const { return secrets_; }
+                uint32_t count() const { return static_cast<uint32_t>(secrets_.size()); }
+            private:
+                std::set<Secret> secrets_;
+            };
+        "}
+    );
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let store = ffi::Store::new().within_unique_ptr();
+            assert_eq!(store.count(), 0);
+        },
+        directives_from_lists(&["Store"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "a protected or private member of a class".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A template a `smart_pointer!` or `concrete!` directive names keeps the
+/// route that directive gives it: a specialization of one which drops a
+/// parameter is refused as before, while the same header without the
+/// directive binds it by its arguments.
+#[test]
+fn test_instantiation_directives_take_precedence() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            template <typename T, typename Deleter> class Handle {
+            public:
+                explicit Handle(T* p) : p_(p) {}
+                T* get() const { return p_; }
+            private:
+                T* p_;
+            };
+            inline const Handle<Item, TagA>* handle() { static Item item(3); static const Handle<Item, TagA> h(&item); return &h; }
+            inline int handle_value(const Handle<Item, TagA>& h) { return h.get()->value; }
+        "}
+    );
+    run_test(
+        "",
+        &hdr,
+        quote! {
+            assert_eq!(ffi::handle_value(unsafe { &*ffi::handle() }).0, 3);
+        },
+        &["handle", "handle_value"],
+        &[],
+    );
+    for directive in [
+        quote! { smart_pointer!("Handle") },
+        quote! { concrete!("Handle<Item, TagA>", ItemHandle) },
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            quote! {
+                generate!("handle_value")
+                #directive
+            },
+            None,
+            &["bindgen did not write all of the template parameters"],
+        );
+    }
 }

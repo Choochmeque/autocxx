@@ -960,7 +960,7 @@ impl VisitMut for CompleteAll {
 
 #[cfg(test)]
 mod tests {
-    use super::{items_for_analysis, strip_specialization_markers, TemplateFacts};
+    use super::{items_for_analysis, strip_specialization_markers, ReportedCppName, TemplateFacts};
     use crate::types::QualifiedName;
     use quote::ToTokens;
     use syn::{parse_quote, Item, ItemMod};
@@ -971,13 +971,11 @@ mod tests {
 
     /// With `names` as what bindgen reported each class's C++ name to be.
     fn analysed_with(item: Item, names: &dyn Fn(&QualifiedName) -> Option<String>) -> String {
-        let facts = TemplateFacts {
-            names,
-            drops_parameter: &|_| false,
-            directed: &|_| false,
-            generated_alias: &|_| false,
-        };
-        items_for_analysis(&[item], &facts)[0]
+        analysed_with_facts(item, &facts(names))
+    }
+
+    fn analysed_with_facts(item: Item, facts: &TemplateFacts) -> String {
+        items_for_analysis(&[item], facts)[0]
             .to_token_stream()
             .to_string()
     }
@@ -1307,25 +1305,313 @@ mod tests {
         assert!(!text.contains("__bindgen_marker"), "{text}");
     }
 
+    const DIRECT: &str = "root :: E < root :: Y , root :: X >";
+
+    /// A use of an instantiation written through a reordering alias, whose
+    /// templates drop no parameter, is written as `E<Y, X>` spelled directly
+    /// is, at any depth; but not in an array, which is never one autocxx
+    /// binds, nor in a header's alias.
     #[test]
-    fn written_arguments_differ_is_kept_in_uses() {
+    fn written_arguments_differ_is_written_directly_in_uses() {
         let flipped = flipped();
-        let uses: [syn::Type; 5] = [
+        let uses: [syn::Type; 4] = [
             parse_quote! { *const #flipped },
             parse_quote! { *const __bindgen_marker_Specialization<
             root::W<#flipped>,
             (__bindgen_marker_CppName<root::E<root::Y, root::X>, "E<Y, X>">,)> },
             parse_quote! { root::std::unique_ptr<#flipped> },
             parse_quote! { ::std::option::Option<unsafe extern "C" fn(a: *const #flipped)> },
-            parse_quote! { [#flipped; 2] },
         ];
         for ty in uses {
             let text = analysed(taker(ty));
-            assert!(text.contains(KEPT), "{text}");
-            assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+            assert!(text.contains(DIRECT), "{text}");
+            assert!(!text.contains("__bindgen_marker"), "{text}");
         }
+        let text = analysed(taker(parse_quote! { [#flipped; 2] }));
+        assert!(text.contains(KEPT), "{text}");
         let text = analysed(parse_quote! { pub type T = #flipped; });
         assert!(text.contains(KEPT), "{text}");
+        let text = analysed_with_facts(
+            parse_quote! { pub type T = #flipped; },
+            &TemplateFacts {
+                generated_alias: &|name| name == "T",
+                ..facts(&|_| None)
+            },
+        );
+        assert!(text.contains(DIRECT), "{text}");
+    }
+
+    /// `Flip<Cell<int>, char>` is `Pair<char, Cell<int>>`, whose nested
+    /// `Cell<int>` bindgen marks with its `Written` as the bare template: its
+    /// arguments come from its own canonical ones, at every depth.
+    #[test]
+    fn written_arguments_differ_over_nested_instantiations_keeps_their_arguments() {
+        let cell = |inner: &str, spelling: &str| -> String {
+            format!(
+                "__bindgen_marker_CppName<__bindgen_marker_Specialization<root::Cell, ({inner},)>, \"{spelling}\">"
+            )
+        };
+        let int = "__bindgen_marker_CppName<::std::os::raw::c_int, \"int\">";
+        let char_ = "__bindgen_marker_CppName<::std::os::raw::c_char, \"char\">";
+        for (nested, direct) in [
+            (
+                cell(int, "Cell<int>"),
+                "root :: Pair < :: std :: os :: raw :: c_char , root :: Cell < :: std :: os :: raw :: c_int > >",
+            ),
+            (
+                cell(&cell(int, "Cell<int>"), "Cell<Cell<int>>"),
+                "root :: Pair < :: std :: os :: raw :: c_char , root :: Cell < root :: Cell < :: std :: os :: raw :: c_int > > >",
+            ),
+        ] {
+            let flipped: syn::Type = syn::parse_str(&format!(
+                "__bindgen_marker_WrittenArgumentsDiffer<__bindgen_marker_Specialization<
+                    root::Pair<root::Cell, ::std::os::raw::c_char>, ({char_}, {nested},)>>"
+            ))
+            .unwrap();
+            let text = analysed(taker(parse_quote! { *const #flipped }));
+            assert!(text.contains(direct), "{text}");
+            assert!(!text.contains("__bindgen_marker"), "{text}");
+        }
+    }
+
+    /// bindgen writes a `const` argument without its qualifier, so no direct
+    /// spelling names the specialization.
+    #[test]
+    fn written_arguments_differ_over_a_const_argument_is_kept() {
+        let flipped: syn::Type = syn::parse_str(
+            "__bindgen_marker_WrittenArgumentsDiffer<__bindgen_marker_Specialization<
+                root::E<root::X, root::Y>,
+                (__bindgen_marker_CppName<__bindgen_marker_Const<root::Y>, \"const Y\">,
+                 __bindgen_marker_CppName<root::X, \"X\">,)>>",
+        )
+        .unwrap();
+        let text = analysed(taker(parse_quote! { *const #flipped }));
+        assert!(text.contains(KEPT), "{text}");
+    }
+
+    /// No template drops a parameter, no directive names one and no alias
+    /// is autocxx's own.
+    fn facts<'a>(names: ReportedCppName<'a>) -> TemplateFacts<'a> {
+        TemplateFacts {
+            names,
+            drops_parameter: &|_| false,
+            directed: &|_| false,
+            generated_alias: &|_| false,
+        }
+    }
+
+    /// A `std::set<Item>`'s marker, as clang's canonical type has it.
+    fn set_of_item() -> syn::Type {
+        parse_quote! {
+            __bindgen_marker_Specialization<root::std::set, (
+                __bindgen_marker_CppName<root::Item, "Item">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::less,
+                    (__bindgen_marker_CppName<root::Item, "Item">,)>, "std::less<Item>">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                    (__bindgen_marker_CppName<root::Item, "Item">,)>, "std::allocator<Item>">,
+            )>
+        }
+    }
+
+    fn drops_set(name: &QualifiedName) -> bool {
+        name.to_cpp_name() == "std::set"
+    }
+
+    const COMPLETED_SET: &str =
+        "root :: std :: set < __bindgen_marker_CppName < root :: Item , \"Item\" >";
+
+    /// An instantiation of a template which drops a parameter is completed
+    /// in a use, written back in a field.
+    #[test]
+    fn instantiation_of_a_dropping_template_is_completed() {
+        let set = set_of_item();
+        let dropping = TemplateFacts {
+            drops_parameter: &drops_set,
+            ..facts(&|_| None)
+        };
+        let text = analysed_with_facts(taker(parse_quote! { *const #set }), &dropping);
+        assert!(text.contains(COMPLETED_SET), "{text}");
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+        let text = analysed_with_facts(parse_quote! { pub struct S { pub m: #set } }, &dropping);
+        assert!(text.contains("pub m : root :: std :: set }"), "{text}");
+        let text = analysed(taker(parse_quote! { *const #set }));
+        assert!(text.contains("m : * const root :: std :: set)"), "{text}");
+    }
+
+    /// An instantiation holding one of a template which drops a parameter,
+    /// at any depth, is completed with it.
+    #[test]
+    fn instantiation_holding_a_dropping_one_is_completed() {
+        let set = set_of_item();
+        let range: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::MyRange<root::std::set>, (
+                __bindgen_marker_CppName<#set, "std::set<Item, std::less<Item>, std::allocator<Item>>">,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #range }),
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("root :: MyRange < __bindgen_marker_CppName < root :: std :: set <"),
+            "{text}"
+        );
+        assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
+    }
+
+    /// An instantiation whose written form names a type autocxx knows, such
+    /// as `std::string_view`, is written back however that type's canonical
+    /// arguments went.
+    #[test]
+    fn known_type_in_the_written_form_is_not_a_lost_argument() {
+        let wrapper: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::Wrapper<root::std::string_view>, (
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::basic_string_view, (
+                    __bindgen_marker_CppName<::std::os::raw::c_char, "char">,
+                    __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::char_traits,
+                        (__bindgen_marker_CppName<::std::os::raw::c_char, "char">,)>,
+                        "std::char_traits<char>">,
+                )>, "std::basic_string_view<char, std::char_traits<char>>">,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #wrapper }),
+            &TemplateFacts {
+                drops_parameter: &|name| name.to_cpp_name() != "Wrapper",
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("m : * const root :: Wrapper < root :: std :: string_view >)"),
+            "{text}"
+        );
+    }
+
+    /// `std::basic_string<char>` and `std::basic_string_view<char>` are
+    /// `std::string` and `std::string_view`, which autocxx binds its own way:
+    /// such a spelling is written back, alone or as an argument, whatever the
+    /// standard library's namespace for it.
+    #[test]
+    fn templates_of_known_types_are_written_back() {
+        let string = |path: &str| -> syn::Type {
+            syn::parse_str(&format!(
+                "__bindgen_marker_Specialization<{path}<::std::os::raw::c_char, root::std::allocator>, (
+                    __bindgen_marker_CppName<::std::os::raw::c_char, \"char\">,
+                    __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::char_traits,
+                        (__bindgen_marker_CppName<::std::os::raw::c_char, \"char\">,)>, \"std::char_traits<char>\">,
+                    __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                        (__bindgen_marker_CppName<::std::os::raw::c_char, \"char\">,)>, \"std::allocator<char>\">,
+                )>"
+            ))
+            .unwrap()
+        };
+        let dropping = TemplateFacts {
+            drops_parameter: &|_| true,
+            ..facts(&|_| None)
+        };
+        for path in [
+            "root::std::basic_string",
+            "root::std::__cxx11::basic_string",
+        ] {
+            let s = string(path);
+            let text = analysed_with_facts(taker(parse_quote! { *const #s }), &dropping);
+            assert!(!text.contains("__bindgen_marker_CppName"), "{text}");
+            let w: syn::Type = parse_quote! {
+                __bindgen_marker_Specialization<root::W<#s>, (
+                    __bindgen_marker_CppName<#s, "std::basic_string<char>">,
+                )>
+            };
+            let text = analysed_with_facts(
+                taker(parse_quote! { *const #w }),
+                &TemplateFacts {
+                    drops_parameter: &|name| name.to_cpp_name() != "W",
+                    ..facts(&|_| None)
+                },
+            );
+            assert!(!text.contains("__bindgen_marker_CppName"), "{text}");
+        }
+    }
+
+    /// A header's alias keeps what it always named; autocxx's own aliases
+    /// name what a use does.
+    #[test]
+    fn only_generated_aliases_are_completed() {
+        let set = set_of_item();
+        let alias: Item = parse_quote! { pub type ItemSet = #set; };
+        let header = analysed_with_facts(
+            alias.clone(),
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(header.contains("= root :: std :: set ;"), "{header}");
+        let generated = analysed_with_facts(
+            alias,
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                generated_alias: &|name| name == "ItemSet",
+                ..facts(&|_| None)
+            },
+        );
+        assert!(generated.contains(COMPLETED_SET), "{generated}");
+    }
+
+    /// A template a directive routes, and one autocxx knows, are written
+    /// back however their parameters went.
+    #[test]
+    fn directed_and_known_templates_are_written_back() {
+        let set = set_of_item();
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #set }),
+            &TemplateFacts {
+                drops_parameter: &drops_set,
+                directed: &drops_set,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(text.contains("m : * const root :: std :: set)"), "{text}");
+        let vector: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::std::vector<root::Item>, (
+                __bindgen_marker_CppName<root::Item, "Item">,
+                __bindgen_marker_CppName<__bindgen_marker_Specialization<root::std::allocator,
+                    (__bindgen_marker_CppName<root::Item, "Item">,)>, "std::allocator<Item>">,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #vector }),
+            &TemplateFacts {
+                drops_parameter: &|_| true,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(
+            text.contains("m : * const root :: std :: vector < root :: Item >)"),
+            "{text}"
+        );
+    }
+
+    /// An argument which is not a type the marker spells leaves the
+    /// instantiation written back.
+    #[test]
+    fn unspelled_argument_is_written_back() {
+        let fixed: syn::Type = parse_quote! {
+            __bindgen_marker_Specialization<root::Fixed, (
+                __bindgen_marker_CppName<root::Item, "Item">,
+                root::Item,
+            )>
+        };
+        let text = analysed_with_facts(
+            taker(parse_quote! { *const #fixed }),
+            &TemplateFacts {
+                drops_parameter: &|_| true,
+                ..facts(&|_| None)
+            },
+        );
+        assert!(text.contains("m : * const root :: Fixed)"), "{text}");
     }
 
     #[test]
