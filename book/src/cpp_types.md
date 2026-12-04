@@ -437,8 +437,10 @@ covers a template bindgen does write whose argument, at any depth, is such an
 instantiation: `Range<std::set<Item>>`.
 
 Such a type is opaque. A function or method may take or return one by
-reference or through a pointer, so you can borrow one from C++, hand it back
-to C++ and walk it with [`iterable!`](iteration.md). Every spelling of one
+reference or through a pointer, so you can borrow one from C++ and hand it
+back to C++. A standard container among these iterates with no directive, as
+[Standard containers](iteration.md#standard-containers) lists; walk any other
+with [`iterable!`](iteration.md). Every spelling of one
 specialization is one Rust type: `std::set<Item>`, `std::set<Item,
 std::less<Item>>` and a spelling through an alias template.
 
@@ -507,7 +509,9 @@ C++ function converting one to the other bridges them:
 inline const ItemSet& as_item_set(const std::set<Item>& items) { return items; }
 ```
 
-Iteration named for one of the two in `iterable!` is not on the other.
+Iteration named for one of the two in `iterable!` is not on the other. The
+directly spelled container iterates with no directive; the typedef only once
+named in `iterable!`.
 (`std::map` and `std::unordered_map` are different: their typedefs are Rust
 aliases of the one type. See [Maps](maps.md).)
 

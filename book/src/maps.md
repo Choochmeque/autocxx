@@ -592,9 +592,9 @@ the map too. The iterator is not `Send`.
 Other C++ types with `begin` and `end`, such as a class holding a `std::list`,
 can be walked the same way once named in
 [`iterable!`](iteration.md). Naming a map there changes nothing. A `std::set`,
-`std::list` or `std::deque` in a signature is bound by reference as
-[Generic (templated) types](cpp_types.md#templates-bindgen-writes-without-some-of-their-parameters)
-describes, and is named in `iterable!` as the signature spells it.
+`std::list`, `std::deque` and the other containers
+[Standard containers](iteration.md#standard-containers) lists iterate with no
+directive.
 
 `iter` is withheld for the same key and mapped types as the methods taking a
 key. It stays where only the comparator, hasher or key equality withholds those

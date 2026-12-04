@@ -941,11 +941,14 @@ macro_rules! exception {
 ///
 /// The argument is a C++ type as C++ would spell it at global scope after the
 /// headers. It may be a class, a class template instantiation such as
-/// `iterable!("Grid<Cell>")` or `iterable!("std::set<Item>")` or a typedef
-/// such as `using ItemSet = std::set<Item>;`. A typedef of a standard
-/// container is a Rust type of its own beside the container spelled directly:
-/// name the range as the signatures which hand it to Rust spell it. The range
-/// gets
+/// `iterable!("Grid<Cell>")` or a typedef such as
+/// `using ItemSet = std::set<Item>;`. `std::set`, `std::multiset`,
+/// `std::unordered_set`, `std::unordered_multiset`, `std::list`, `std::deque`
+/// and `std::forward_list` iterate with no directive where a signature spells
+/// them directly: naming one generates nothing more, unless its iteration is
+/// withheld, which the directive then reports. A typedef of a standard
+/// container is a Rust type of its own beside the container spelled directly,
+/// which iterates only when named here. The range gets
 ///
 /// ```ignore
 /// impl Inventory {
@@ -988,7 +991,10 @@ macro_rules! exception {
 ///
 /// A standard container such as `std::list`, `std::set` or `std::deque` keeps
 /// all four as long as no C++ code changes the container while Rust borrows
-/// it, as does a class handing out its own container's iterators. A range which builds each element on the fly into a buffer inside the
+/// it, as does a class handing out its own container's iterators. Those which
+/// iterate with no directive ask no promise of you: Rust reaches a change to
+/// one only through `Pin<&mut>` or by dropping its owner, which the borrow
+/// rules out. A range which builds each element on the fly into a buffer inside the
 /// iterator, or which a callback may clear, does not. Breaking the promise is
 /// undefined behaviour reachable from safe Rust, with no `unsafe` block
 /// anywhere near the loop.
@@ -1017,8 +1023,9 @@ macro_rules! exception {
 /// Iteration is read-only, has no `len` and is not an `ExactSizeIterator`. An
 /// exception thrown by `begin`, `end` or any iterator operation terminates
 /// the process. A type whose binding already iterates (`std::vector`, which
-/// becomes `cxx::CxxVector`, a bound `std::map` or `std::unordered_map` and
-/// `std::array`) keeps its own iteration: naming it generates nothing.
+/// becomes `cxx::CxxVector`, a bound `std::map` or `std::unordered_map`,
+/// `std::array` and the standard containers above) keeps its own iteration:
+/// naming it generates nothing.
 /// Naming one range twice, or through two typedefs of it, generates its
 /// iteration once.
 ///
