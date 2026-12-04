@@ -76946,3 +76946,332 @@ fn test_std_pair_accessors_over_awkward_names() {
         None,
     );
 }
+
+/// `std::multimap` and `std::unordered_multimap` iterate with no directive,
+/// by reference and through a `UniquePtr`, whatever their comparator or hash,
+/// yielding every entry, duplicate keys included, as the pair
+/// `std::pair<const K, V>`: the type a signature spelling that pair gets, so
+/// an item can be passed to it. Both have `len`, `is_empty` and an exact
+/// iterator.
+#[test]
+fn test_std_multimaps_iterate_without_a_directive() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <map>
+            #include <string>
+            #include <unordered_map>
+            #include <utility>
+            struct Descending {
+                bool operator()(int a, int b) const { return b < a; }
+            };
+            struct LengthHash {
+                std::size_t operator()(const std::string& s) const { return s.size(); }
+            };
+            class Shelves {
+            public:
+                Shelves()
+                    : by_shelf_{{1, Item(10)}, {1, Item(11)}, {2, Item(20)}},
+                      by_name_{{\"ada\", Item(1)}, {\"ada\", Item(2)}},
+                      descending_{{1, Item(1)}, {3, Item(3)}}, hashed_{{\"b\", Item(5)}} {}
+                const std::multimap<int, Item>& by_shelf() const { return by_shelf_; }
+                const std::unordered_multimap<std::string, Item>& by_name() const { return by_name_; }
+                const std::multimap<int, Item, Descending>& descending() const { return descending_; }
+                const std::unordered_multimap<std::string, Item, LengthHash>& hashed() const { return hashed_; }
+            private:
+                std::multimap<int, Item> by_shelf_;
+                std::unordered_multimap<std::string, Item> by_name_;
+                std::multimap<int, Item, Descending> descending_;
+                std::unordered_multimap<std::string, Item, LengthHash> hashed_;
+            };
+            inline std::multimap<int, Item> make_multimap() { return {{5, Item(50)}}; }
+            inline std::unordered_multimap<int, Item> make_unordered_multimap() { return {}; }
+            inline int entry_total(const std::pair<const int, Item>& e) { return e.first * 100 + e.second.value; }
+            inline int named_total(const std::pair<const std::string, Item>& e) {
+                return static_cast<int>(e.first.size()) * 100 + e.second.value;
+            }
+        "}
+    );
+    let rs = quote! {
+        let shelves = ffi::Shelves::new().within_unique_ptr();
+        let by_shelf: Vec<(i32, i32)> = shelves
+            .by_shelf()
+            .iter()
+            .map(|entry| (entry.first().0, ffi::value_of(entry.second()).0))
+            .collect();
+        assert_eq!(by_shelf, [(1, 10), (1, 11), (2, 20)]);
+        let totals: Vec<i32> = shelves.by_shelf().iter().map(|entry| ffi::entry_total(entry).0).collect();
+        assert_eq!(totals, [110, 111, 220]);
+        assert_eq!((shelves.by_shelf().len(), shelves.by_shelf().is_empty()), (3, false));
+        let mut entries = shelves.by_shelf().iter();
+        assert_eq!(entries.len(), 3);
+        entries.next();
+        assert_eq!(entries.len(), 2);
+        let mut names: Vec<(String, i32)> = shelves
+            .by_name()
+            .iter()
+            .map(|entry| (entry.first().to_str().unwrap().to_owned(), ffi::value_of(entry.second()).0))
+            .collect();
+        names.sort();
+        assert_eq!(names, [("ada".to_owned(), 1), ("ada".to_owned(), 2)]);
+        let mut named: Vec<i32> = shelves.by_name().iter().map(|entry| ffi::named_total(entry).0).collect();
+        named.sort();
+        assert_eq!(named, [301, 302]);
+        assert_eq!(shelves.by_name().len(), 2);
+        let descending: Vec<i32> = shelves.descending().iter().map(|entry| entry.first().0).collect();
+        assert_eq!(descending, [3, 1]);
+        assert_eq!(shelves.hashed().iter().count(), 1);
+        let owned = ffi::make_multimap();
+        let keys: Vec<i32> = owned.iter().map(|entry| entry.first().0).collect();
+        assert_eq!(keys, [5]);
+        let empty = ffi::make_unordered_multimap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.iter().len(), 0);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "Shelves",
+                "make_multimap",
+                "make_unordered_multimap",
+                "entry_total",
+                "named_total",
+                "value_of",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 5)),
+            Box::new(RustTextCount("ExactSizeIterator for", 5)),
+        ])),
+        None,
+    );
+}
+
+/// A multimap whose mapped class nothing else in the block binds still
+/// iterates: only its items' `second` is withheld, saying how to get it.
+/// `iterable!` naming a multimap adds nothing.
+#[test]
+fn test_std_multimap_of_an_unbound_class() {
+    let hdr = indoc! {"
+        #include <map>
+        struct Other { int v; };
+        inline const std::multimap<int, Other>* others() {
+            static const std::multimap<int, Other> m{{1, Other{2}}, {1, Other{3}}};
+            return &m;
+        }
+    "};
+    let rs = quote! {
+        let others = unsafe { &*ffi::others() };
+        let keys: Vec<i32> = others.iter().map(|entry| entry.first().0).collect();
+        assert_eq!(keys, [1, 1]);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("others")
+            iterable!("std::multimap<int, Other>")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `second` for this type, because its member second, Other, is not otherwise bound by this include_cpp! block: name it in generate!, or take it from another block with extern_cpp_type!".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn second", 0)),
+            Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 1)),
+        ])),
+        None,
+    );
+}
+
+/// Two blocks binding one multimap over a class the first generates each
+/// iterate it with their own pair, and nothing is defined twice.
+#[test]
+fn test_std_multimaps_in_two_blocks() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <map>
+            inline const std::multimap<int, Item>* the_multimap() {
+                static const std::multimap<int, Item> m{{1, Item(2)}, {1, Item(3)}};
+                return &m;
+            }
+            inline const std::multimap<int, Item>* multimap_one() { return the_multimap(); }
+            inline const std::multimap<int, Item>* multimap_two() { return the_multimap(); }
+        "}
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("value_of")
+            generate!("multimap_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Item", crate::ffi::Item)
+            generate!("multimap_two")
+        }
+        fn main() {
+            // SAFETY: each points at a static which is never mutated.
+            let (one, two) = unsafe { (&*ffi::multimap_one(), &*ffi2::multimap_two()) };
+            let one: Vec<i32> = one.iter().map(|entry| ffi::value_of(entry.second()).0).collect();
+            let two: Vec<i32> = two.iter().map(|entry| ffi::value_of(entry.second()).0).collect();
+            assert_eq!((one, two), (vec![2, 3], vec![2, 3]));
+            assert_eq!(unsafe { &*ffi2::multimap_two() }.len(), 2);
+        }
+    };
+    do_run_test_manual("", &hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A multimap whose key is a pointer iterates: its element is
+/// `std::pair<K* const, V>`, the type a signature spelling that gets, whose
+/// `first()` is withheld as a pointer and whose `second()` stands. So do
+/// pointer-to-const keys and keys spelled through a typedef.
+#[test]
+fn test_std_multimap_pointer_keys() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <utility>
+        using IntPtr = int*;
+        inline int* the_int() { static int i = 5; return &i; }
+        inline const std::multimap<int*, int>* pointers() {
+            static const std::multimap<int*, int> m{{the_int(), 2}};
+            return &m;
+        }
+        inline const std::multimap<const int*, int>* const_pointers() {
+            static const std::multimap<const int*, int> m{{the_int(), 3}};
+            return &m;
+        }
+        inline const std::multimap<IntPtr, int>* typed_pointers() {
+            static const std::multimap<IntPtr, int> m{{the_int(), 4}};
+            return &m;
+        }
+        inline int key_value(const std::pair<int* const, int>& e) { return *e.first + e.second; }
+    "};
+    let rs = quote! {
+        let (pointers, const_pointers, typed_pointers) =
+            unsafe { (&*ffi::pointers(), &*ffi::const_pointers(), &*ffi::typed_pointers()) };
+        let values = |items: Vec<i32>| items;
+        assert_eq!(values(pointers.iter().map(|e| e.second().0).collect()), [2]);
+        assert_eq!(values(const_pointers.iter().map(|e| e.second().0).collect()), [3]);
+        assert_eq!(values(typed_pointers.iter().map(|e| e.second().0).collect()), [4]);
+        assert_eq!(ffi::key_value(pointers.iter().next().unwrap()).0, 7);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["pointers", "const_pointers", "typed_pointers", "key_value"],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `first` for this type, because its member first is a pointer".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn first", 0)),
+        ])),
+        None,
+    );
+}
+
+/// A multimap's item is the type a signature spelling its pair gets, through
+/// whatever typedef that spelling uses.
+#[test]
+fn test_std_multimap_items_match_a_typedef_spelling() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <utility>
+        using Count = int;
+        inline const std::multimap<int, Count>* entries() {
+            static const std::multimap<int, Count> m{{1, 2}, {1, 3}};
+            return &m;
+        }
+        inline int read_entry(const std::pair<const int, Count>& p) { return p.first * 10 + p.second; }
+    "};
+    let rs = quote! {
+        let entries = unsafe { &*ffi::entries() };
+        let read: Vec<i32> = entries.iter().map(|entry| ffi::read_entry(entry).0).collect();
+        assert_eq!(read, [12, 13]);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["entries", "read_entry"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// Multimaps over a class whose name ends in an underscore, and over a class
+/// in a namespace named after a Rust keyword, iterate.
+#[test]
+fn test_std_multimaps_over_awkward_names() {
+    let hdr = indoc! {"
+        #include <map>
+        struct Item_ { int v; };
+        namespace loop {
+            struct Item { int v; };
+            inline const std::multimap<int, Item>* looped() {
+                static const std::multimap<int, Item> m{{1, Item{2}}};
+                return &m;
+            }
+            inline int value(const Item& i) { return i.v; }
+        }
+        inline const std::multimap<int, Item_>* underscored() {
+            static const std::multimap<int, Item_> m{{3, Item_{4}}};
+            return &m;
+        }
+        inline int item_value(const Item_& i) { return i.v; }
+    "};
+    let rs = quote! {
+        let looped = unsafe { &*ffi::loop_::looped() };
+        let looped: Vec<(i32, i32)> = looped
+            .iter()
+            .map(|e| (e.first().0, ffi::loop_::value(e.second()).0))
+            .collect();
+        assert_eq!(looped, [(1, 2)]);
+        let underscored = unsafe { &*ffi::underscored() };
+        let underscored: Vec<(i32, i32)> = underscored
+            .iter()
+            .map(|e| (e.first().0, ffi::item_value(e.second()).0))
+            .collect();
+        assert_eq!(underscored, [(3, 4)]);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "Item_",
+                "loop_::Item",
+                "loop_::looped",
+                "loop_::value",
+                "underscored",
+                "item_value",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        None,
+    );
+}
