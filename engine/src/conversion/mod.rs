@@ -73,7 +73,10 @@ use self::{
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
-    parse::{find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen},
+    parse::{
+        find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen,
+        TemplateFacts,
+    },
 };
 
 const LOG_APIS: bool = true;
@@ -138,6 +141,33 @@ impl<'a> BridgeConverter<'a> {
         }
     }
 
+    /// Whether a `smart_pointer!` or `concrete!` directive names the class
+    /// template bindgen calls `template`, by its flattened or its reported
+    /// C++ name.
+    fn directed_template(
+        &self,
+        template: &QualifiedName,
+        reported: &dyn Fn(&QualifiedName) -> Option<String>,
+    ) -> bool {
+        let flattened = template.to_cpp_name();
+        let spelled = reported(template).map(|cpp| {
+            template
+                .ns_segment_iter()
+                .chain(std::iter::once(cpp.as_str()))
+                .join("::")
+        });
+        [Some(flattened), spelled]
+            .into_iter()
+            .flatten()
+            .any(|name| {
+                self.config.is_smart_pointer_template(&name)
+                    || self
+                        .config
+                        .concrete_templates()
+                        .any(|(_, concrete)| concrete == name)
+            })
+    }
+
     /// Convert a TokenStream of bindgen-generated bindings to a form
     /// suitable for cxx.
     ///
@@ -159,11 +189,24 @@ impl<'a> BridgeConverter<'a> {
             iterable_probe::read_raw_items(&mut bindgen_mod, &iterable_probe_names);
         let analysis_items = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
-            Some((_, items)) => items_for_analysis(items, &|name| {
-                parse_callback_results
-                    .get_original_name(name)
-                    .map(|cpp| cpp.for_original_name_map().to_string())
-            }),
+            Some((_, items)) => {
+                let reported = |name: &QualifiedName| {
+                    parse_callback_results
+                        .get_original_name(name)
+                        .map(|cpp| cpp.for_original_name_map().to_string())
+                };
+                items_for_analysis(
+                    items,
+                    &TemplateFacts {
+                        names: &reported,
+                        drops_parameter: &|name| {
+                            parse_callback_results.discards_template_param(name)
+                        },
+                        directed: &|name| self.directed_template(name, &reported),
+                        generated_alias: &|name| iterable_probe_names.is_alias(name),
+                    },
+                )
+            }
         };
         strip_specialization_markers(&mut bindgen_mod);
         iterable_probe::strip_from_bindgen_mod(&mut bindgen_mod, &iterable_probe_names);

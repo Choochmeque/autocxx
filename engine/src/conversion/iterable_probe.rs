@@ -74,7 +74,7 @@ impl ProbeNames {
             .flat_map(|(range, item)| [range.as_str(), item.as_str()])
     }
 
-    fn is_alias(&self, name: &str) -> bool {
+    pub(crate) fn is_alias(&self, name: &str) -> bool {
         self.all_aliases().any(|alias| alias == name)
     }
 

@@ -100,16 +100,8 @@ impl<'a> ParseBindgen<'a> {
         // autocxx names by its arguments, and an instantiable one.
         if let Some((cpp_definition, template)) =
             self.config
-                .concretes
-                .0
-                .iter()
-                .find_map(|(cpp_definition, _)| {
-                    let template = cpp_definition
-                        .split('<')
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .trim_start_matches("::");
+                .concrete_templates()
+                .find_map(|(cpp_definition, template)| {
                     let template = QualifiedName::new_from_cpp_name(template);
                     known_types()
                         .is_identity_template(&template)
@@ -118,7 +110,7 @@ impl<'a> ParseBindgen<'a> {
         {
             return Err(ConvertError::Cpp(
                 ConvertErrorFromCpp::ConcreteDirectiveForIdentityTemplate(
-                    cpp_definition.clone(),
+                    cpp_definition.to_string(),
                     template.to_cpp_name(),
                 ),
             ));

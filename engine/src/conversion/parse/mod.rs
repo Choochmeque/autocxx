@@ -17,5 +17,5 @@ pub(crate) use parse_bindgen::ParseBindgen;
 pub(crate) use ref_qualifier::CppRefQualifier;
 pub(crate) use shadowed_types::find_shadowed_types;
 pub(crate) use specializations::{
-    cpp_name_parts, items_for_analysis, strip_specialization_markers,
+    cpp_name_parts, items_for_analysis, strip_specialization_markers, TemplateFacts,
 };
