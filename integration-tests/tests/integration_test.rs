@@ -9,8 +9,8 @@
 use crate::{
     builder_modifiers::{
         combine_modifiers, make_bindgen_only_clang_arg_adder, make_clang_arg_adder,
-        make_cpp17_adder, make_cpp20_adder, make_unsigned_char_adder, EnableAutodiscover,
-        ForceWrapperGeneration, SetSuppressSystemHeaders,
+        make_cpp14_adder, make_cpp17_adder, make_cpp20_adder, make_unsigned_char_adder,
+        EnableAutodiscover, ForceWrapperGeneration, SetSuppressSystemHeaders,
     },
     code_checkers::{
         make_checks, make_checks_without_building, make_error_finder, make_rust_code_finder,
@@ -2150,8 +2150,10 @@ fn test_enum_style_newtype_needs_generate_pod() {
 #[test]
 /// A styled enum arrives from bindgen looking like a struct, so autocxx used
 /// to synthesize the implicit constructors and destructor a class would have.
-/// C++ has none of those for an enum, and for a nested one the generated
-/// `p->Inner::~Inner()` doesn't even compile.
+/// C++ has none of those for an enum. The destructor wrapper's call,
+/// `::autocxx_destroyer::destroy(p)`, names no type and would compile for an
+/// enum as a no-op; the `p->Inner::~Inner()` it replaced did not compile for a
+/// nested one.
 fn test_enum_style_nested_enum_has_no_synthesized_members() {
     let hdr = indoc! {"
         #include <cstdint>
@@ -22939,6 +22941,113 @@ fn test_nested_with_destructor() {
         ffi::A_B::new().within_unique_ptr();
     };
     run_test("", hdr, rs, &["A", "A_B"], &[]);
+}
+
+/// Every way of writing a class which changes how its destructor would have to
+/// be spelled - no name of its own, nested inside another class, inside a
+/// namespace or both - runs that destructor exactly once when Rust drops it.
+#[test]
+fn test_destructor_runs_for_each_spelling_of_the_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        uint32_t& dtor_count();
+        struct Counted {
+            Counted() {}
+            ~Counted() { dtor_count()++; }
+        };
+        typedef struct {
+            Counted c;
+        } Unnamed;
+        struct Outer {
+            struct Inner {
+                Counted c;
+            };
+        };
+        namespace ns {
+            struct Named {
+                Counted c;
+            };
+            typedef struct {
+                Counted c;
+            } Unnamed;
+            struct Outer {
+                struct Inner {
+                    Counted c;
+                };
+            };
+        }
+        inline uint32_t dtors() { return dtor_count(); }
+    "};
+    let cxx = indoc! {"
+        uint32_t& dtor_count() {
+            static uint32_t count = 0;
+            return count;
+        }
+    "};
+    let rs = quote! {
+        {
+            moveit! { let _a = ffi::Unnamed::new(); }
+        }
+        assert_eq!(ffi::dtors(), 1);
+        {
+            moveit! { let _a = ffi::Outer_Inner::new(); }
+        }
+        assert_eq!(ffi::dtors(), 2);
+        {
+            moveit! { let _a = ffi::ns::Named::new(); }
+        }
+        assert_eq!(ffi::dtors(), 3);
+        {
+            moveit! { let _a = ffi::ns::Unnamed::new(); }
+        }
+        assert_eq!(ffi::dtors(), 4);
+        {
+            moveit! { let _a = ffi::ns::Outer_Inner::new(); }
+        }
+        assert_eq!(ffi::dtors(), 5);
+    };
+    run_test(
+        cxx,
+        hdr,
+        rs,
+        &[
+            "Unnamed",
+            "Outer_Inner",
+            "ns::Named",
+            "ns::Unnamed",
+            "ns::Outer_Inner",
+            "dtors",
+        ],
+        &[],
+    );
+}
+
+/// A deprecated destructor is run when Rust drops one, and the generated C++
+/// which calls it builds where warnings are errors.
+#[test]
+fn test_deprecated_destructor_runs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        uint32_t& old_dtor_count();
+        struct Old {
+            Old() {}
+            [[deprecated(\"use New\")]] ~Old() { old_dtor_count()++; }
+        };
+        inline uint32_t old_dtors() { return old_dtor_count(); }
+    "};
+    let cxx = indoc! {"
+        uint32_t& old_dtor_count() {
+            static uint32_t count = 0;
+            return count;
+        }
+    "};
+    let rs = quote! {
+        {
+            moveit! { let _a = ffi::Old::new(); }
+        }
+        assert_eq!(ffi::old_dtors(), 1);
+    };
+    run_test(cxx, hdr, rs, &["Old", "old_dtors"], &[]);
 }
 
 // Even without a `safety!`, we still need to generate a safe `fn drop`.
@@ -53058,7 +53167,7 @@ fn test_defaulted_destructor_which_is_deleted() {
             Box::new(CppMatcher::new(
                 &[],
                 &[
-                    "arg0->DefaultedButDeletedDtor::~DefaultedButDeletedDtor()",
+                    "::autocxx_destroyer::destroy(",
                     "new_appropriately<DefaultedButDeletedDtor>()",
                 ],
             )),
@@ -64026,6 +64135,192 @@ fn test_subclass_conditional_noexcept_refused_at_a_cpp14_parse() {
         make_bindgen_only_clang_arg_adder(&["-std=c++14"]),
         "abstract",
     );
+}
+
+#[test]
+fn test_subclass_conditional_noexcept_resolved_where_a_standard_is_an_option_value() {
+    // A `-std=c++14` which is the directory `-iframework` takes, not an option:
+    // clang stays at the C++17 autocxx asks for and resolves the operand, so
+    // the override is generated. It is clang's own `__cplusplus` that says so.
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual uint32_t foo() const noexcept(true) = 0;
+        virtual ~Observer() {}
+    };
+    inline uint32_t call_foo(const Observer& o) { return o.foo(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::call_foo(o.borrow().as_ref()), 4);
+        },
+        quote! {
+            generate!("call_foo")
+            subclass!("Observer",MyObserver)
+        },
+        make_bindgen_only_clang_arg_adder(&["-iframework", "-std=c++14"]),
+        Some(Box::new(CppMatcher::new(
+            &["uint32_t foo() const noexcept override;"],
+            &[],
+        ))),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) -> u32 {
+                    4
+                }
+            }
+        }),
+    );
+}
+
+/// What autocxx adds to the header to learn the parse standard draws no
+/// warning, so clang arguments which make warnings errors still parse.
+#[test]
+fn test_parse_standard_probe_is_quiet_under_strict_clang_args() {
+    // `-Werror` as such would also fail bindgen's own search for the system
+    // include directories, which runs clang with these arguments; this is the
+    // warning the probe would otherwise draw, made an error by itself.
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline uint32_t five() { return 5; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::five(), 5);
+        },
+        directives_from_lists(&["five"], &[], None),
+        make_bindgen_only_clang_arg_adder(&["-Werror=unused-const-variable"]),
+        None,
+        None,
+    );
+}
+
+/// The harness compiles every fixture at C++14 from a C++17 parse on purpose
+/// and says so by defining the macro which silences the generated header's
+/// message about it. Preprocessing a generated source shows the message is
+/// gone from a default build and comes back without the macro.
+#[test]
+fn test_harness_build_is_quiet_about_its_deliberate_standard_mismatch() {
+    const IGNORE: &str = "AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH";
+    const MESSAGE: &str = "#pragma message(\"autocxx: these bindings were generated";
+    struct PreprocessGenerated;
+    impl autocxx_integration_tests::BuilderModifierFns for PreprocessGenerated {
+        fn modify_autocxx_builder<'a>(
+            &self,
+            builder: autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext>,
+        ) -> autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext> {
+            builder
+        }
+        fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
+            let tool = builder.get_compiler();
+            let define = tool
+                .args()
+                .iter()
+                .find(|arg| arg.to_string_lossy().ends_with(IGNORE))
+                .cloned()
+                .expect("the harness defines the macro for every fixture build");
+            let preprocess = |with_define: bool| -> String {
+                let mut out = String::new();
+                for file in builder.get_files() {
+                    let mut cmd = std::process::Command::new(tool.path());
+                    cmd.args(
+                        tool.args()
+                            .iter()
+                            .filter(|arg| with_define || **arg != define),
+                    )
+                    .envs(tool.get_envs())
+                    .arg("-E")
+                    .arg(file);
+                    let output = cmd.output().expect("the C++ compiler runs");
+                    assert!(output.status.success(), "{output:?}");
+                    out.push_str(&String::from_utf8_lossy(&output.stdout));
+                }
+                out
+            };
+            assert!(
+                !preprocess(true).contains(MESSAGE),
+                "a default fixture build prints the message"
+            );
+            assert!(
+                preprocess(false).contains(MESSAGE),
+                "without the macro the message is not printed"
+            );
+            builder
+        }
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        inline std::string make_name() { return std::string(\"n\"); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::make_name().to_str().unwrap(), "n");
+        },
+        directives_from_lists(&["make_name"], &[], None),
+        Some(Box::new(PreprocessGenerated)),
+        None,
+        None,
+    );
+}
+
+/// The generated header compares the standard it is compiled at with the one
+/// clang parsed the headers at.
+#[test]
+fn test_generated_header_checks_the_compile_standard_against_the_parse() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        inline std::string make_name() { return std::string(\"n\"); }
+    "};
+    // The text is a literal so that the checker, boxed as `'static`, borrows
+    // nothing which would have to be leaked to live that long.
+    macro_rules! check {
+        ($value:literal) => {{
+            const CHECK: &[&str] = &[concat!(
+                "#if !defined(AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH) && ",
+                "((defined(_MSVC_LANG) && _MSVC_LANG < ",
+                $value,
+                ") || (!defined(_MSVC_LANG) && __cplusplus < ",
+                $value,
+                "))"
+            )];
+            CHECK
+        }};
+    }
+    let cases: [(Option<BuilderModifier>, &'static [&'static str]); 3] = [
+        (make_cpp14_adder(), check!("201402L")),
+        (make_cpp17_adder(), check!("201703L")),
+        (make_cpp20_adder(), check!("202002L")),
+    ];
+    for (adder, check) in cases {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                assert_eq!(ffi::make_name().to_str().unwrap(), "n");
+            },
+            directives_from_lists(&["make_name"], &[], None),
+            adder,
+            Some(Box::new(CppMatcher::new(check, &[]))),
+            None,
+        );
+    }
 }
 
 #[test]

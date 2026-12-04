@@ -24,6 +24,11 @@ pub(crate) fn make_cpp17_adder() -> Option<BuilderModifier> {
 }
 
 /// See [`make_cpp17_adder`].
+pub(crate) fn make_cpp14_adder() -> Option<BuilderModifier> {
+    Some(Box::new(StdAdder("c++14")))
+}
+
+/// See [`make_cpp17_adder`].
 pub(crate) fn make_cpp20_adder() -> Option<BuilderModifier> {
     Some(Box::new(StdAdder("c++20")))
 }

@@ -31,7 +31,7 @@ fn do_test(input: ItemMod) {
     let tc = parse_quote! { generate_all!() };
     // Any `wchar_t` width: these tests read the Rust side of the conversion and
     // never the generated C++.
-    let bc = BridgeConverter::new(&[], &tc, 4);
+    let bc = BridgeConverter::new(&[], &tc, 4, Some(201703));
     let inclusions = "".into();
     // Any answer about exception specifications: these results are hand-written
     // and report no function which has one.

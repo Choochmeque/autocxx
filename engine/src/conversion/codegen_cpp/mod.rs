@@ -6,9 +6,11 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+mod destroy_prelude;
 mod function_wrapper_cpp;
 mod move_or_copy_prelude;
 mod new_and_delete_prelude;
+mod standard_check;
 mod string_view_prelude;
 pub(crate) mod type_to_cpp;
 
@@ -197,6 +199,7 @@ enum Header {
     CxxgenH,
     NewDeletePrelude,
     MoveOrCopyPrelude,
+    DestroyPrelude,
     StringViewPrelude,
 }
 
@@ -222,6 +225,7 @@ impl Header {
             }
             Header::NewDeletePrelude => new_and_delete_prelude::NEW_AND_DELETE_PRELUDE.to_string(),
             Header::MoveOrCopyPrelude => move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string(),
+            Header::DestroyPrelude => destroy_prelude::destroy_prelude(),
             Header::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
         }
     }
@@ -263,6 +267,8 @@ pub(crate) struct CppCodeGenerator<'a> {
     cxxgen_header_name: &'a str,
     /// See [`Self::assert_wchar_t_width`].
     wchar_t_size: u32,
+    /// See [`crate::cpp_standard`].
+    parse_cplusplus: Option<u32>,
     /// The classes whose thrown objects each `throws!` function's wrapper
     /// copies. See [`Self::generate_exception_capture`].
     exception_classes: &'a ExceptionClasses,
@@ -321,6 +327,7 @@ impl<'a> CppCodeGenerator<'a> {
             cpp_codegen_options,
             cxxgen_header_name,
             wchar_t_size: inputs.wchar_t_size,
+            parse_cplusplus: inputs.parse_cplusplus,
             exception_classes: inputs.exception_classes,
         };
         // These have to come first: everything else may refer to them, and the
@@ -708,9 +715,20 @@ impl<'a> CppCodeGenerator<'a> {
             let cpp_headers = self.collect_headers(|additional_need| &additional_need.cpp_headers);
             let type_definitions = self.concat_additional_items(|x| x.type_definition.as_ref());
             let declarations = self.concat_additional_items(|x| x.declaration.as_ref());
+            // After the inclusions, so that a header can define the macro which
+            // silences it.
+            let standard_check = self
+                .parse_cplusplus
+                .map(standard_check::standard_check)
+                .unwrap_or_default();
             let declarations = format!(
-                "{}\n#ifndef __AUTOCXXGEN_H__\n#define __AUTOCXXGEN_H__\n\n{}\n{}\n{}\n{}#endif // __AUTOCXXGEN_H__\n",
-                GENERATED_FILE_HEADER, headers, self.inclusions, type_definitions, declarations
+                "{}\n#ifndef __AUTOCXXGEN_H__\n#define __AUTOCXXGEN_H__\n\n{}\n{}\n{}{}\n{}#endif // __AUTOCXXGEN_H__\n",
+                GENERATED_FILE_HEADER,
+                headers,
+                self.inclusions,
+                standard_check,
+                type_definitions,
+                declarations
             );
             log::info!("Additional C++ decls:\n{}", declarations);
             let header_name = self
@@ -1199,6 +1217,8 @@ impl<'a> CppCodeGenerator<'a> {
         // Whether we emit a global placement new, and therefore need <new> for
         // its declaration.
         let mut need_placement_new = false;
+        // Whether we call `autocxx_destroyer`, and therefore need its definition.
+        let mut need_destroy = false;
         // The declaration of the typed pointer a call goes through, for the
         // bodies which make one.
         let callee_type = || -> Result<(String, String), ConvertErrorFromCpp> {
@@ -1215,9 +1235,8 @@ impl<'a> CppCodeGenerator<'a> {
             Ok((ret, params?.join(", ")))
         };
         let mut callee_declaration = String::new();
-        let (mut underlying_function_call, field_assignments, need_allocators) = match &details
-            .payload
-        {
+        let payload = &details.payload;
+        let (mut underlying_function_call, field_assignments, need_allocators) = match payload {
             CppFunctionBody::Cast => (arg_list, "".to_string(), false),
             CppFunctionBody::PlacementNew(ns, id) => {
                 let ty_id = QualifiedName::new(ns, id.clone());
@@ -1235,35 +1254,13 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
-            CppFunctionBody::Destructor(ns, id) => {
-                let full_name = QualifiedName::new(ns, id.clone());
-                let ty_id = self.original_name_map.get_final_item(&full_name);
-                let is_a_nested_struct = self.original_name_map.get(&full_name).is_some();
-                // This is all super duper fiddly.
-                // All we want to do is call a destructor. Constraints:
-                // * an unnamed struct, e.g. typedef struct { .. } A, does not
-                //   have any way of fully qualifying its destructor name.
-                //   We have to use a 'using' statement.
-                // * we don't get enough information from bindgen to distinguish
-                //   typedef struct { .. } A  // unnamed struct
-                //   from
-                //   struct A { .. }          // named struct
-                // * we can only do 'using A::B::C' if 'B' is a namespace,
-                //   as opposed to a type with an inner type.
-                // * we can always do 'using C = A::B::C' but then SOME C++
-                //   compilers complain that it's unused, iff it's a named struct.
-                let destructor_call = format!("{arg_list}->{ty_id}::~{ty_id}()");
-                let destructor_call = if ns.is_empty() {
-                    destructor_call
-                } else {
-                    let path = self.original_name_map.map(&full_name);
-                    if is_a_nested_struct {
-                        format!("{{ using {ty_id} = {path}; {destructor_call}; {ty_id}* pointless; (void)pointless; }}")
-                    } else {
-                        format!("{{ using {path}; {destructor_call}; }}")
-                    }
-                };
-                (destructor_call, "".to_string(), false)
+            CppFunctionBody::Destructor => {
+                need_destroy = true;
+                (
+                    format!("::autocxx_destroyer::destroy({arg_list})"),
+                    "".to_string(),
+                    false,
+                )
             }
             CppFunctionBody::FunctionCall(ns, id) => match receiver {
                 Some(receiver) => (
@@ -1490,6 +1487,9 @@ impl<'a> CppCodeGenerator<'a> {
         let mut headers = vec![Header::System("memory")];
         if need_placement_new {
             headers.push(Header::System("new"));
+        }
+        if need_destroy {
+            headers.push(Header::DestroyPrelude);
         }
         if details.catches_exceptions {
             headers.push(Header::System("exception"));

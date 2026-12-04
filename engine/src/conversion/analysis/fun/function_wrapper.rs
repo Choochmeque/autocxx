@@ -760,7 +760,7 @@ pub(crate) enum CppFunctionBody {
     PlacementNew(Namespace, Ident),
     ConstructSuperclass(String),
     Cast,
-    Destructor(Namespace, Ident),
+    Destructor,
     AllocUninitialized(QualifiedName),
     FreeUninitialized(QualifiedName),
 }
