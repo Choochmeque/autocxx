@@ -475,6 +475,7 @@ pub(crate) struct UnindexedParseCallbackResults {
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
+    ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
@@ -765,6 +766,13 @@ impl ParseCallbackResults {
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
+    }
+
+    /// The ref-qualifier C++ declared a member function with, where it wrote
+    /// one.
+    pub(crate) fn get_ref_qualifier(&self, name: &QualifiedName) -> Option<RefQualifier> {
+        self.id_by_name(name)
+            .and_then(|id| self.results.ref_qualifiers.get(&id).copied())
     }
 
     /// What a function says about the exceptions it allows. bindgen reports
@@ -1174,6 +1182,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_ref_qualifier(&self, id: DiscoveredItemId, ref_qualifier: RefQualifier) {
+        self.results
+            .borrow_mut()
+            .ref_qualifiers
+            .insert(id, ref_qualifier);
     }
 
     fn denote_namespace_scope_overload_set_member(
