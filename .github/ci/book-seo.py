@@ -28,6 +28,11 @@ they are over a megabyte that only a page with a diagram uses.
 The book's title in the bar above every page stops being an <h1>, which
 leaves each chapter's own heading as the only one on its page.
 
+Every page carries the table of contents as links in its own HTML, for
+readers and crawlers that run no scripts. mdBook builds the sidebar with a
+script and otherwise falls back to a frame, so without one a page links to
+almost none of the others.
+
 The site's address is `output.html.cname` in BOOK_TOML. Anything in mdBook's
 output that is not as expected is an error, never a page left as it was.
 """
@@ -56,6 +61,9 @@ TOUCH_ICON = "apple-touch-icon.png"
 MERMAID_DIAGRAM = '<pre class="mermaid">'
 # The book's title in the menu bar. mdBook styles and scripts it by its class.
 MENU_TITLE = r'<h1 class="menu-title">(.*?)</h1>'
+# The sidebar mdBook shows without scripts, and the list toc.html holds.
+SIDEBAR_FRAME = r'<iframe class="sidebar-iframe-outer" src="[^"]*toc\.html"></iframe>'
+CONTENTS = r'<ol class="chapter">.*</ol>'
 MERMAID_SCRIPT = r'[ \t]*<script src="(?:\.\./)*mermaid[^"/]*\.js"></script>\n'
 
 
@@ -129,6 +137,20 @@ def add_to_head(page, tags, name):
     )
 
 
+def contents(html_dir):
+    """The table of contents from toc.html, its links relative to the book's
+    root and opening in the page they are on, not in a frame's parent."""
+    toc = (html_dir / "toc.html").read_text(encoding="utf-8")
+    found = re.findall(CONTENTS, toc, re.DOTALL)
+    if len(found) != 1:
+        raise Fail(f"toc.html: expected one table of contents, found {len(found)}")
+    links, count = re.subn(r' target="_parent"', "", found[0])
+    if count == 0 or count != links.count("<a "):
+        raise Fail("toc.html: its links are not as expected")
+    # The class the sidebar's own, script-filled box is styled by.
+    return f'<div class="sidebar-scrollbox">{links}</div>'
+
+
 def social_tags(url, title, description, image, front_page):
     properties = {
         "og:type": "website" if front_page else "article",
@@ -182,6 +204,7 @@ def main(book_toml, html_dir):
         if not (html_dir / image).is_file():
             raise Fail(f"{html_dir}: no {image}")
 
+    toc = contents(html_dir)
     urls = []
     mermaid_scripts = 0
     for name in names:
@@ -197,6 +220,11 @@ def main(book_toml, html_dir):
             page, count = re.subn(MENU_TITLE, r'<div class="menu-title">\1</div>', page)
             if count != 1:
                 raise Fail(f"{name}: expected one menu bar title, found {count}")
+            # 404.html sets a <base> at the root, whatever its own address.
+            root = "" if name == "404.html" else "../" * name.count("/")
+            page = replace_once(
+                page, SIDEBAR_FRAME, toc.replace(' href="', f' href="{root}'), name, "sidebar frame"
+            )
         if "</head>" not in page:
             # A redirect stub or the like: nothing to describe.
             raise Fail(f"{name}: no <head>")
