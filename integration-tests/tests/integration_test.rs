@@ -71801,36 +71801,41 @@ fn test_iterable_natively_iterable_types_unchanged() {
     );
 }
 
-/// Each `include_cpp!` block naming a range generates its own iteration for
-/// its own binding of the range.
+/// Two `include_cpp!` blocks may name the same range type where both may bind
+/// it, as with a typedef of a container: each generates its own iteration.
 #[test]
 fn test_iterable_in_two_blocks() {
+    let hdr = indoc! {"
+        #include <set>
+        using IntSet = std::set<int>;
+        inline const IntSet* first_set() { static const IntSet s{1, 2, 3}; return &s; }
+        inline const IntSet* second_set() { static const IntSet s{4, 5}; return &s; }
+    "};
     let hexathorpe = Token![#](Span::call_site());
     let rs = quote! {
         use autocxx::prelude::*;
         include_cpp! {
             #hexathorpe include "input.h"
             safety!(unsafe_ffi)
-            generate!("Inventory")
-            generate!("Item")
-            iterable!("Inventory")
+            generate!("first_set")
+            iterable!("IntSet")
         }
         include_cpp! {
             #hexathorpe include "input.h"
             name!(ffi2)
             safety!(unsafe_ffi)
-            generate!("Inventory")
-            generate!("Item")
-            iterable!("Inventory")
+            generate!("second_set")
+            iterable!("IntSet")
         }
         fn main() {
-            let one = ffi::Inventory::new().within_unique_ptr();
-            let two = ffi2::Inventory::new().within_unique_ptr();
-            assert_eq!(one.iter().map(|item| item.value().0).sum::<i32>(), 6);
-            assert_eq!(two.iter().map(|item| item.value().0).sum::<i32>(), 6);
+            // SAFETY: both point at statics which are never mutated.
+            let one = unsafe { &*ffi::first_set() };
+            let two = unsafe { &*ffi2::second_set() };
+            assert_eq!(one.iter().map(|n| n.0).sum::<i32>(), 6);
+            assert_eq!(two.iter().map(|n| n.0).sum::<i32>(), 9);
         }
     };
-    do_run_test_manual("", ITERABLE_INVENTORY, rs, None, None).unwrap();
+    do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
 /// `iterable!` refuses a range of enums.
