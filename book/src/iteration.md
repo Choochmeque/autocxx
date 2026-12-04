@@ -64,19 +64,21 @@ after the headers you include: `iterable!("ns::Inventory")`,
 `iterable!("Outer::Inner")` or `iterable!("Grid<Cell>")`. The range may be:
 
 * a class or struct, including one nested in another class;
-* an instantiation of a class template;
-* a typedef of a standard library container, where the signatures which hand
-  the container to Rust use that typedef.
+* an instantiation of a class template, including a standard container such
+  as `std::set<Item>`, `std::list<Item>` or `std::deque<Item>`;
+* a typedef of a standard library container.
 
 `begin` and `end` are called on a `const` range. autocxx uses member functions
 where the class has them, else free functions found by argument-dependent
 lookup with `std::begin` and `std::end` in scope. `end` may return a sentinel
 of a different type from the iterator: the two are only compared with `!=`.
 
-A standard sequence container such as `std::list<Item>`, `std::set<Item>` or
-`std::deque<Item>` cannot be named directly, as autocxx cannot represent one in
-a signature either. Give it a typedef, use the typedef in the header's
-signatures and name the typedef:
+A standard container is named as the signatures which hand it to Rust spell
+it. `iterable!("std::set<Item>")` adds iteration to the type a
+`const std::set<Item>&` return gets, and `iterable!("ItemSet")` to the one a
+`const ItemSet&` return gets: a typedef of a container is a Rust type of its
+own, as [Generic (templated) types](cpp_types.md#templates-bindgen-writes-without-some-of-their-parameters)
+describes.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -90,16 +92,15 @@ public:
 private:
     int id_;
 };
-using ItemSet = std::set<Item>;
 class Catalogue {
 public:
     Catalogue() {
         featured_.insert(Item(7));
         featured_.insert(Item(3));
     }
-    const ItemSet& featured() const { return featured_; }
+    const std::set<Item>& featured() const { return featured_; }
 private:
-    ItemSet featured_;
+    std::set<Item> featured_;
 };",
 {
 use autocxx::prelude::*;
@@ -109,7 +110,7 @@ include_cpp! {
     safety!(unsafe_ffi)
     generate!("Catalogue")
     generate!("Item")
-    iterable!("ItemSet")
+    iterable!("std::set<Item>")
 }
 
 fn main() {

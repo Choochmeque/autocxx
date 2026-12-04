@@ -941,8 +941,11 @@ macro_rules! exception {
 ///
 /// The argument is a C++ type as C++ would spell it at global scope after the
 /// headers. It may be a class, a class template instantiation such as
-/// `iterable!("Grid<Cell>")` or a typedef such as
-/// `using ItemSet = std::set<Item>;`. The range gets
+/// `iterable!("Grid<Cell>")` or `iterable!("std::set<Item>")` or a typedef
+/// such as `using ItemSet = std::set<Item>;`. A typedef of a standard
+/// container is a Rust type of its own beside the container spelled directly:
+/// name the range as the signatures which hand it to Rust spell it. The range
+/// gets
 ///
 /// ```ignore
 /// impl Inventory {
@@ -1009,11 +1012,7 @@ macro_rules! exception {
 /// * the range already has a method called `iter`;
 /// * the block uses `safety!(unsafe_references_wrapped)`;
 /// * the range comes from another `include_cpp!` block through
-///   `extern_cpp_type!`: name it in the block which generates it;
-/// * the type is a standard sequence container named directly, such as
-///   `std::list<Item>`, `std::set<Item>` or `std::deque<Item>`, which
-///   autocxx cannot represent: give it a typedef, use that typedef in the
-///   signatures which hand it to Rust and name the typedef here.
+///   `extern_cpp_type!`: name it in the block which generates it.
 ///
 /// Iteration is read-only, has no `len` and is not an `ExactSizeIterator`. An
 /// exception thrown by `begin`, `end` or any iterator operation terminates

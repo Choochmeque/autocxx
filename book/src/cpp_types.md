@@ -425,6 +425,104 @@ fn main() {
 )
 ```
 
+### Templates bindgen writes without some of their parameters
+
+bindgen writes a class template instantiation with only the template
+parameters it found used. For a template where it drops some, autocxx names a
+specialization by every one of its arguments instead. That covers standard
+containers such as `std::set`, `std::multiset`, `std::list`,
+`std::forward_list`, `std::deque` and `std::unordered_set` as well as a
+template of your own with a parameter nothing in its definition uses. It also
+covers a template bindgen does write whose argument, at any depth, is such an
+instantiation: `Range<std::set<Item>>`.
+
+Such a type is opaque. A function or method may take or return one by
+reference or through a pointer, so you can borrow one from C++, hand it back
+to C++ and walk it with [`iterable!`](iteration.md). Every spelling of one
+specialization is one Rust type: `std::set<Item>`, `std::set<Item,
+std::less<Item>>` and a spelling through an alias template.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+#include <set>
+struct Item {
+    explicit Item(int v) : value(v) {}
+    bool operator<(const Item& other) const { return value < other.value; }
+    int value;
+};
+class Catalogue {
+public:
+    Catalogue() : featured_{Item(7), Item(3)} {}
+    const std::set<Item>& featured() const { return featured_; }
+private:
+    std::set<Item> featured_;
+};
+inline uint32_t count(const std::set<Item>& items) {
+    return static_cast<uint32_t>(items.size());
+}",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Catalogue")
+    generate!("count")
+}
+
+fn main() {
+    let catalogue = ffi::Catalogue::new().within_unique_ptr();
+    assert_eq!(ffi::count(catalogue.featured()), 2);
+}
+}
+)
+```
+
+Which standard library templates take this route depends on the standard
+library: a template may drop a parameter in libc++ and keep it in libstdc++ or
+the MSVC standard library. `std::optional<Item>` is bound by reference either
+way.
+
+A typedef in your header keeps the Rust type it always had.
+`using ItemSet = std::set<Item>;` is `ffi::ItemSet`, while a signature spelling
+`std::set<Item>` gets another Rust type for the same C++ type, so a reference
+to one is not accepted where the other is expected. Where a header uses both, a
+C++ function converting one to the other bridges them:
+
+```cpp
+inline const ItemSet& as_item_set(const std::set<Item>& items) { return items; }
+```
+
+Iteration named for one of the two in `iterable!` is not on the other.
+(`std::map` and `std::unordered_map` are different: their typedefs are Rust
+aliases of the one type. See [Maps](maps.md).)
+
+A type autocxx binds its own way keeps that route however it is spelled:
+`std::vector<int, std::allocator<int>>` is a `CxxVector`. `std::string` and
+`std::string_view` spelled through their templates, as
+`std::basic_string<char>`, are refused as they always were rather than named a
+second way.
+
+These are refused, with an error saying why:
+
+* owning one: returning one by value, taking one by value or holding one in a
+  `std::unique_ptr` or `std::shared_ptr`;
+* an argument clang cannot spell: a protected or private member class, an
+  incomplete class, a non-type argument or a function type. Every argument
+  has to be a builtin type, a pointer to a complete type or a complete class
+  or enum declared public in a namespace or in a class which is not a
+  template;
+* a template among the arguments, at any depth, which a use of its own would
+  be refused for: one `block!` names, one named by a Rust keyword or
+  `std::function`;
+* a member template of a class;
+* a partial specialization the header instantiates, which bindgen gives only
+  an opaque blob;
+* an instantiation of a template a `smart_pointer!` or `concrete!` directive
+  names, which keeps the route that directive gives it.
+
 ## Your own smart pointers
 
 A class template which holds a pointer to its argument - `scoped_refptr<T>`,
