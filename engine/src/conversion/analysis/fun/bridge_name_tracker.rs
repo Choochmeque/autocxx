@@ -8,7 +8,6 @@
 
 use crate::conversion::generated_names;
 use crate::types::Namespace;
-use itertools::Itertools;
 use std::collections::HashMap;
 
 /// Type to generate unique names for entries in the [cxx::bridge]
@@ -92,11 +91,11 @@ impl BridgeNameTracker {
             return found_name.to_string();
         }
         let type_name = type_name.map(|s| s.to_string());
-        let prefix = ns
-            .iter()
-            .chain(type_name.iter().map(|s| s.as_str()))
-            .chain(std::iter::once(found_name))
-            .join("_");
+        let prefix = generated_names::join_without_double_underscores(
+            ns.iter()
+                .chain(type_name.iter().map(|s| s.as_str()))
+                .chain(std::iter::once(found_name)),
+        );
         let count = self
             .next_cxx_bridge_name_for_prefix
             .entry(prefix.clone())

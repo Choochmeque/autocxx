@@ -94,7 +94,7 @@ use self::{
         discard_deleted_defaulted_members, find_constructors_present, ItemsFound, WhyNoConstructors,
     },
     overload_ambiguity::{refuse_ambiguous_overloads, ParamPassing},
-    overload_tracker::OverloadTracker,
+    overload_tracker::{NotedMember, OverloadTracker},
     subclass::{
         create_subclass_constructor, create_subclass_fn_wrapper, create_subclass_function,
         create_subclass_trait_item, override_exception_specification,
@@ -3136,6 +3136,12 @@ impl<'a> FnAnalyzer<'a> {
                     )
                 }
             } else if matches!(fun.special_member, Some(SpecialMemberKind::Destructor)) {
+                // bindgen names a destructor `<class>_destructor`, which holds
+                // a `__` cxx refuses after a class ending in `_`.
+                if let Some(class) = rust_name.strip_suffix("_destructor") {
+                    rust_name =
+                        generated_names::join_without_double_underscores([class, "destructor"]);
+                }
                 rust_name = predetermined_rust_name.unwrap_or_else(|| {
                     let (name, index) = self.get_overload_name(
                         ns,
@@ -4277,10 +4283,26 @@ impl<'a> FnAnalyzer<'a> {
                     .self_ty
                     .as_ref()
                     .map(|ty| ty.get_final_item().to_string());
-                self.overload_trackers_by_mod
-                    .entry(ns)
-                    .or_default()
-                    .reserve(type_scope.as_deref(), &bare);
+                let tracker = self.overload_trackers_by_mod.entry(ns).or_default();
+                tracker.reserve(type_scope.as_deref(), &bare);
+                if let (Some(type_scope), Some(cpp_name)) =
+                    (type_scope.as_deref(), name.cpp_name_if_present())
+                {
+                    let is_constructor =
+                        matches!(fun.method_kind, Some(CppMethodKind::Constructor));
+                    let requested = if is_constructor { "new" } else { bare.as_str() };
+                    tracker.note_member(
+                        type_scope,
+                        requested,
+                        NotedMember {
+                            was_named_by_bindgen: fun.ident.to_string().ends_with('_')
+                                && cpp_name.for_validation().ends_with('_'),
+                            is_keyword_escape: !is_constructor
+                                && validate_ident_ok_for_rust(cpp_name).is_err(),
+                            arity: fun.inputs.len(),
+                        },
+                    );
+                }
             }
         }
     }
@@ -5953,14 +5975,16 @@ fn import_member_into(
 }
 
 /// The name a function would like in Rust, before the overload tracker numbers
-/// it: the C++ name, unless the identifier bindgen chose ends in an underscore.
+/// it: the C++ name, unless the identifier bindgen chose ends in an underscore
+/// which the C++ name does not.
 ///
 /// bindgen may have mangled the name either because it is not valid Rust syntax
 /// (a keyword like `async`, which it makes `async_`) or because it is an
 /// overload (which it numbers). The former is respected and the latter is not,
 /// since overloads are numbered here instead - and the two are told apart by
-/// the trailing underscore, which therefore also keeps the mangled name for a
-/// C++ function called `foo_` in the first place. Cases:
+/// the trailing underscore. A C++ name ending in an underscore of its own
+/// (`foo_`, or a constructor of `Range_`, which bindgen calls `Range__Range_`)
+/// says nothing about keywords and is taken as it is. Cases:
 /// ```text
 ///   function, IRN=foo,    CN=<none>                    output: foo    case 1
 ///   function, IRN=move_,  CN=move   (keyword problem)  output: move_  case 2
@@ -5968,6 +5992,7 @@ fn import_member_into(
 ///   method,   IRN=A_foo,  CN=foo                       output: foo    case 4
 ///   method,   IRN=A_move, CN=move   (keyword problem)  output: move_  case 5
 ///   method,   IRN=A_foo1, CN=foo    (overload)         output: foo    case 6
+///   method,   IRN=A_foo_, CN=foo_                      output: foo_   case 4
 /// ```
 ///
 /// Shared by the three places which have to agree about it: the pass which
@@ -5981,7 +6006,9 @@ fn ideal_rust_name(
     match cpp_original_name {
         None => initial_rust_name, // case 1
         Some(cpp_original_name) => {
-            if initial_rust_name.ends_with('_') {
+            if initial_rust_name.ends_with('_')
+                && !cpp_original_name.for_validation().ends_with('_')
+            {
                 initial_rust_name // case 2
             } else if validate_ident_ok_for_rust(cpp_original_name).is_err() {
                 format!("{}_", cpp_original_name.to_string_for_rust_name()) // case 5

@@ -397,7 +397,8 @@ pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String 
         .unwrap_or_else(|| effective_fun_name.to_string())
 }
 
-/// If this is an internal dedup name (`{stem}_autocxx_dedup_{N}`),
+/// If this is an internal dedup name (`{stem}_autocxx_dedup_{N}`, or
+/// `{stem}autocxx_underscored_dedup_{N}` for a stem ending in `_`),
 /// return `{stem}`: the name shared by every overload which bindgen had
 /// to disambiguate. Anything else returns `None`.
 ///
@@ -407,8 +408,11 @@ pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String 
 /// overload tracker, which numbers within a scope and skips names
 /// belonging to real functions. The two agree only by coincidence.
 pub(crate) fn dedup_name_stem(name: &str) -> Option<&str> {
-    let dedup_re = regex_static::static_regex!(r"^(.*)_autocxx_dedup_\d+$");
-    dedup_re.captures(name).map(|m| m.get(1).unwrap().as_str())
+    let dedup_re =
+        regex_static::static_regex!(r"^(?:(.*[^_])_autocxx|(.*_)autocxx_underscored)_dedup_\d+$");
+    dedup_re
+        .captures(name)
+        .map(|m| m.get(1).or_else(|| m.get(2)).unwrap().as_str())
 }
 
 /// When we're given a name like `some_function_bindgen_original1` returns

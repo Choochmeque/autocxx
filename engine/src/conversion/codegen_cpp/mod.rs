@@ -2411,11 +2411,13 @@ impl<'a> CppCodeGenerator<'a> {
         }
         // In future, for each superclass..
         let super_name = superclass.get_final_item();
+        let as_super = generated_names::subclass_as(super_name, "");
+        let as_super_mut = generated_names::subclass_as(super_name, "_mut");
         method_decls.push(format!(
-            "const {super_name}& As_{super_name}() const {{ return *this; }}",
+            "const {super_name}& {as_super}() const {{ return *this; }}",
         ));
         method_decls.push(format!(
-            "{super_name}& As_{super_name}_mut() {{ return *this; }}"
+            "{super_name}& {as_super_mut}() {{ return *this; }}"
         ));
         // `std::unique_ptr<Superclass>` requires the superclass to be
         // destructible from wherever the deleter is instantiated, so only offer
@@ -2432,8 +2434,8 @@ impl<'a> CppCodeGenerator<'a> {
         {
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!(
-                    "inline std::unique_ptr<{}> {}_As_{}_UniquePtr(std::unique_ptr<{}> u) {{ return std::unique_ptr<{}>(u.release()); }}",
-                    superclass.to_cpp_name(), subclass.cpp(), super_name, subclass.cpp(), superclass.to_cpp_name(),
+                    "inline std::unique_ptr<{}> {}(std::unique_ptr<{}> u) {{ return std::unique_ptr<{}>(u.release()); }}",
+                    superclass.to_cpp_name(), generated_names::subclass_as_unique_ptr(&subclass.cpp().to_string(), super_name).0, subclass.cpp(), superclass.to_cpp_name(),
                     )),
                     ..Default::default()
             });

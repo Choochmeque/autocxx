@@ -49,6 +49,25 @@ pub(crate) struct OverloadTracker {
     method_names_by_type: HashMap<String, ScopeNames>,
     reserved_fn_names: HashSet<String>,
     reserved_method_names_by_type: HashMap<String, HashSet<String>>,
+    /// The members of each type requesting each Rust name, as noted by
+    /// [`Self::note_member`].
+    members_by_type: HashMap<(String, String), Vec<NotedMember>>,
+    /// The type and name of each member already put after the rest.
+    deferred_taken: HashSet<(String, String)>,
+}
+
+/// A member of a type, as far as which of several members requesting one
+/// Rust name gets it is concerned.
+pub(crate) struct NotedMember {
+    /// Whether autocxx once gave this member a name of bindgen's own instead
+    /// of the one it requests: the first declaration of a member whose C++
+    /// name ends in `_`, which bindgen calls `<class>_<name>`.
+    pub(crate) was_named_by_bindgen: bool,
+    /// Whether it requests the name as the escape of a C++ name which is a
+    /// Rust keyword: `type` requesting `type_`.
+    pub(crate) is_keyword_escape: bool,
+    /// How many parameters it takes, the receiver included.
+    pub(crate) arity: usize,
 }
 
 impl OverloadTracker {
@@ -74,6 +93,30 @@ impl OverloadTracker {
         };
     }
 
+    /// Note a member of `type_name` which will request `name`, so that the
+    /// members requesting one name can be told apart before any is named.
+    pub(crate) fn note_member(&mut self, type_name: &str, name: &str, member: NotedMember) {
+        self.members_by_type
+            .entry((type_name.to_string(), name.to_string()))
+            .or_default()
+            .push(member);
+    }
+
+    /// How many members of `type_name` request `name`, where the first
+    /// declaration of a C++ name ending in `_` among them is to be named after
+    /// all the rest: where it once had a name of bindgen's own, and taking the
+    /// requested one would hand another member's established name to it with
+    /// a call to it still type-checking. That is so beside a keyword's escape,
+    /// which `type_` always meant, and beside an overload of the same arity.
+    fn deferral(&self, type_name: &str, name: &str) -> Option<usize> {
+        let members = self
+            .members_by_type
+            .get(&(type_name.to_string(), name.to_string()))?;
+        let deferred = members.iter().find(|m| m.was_named_by_bindgen)?;
+        let shares_arity = members.iter().filter(|m| m.arity == deferred.arity).count() > 1;
+        (members.iter().any(|m| m.is_keyword_escape) || shares_arity).then_some(members.len())
+    }
+
     pub(crate) fn get_function_real_name(
         &mut self,
         found_name: String,
@@ -88,7 +131,61 @@ impl OverloadTracker {
         found_name: String,
         original_name: Option<&str>,
     ) -> (String, Option<usize>) {
+        if let Some(group_size) = original_name
+            .filter(|original| original.ends_with('_'))
+            .and_then(|_| self.deferral(type_name, &found_name))
+        {
+            if self
+                .deferred_taken
+                .insert((type_name.to_string(), found_name.clone()))
+            {
+                return self.get_deferred_name(type_name, found_name, original_name, group_size);
+            }
+        }
         self.get_name(Some(type_name), found_name, original_name)
+    }
+
+    /// The name of a member [`Self::deferral`] puts after the others
+    /// requesting its name: a number beyond any they can reach, whatever
+    /// order they come in.
+    fn get_deferred_name(
+        &mut self,
+        type_name: &str,
+        found_name: String,
+        original_name: Option<&str>,
+        group_size: usize,
+    ) -> (String, Option<usize>) {
+        let reserved = self
+            .reserved_method_names_by_type
+            .get(type_name)
+            .cloned()
+            .unwrap_or_default();
+        let scope = self
+            .method_names_by_type
+            .entry(type_name.to_string())
+            .or_default();
+        let declaration_ordinal = original_name.map(|original| {
+            let count = scope.declarations.entry(original.to_string()).or_default();
+            let prior = *count;
+            *count += 1;
+            prior
+        });
+        let reserved_numbered = reserved
+            .iter()
+            .filter(|name| {
+                name.strip_prefix(found_name.as_str())
+                    .is_some_and(|n| n.parse::<usize>().is_ok())
+            })
+            .count();
+        let mut n = group_size - 1 + reserved_numbered;
+        loop {
+            let candidate = generated_names::numbered(&found_name, n);
+            if !reserved.contains(&candidate) && !scope.assigned.contains(&candidate) {
+                scope.assigned.insert(candidate.clone());
+                return (candidate, declaration_ordinal);
+            }
+            n += 1;
+        }
     }
 
     /// The Rust name this function gets, and - where that is not the name it
@@ -115,6 +212,7 @@ impl OverloadTracker {
             method_names_by_type,
             reserved_fn_names,
             reserved_method_names_by_type,
+            ..
         } = self;
         static EMPTY: once_cell::sync::Lazy<HashSet<String>> =
             once_cell::sync::Lazy::new(HashSet::new);
