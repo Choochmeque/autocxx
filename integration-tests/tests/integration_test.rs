@@ -39753,9 +39753,9 @@ fn test_alias_template_naming_a_string_or_scalar_is_refused() {
                 make_error_finder("string_size"),
                 make_error_finder("int_value"),
                 make_error_finder("basic_string_size"),
+                // The reason given for std::basic_string differs between
+                // standard libraries, so only the alias's is looked for.
                 make_string_finder(vec![
-                    "a specialization of std::basic_string, a template autocxx could not generate"
-                        .to_string(),
                     "std::remove_reference_t could not be generated because".to_string(),
                 ]),
             ])),
