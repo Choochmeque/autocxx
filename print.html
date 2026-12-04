@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3a43999a.js";
+            window.path_to_searchindex_js = "searchindex-f2ee0166.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-108c20ae.js"></script>
@@ -2741,7 +2741,9 @@ function template among them is the one kind which is not.</p>
 with <code>throws!</code>, its Rust binding returns <code>Result&lt;T, autocxx::Exception&gt;</code> instead of <code>T</code>,
 allowing you to handle C++ exceptions that propagate across the FFI boundary.
 Constructors take a slightly different shape, for reasons the
-<a href="#constructors">Constructors</a> section explains.</p>
+<a href="#constructors">Constructors</a> section explains. To get at what a class of your
+own carries, register it with <code>exception!</code>: see
+<a href="#exception-classes">Exception classes</a>.</p>
 <h2 id="basic-usage"><a class="header" href="#basic-usage">Basic usage</a></h2>
 <h4 id="c-header-10"><a class="header" href="#c-header-10">C++ header:</a></h4>
 <pre><code class="language-cpp">
@@ -2804,7 +2806,11 @@ fn main() {
 <p>C++ can throw anything, not only a <code>std::exception</code>. Whatever a designated
 function throws arrives as an <code>Err</code>: a <code>std::exception</code> keeps its own <code>what()</code>
 while anything else, here an <code>int</code>, says only that it was not a
-<code>std::exception</code>.</p>
+<code>std::exception</code>. A class registered with <code>exception!</code> also arrives as a copy,
+whether or not it derives from <code>std::exception</code>, as
+<a href="#exception-classes">Exception classes</a> describes, and a registered string,
+number or enum arrives as its value, as
+<a href="#thrown-strings-and-values">Thrown strings and values</a> describes.</p>
 <h4 id="c-header-2-5"><a class="header" href="#c-header-2-5">C++ header:</a></h4>
 <pre><code class="language-cpp">
 void roll_dice();
@@ -3177,6 +3183,381 @@ hands back the <code>Result</code> and there is nothing left to do to it.
 <a href="#subclasses-without-a-safety-policy">The subclass chapter</a> says
 why. The constructor of a concrete template instantiation behaves the same way,
 for the same reason - see <a href="https://docs.rs/autocxx/latest/autocxx/macro.instantiable.html"><code>instantiable!</code></a>.</p>
+<h2 id="exception-classes"><a class="header" href="#exception-classes">Exception classes</a></h2>
+<p>A <code>std::exception</code> brings its message across and nothing else. When C++ throws
+a class of your own which carries more, register it with <code>exception!</code> and the
+<code>autocxx::Exception</code> you get back holds a copy of the thrown object, with the
+ordinary generated methods:</p>
+<h4 id="c-header-7-1"><a class="header" href="#c-header-7-1">C++ header:</a></h4>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+#include &lt;stdexcept&gt;
+class ParseError : public std::runtime_error {
+public:
+    ParseError(uint32_t line, uint32_t column)
+        : std::runtime_error("unexpected token"), line_(line), column_(column) {}
+    uint32_t line() const { return line_; }
+    uint32_t column() const { return column_; }
+private:
+    uint32_t line_;
+    uint32_t column_;
+};
+inline uint32_t parse(uint32_t input) {
+    if (input == 0u) throw ParseError(3u, 7u);
+    return input;
+}
+
+</code></pre>
+<h4 id="rust-7-1"><a class="header" href="#rust-7-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("parse")
+    throws!("parse")
+    exception!("ParseError")
+}
+
+fn main() {
+    match ffi::parse(0) {
+        Ok(_) =&gt; panic!("parse(0) succeeded"),
+        Err(mut e) =&gt; {
+            assert!(e.is::&lt;ffi::ParseError&gt;());
+            match e.take_as::&lt;ffi::ParseError&gt;() {
+                Some(pe) =&gt; assert_eq!((pe.line(), pe.column()), (3, 7)),
+                None =&gt; panic!("no copy: {e}"),
+            }
+            // The message stays after the copy is taken.
+            assert_eq!(e.what(), "unexpected token");
+        }
+    }
+}
+</code></pre>
+<p><code>e.is::&lt;T&gt;()</code> asks whether the error holds a copy as a <code>T</code> without taking it.
+<code>e.take_as::&lt;T&gt;()</code> hands the copy over as a <code>cxx::UniquePtr&lt;T&gt;</code>, so it needs
+<code>mut e</code>. Registering a class also generates it with its methods, exactly as
+<code>generate!</code> would, so <code>generate!("ParseError")</code> is not needed. Naming it there
+too, or using <code>generate_all!</code>, changes nothing.</p>
+<p>A class which derives from nothing is registered the same way. Its message is
+still the fixed one for an exception which is not a <code>std::exception</code>, but the
+copy carries what it was thrown with:</p>
+<h4 id="c-header-8-1"><a class="header" href="#c-header-8-1">C++ header:</a></h4>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+class ValveError {
+public:
+    explicit ValveError(uint32_t pressure) : pressure_(pressure) {}
+    uint32_t pressure() const { return pressure_; }
+private:
+    uint32_t pressure_;
+};
+inline void open_valve(uint32_t pressure) {
+    if (pressure &gt; 10u) throw ValveError(pressure);
+}
+
+</code></pre>
+<h4 id="rust-8-1"><a class="header" href="#rust-8-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("open_valve")
+    throws!("open_valve")
+    exception!("ValveError")
+}
+
+fn main() {
+    assert!(ffi::open_valve(5).is_ok());
+    let mut e = ffi::open_valve(12).unwrap_err();
+    assert_eq!(e.what(), "C++ threw an exception which is not a std::exception");
+    assert_eq!(e.take_as::&lt;ffi::ValveError&gt;().unwrap().pressure(), 12);
+}
+</code></pre>
+<h3 id="naming-the-class"><a class="header" href="#naming-the-class">Naming the class</a></h3>
+<p>Name the class as C++ spells it, with its namespaces and any enclosing classes:
+<code>exception!("io::Socket::Error")</code>. The flattened <code>io::Socket_Error</code> spelling
+<code>generate!</code> accepts works too. A standard library class such as
+<code>exception!("std::runtime_error")</code> registers like any other.</p>
+<p>A name which matches nothing is a build error, as for other directives. So is a
+class no copy can be made of: an abstract one, one whose copy constructor or
+destructor is deleted or private, one the included headers only declare and
+one Rust cannot own through a <code>cxx::UniquePtr</code>. A typedef or a template
+instantiation is refused too: name the class itself. An enum registers as
+<a href="#thrown-strings-and-values">Thrown strings and values</a> describes.</p>
+<h3 id="what-none-means"><a class="header" href="#what-none-means">What <code>None</code> means</a></h3>
+<p><code>take_as::&lt;T&gt;()</code> answers <code>None</code> and <code>is::&lt;T&gt;()</code> answers <code>false</code> when there is
+no copy to hand over:</p>
+<ul>
+<li>what C++ threw is not a <code>T</code>, nor a class derived from <code>T</code>;</li>
+<li>the copy constructor threw, or memory ran out while copying; the error still
+arrives, with its message;</li>
+<li>the <code>include_cpp!</code> block which generated the function does not register <code>T</code>.
+Each block answers for the classes it registers, so a class registered in
+another block does not count;</li>
+<li>the copy was already taken.</li>
+</ul>
+<p>An error made from a <code>cxx::Exception</code> holds no copies, as does one thrown while
+cxx itself builds an argument for the call, before <code>autocxx</code>’s wrapper runs.</p>
+<h3 id="class-hierarchies"><a class="header" href="#class-hierarchies">Class hierarchies</a></h3>
+<p><code>is</code> and <code>take_as</code> ask the question a C++ <code>catch (const T&amp;)</code> asks: is the
+thrown object a <code>T</code>? A copy is made for each registered class the thrown object
+is, so with <code>IoError</code>, <code>NetworkError</code> and <code>TimeoutError</code> all registered, a
+thrown <code>TimeoutError</code> is all three. Test the most derived class first. Only
+registered classes can be told apart: <code>RefusedError</code> below is not registered,
+so it shows up as the <code>NetworkError</code> it derives from. A copy taken as a base
+class is made by the base’s copy constructor, so it is sliced and its virtual
+methods run the base’s versions.</p>
+<h4 id="c-header-9-1"><a class="header" href="#c-header-9-1">C++ header:</a></h4>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+#include &lt;exception&gt;
+class IoError : public std::exception {
+public:
+    explicit IoError(uint32_t code) : code_(code) {}
+    uint32_t code() const { return code_; }
+    virtual uint32_t severity() const { return 1u; }
+    const char* what() const noexcept override { return "I/O failed"; }
+private:
+    uint32_t code_;
+};
+class NetworkError : public IoError {
+public:
+    explicit NetworkError(uint32_t code) : IoError(code) {}
+    uint32_t severity() const override { return 2u; }
+};
+class TimeoutError : public NetworkError {
+public:
+    explicit TimeoutError(uint32_t seconds) : NetworkError(110u), seconds_(seconds) {}
+    uint32_t seconds() const { return seconds_; }
+    uint32_t severity() const override { return 3u; }
+private:
+    uint32_t seconds_;
+};
+class RefusedError : public NetworkError {
+public:
+    RefusedError() : NetworkError(111u) {}
+};
+inline void fetch(uint32_t what) {
+    if (what == 1u) throw TimeoutError(30u);
+    if (what == 2u) throw NetworkError(101u);
+    if (what == 3u) throw RefusedError();
+}
+
+</code></pre>
+<h4 id="rust-9-1"><a class="header" href="#rust-9-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("fetch")
+    throws!("fetch")
+    exception!("IoError")
+    exception!("NetworkError")
+    exception!("TimeoutError")
+}
+
+fn describe(mut e: autocxx::Exception) -&gt; String {
+    // Most derived first: a TimeoutError is a NetworkError and an IoError too.
+    if let Some(t) = e.take_as::&lt;ffi::TimeoutError&gt;() {
+        format!("timed out after {}s", t.seconds())
+    } else if let Some(n) = e.take_as::&lt;ffi::NetworkError&gt;() {
+        format!("network error {}", n.code())
+    } else if let Some(io) = e.take_as::&lt;ffi::IoError&gt;() {
+        format!("I/O error {}", io.code())
+    } else {
+        format!("something else: {e}")
+    }
+}
+
+fn main() {
+    assert!(ffi::fetch(0).is_ok());
+    assert_eq!(describe(ffi::fetch(1).unwrap_err()), "timed out after 30s");
+    assert_eq!(describe(ffi::fetch(2).unwrap_err()), "network error 101");
+    // Not registered, so it can only be told apart as a NetworkError.
+    assert_eq!(describe(ffi::fetch(3).unwrap_err()), "network error 111");
+
+    let e = ffi::fetch(1).unwrap_err();
+    assert!(e.is::&lt;ffi::IoError&gt;() &amp;&amp; e.is::&lt;ffi::NetworkError&gt;());
+    assert!(e.is::&lt;ffi::TimeoutError&gt;());
+
+    // Exactly a NetworkError: nothing registered which derives from it.
+    let e = ffi::fetch(2).unwrap_err();
+    assert!(e.is::&lt;ffi::NetworkError&gt;() &amp;&amp; !e.is::&lt;ffi::TimeoutError&gt;());
+
+    // One copy per registered class, each sliced to its own class.
+    let mut e = ffi::fetch(1).unwrap_err();
+    assert_eq!(e.take_as::&lt;ffi::IoError&gt;().unwrap().severity(), 1);
+    assert_eq!(e.take_as::&lt;ffi::TimeoutError&gt;().unwrap().severity(), 3);
+    // Taking is destructive.
+    assert!(e.take_as::&lt;ffi::TimeoutError&gt;().is_none());
+}
+</code></pre>
+<h3 id="constructors-and-subclasses"><a class="header" href="#constructors-and-subclasses">Constructors and subclasses</a></h3>
+<p>A <code>throws!</code> constructor or a function returning a class by value works the
+same way. The <code>Err</code> of <code>try_within_unique_ptr()</code>, <code>try_within_box()</code>,
+<code>try_within_cpp_pin()</code> and a <code>stack_slot!</code>’s <code>try_emplace()</code> holds the copies.
+So does the <code>Err</code> of a subclass’s <code>try_make_peer</code> and its <code>try_new_*</code>
+constructors, when the superclass constructor throws a registered class:</p>
+<pre><code class="language-rust ignore">let mut e = MySubclass::try_new_rust_owned(MySubclass::default()).unwrap_err();
+if let Some(bad) = e.take_as::&lt;ffi::BadConfig&gt;() {
+    // ...
+}</code></pre>
+<h3 id="this-is-an-unchecked-promise"><a class="header" href="#this-is-an-unchecked-promise">This is an unchecked promise</a></h3>
+<p>An <code>autocxx::Exception</code> is <code>Send</code> and <code>Sync</code>, so it may move to another thread
+and its copies with it, to be taken there and destroyed there. <code>autocxx</code> cannot
+see what a class’s copy constructor and destructor do, so registering a class
+is your word that:</p>
+<ol>
+<li>copying an object of it is safe even while the same exception object is
+being caught and copied on two threads at once;</li>
+<li>a copy stays valid after the original exception and the call’s arguments
+are gone, so it holds no pointer or reference into either;</li>
+<li>a copy may be used and destroyed on a thread other than the one which made
+it.</li>
+</ol>
+<p>An ordinary exception class holding a message and some numbers keeps all
+three. One holding a pointer into the object which threw it, or relying on
+thread-local state, does not. Safe Rust holding its copy may then reach freed
+memory or race, with no <code>unsafe</code> block anywhere near the call.</p>
+<p>Registering <code>const char*</code> or <code>char*</code> is a promise too: that every such pointer
+a designated function throws is null or points at text ending in a NUL byte
+which is still alive when the exception is caught, such as a string literal.
+The text is read where the wrapper catches it, after the throwing function’s
+frames are gone, so a pointer into a local buffer or a local <code>std::string</code>
+does not keep it. Registering <code>std::string</code>, a scalar or an enum asks nothing
+of you.</p>
+<h3 id="what-it-costs"><a class="header" href="#what-it-costs">What it costs</a></h3>
+<p>Nothing for a block which uses no <code>exception!</code>: its bindings are exactly what
+they are without the directive. Where a block does use one, a successful call
+allocates nothing and copies nothing. On the error path the thrown object is
+copied once for each registered class it is, while it is being caught.</p>
+<h2 id="thrown-strings-and-values"><a class="header" href="#thrown-strings-and-values">Thrown strings and values</a></h2>
+<p>C++ code also throws strings, numbers and enum values. The message of such an
+error is the fixed <code>C++ threw an exception which is not a std::exception</code>,
+whatever was thrown: <code>what()</code> never carries a thrown string. Register the type
+with <code>exception!</code> and the error keeps what was thrown, read with the same <code>is</code>
+and <code>take_as</code> as a class.</p>
+<p>A thrown string is taken as a <code>cxx::CxxString</code>. Register <code>std::string</code> for a
+thrown <code>std::string</code> and <code>const char*</code> for a string literal:</p>
+<h4 id="c-header-10-1"><a class="header" href="#c-header-10-1">C++ header:</a></h4>
+<pre><code class="language-cpp">
+#include &lt;string&gt;
+inline void open_door(int code) {
+    if (code == 0) throw "the door is jammed";
+    if (code == 1) throw std::string("the door is locked");
+}
+
+</code></pre>
+<h4 id="rust-10-1"><a class="header" href="#rust-10-1">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("open_door")
+    throws!("open_door")
+    exception!("const char*")
+    exception!("std::string")
+}
+
+fn main() {
+    let mut e = ffi::open_door(autocxx::c_int(0)).unwrap_err();
+    assert_eq!(e.what(), "C++ threw an exception which is not a std::exception");
+    let text = e.take_as::&lt;cxx::CxxString&gt;().unwrap();
+    assert_eq!(text.to_str().unwrap(), "the door is jammed");
+
+    let mut e = ffi::open_door(autocxx::c_int(1)).unwrap_err();
+    assert_eq!(e.take_as::&lt;cxx::CxxString&gt;().unwrap().to_str().unwrap(), "the door is locked");
+}
+</code></pre>
+<p>A number or an enum value is taken by value, as the Rust type <code>autocxx</code> gives
+that C++ type everywhere else: <code>int</code> is <code>autocxx::c_int</code>, <code>int32_t</code> is <code>i32</code>
+and an enum is the Rust enum <code>autocxx</code> generates for it. Registering an enum
+generates it, as registering a class does.</p>
+<h4 id="c-header-11"><a class="header" href="#c-header-11">C++ header:</a></h4>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+enum class Fault : uint8_t { overheated = 1, unplugged = 2 };
+inline void boil(int32_t step) {
+    if (step == 0) throw 5;
+    if (step == 1) throw Fault::unplugged;
+}
+
+</code></pre>
+<h4 id="rust-11"><a class="header" href="#rust-11">Rust:</a></h4>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("boil")
+    throws!("boil")
+    exception!("int")
+    exception!("Fault")
+}
+
+fn main() {
+    let mut e = ffi::boil(0).unwrap_err();
+    assert!(e.is::&lt;autocxx::c_int&gt;());
+    assert_eq!(e.take_as::&lt;autocxx::c_int&gt;(), Some(autocxx::c_int(5)));
+
+    let mut e = ffi::boil(1).unwrap_err();
+    assert!(matches!(e.take_as::&lt;ffi::Fault&gt;(), Some(ffi::Fault::unplugged)));
+}
+</code></pre>
+<p>What <code>exception!</code> registers besides classes, and what each is taken as:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>exception!</code></th><th><code>take_as::&lt;T&gt;()</code> gives</th></tr>
+</thead>
+<tbody>
+<tr><td><code>"std::string"</code>, <code>"const char*"</code>, <code>"char*"</code></td><td><code>Option&lt;cxx::UniquePtr&lt;cxx::CxxString&gt;&gt;</code></td></tr>
+<tr><td>an enum, such as <code>"ns::Fault"</code></td><td><code>Option&lt;ffi::ns::Fault&gt;</code></td></tr>
+<tr><td><code>"bool"</code></td><td><code>Option&lt;bool&gt;</code></td></tr>
+<tr><td><code>"char"</code></td><td><code>Option&lt;std::os::raw::c_char&gt;</code></td></tr>
+<tr><td><code>"int8_t"</code> to <code>"uint64_t"</code>, also as <code>"std::int8_t"</code> and so on</td><td><code>Option&lt;i8&gt;</code> to <code>Option&lt;u64&gt;</code></td></tr>
+<tr><td><code>"signed char"</code>, <code>"unsigned char"</code></td><td><code>Option&lt;i8&gt;</code>, <code>Option&lt;u8&gt;</code></td></tr>
+<tr><td><code>"short"</code>, <code>"int"</code>, <code>"long"</code>, <code>"long long"</code> and their <code>unsigned</code> forms</td><td><code>Option&lt;autocxx::c_short&gt;</code> … <code>Option&lt;autocxx::c_ulonglong&gt;</code></td></tr>
+<tr><td><code>"size_t"</code></td><td><code>Option&lt;usize&gt;</code></td></tr>
+<tr><td><code>"float"</code>, <code>"double"</code></td><td><code>Option&lt;f32&gt;</code>, <code>Option&lt;f64&gt;</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>A few things work as C++’s own <code>catch</code> does:</p>
+<ul>
+<li>A number is matched by the exact type thrown, with no conversion: <code>throw 5;</code>
+throws an <code>int</code>, which <code>exception!("long")</code> does not keep.</li>
+<li>A string literal is a <code>const char*</code>. <code>exception!("const char*")</code> and
+<code>exception!("char*")</code> mean the same: either keeps a thrown string literal as
+well as a thrown <code>char*</code>. <code>exception!("std::string")</code> keeps neither.
+<code>take_as::&lt;CxxString&gt;()</code> gives the text of a thrown string of any kind the
+block registers.</li>
+<li>The text is copied into a <code>std::string</code> where it is caught, so it no longer
+depends on the pointer once the call returns. A null pointer gives no copy.
+What a pointer must point at is
+<a href="#this-is-an-unchecked-promise">an unchecked promise</a>.</li>
+<li>A <code>CxxString</code> holds the bytes C++ threw. <code>to_str()</code> fails on bytes which are
+not UTF-8, where <code>to_string_lossy()</code> still reads them.</li>
+<li>Two spellings of one C++ type, <code>int</code> and <code>int32_t</code> say, each keep the value,
+as the Rust type of that spelling: <code>take_as::&lt;autocxx::c_int&gt;()</code> and
+<code>take_as::&lt;i32&gt;()</code> both give it.</li>
+<li>A thrown enum value which is none of the enum’s enumerators has no Rust enum
+value to stand for it, so it is not handed over: <code>is</code> answers <code>false</code> and
+<code>take_as</code> answers <code>None</code>.</li>
+</ul>
+<p>References, pointers other than <code>const char*</code> and <code>char*</code>, arrays, <code>void</code>,
+wide and Unicode strings and characters, <code>std::string_view</code>, <code>long double</code> and
+typedefs are refused at build time, with a message listing what <code>exception!</code>
+accepts.</p>
 <h2 id="how-it-works"><a class="header" href="#how-it-works">How it works</a></h2>
 <p>Under the hood, <code>autocxx</code> leverages <a href="https://cxx.rs/binding/result.html">cxx’s native exception handling</a>.
 When a function is marked with <code>throws!</code>, the generated cxx bridge declaration
@@ -3191,6 +3572,13 @@ exception is caught on the C++ side of the boundary and never unwinds into
 Rust.</p>
 <p>What this covers is an exception thrown by the designated function. The
 limitations below list what still terminates the process.</p>
+<p>Where the <code>include_cpp!</code> block registers types with <code>exception!</code>, each
+wrapper’s handler first rethrows the exception being handled once per
+registered type, inside a <code>try</code> which catches it as that type. Where a class
+matches, its copy constructor copies it. A string is copied into a
+<code>std::string</code> and a number or an enum value is kept as it is. The copies go to
+Rust through a hidden parameter of the wrapper. The <code>autocxx::Exception</code> owns
+them from then on. Nothing of the exception itself is kept.</p>
 <p>The Rust function you call wraps that bridge declaration. It converts the
 <code>cxx::Exception</code> cxx reports into an <code>autocxx::Exception</code>, which provides:</p>
 <ul>
@@ -3201,7 +3589,11 @@ limitations below list what still terminates the process.</p>
 <li><code>Send</code> and <code>Sync</code>, so <code>?</code> takes it into <code>Box&lt;dyn std::error::Error + Send + Sync&gt;</code>
 or <code>anyhow::Error</code></li>
 <li><code>From</code> conversions to and from <code>cxx::Exception</code>, so <code>?</code> also works inside a
-function declared to return either of the two</li>
+function declared to return either of the two. The conversion to a
+<code>cxx::Exception</code> destroys any copies the error held.</li>
+<li><code>is</code> and <code>take_as</code>, for the copies described in
+<a href="#exception-classes">Exception classes</a> and
+<a href="#thrown-strings-and-values">Thrown strings and values</a></li>
 </ul>
 <h2 id="upgrading-from-cxxexception"><a class="header" href="#upgrading-from-cxxexception">Upgrading from <code>cxx::Exception</code></a></h2>
 <p>Earlier versions of <code>autocxx</code> handed back <code>cxx::Exception</code> from every <code>throws!</code>
@@ -3246,8 +3638,15 @@ produces a <code>cxx::Exception</code>:</p>
 <p><strong>Exceptions which are not a <code>std::exception</code></strong>: an <code>int</code>, a bare string
 literal or a class of your own which derives from nothing arrives as an
 <code>Err</code> like any other. Its message is always
-<code>C++ threw an exception which is not a std::exception</code>; the value thrown is
-not kept.</p>
+<code>C++ threw an exception which is not a std::exception</code>. The value thrown is
+not kept unless its type is registered with <code>exception!</code>.</p>
+</li>
+<li>
+<p><strong>What is not kept</strong>: a thrown string or value is kept only as a type
+<code>exception!</code> registers, matched exactly. Wide and Unicode strings and
+characters, <code>std::string_view</code> and <code>long double</code> cannot be registered. An
+exception nested with <code>std::throw_with_nested</code> is copied only as the outer
+class.</p>
 </li>
 <li>
 <p><strong>Undesignated throwing functions</strong>: if C++ throws out of a function no
@@ -3281,7 +3680,9 @@ happened while assembling its arguments. Construct the object first, with
 </li>
 <li>
 <p><strong>Performance</strong>: Exception handling adds minimal runtime overhead - the
-cost is only incurred when an exception actually occurs.</p>
+cost is only incurred when an exception actually occurs. With classes
+registered, that cost includes one copy of the thrown object per registered
+class it is.</p>
 </li>
 <li>
 <p><strong>MSVC</strong>: an exception model must be selected, or cl.exe emits no
@@ -3313,7 +3714,7 @@ C++ classes. (Yes, even more experimental than all the rest of this!)
 See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a> for information about how you do this.
 This is useful primarily if you want to listen out for messages broadcast
 using the C++ observer/listener pattern.</p>
-<h4 id="c-header-11"><a class="header" href="#c-header-11">C++ header:</a></h4>
+<h4 id="c-header-12"><a class="header" href="#c-header-12">C++ header:</a></h4>
 <pre><code class="language-cpp">class GoatObserver {
 public:
     virtual void goat_full() const = 0;
@@ -3325,7 +3726,7 @@ void deregister_observer();
 void feed_goat();
 
 </code></pre>
-<h4 id="rust-11"><a class="header" href="#rust-11">Rust:</a></h4>
+<h4 id="rust-12"><a class="header" href="#rust-12">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::subclass::*;
@@ -3497,7 +3898,7 @@ appears as a Rust <code>const</code>, so you can use it anywhere.</p>
 <p>A variable which instead lives at some address, such as one of
 <a href="#c-structs-enums-and-classes">POD</a> struct type, appears as a Rust <code>static</code>. Reading it is
 <code>unsafe</code>, because C++ may be changing it at the same time:</p>
-<h4 id="c-header-12"><a class="header" href="#c-header-12">C++ header:</a></h4>
+<h4 id="c-header-13"><a class="header" href="#c-header-13">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Point {
@@ -3508,7 +3909,7 @@ struct Point {
 extern const Point ORIGIN;
 
 </code></pre>
-<h4 id="rust-12"><a class="header" href="#rust-12">Rust:</a></h4>
+<h4 id="rust-13"><a class="header" href="#rust-13">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3769,11 +4170,11 @@ explanation.</p>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/macro.safety.html"><code>safety!</code></a> in the documentation for more details.</p>
 <h2 id="examples-with-and-without-safetyunsafe"><a class="header" href="#examples-with-and-without-safetyunsafe">Examples with and without <code>safety!(unsafe)</code></a></h2>
 <p>Without a <code>safety!</code> directive:</p>
-<h4 id="c-header-13"><a class="header" href="#c-header-13">C++ header:</a></h4>
+<h4 id="c-header-14"><a class="header" href="#c-header-14">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-13"><a class="header" href="#rust-13">Rust:</a></h4>
+<h4 id="rust-14"><a class="header" href="#rust-14">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3884,7 +4285,7 @@ impl SendMyType {
 <h1 id="structuring-a-large-codebase"><a class="header" href="#structuring-a-large-codebase">Structuring a large codebase</a></h1>
 <p>If you have multiple modules, it may be inconvenient to generate all bindings in one <code>include_cpp!</code> invocation.
 There is <em>limited</em> support to refer from one set of bindings to another, using the <code>extern_cpp_type!</code> directive.</p>
-<h4 id="c-header-14"><a class="header" href="#c-header-14">C++ header:</a></h4>
+<h4 id="c-header-15"><a class="header" href="#c-header-15">C++ header:</a></h4>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct A {
     A() : a(0) {}
@@ -3897,7 +4298,7 @@ void handle_a(const A&amp; a);
 A create_a(B);
 
 </code></pre>
-<h4 id="rust-14"><a class="header" href="#rust-14">Rust:</a></h4>
+<h4 id="rust-15"><a class="header" href="#rust-15">Rust:</a></h4>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
