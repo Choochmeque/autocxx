@@ -17,8 +17,8 @@ use std::{
 /// dependencies.
 pub(crate) struct Depfile {
     file: File,
-    outputs: Vec<String>,
-    dependencies: Vec<String>,
+    outputs: Vec<PathBuf>,
+    dependencies: Vec<PathBuf>,
     depfile_dir: PathBuf,
 }
 
@@ -39,16 +39,26 @@ impl Depfile {
     }
 
     pub(crate) fn add_dependency(&mut self, dependency: &Path) {
-        self.dependencies.push(self.relativize(dependency))
+        self.dependencies.push(dependency.to_path_buf())
     }
 
     pub(crate) fn add_output(&mut self, output: &Path) {
-        self.outputs.push(self.relativize(output))
+        self.outputs.push(output.to_path_buf())
     }
 
     pub(crate) fn write(&mut self) -> std::io::Result<()> {
-        let dependency_list = self.dependencies.join(" \\\n  ");
-        for output in &self.outputs {
+        let dependency_list = self
+            .dependencies
+            .iter()
+            .map(|dependency| self.relativize(dependency))
+            .collect::<std::io::Result<Vec<_>>>()?
+            .join(" \\\n  ");
+        let outputs = self
+            .outputs
+            .iter()
+            .map(|output| self.relativize(output))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        for output in outputs {
             self.file
                 .write_all(format!("{output}: {dependency_list}\n\n").as_bytes())?
         }
@@ -62,11 +72,22 @@ impl Depfile {
     /// absolute, while an input `.rs` is named on the command line however
     /// the caller pleased - and a depfile whose entries are relative to two
     /// different directories names files which are not the ones read.
-    // TODO: the .expect() in utf8 is reachable from user input: --outdir
-    // accepts non-UTF-8 paths. Should propagate a clean error like main.rs
-    // does, but relativize's callers don't return Result yet.
-    fn relativize(&self, path: &Path) -> String {
+    ///
+    /// A depfile is text, so a path with no UTF-8 spelling is an error.
+    fn relativize(&self, path: &Path) -> std::io::Result<String> {
+        let original = path;
         let path = absolutize(path);
+        let utf8 = |s: &OsStr| {
+            s.to_str().map(str::to_owned).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "Cannot write the depfile: '{}' is not valid UTF-8",
+                        original.display()
+                    ),
+                )
+            })
+        };
         // Only within one root does diff_paths have a relative path to give.
         // Asked across two Windows drives it does not say so: it returns
         // components which rebuild an absolute path, and the join below would
@@ -81,11 +102,11 @@ impl Depfile {
             // understood by make and ninja on every platform, Windows
             // included, so the depfile speaks them regardless of what the OS
             // calls its own.
-            Some(relative) => relative
+            Some(relative) => Ok(relative
                 .components()
                 .map(|c| utf8(c.as_os_str()))
-                .collect::<Vec<_>>()
-                .join("/"),
+                .collect::<std::io::Result<Vec<_>>>()?
+                .join("/")),
             // Make and ninja both take an ordinary absolute dependency, so a
             // path with no relative form is written whole rather than the
             // depfile being abandoned. Its root, and on Windows its drive
@@ -93,7 +114,7 @@ impl Depfile {
             // together. A Windows extended-length prefix would survive into
             // the depfile as `//?/C:/...`, which is better than the panic this
             // replaces without being a spelling every consumer parses.
-            None => utf8(path.as_os_str()).replace('\\', "/"),
+            None => Ok(utf8(path.as_os_str())?.replace('\\', "/")),
         }
     }
 }
@@ -102,12 +123,6 @@ impl Depfile {
 /// today, and resolving symlinks would name files the build never opened.
 fn absolutize(path: &Path) -> PathBuf {
     std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn utf8(path: &OsStr) -> String {
-    path.to_str()
-        .expect("Unable to represent the file path in a UTF8 encoding")
-        .to_string()
 }
 
 #[cfg(test)]
