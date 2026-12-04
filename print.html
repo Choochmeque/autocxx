@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-8bff8459.js";
+            window.path_to_searchindex_js = "searchindex-4de6907a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-108c20ae.js"></script>
@@ -3936,8 +3936,7 @@ anonymous namespace, is a <em>different object in every translation unit</em> th
 includes the header - and in a translation unit which never uses it, the
 compiler emits nothing at all. There is no single symbol for Rust to link
 against, so <code>autocxx</code> reports the problem instead of generating code which
-fails to link. (On MSVC, where the decorated name is the same either way,
-<code>autocxx</code> can’t tell, and you get the link error.)</p>
+fails to link.</p>
 <p>A variable of non-POD type is reached differently, because there is no
 non-POD value <code>autocxx</code> can hand Rust at all. Such a variable appears as a
 <em>function</em> of its own name - <code>ffi::BOB()</code> - which returns an opaque holder
