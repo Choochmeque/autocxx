@@ -310,25 +310,26 @@ fn handle_code_block(
     let cpp = unescape_quotes(&extract_span(&lines, args_iter.next().unwrap().span()));
     let hdr = unescape_quotes(&extract_span(&lines, args_iter.next().unwrap().span()));
     let rs = extract_span(&lines, args_iter.next().unwrap().span());
-    // Labels are bold paragraphs, not headings: a chapter has many examples,
-    // and headings would repeat and skip levels in its outline. The blank
-    // line keeps a label out of any paragraph that precedes it.
+    // Labels are italic paragraphs, not headings or bold: a chapter has many
+    // examples, and headings would repeat and skip levels in its outline,
+    // while bold would mark the same few words as important over and over.
+    // The blank line keeps a label out of any paragraph that precedes it.
     let mut output = vec![
         String::new(),
-        "**C++ header:**".to_string(),
+        "*C++ header:*".to_string(),
         "```cpp".to_string(),
         hdr.to_string(),
         "```".to_string(),
     ];
     if !cpp.is_empty() && !flags.contains("hidecpp") {
         output.push(String::new());
-        output.push("**C++ implementation:**".to_string());
+        output.push("*C++ implementation:*".to_string());
         output.push("```cpp".to_string());
         output.push(cpp.to_string());
         output.push("```".to_string());
     }
     output.push(String::new());
-    output.push("**Rust:**".to_string());
+    output.push("*Rust:*".to_string());
     output.push("```rust,noplayground".to_string());
     output.push(escape_hexathorpes(&rs).to_string());
     output.push("```".to_string());
