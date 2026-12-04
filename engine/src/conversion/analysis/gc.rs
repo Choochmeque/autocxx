@@ -8,6 +8,7 @@
 
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
+use syn::Type;
 
 use autocxx_parser::IncludeCppConfig;
 
@@ -15,7 +16,7 @@ use crate::{
     conversion::{
         api::{Api, ConcreteProvenance, NestedCppNames},
         apivec::ApiVec,
-        std_containers::Withheld,
+        std_containers::{ContainerElement, Withheld},
     },
     types::QualifiedName,
 };
@@ -89,12 +90,13 @@ pub(crate) fn filter_apis_by_following_edges_from_allowlist(
     retain_std_container_elements(output, by_typename)
 }
 
-/// Keeps what each surviving standard container's iteration needs beyond
-/// what the allowlist kept: only completed instantiations, which each bridge
-/// names by a name of its own, and types taken from another block. Anything
-/// else - a class, or anything one of those needs in turn, a map's mapped
-/// class say - binding it here could define cxx's support for it a second
-/// time beside another block's, so iteration is withheld instead.
+/// Keeps what each surviving standard container's iteration, and each
+/// surviving pair's accessors, need beyond what the allowlist kept: only
+/// completed instantiations, which each bridge names by a name of its own,
+/// and types taken from another block. Anything else - a class, or anything
+/// one of those needs in turn, a map's mapped class say - binding it here
+/// could define cxx's support for it a second time beside another block's,
+/// so iteration, or that one accessor, is withheld instead.
 fn retain_std_container_elements(
     output: ApiVec<FnPhase>,
     mut pool: HashMap<QualifiedName, ApiVec<FnPhase>>,
@@ -111,52 +113,32 @@ fn retain_std_container_elements(
             else {
                 continue;
             };
-            let Ok(element) = &facts.element else {
-                continue;
-            };
-            let mut todo: Vec<QualifiedName> = element.deps.iter().cloned().collect();
-            let mut seen = HashSet::new();
-            let mut needed = Vec::new();
-            let mut culprit = None;
-            while let Some(dep) = todo.pop() {
-                if bound.contains(&dep) || !seen.insert(dep.clone()) {
-                    continue;
-                }
-                // Built in, or declared by nothing: settled elsewhere.
-                let Some(apis) = pool.get(&dep) else {
-                    continue;
-                };
-                if apis.iter().all(binds_alike_in_every_block) {
-                    // A container kept here settles its own iteration in turn.
-                    todo.extend(apis.iter().flat_map(|api| api.deps()).cloned());
-                    needed.push(dep);
-                } else {
-                    culprit = Some(dep);
-                    break;
-                }
-            }
-            match culprit {
-                Some(culprit) => {
-                    let why = if element.deps.contains(&culprit)
-                        && element.cpp == culprit.to_cpp_name()
-                    {
-                        Withheld::UnboundElement(element.cpp.clone())
-                    } else {
-                        Withheld::ElementNeedsUnbound(element.cpp.clone(), culprit.to_cpp_name())
-                    };
-                    if let Api::ConcreteType {
-                        std_container: Some(facts),
-                        ..
-                    } = &mut output[index]
-                    {
-                        facts.element = Err(why);
+            let outcomes: Vec<Result<Vec<QualifiedName>, Withheld>> = facts
+                .members()
+                .map(|(_, member)| match member {
+                    Ok(element) => needed_for(element, &bound, &pool),
+                    Err(why) => Err(why.clone()),
+                })
+                .collect();
+            for (index_in_facts, outcome) in outcomes.into_iter().enumerate() {
+                match outcome {
+                    Err(why) => {
+                        if let Api::ConcreteType {
+                            std_container: Some(facts),
+                            ..
+                        } = &mut output[index]
+                        {
+                            if let Some(member) = facts.members_mut().nth(index_in_facts) {
+                                *member = Err(why);
+                            }
+                        }
                     }
-                }
-                None => {
-                    for name in needed {
-                        if let Some(apis) = pool.swap_remove(&name) {
-                            output.extend(apis.into_iter());
-                            kept_more = true;
+                    Ok(needed) => {
+                        for name in needed {
+                            if let Some(apis) = pool.swap_remove(&name) {
+                                output.extend(apis.into_iter());
+                                kept_more = true;
+                            }
                         }
                     }
                 }
@@ -166,6 +148,46 @@ fn retain_std_container_elements(
             return output.into_iter().collect();
         }
     }
+}
+
+/// What has to be kept for `element`, or why it may not be.
+fn needed_for(
+    element: &ContainerElement,
+    bound: &HashSet<QualifiedName>,
+    pool: &HashMap<QualifiedName, ApiVec<FnPhase>>,
+) -> Result<Vec<QualifiedName>, Withheld> {
+    let mut todo: Vec<QualifiedName> = element.deps.iter().cloned().collect();
+    let mut seen = HashSet::new();
+    let mut needed = Vec::new();
+    while let Some(dep) = todo.pop() {
+        if bound.contains(&dep) || !seen.insert(dep.clone()) {
+            continue;
+        }
+        // Built in, or declared by nothing: settled elsewhere.
+        let Some(apis) = pool.get(&dep) else {
+            continue;
+        };
+        if apis.iter().all(binds_alike_in_every_block) {
+            // A container kept here settles its own iteration in turn.
+            todo.extend(apis.iter().flat_map(|api| api.deps()).cloned());
+            needed.push(dep);
+        } else if let Some(Api::ConcreteType { cpp_definition, .. }) = apis.iter().next() {
+            let itself: crate::minisyn::Type = Type::Path(dep.to_type_path()).into();
+            return Err(if *element.ty == itself {
+                Withheld::UnboundInstantiation(cpp_definition.clone())
+            } else {
+                Withheld::ElementNeedsInstantiation(element.cpp.clone(), cpp_definition.clone())
+            });
+        } else if element.deps.contains(&dep) && element.cpp == dep.to_cpp_name() {
+            return Err(Withheld::UnboundElement(element.cpp.clone()));
+        } else {
+            return Err(Withheld::ElementNeedsUnbound(
+                element.cpp.clone(),
+                dep.to_cpp_name(),
+            ));
+        }
+    }
+    Ok(needed)
 }
 
 /// Whether binding `api` in this block as well as in another defines nothing

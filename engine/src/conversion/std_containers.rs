@@ -7,17 +7,19 @@
 // except according to those terms.
 
 //! The standard containers whose bound instantiations get operations with no
-//! directive, and what autocxx knows about each.
+//! directive, and what autocxx knows about each, and `std::pair`, whose bound
+//! instantiations get accessors for their members.
 //!
 //! Keyed by the template's name with the standard library's inline
 //! namespaces already removed. The element is the first template argument;
 //! the comparator, hash, key equality and allocator are never looked at and
-//! stay part of the instantiation's identity.
+//! stay part of the instantiation's identity. A pair's members are its two
+//! arguments.
 //!
 //! Not in the table: `std::vector` (cxx's `CxxVector`), `std::array` (an
 //! array), `std::map` and `std::unordered_map` (their own surface),
 //! `std::multimap` and `std::unordered_multimap` (their elements are pairs),
-//! `std::queue`, `std::stack` and `std::priority_queue` (no `begin` and
+//! `std::tuple`, `std::queue`, `std::stack` and `std::priority_queue` (no `begin` and
 //! `end`), `std::basic_string` other than `std::string`, `std::span` and
 //! `std::initializer_list` (they do not own what they view, so borrowing one
 //! says nothing about the storage), `std::valarray` and `std::optional`.
@@ -34,7 +36,11 @@ use crate::types::QualifiedName;
 pub(crate) struct StdContainerFacts {
     pub(crate) container: StdContainer,
     /// The element as the bridge spells it, or why iteration is withheld.
+    /// For a pair, its `first` member, or why `first()` is withheld.
     pub(crate) element: Result<ContainerElement, Withheld>,
+    /// For a pair, its `second` member, or why `second()` is withheld; `None`
+    /// for a container.
+    pub(crate) second: Option<Result<ContainerElement, Withheld>>,
 }
 
 /// A container's element, converted.
@@ -49,9 +55,31 @@ pub(crate) struct ContainerElement {
 }
 
 impl StdContainerFacts {
-    /// The names iteration needs, while it stands.
+    /// The element, or each member of a pair, with what an operation over it
+    /// is called in Rust.
+    pub(crate) fn members(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &Result<ContainerElement, Withheld>)> {
+        let first = match self.container {
+            StdContainer::Pair => "first",
+            _ => "iter",
+        };
+        std::iter::once((first, &self.element))
+            .chain(self.second.as_ref().map(|second| ("second", second)))
+    }
+
+    /// [`Self::members`], to be withheld.
+    pub(crate) fn members_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut Result<ContainerElement, Withheld>> {
+        std::iter::once(&mut self.element).chain(self.second.as_mut())
+    }
+
+    /// The names iteration or a pair's accessors need, while they stand.
     pub(crate) fn element_deps(&self) -> impl Iterator<Item = &QualifiedName> {
-        self.element.iter().flat_map(|element| element.deps.iter())
+        self.members()
+            .filter_map(|(_, member)| member.as_ref().ok())
+            .flat_map(|element| element.deps.iter())
     }
 }
 
@@ -77,6 +105,12 @@ pub(crate) enum Withheld {
     /// Binding the element would bind this class, which nothing else in the
     /// block binds.
     ElementNeedsUnbound(String, String),
+    /// The element is a template instantiation, spelled so, which nothing
+    /// else in the block binds.
+    UnboundInstantiation(String),
+    /// Binding the element would bind this template instantiation, spelled
+    /// so, which nothing else in the block binds.
+    ElementNeedsInstantiation(String, String),
     /// A standard container cannot store the element.
     UnstorableElement(String, &'static str),
     /// The container has no `size()`.
@@ -89,6 +123,89 @@ pub(crate) enum Withheld {
     MethodClash(&'static str),
     /// Another item already has the name the iterator type would take.
     IteratorNameClash(String),
+    /// A pair's member is a reference.
+    ReferenceMember,
+    /// A pair's member is `volatile`.
+    VolatileMember,
+    /// This, about the pair's member of this name rather than a container's
+    /// element.
+    PairMember(&'static str, Box<Withheld>),
+}
+
+impl Withheld {
+    /// `why`, about a pair's member `member`: what is wrong with one member
+    /// is said of that member, anything else as it is.
+    pub(crate) fn of_pair_member(member: &'static str, why: Withheld) -> Withheld {
+        match why {
+            Self::PairMember(..)
+            | Self::IncompleteArgument(_)
+            | Self::WrappedReferences
+            | Self::MethodClash(_) => why,
+            _ => Self::PairMember(member, Box::new(why)),
+        }
+    }
+
+    fn fmt_pair_member(&self, member: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EnumElement(element) => write!(
+                f,
+                "its member {member}, {element}, is an enum, and a Rust reference to an enum must point at one of its variants, which C++ does not promise"
+            ),
+            Self::PointerElement => write!(f, "its member {member} is a pointer"),
+            Self::ArrayElement => write!(f, "its member {member} is an array"),
+            Self::CharacterElement => write!(f, "its member {member} is a character"),
+            Self::IncompleteElement(element) => write!(
+                f,
+                "its member {member}, {element}, is only declared by the headers this block includes"
+            ),
+            Self::ElementNotGenerated(element, why) => write!(
+                f,
+                "autocxx could not generate bindings for its member {member}, {element}: {why}"
+            ),
+            Self::NonPublicElement => write!(
+                f,
+                "its member {member} is of a protected or private member type of a class"
+            ),
+            Self::UnsupportedElement(element) => write!(
+                f,
+                "its member {member}, {element}, is not a type autocxx hands out a reference to"
+            ),
+            Self::UnboundElement(element) => write!(
+                f,
+                "its member {member}, {element}, is not otherwise bound by this include_cpp! block: name it in generate!, or take it from another block with extern_cpp_type!"
+            ),
+            Self::ElementNeedsUnbound(element, needs) => write!(
+                f,
+                "its member {member}, {element}, needs {needs}, which is not otherwise bound by this include_cpp! block: name it in generate!, or take it from another block with extern_cpp_type!"
+            ),
+            Self::UnboundInstantiation(element) => write!(
+                f,
+                "its member {member}, {element}, is not otherwise bound by this include_cpp! block: name it in concrete!"
+            ),
+            Self::ElementNeedsInstantiation(element, needs) => write!(
+                f,
+                "its member {member}, {element}, needs {needs}, which is not otherwise bound by this include_cpp! block: name it in concrete!"
+            ),
+            Self::UnstorableElement(element, why) => write!(
+                f,
+                "its member {member}, {element}, {why}, so a pair cannot hold one"
+            ),
+            Self::ReferenceMember => write!(
+                f,
+                "its member {member} is a reference, and borrowing the pair says nothing about what that refers to"
+            ),
+            Self::VolatileMember => write!(
+                f,
+                "its member {member} is volatile, which a Rust reference cannot refer to"
+            ),
+            Self::NoSize(_)
+            | Self::IncompleteArgument(_)
+            | Self::WrappedReferences
+            | Self::MethodClash(_)
+            | Self::IteratorNameClash(_)
+            | Self::PairMember(..) => std::fmt::Display::fmt(self, f),
+        }
+    }
 }
 
 impl std::fmt::Display for Withheld {
@@ -125,6 +242,14 @@ impl std::fmt::Display for Withheld {
                 f,
                 "its element {element} needs {needs}, which is not otherwise bound by this include_cpp! block: name it in generate!, or take it from another block with extern_cpp_type!"
             ),
+            Self::UnboundInstantiation(element) => write!(
+                f,
+                "its element {element} is not otherwise bound by this include_cpp! block: name it in concrete!"
+            ),
+            Self::ElementNeedsInstantiation(element, needs) => write!(
+                f,
+                "its element {element} needs {needs}, which is not otherwise bound by this include_cpp! block: name it in concrete!"
+            ),
             Self::UnstorableElement(element, why) => write!(
                 f,
                 "its element {element} {why}, so a standard container cannot hold one"
@@ -146,6 +271,9 @@ impl std::fmt::Display for Withheld {
                 f,
                 "the iterator type would be called {name}, which another item is already called"
             ),
+            Self::ReferenceMember => write!(f, "a member is a reference"),
+            Self::VolatileMember => write!(f, "a member is volatile"),
+            Self::PairMember(member, why) => why.fmt_pair_member(member, f),
         }
     }
 }
@@ -160,6 +288,8 @@ pub(crate) enum StdContainer {
     List,
     Deque,
     ForwardList,
+    /// Gets `first` and `second`, not a container's operations.
+    Pair,
 }
 
 const TABLE: &[(StdContainer, &str)] = &[
@@ -170,6 +300,7 @@ const TABLE: &[(StdContainer, &str)] = &[
     (StdContainer::List, "std::list"),
     (StdContainer::Deque, "std::deque"),
     (StdContainer::ForwardList, "std::forward_list"),
+    (StdContainer::Pair, "std::pair"),
 ];
 
 /// `std::string` as a completed specialization's argument spells it.
@@ -235,45 +366,45 @@ impl StdContainer {
                 "Each element stays in its node until it is erased, which cannot happen \
                  during the borrow."
             }
+            Self::Pair => "Its members are subobjects of it.",
         }
     }
 }
 
-/// The element of `rs_definition`, an instantiation of a template in the
-/// table as autocxx named it, and its C++ spelling for messages: the first
-/// template argument without a top-level `const`, `std::string` as the
-/// typedef autocxx recognises. Arguments are `__bindgen_marker_CppName`s where
-/// the instantiation was completed and plain types where it was written in
-/// full.
-pub(crate) fn element_of(rs_definition: &Type) -> Option<(Type, String)> {
-    let Type::Path(typ) = rs_definition else {
-        return None;
-    };
-    let PathArguments::AngleBracketed(args) = &typ.path.segments.last()?.arguments else {
-        return None;
-    };
-    let GenericArgument::Type(first) = args.args.first()? else {
-        return None;
-    };
-    let (element, spelling) = match cpp_name_parts(first) {
-        Some((ty, spelling)) if is_std_string(ty, &spelling) => {
+/// The template argument `index` of `rs_definition`, an instantiation of a
+/// template in the table as autocxx named it, and its C++ spelling for
+/// messages: the argument without a top-level `const`, `std::string` as the
+/// typedef autocxx recognises. The first is a container's element. Arguments
+/// are `__bindgen_marker_CppName`s where the instantiation was completed and
+/// plain types where it was written in full.
+pub(crate) fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, String)> {
+    let mut element = raw_argument(rs_definition, index)?;
+    let mut spelling = None;
+    loop {
+        if let Some((ty, written)) = cpp_name_parts(element) {
+            spelling = Some(written);
+            element = ty;
+            continue;
+        }
+        match element {
+            Type::Path(path) => match unwrap_const(path) {
+                Some(inner) => {
+                    spelling = spelling.map(|written| without_top_level_const(&written));
+                    element = inner;
+                }
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    let spelling = match (spelling, element) {
+        (Some(spelling), ty) if is_std_string(ty, &spelling) => {
             return Some((
                 syn::parse_quote! { root::std::string },
                 "std::string".into(),
             ))
         }
-        Some((ty, spelling)) => (ty, Some(spelling)),
-        None => (first, None),
-    };
-    let element = match element {
-        Type::Path(path) => unwrap_const(path).unwrap_or(element),
-        _ => element,
-    };
-    let spelling = match (spelling, element) {
-        (Some(spelling), _) => spelling
-            .strip_prefix("const ")
-            .map(str::to_string)
-            .unwrap_or(spelling),
+        (Some(spelling), _) => spelling,
         (None, Type::Path(path)) if path.qself.is_none() => {
             QualifiedName::from_type_path(path).to_cpp_name()
         }
@@ -282,15 +413,41 @@ pub(crate) fn element_of(rs_definition: &Type) -> Option<(Type, String)> {
     Some((element.clone(), spelling))
 }
 
+/// `spelling` without the `const` clang writes for a type `const` in its own
+/// right: before it, or after a pointer.
+fn without_top_level_const(spelling: &str) -> String {
+    match spelling.strip_prefix("const ") {
+        Some(rest) => rest.to_string(),
+        None => spelling
+            .strip_suffix("const")
+            .map_or(spelling, str::trim_end)
+            .to_string(),
+    }
+}
+
+/// The template argument `index` of `rs_definition`, as bindgen wrote it.
+pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> {
+    let Type::Path(typ) = rs_definition else {
+        return None;
+    };
+    let PathArguments::AngleBracketed(args) = &typ.path.segments.last()?.arguments else {
+        return None;
+    };
+    match args.args.iter().nth(index)? {
+        GenericArgument::Type(argument) => Some(argument),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{element_of, StdContainer};
+    use super::{argument_of, StdContainer};
     use crate::types::QualifiedName;
     use quote::ToTokens;
     use syn::{parse_quote, Type};
 
     fn element(ty: Type) -> String {
-        element_of(&ty).unwrap().0.to_token_stream().to_string()
+        argument_of(&ty, 0).unwrap().0.to_token_stream().to_string()
     }
 
     #[test]
@@ -303,6 +460,7 @@ mod tests {
             "std::list",
             "std::deque",
             "std::forward_list",
+            "std::pair",
         ] {
             let container = StdContainer::of(&QualifiedName::new_from_cpp_name(name)).unwrap();
             assert_eq!(container.cpp_name(), name);
@@ -312,6 +470,7 @@ mod tests {
             "std::map",
             "std::multimap",
             "std::queue",
+            "std::tuple",
             "std::basic_string",
             "set",
             "a::std::set",
@@ -383,6 +542,42 @@ mod tests {
             }),
             "root :: std :: string"
         );
-        assert!(element_of(&parse_quote! { root::std::list }).is_none());
+        assert!(argument_of(&parse_quote! { root::std::list }, 0).is_none());
+    }
+
+    #[test]
+    fn members_of_a_pair() {
+        let completed: Type = parse_quote! {
+            root::std::pair<
+                __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">,
+                __bindgen_marker_CppName<root::Item, "Item">
+            >
+        };
+        let read = |ty: &Type, index| {
+            let (ty, spelling) = argument_of(ty, index).unwrap();
+            (ty.to_token_stream().to_string(), spelling)
+        };
+        assert_eq!(
+            read(&completed, 0),
+            (":: std :: os :: raw :: c_int".into(), "int".into())
+        );
+        assert_eq!(read(&completed, 1), ("root :: Item".into(), "Item".into()));
+        assert!(argument_of(&completed, 2).is_none());
+        let constant: Type = parse_quote! {
+            root::std::pair<
+                __bindgen_marker_CppName<__bindgen_marker_Const<*mut ::std::os::raw::c_int>, "int *const">,
+                __bindgen_marker_Const<__bindgen_marker_CppName<root::std::__cxx11::basic_string<
+                    __bindgen_marker_CppName<::std::os::raw::c_char, "char">
+                >, "std::basic_string<char, std::char_traits<char>, std::allocator<char>>">>
+            >
+        };
+        assert_eq!(
+            read(&constant, 0),
+            ("* mut :: std :: os :: raw :: c_int".into(), "int *".into())
+        );
+        assert_eq!(
+            read(&constant, 1),
+            ("root :: std :: string".into(), "std::string".into())
+        );
     }
 }

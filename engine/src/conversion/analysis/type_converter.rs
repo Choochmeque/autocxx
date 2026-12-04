@@ -27,10 +27,10 @@ use crate::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
             mentions_cpp_array, mentions_float128, mentions_long_double, mentions_nullptr,
             mentions_volatile, mentions_written_arguments_differ, nullptr_target, ptr_is_mut,
-            strip_qualifier_markers, unqualified_array_element_type, unwrap_bitfield, unwrap_const,
-            unwrap_float128, unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double,
-            unwrap_nullptr, unwrap_reference, unwrap_std_array, unwrap_volatile,
-            unwrap_written_arguments_differ,
+            strip_qualifier_markers, type_is_reference, unqualified_array_element_type,
+            unwrap_bitfield, unwrap_const, unwrap_float128, unwrap_function_pointer,
+            unwrap_has_opaque, unwrap_long_double, unwrap_nullptr, unwrap_reference,
+            unwrap_std_array, unwrap_volatile, unwrap_written_arguments_differ,
         },
         ConvertErrorFromCpp,
     },
@@ -441,6 +441,11 @@ pub(crate) struct TypeConverter<'a> {
     /// The accessor surfaces of holders which already existed when a
     /// conversion worked one out. See [`Self::take_deferred_surfaces`].
     deferred_surfaces: HashMap<QualifiedName, HolderSurface>,
+    /// Each concrete type a `concrete!` directive registered, which carries
+    /// no definition of its own, mapped to the definition of the first
+    /// conversion which reached it, if one has. See
+    /// [`Self::definition_found_for`].
+    found_definitions: HashMap<QualifiedName, Option<Type>>,
     /// Every concrete type made for a completed specialization - one named by
     /// all of its arguments, see `conversion::parse::specializations` - none
     /// of which may be passed by value, with the template.
@@ -502,6 +507,16 @@ impl<'a> TypeConverter<'a> {
             ignored_types: Self::find_ignored_types(apis),
             dropping_templates: Self::find_dropping_templates(apis, parse_callback_results),
             deferred_surfaces: HashMap::new(),
+            found_definitions: apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::ConcreteType {
+                        rs_definition: None,
+                        ..
+                    } => Some((api.name().clone(), None)),
+                    _ => None,
+                })
+                .collect(),
             canonical_specializations: apis
                 .iter()
                 .filter_map(|api| match api {
@@ -2613,6 +2628,44 @@ impl<'a> TypeConverter<'a> {
         std::mem::take(&mut self.deferred_surfaces)
     }
 
+    /// What a conversion reaching the concrete type `name`, which a
+    /// `concrete!` directive registered from its C++ spelling alone, found it
+    /// to be built from: `None` where none has reached it.
+    pub(crate) fn definition_found_for(&self, name: &QualifiedName) -> Option<Type> {
+        self.found_definitions.get(name).cloned().flatten()
+    }
+
+    /// What a pair's member, the template argument `argument` as bindgen
+    /// wrote it, is at the top level once every alias is followed.
+    pub(crate) fn member_qualification(&self, argument: &Type) -> MemberQualification {
+        let mut seen = HashSet::new();
+        let mut ty = argument.clone();
+        loop {
+            if let Some((inner, _)) = cpp_name_parts(&ty) {
+                ty = inner.clone();
+                continue;
+            }
+            if type_is_reference(&ty, false) || type_is_reference(&ty, true) {
+                return MemberQualification::Reference;
+            }
+            let Type::Path(typ) = &ty else {
+                return MemberQualification::Plain;
+            };
+            if unwrap_volatile(typ).is_some() {
+                return MemberQualification::Volatile;
+            }
+            if let Some(inner) = unwrap_const(typ) {
+                ty = inner.clone();
+                continue;
+            }
+            let qn = QualifiedName::from_type_path(typ);
+            match self.alias_targets.get(&qn) {
+                Some(target) if seen.insert(qn) => ty = target.clone(),
+                _ => return MemberQualification::Plain,
+            }
+        }
+    }
+
     fn get_templated_typename(
         &mut self,
         rs_definition: &Type,
@@ -2662,7 +2715,12 @@ impl<'a> TypeConverter<'a> {
         let cpp_definition = self.original_name_map.type_to_cpp(rs_definition)?;
         let e = self.concrete_templates.get(&cpp_definition);
         match e {
-            Some(tn) => Ok((tn.clone(), None)),
+            Some(tn) => {
+                if let Some(found @ None) = self.found_definitions.get_mut(tn) {
+                    *found = Some(rs_definition.clone());
+                }
+                Ok((tn.clone(), None))
+            }
             None => {
                 let synthetic_ident = generated_names::concrete_type(&cpp_definition);
                 // Ensure we're not duplicating some existing concrete template name.
@@ -3699,4 +3757,12 @@ fn identity_template_argument_within(typ: &TypePath, bare: bool) -> Option<Quali
             }
             identity_template_argument_within(arg, bare)
         })
+}
+
+/// What [`TypeConverter::member_qualification`] found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemberQualification {
+    Plain,
+    Reference,
+    Volatile,
 }

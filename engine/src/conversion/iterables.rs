@@ -9,7 +9,8 @@
 //! What iteration one block generates: each range `iterable!` asked for,
 //! accepted or refused against what analysis made of it, and each standard
 //! container in [`super::std_containers`]'s table, which iterates with no
-//! directive where nothing withholds it.
+//! directive where nothing withholds it; and the accessors of each
+//! `std::pair`.
 
 use autocxx_parser::{IncludeCppConfig, UnsafePolicy};
 use indexmap::map::IndexMap;
@@ -23,7 +24,7 @@ use super::{
     convert_error::ErrorContextType,
     generated_names,
     iterable_probe::{Discovery, FoundRange},
-    std_containers::{StdContainer, Withheld},
+    std_containers::{ContainerElement, StdContainer, Withheld},
     ConvertErrorFromCpp,
 };
 use crate::known_types::known_types;
@@ -120,7 +121,7 @@ impl Iterables {
         self.sizes.get(range)
     }
 
-    /// What is withheld from the standard container `range`.
+    /// What is withheld from the standard container or pair `range`.
     pub(crate) fn withheld(&self, range: &QualifiedName) -> &[WithheldOperation] {
         self.withheld.get(range).map_or(&[], Vec::as_slice)
     }
@@ -164,6 +165,9 @@ pub(crate) fn automatic_operations(
     else {
         return None;
     };
+    if facts.container == StdContainer::Pair {
+        return None;
+    }
     let range = api.name();
     let iteration = (|| {
         let element = facts.element.as_ref().map_err(Clone::clone)?;
@@ -221,18 +225,123 @@ pub(crate) fn automatic_operations(
     })
 }
 
+/// Whether the pair `api` gets `first` and `second`, each with the member it
+/// hands out or the reason it is withheld. `None` for anything but a pair.
+///
+/// Decided for the whole pair first: neither is generated where the pair's
+/// definition cannot be instantiated - a member which is only declared, is
+/// abstract or cannot be destroyed - or a member is a reference, or under
+/// the `unsafe_references_wrapped` policy. Then each on its own, as
+/// iteration is for an element.
+pub(crate) fn pair_accessors(
+    api: &Api<FnPhase>,
+    apis: &ApiVec<FnPhase>,
+    policy: &UnsafePolicy,
+) -> Option<[(&'static str, Result<Type, Withheld>); 2]> {
+    let Api::ConcreteType {
+        std_container: Some(facts),
+        incomplete_argument,
+        ..
+    } = api
+    else {
+        return None;
+    };
+    if facts.container != StdContainer::Pair {
+        return None;
+    }
+    let pair = api.name();
+    let whole_pair = (|| {
+        if let Some(argument) = incomplete_argument {
+            return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
+        }
+        for (member, outcome) in facts.members() {
+            let why = match outcome {
+                // Settled before garbage collection, about whichever member.
+                Err(why @ Withheld::PairMember(_, inner)) if pair_wide(inner) => {
+                    return Err(why.clone())
+                }
+                Err(why @ Withheld::ReferenceMember) => Some(why.clone()),
+                Err(_) => None,
+                Ok(element) => whole_pair_problem(element, apis),
+            };
+            if let Some(why) = why {
+                return Err(Withheld::of_pair_member(member, why));
+            }
+        }
+        if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
+            return Err(Withheld::WrappedReferences);
+        }
+        Ok(())
+    })();
+    let accessor = |(member, outcome): (&'static str, &Result<ContainerElement, Withheld>)| {
+        let accessor = (|| {
+            whole_pair.clone()?;
+            let element = outcome.as_ref().map_err(Clone::clone)?;
+            let item: Type = (*element.ty).clone().into();
+            if let Some(problem) = element_problem(&item, apis) {
+                return Err(problem.withheld(&element.cpp));
+            }
+            if has_method(pair, member, apis) {
+                return Err(Withheld::MethodClash(member));
+            }
+            Ok(item)
+        })();
+        (
+            member,
+            accessor.map_err(|why| Withheld::of_pair_member(member, why)),
+        )
+    };
+    let mut members = facts.members().map(accessor);
+    Some([members.next()?, members.next()?])
+}
+
+/// Whether `why`, said of one member of a pair, withholds both accessors.
+fn pair_wide(why: &Withheld) -> bool {
+    matches!(
+        why,
+        Withheld::ReferenceMember
+            | Withheld::IncompleteElement(_)
+            | Withheld::UnstorableElement(..)
+    )
+}
+
+/// What about the member `element` keeps the pair's definition from being
+/// instantiated, if anything does.
+fn whole_pair_problem(element: &ContainerElement, apis: &ApiVec<FnPhase>) -> Option<Withheld> {
+    let item: Type = (*element.ty).clone().into();
+    if let Some(why) = element_name(&item).and_then(|name| unstorable(&name, apis)) {
+        return Some(Withheld::UnstorableElement(element.cpp.clone(), why));
+    }
+    match element_problem(&item, apis) {
+        Some(ElementProblem::ForwardDeclared(element)) => {
+            Some(Withheld::IncompleteElement(element))
+        }
+        _ => None,
+    }
+}
+
 /// Settles, before garbage collection, which standard containers in the
-/// table do not iterate, so that the collector keeps no element only an
-/// iteration which is not generated would have named.
+/// table do not iterate and which accessors of pairs are not generated, so
+/// that the collector keeps no element or member only something which is not
+/// generated would have named.
 pub(crate) fn withhold_automatic_iteration(
     apis: ApiVec<FnPhase>,
     policy: &UnsafePolicy,
 ) -> ApiVec<FnPhase> {
-    let withheld: IndexMap<QualifiedName, Withheld> = apis
+    let withheld: IndexMap<QualifiedName, Vec<Option<Withheld>>> = apis
         .iter()
         .filter_map(|api| {
-            let why = automatic_operations(api, &apis, policy)?.iteration.err()?;
-            Some((api.name().clone(), why))
+            let withheld = match pair_accessors(api, &apis, policy) {
+                Some(accessors) => accessors
+                    .into_iter()
+                    .map(|(_, outcome)| outcome.err())
+                    .collect(),
+                None => vec![automatic_operations(api, &apis, policy)?.iteration.err()],
+            };
+            withheld
+                .iter()
+                .any(Option::is_some)
+                .then(|| (api.name().clone(), withheld))
         })
         .collect();
     if withheld.is_empty() {
@@ -249,7 +358,11 @@ pub(crate) fn withhold_automatic_iteration(
                 Some(why),
             ) = (&mut api, why)
             {
-                facts.element = Err(why);
+                for (member, why) in facts.members_mut().zip(why) {
+                    if let Some(why) = why {
+                        *member = Err(why);
+                    }
+                }
             }
             api
         })
@@ -368,6 +481,21 @@ pub(crate) fn settle(
         )
     };
     let mut iterables = Iterables::default();
+    for api in apis.iter() {
+        let Some([first, second]) = pair_accessors(api, apis, &config.unsafe_policy) else {
+            continue;
+        };
+        let pair = api.name().clone();
+        let mut withheld = Vec::new();
+        for (method, outcome) in [first, second] {
+            if let Err(why) = outcome {
+                withheld.push(WithheldOperation { method, why });
+            }
+        }
+        if !withheld.is_empty() {
+            iterables.withheld.insert(pair, withheld);
+        }
+    }
     for api in apis.iter() {
         let Some(operations) = automatic_operations(api, apis, &config.unsafe_policy) else {
             continue;
@@ -632,9 +760,10 @@ fn has_method(range: &QualifiedName, method: &str, apis: &ApiVec<FnPhase>) -> bo
 }
 
 /// Withholds iteration from a standard container in the table whose element
-/// names an ignored item, or one nothing declares, saying why. Asked before
-/// the container's own dependencies are, so that the element costs the
-/// container its iteration and not its binding.
+/// names an ignored item, or one nothing declares, saying why, and a pair's
+/// accessor whose member does. Asked before the container's own dependencies
+/// are, so that the element costs the container its iteration and not its
+/// binding.
 pub(crate) fn withhold_iteration_over_ignored(
     mut api: Api<FnPhase>,
     ignored: &IndexMap<QualifiedName, ConvertErrorFromCpp>,
@@ -645,7 +774,10 @@ pub(crate) fn withhold_iteration_over_ignored(
         ..
     } = &mut api
     {
-        if let Ok(element) = &facts.element {
+        for member in facts.members_mut() {
+            let Ok(element) = member else {
+                continue;
+            };
             let why = element.deps.iter().find_map(|dep| match ignored.get(dep) {
                 Some(err) => Some(err.to_string()),
                 None if !declared(dep) => {
@@ -654,18 +786,19 @@ pub(crate) fn withhold_iteration_over_ignored(
                 None => None,
             });
             if let Some(why) = why {
-                facts.element = Err(Withheld::ElementNotGenerated(element.cpp.clone(), why));
+                *member = Err(Withheld::ElementNotGenerated(element.cpp.clone(), why));
             }
         }
     }
     api
 }
 
-/// Why a standard container cannot hold the class `name`, if it cannot:
-/// walking one instantiates the node or block type holding the element,
-/// which C++ refuses for these, and the container's requirements exclude
-/// them besides. A container in the table holding such a container is the
-/// same.
+/// Why a standard container or a pair cannot hold the class `name`, if it
+/// cannot: walking a container instantiates the node or block type holding
+/// the element, and a pair's definition its members, which C++ refuses for
+/// these, and the container's requirements exclude them besides. A container
+/// in the table holding such a container or pair, or a pair holding one, is
+/// the same.
 fn unstorable(name: &QualifiedName, apis: &ApiVec<FnPhase>) -> Option<&'static str> {
     apis.iter()
         .filter(|api| api.name() == name)
@@ -679,16 +812,23 @@ fn unstorable(name: &QualifiedName, apis: &ApiVec<FnPhase>) -> Option<&'static s
             Api::ConcreteType {
                 std_container: Some(facts),
                 ..
-            } => match &facts.element {
-                Err(Withheld::UnstorableElement(..)) => Some("holds elements it cannot hold"),
-                Err(_) => None,
-                Ok(element) => {
-                    let item: Type = (*element.ty).clone().into();
-                    element_name(&item)
-                        .and_then(|inner| unstorable(&inner, apis))
-                        .map(|_| "holds elements it cannot hold")
-                }
-            },
+            } => facts
+                .members()
+                .any(|(_, member)| match member {
+                    Err(Withheld::UnstorableElement(..)) => true,
+                    Err(Withheld::PairMember(_, why)) => {
+                        matches!(**why, Withheld::UnstorableElement(..))
+                    }
+                    Err(_) => false,
+                    Ok(element) => {
+                        let item: Type = (*element.ty).clone().into();
+                        element_name(&item).is_some_and(|inner| unstorable(&inner, apis).is_some())
+                    }
+                })
+                .then_some(match facts.container {
+                    StdContainer::Pair => "has a member of a type it cannot hold",
+                    _ => "holds elements it cannot hold",
+                }),
             _ => None,
         })
 }
@@ -723,12 +863,14 @@ pub(crate) fn element_names(iterables: &PendingIterables) -> HashSet<QualifiedNa
 
 #[cfg(test)]
 mod tests {
-    use super::automatic_operations;
+    use super::{automatic_operations, pair_accessors};
     use crate::conversion::{
         analysis::fun::FnPhase,
         api::{Api, ApiName, ConcreteProvenance},
         apivec::ApiVec,
+        convert_error::ErrorContext,
         std_containers::{ContainerElement, StdContainer, StdContainerFacts, Withheld},
+        ConvertErrorFromCpp,
     };
     use crate::types::QualifiedName;
     use autocxx_parser::UnsafePolicy;
@@ -755,6 +897,7 @@ mod tests {
                     cpp: "Item".into(),
                     deps: std::iter::once(QualifiedName::new_from_cpp_name("Item")).collect(),
                 }),
+                second: None,
             })),
         }
     }
@@ -841,6 +984,82 @@ mod tests {
             iteration(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
             Err(Withheld::WrappedReferences)
         );
+    }
+
+    fn pair(first: syn::Type, second: syn::Type) -> Api<FnPhase> {
+        let member = |ty: syn::Type, cpp: &str| {
+            Ok(ContainerElement {
+                ty: Box::new(ty.into()),
+                cpp: cpp.into(),
+                deps: Default::default(),
+            })
+        };
+        Api::ConcreteType {
+            name: name("IntPair"),
+            rs_definition: None,
+            cpp_definition: "std::pair<int, int>".into(),
+            holder_surface: None,
+            constructor_and_allocator_deps: Vec::new(),
+            incomplete_argument: None,
+            provenance: ConcreteProvenance::Written,
+            std_container: Some(Box::new(StdContainerFacts {
+                container: StdContainer::Pair,
+                element: member(first, "int"),
+                second: Some(member(second, "int")),
+            })),
+        }
+    }
+
+    #[test]
+    fn a_method_of_the_same_name_withholds_that_accessor_alone() {
+        let mut apis = ApiVec::new();
+        apis.push(pair(parse_quote! { i32 }, parse_quote! { i32 }));
+        apis.push(Api::IgnoredItem {
+            name: name("IntPair_first"),
+            err: ConvertErrorFromCpp::UnusedTemplateParam,
+            ctx: Some(ErrorContext::new_for_method(
+                crate::types::make_ident("IntPair"),
+                crate::types::make_ident("first"),
+            )),
+        });
+        let api = apis.iter().next().unwrap();
+        let [(first, first_outcome), (second, second_outcome)] =
+            pair_accessors(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert_eq!((first, second), ("first", "second"));
+        assert_eq!(first_outcome, Err(Withheld::MethodClash("first")));
+        assert!(second_outcome.is_ok());
+    }
+
+    #[test]
+    fn a_pair_member_withholds_its_own_accessor_or_both() {
+        let mut apis = ApiVec::new();
+        apis.push(pair(parse_quote! { i32 }, parse_quote! { *const i32 }));
+        let api = apis.iter().next().unwrap();
+        let [(_, first), (_, second)] =
+            pair_accessors(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(first.is_ok());
+        assert_eq!(
+            second,
+            Err(Withheld::PairMember(
+                "second",
+                Box::new(Withheld::PointerElement)
+            ))
+        );
+        let mut apis = ApiVec::new();
+        apis.push(Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        });
+        apis.push(pair(parse_quote! { i32 }, parse_quote! { root::Item }));
+        let api = apis.iter().nth(1).unwrap();
+        let [(_, first), (_, second)] =
+            pair_accessors(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        let incomplete = Err(Withheld::PairMember(
+            "second",
+            Box::new(Withheld::IncompleteElement("Item".into())),
+        ));
+        assert_eq!((first, second), (incomplete.clone(), incomplete));
+        assert!(automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).is_none());
     }
 
     #[test]

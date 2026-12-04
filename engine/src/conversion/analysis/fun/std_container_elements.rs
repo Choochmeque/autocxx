@@ -10,21 +10,28 @@ use syn::Type;
 
 use super::{FnAnalyzer, FnPrePhase3};
 use crate::conversion::{
-    analysis::type_converter::add_analysis,
+    analysis::type_converter::{add_analysis, MemberQualification},
     api::Api,
     apivec::ApiVec,
-    std_containers::{element_of, ContainerElement, StdContainer, StdContainerFacts, Withheld},
+    std_containers::{
+        argument_of, raw_argument, ContainerElement, StdContainer, StdContainerFacts, Withheld,
+    },
 };
 use crate::types::QualifiedName;
 
 impl FnAnalyzer<'_> {
     /// Converts the element of each instantiation of a standard container in
-    /// the table, which is what its iteration hands out.
+    /// the table, which is what its iteration hands out, and each member of
+    /// each `std::pair`, which is what its accessors hand out.
     ///
     /// Last of the conversions, so that the elements' new concrete types are
     /// named after every type the signatures name, as they were before
     /// elements were converted at all. An element which is itself such a
-    /// container is settled in turn.
+    /// container, or a pair, is settled in turn.
+    ///
+    /// A pair a `concrete!` directive registered has no arguments of its own:
+    /// it is settled from the ones the first conversion reaching the same
+    /// type found, if any did.
     pub(super) fn settle_std_container_elements(
         &mut self,
         mut apis: ApiVec<FnPrePhase3>,
@@ -37,6 +44,41 @@ impl FnAnalyzer<'_> {
                 .map(|api| match api {
                     Api::ConcreteType {
                         name,
+                        rs_definition: None,
+                        cpp_definition,
+                        holder_surface: None,
+                        constructor_and_allocator_deps,
+                        incomplete_argument,
+                        provenance,
+                        std_container: None,
+                    } => {
+                        let std_container = self
+                            .type_converter
+                            .definition_found_for(&name.name)
+                            .filter(|definition| {
+                                container_of(definition) == Some(StdContainer::Pair)
+                            })
+                            .map(|definition| {
+                                settled_any = true;
+                                Box::new(self.convert_pair(
+                                    &definition,
+                                    incomplete_argument.as_ref(),
+                                    &mut manufactured,
+                                ))
+                            });
+                        Api::ConcreteType {
+                            name,
+                            rs_definition: None,
+                            cpp_definition,
+                            holder_surface: None,
+                            constructor_and_allocator_deps,
+                            incomplete_argument,
+                            provenance,
+                            std_container,
+                        }
+                    }
+                    Api::ConcreteType {
+                        name,
                         rs_definition: Some(rs_definition),
                         cpp_definition,
                         holder_surface: None,
@@ -47,13 +89,24 @@ impl FnAnalyzer<'_> {
                     } => {
                         let std_container = container_of(&rs_definition).map(|container| {
                             settled_any = true;
+                            if container == StdContainer::Pair {
+                                return Box::new(self.convert_pair(
+                                    &rs_definition,
+                                    incomplete_argument.as_ref(),
+                                    &mut manufactured,
+                                ));
+                            }
                             let element = match &incomplete_argument {
                                 Some(argument) => {
                                     Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
                                 }
-                                None => self.convert_element(&rs_definition, &mut manufactured),
+                                None => self.convert_argument(&rs_definition, 0, &mut manufactured),
                             };
-                            Box::new(StdContainerFacts { container, element })
+                            Box::new(StdContainerFacts {
+                                container,
+                                element,
+                                second: None,
+                            })
                         });
                         Api::ConcreteType {
                             name,
@@ -76,12 +129,51 @@ impl FnAnalyzer<'_> {
         }
     }
 
-    fn convert_element(
+    /// The members of the pair `rs_definition`. One which is only declared
+    /// leaves the pair nothing to convert: its definition cannot be
+    /// instantiated.
+    fn convert_pair(
         &mut self,
         rs_definition: &Type,
+        incomplete_argument: Option<&QualifiedName>,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> StdContainerFacts {
+        let mut member = |index| match incomplete_argument {
+            Some(argument) => Err(Withheld::IncompleteArgument(argument.to_cpp_name())),
+            None => self.convert_pair_member(rs_definition, index, manufactured),
+        };
+        let element = member(0);
+        let second = Some(member(1));
+        StdContainerFacts {
+            container: StdContainer::Pair,
+            element,
+            second,
+        }
+    }
+
+    fn convert_pair_member(
+        &mut self,
+        rs_definition: &Type,
+        index: usize,
         manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
     ) -> Result<ContainerElement, Withheld> {
-        let Some((element, spelling)) = element_of(rs_definition) else {
+        // Converting one would lose the qualification, aliases included.
+        let qualification = raw_argument(rs_definition, index)
+            .map(|argument| self.type_converter.member_qualification(argument));
+        match qualification {
+            Some(MemberQualification::Reference) => Err(Withheld::ReferenceMember),
+            Some(MemberQualification::Volatile) => Err(Withheld::VolatileMember),
+            _ => self.convert_argument(rs_definition, index, manufactured),
+        }
+    }
+
+    fn convert_argument(
+        &mut self,
+        rs_definition: &Type,
+        index: usize,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<ContainerElement, Withheld> {
+        let Some((element, spelling)) = argument_of(rs_definition, index) else {
             return Err(Withheld::UnsupportedElement(
                 quote::ToTokens::to_token_stream(rs_definition).to_string(),
             ));
