@@ -5027,7 +5027,8 @@ impl<'a> FnAnalyzer<'a> {
                 });
                 let returned_instantiation = matches!(
                     annotated_type.kind,
-                    type_converter::TypeKind::Reference
+                    type_converter::TypeKind::Regular
+                        | type_converter::TypeKind::Reference
                         | type_converter::TypeKind::MutableReference
                         | type_converter::TypeKind::Pointer
                 )
@@ -5172,6 +5173,7 @@ impl<'a> FnAnalyzer<'a> {
                                 was_volatile,
                                 deps: annotated_type.types_encountered,
                                 declared,
+                                returned_instantiation,
                                 ..Default::default()
                             }
                         }

@@ -49,9 +49,10 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        map_bridge_alias_name, map_cursor_name, Api, ConstRefShim, CustomPtrShim, EnumRepr,
-        HolderSurface, InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        bridge_alias_name, holder_companion_base, holders_named_per_bridge, map_cursor_name, Api,
+        ConcreteProvenance, ConstRefShim, CustomPtrShim, EnumRepr, HolderSurface, InsertedValue,
+        MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -275,6 +276,8 @@ pub(crate) struct CppCodeGenerator<'a> {
     exception_classes: &'a ExceptionClasses,
     /// See [`Self::generate_iterables`].
     iterables: &'a Iterables,
+    /// See [`holders_named_per_bridge`].
+    holders_named_per_bridge: HashSet<QualifiedName>,
 }
 
 struct SubclassFunction<'a> {
@@ -337,6 +340,7 @@ impl<'a> CppCodeGenerator<'a> {
             parse_cplusplus: inputs.parse_cplusplus,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
+            holders_named_per_bridge: holders_named_per_bridge(apis),
         };
         // These have to come first: everything else may refer to them, and the
         // type definitions are emitted in the order they're pushed.
@@ -655,6 +659,7 @@ impl<'a> CppCodeGenerator<'a> {
                     rs_definition,
                     cpp_definition,
                     holder_surface,
+                    provenance,
                     ..
                 } => {
                     let effective_cpp_definition = match rs_definition {
@@ -665,6 +670,9 @@ impl<'a> CppCodeGenerator<'a> {
                     };
 
                     self.generate_typedef(api.name(), &effective_cpp_definition);
+                    if self.holders_named_per_bridge.contains(api.name()) {
+                        self.generate_bridge_alias(api.name());
+                    }
                     match holder_surface {
                         Some(HolderSurface::SharedPtr { .. }) => {
                             self.generate_shared_ptr_shims(api.name())
@@ -721,6 +729,10 @@ impl<'a> CppCodeGenerator<'a> {
                                 copied_value: copied_value.map(|copied| copied.repr),
                             };
                             self.generate_map_shims(api.name(), &shims)
+                        }
+                        // As a map's, which its shims name.
+                        None if *provenance == ConcreteProvenance::CanonicalSpecialization => {
+                            self.generate_bridge_alias(api.name())
                         }
                         None => {}
                     }
@@ -1493,11 +1505,26 @@ impl<'a> CppCodeGenerator<'a> {
                         quote::ToTokens::to_token_stream(&declared.ty).to_string(),
                     )
                 })?;
+                let function = details.original_cpp_name.to_string_for_cpp_generation();
+                let destructible = match &declared.ty {
+                    syn::Type::Path(by_value)
+                        if crate::conversion::type_helpers::extract_pinned_mutable_reference_type(
+                            by_value,
+                        )
+                        .is_none() =>
+                    {
+                        format!(
+                        "static_assert(std::is_destructible<{expected}>::value, \
+                         \"autocxx binds the return of {function} as a std::unique_ptr, which \
+                         destroys it: {expected} has no destructor this code may call.\"); "
+                        )
+                    }
+                    _ => String::new(),
+                };
                 format!(
                     "static_assert(std::is_same<decltype({underlying_function_call}), {expected}>::value, \
-                     \"autocxx bound the return of {} as {expected}, which is what clang said it was \
-                     when it read this header. This compiler gives it another type.\"); ",
-                    details.original_cpp_name.to_string_for_cpp_generation()
+                     \"autocxx bound the return of {function} as {expected}, which is what clang said it was \
+                     when it read this header. This compiler gives it another type.\"); {destructible}"
                 )
             }
             _ => String::new(),
@@ -1686,11 +1713,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// says what a `const` payload is without the qualifier being written
     /// again. See google/autocxx#799.
     fn generate_shared_ptr_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = SharedPtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     // A `std::shared_ptr` may be empty, and `get` says so by
                     // answering null. That is why this returns a pointer and
@@ -1728,11 +1756,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// refuses to bind it, exactly as it does for `std::vector`'s allocator.
     /// See google/autocxx#799.
     fn generate_unique_ptr_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = UniquePtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     // A `std::unique_ptr` may hold nothing, so this returns a
                     // pointer rather than the reference which would be nicer
@@ -1766,12 +1795,13 @@ impl<'a> CppCodeGenerator<'a> {
     /// nothing: it is the same object C++ would have got, and `get` on it is
     /// null. See google/autocxx#799.
     fn generate_weak_ptr_shims(&mut self, tn: &QualifiedName, shared_holder: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let shared = shared_holder.get_final_item();
         let declaration = WeakPtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     WeakPtrShim::Lock => format!(
                         "inline ::std::unique_ptr<{shared}> {name}(const {holder}& self) {{ return ::std::unique_ptr<{shared}>(new {shared}(self.lock())); }}"
@@ -1800,11 +1830,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// copies it out - so the caller holds an address rather than a borrow of
     /// the slot a later mutation would move. See google/autocxx#330.
     fn generate_vector_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = VectorShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     VectorShim::Len => format!(
                         "inline ::std::size_t {name}(const {holder}& self) {{ return self.size(); }}"
@@ -1889,13 +1920,20 @@ impl<'a> CppCodeGenerator<'a> {
     /// `new` value-initializes a map on the heap: its comparator, hasher,
     /// key equality and allocator are the standard library's, so that runs no
     /// code of the header's, and the allocation failing aborts.
+    /// The typedef the `cxx::bridge` names a completed specialization other
+    /// than a map's, or a holder over one, by: see [`bridge_alias_name`].
+    fn generate_bridge_alias(&mut self, tn: &QualifiedName) {
+        let alias = QualifiedName::new_from_cpp_name(&bridge_alias_name(tn, self.config));
+        self.generate_typedef(&alias, tn.get_final_item());
+    }
+
     fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
         let mut shims = Vec::new();
         let mut lines = vec![format!(
             "typedef {holder} {};",
-            map_bridge_alias_name(tn, self.config)
+            bridge_alias_name(tn, self.config)
         )];
         if which.new {
             shims.push(MapShim::New);
@@ -2179,11 +2217,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// `operator&` and one which does would hand back whatever it likes. See
     /// google/autocxx#94.
     fn generate_const_ref_shims(&mut self, tn: &QualifiedName) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = ConstRefShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 match shim {
                     ConstRefShim::Get => format!(
                         "inline {holder}::type* {name}(const {holder}& self) {{ return ::std::addressof(self.get()); }}"
@@ -2222,11 +2261,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// promises, autocxx being unable to inspect a specialization. See
     /// google/autocxx#670.
     fn generate_custom_ptr_shims(&mut self, tn: &QualifiedName, payload_cpp: &str) {
+        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = CustomPtrShim::ALL
             .iter()
             .map(|shim| {
-                let name = shim.cpp_name(tn);
+                let name = shim.cpp_name(&base);
                 let member = shim.cpp_member_name();
                 match shim {
                     CustomPtrShim::Get => format!(

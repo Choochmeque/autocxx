@@ -58,7 +58,7 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        map_bridge_alias_name, map_cursor_name, map_iterator_name, AnalysisPhase, Api,
+        bridge_alias_name, map_cursor_name, map_iterator_name, AnalysisPhase, Api,
         ConcreteProvenance, ConstRefShim, CopiedEnum, CustomPtrShim, HolderSurface, InsertedValue,
         MapConstruction, MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim,
         SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
@@ -1114,7 +1114,7 @@ impl<'a> RsCodeGenerator<'a> {
                         &name,
                         false,
                         doc_attrs,
-                        Some(map_bridge_alias_name(&name, self.config)),
+                        Some(bridge_alias_name(&name, self.config)),
                     )];
                 }
                 match holder_surface {

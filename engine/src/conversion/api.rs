@@ -1188,10 +1188,86 @@ pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig)
     generated_names::per_bridge(config, &holder_companion_name(holder, "cursor"))
 }
 
-/// The C++ typedef of a bound map which its `cxx::bridge` names it by: cxx
-/// names the `std::unique_ptr` support it defines for the map after the C++
-/// name, so each bridge needs one of its own.
-pub(crate) fn map_bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
+/// The holders over a completed specialization - a `std::unique_ptr` or
+/// `std::shared_ptr` of a `const` one, and so on - which, like it, are owned
+/// in more than one bridge: each bridge names such a holder, and the helpers
+/// beside it, through a [`bridge_alias_name`] of its own.
+pub(crate) fn holders_named_per_bridge<P: AnalysisPhase>(
+    apis: &super::apivec::ApiVec<P>,
+) -> HashSet<QualifiedName> {
+    let completed: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                provenance: ConcreteProvenance::CanonicalSpecialization,
+                ..
+            } => Some(api.name()),
+            _ => None,
+        })
+        .collect();
+    let names_completed = |ty: &syn::Type| {
+        let mut ty = ty;
+        loop {
+            match ty {
+                syn::Type::Ptr(pointer) => ty = &pointer.elem,
+                syn::Type::Reference(reference) => ty = &reference.elem,
+                syn::Type::Path(typ) => {
+                    return completed.contains(&QualifiedName::from_type_path(typ));
+                }
+                _ => return false,
+            }
+        }
+    };
+    let mut holders: HashSet<QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                holder_surface: Some(surface),
+                ..
+            } => match surface {
+                HolderSurface::SharedPtr { payload, .. }
+                | HolderSurface::UniquePtr { payload, .. }
+                | HolderSurface::CustomPtr { payload, .. }
+                | HolderSurface::ConstRef { payload, .. } => names_completed(&payload.0),
+                HolderSurface::VectorOfPointers { element, .. } => names_completed(&element.0),
+                HolderSurface::WeakPtr { .. } | HolderSurface::Map { .. } => false,
+            }
+            .then(|| api.name().clone()),
+            _ => None,
+        })
+        .collect();
+    let weak: Vec<QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                holder_surface: Some(HolderSurface::WeakPtr { shared_holder, .. }),
+                ..
+            } if holders.contains(shared_holder) => Some(api.name().clone()),
+            _ => None,
+        })
+        .collect();
+    holders.extend(weak);
+    holders
+}
+
+/// What a holder's helpers are named after: the holder, or its per-bridge
+/// alias for one of [`holders_named_per_bridge`].
+pub(crate) fn holder_companion_base(
+    holder: &QualifiedName,
+    per_bridge: &HashSet<QualifiedName>,
+    config: &IncludeCppConfig,
+) -> QualifiedName {
+    if per_bridge.contains(holder) {
+        QualifiedName::new_from_cpp_name(&bridge_alias_name(holder, config))
+    } else {
+        holder.clone()
+    }
+}
+
+/// The C++ typedef of a completed specialization which its `cxx::bridge`
+/// names it by: cxx names the `std::unique_ptr` support it defines for the
+/// type after the C++ name, so each bridge needs one of its own.
+pub(crate) fn bridge_alias_name(holder: &QualifiedName, config: &IncludeCppConfig) -> String {
     generated_names::per_bridge(config, &holder_companion_name(holder, "bridged"))
 }
 
