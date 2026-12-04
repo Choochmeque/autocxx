@@ -76284,3 +76284,665 @@ fn test_std_container_size_of_elements_it_cannot_hold() {
         None,
     );
 }
+
+/// Every bound `std::pair` has `first` and `second`, by reference and through
+/// the `UniquePtr` a by-value return arrives in, over classes, scalars and
+/// `std::string`; the pair stays the C++ object, which can be passed back.
+#[test]
+fn test_std_pair_accessors() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <string>
+            #include <utility>
+            class Inventory {
+            public:
+                Inventory() : best_{3, Item(7)}, keyed_{5, Item(6)} {}
+                std::pair<int, Item> best() const { return best_; }
+                const std::pair<int, Item>& best_ref() const { return best_; }
+                const std::pair<const int, Item>& keyed() const { return keyed_; }
+            private:
+                std::pair<int, Item> best_;
+                std::pair<const int, Item> keyed_;
+            };
+            inline const std::pair<std::string, Item>* named() {
+                static const std::pair<std::string, Item> p{std::string(\"ada\"), Item(4)};
+                return &p;
+            }
+            inline int total(const std::pair<int, Item>& p) { return p.first + p.second.value; }
+            inline std::pair<double, bool> scalars() { return {1.5, true}; }
+        "}
+    );
+    let rs = quote! {
+        let inventory = ffi::Inventory::new().within_unique_ptr();
+        let best = inventory.best();
+        assert_eq!(best.first().0, 3);
+        assert_eq!(ffi::value_of(best.second()).0, 7);
+        assert_eq!(ffi::total(&best).0, 10);
+        let by_ref = inventory.best_ref();
+        assert_eq!((by_ref.first().0, ffi::value_of(by_ref.second()).0), (3, 7));
+        assert_eq!(ffi::total(by_ref).0, 10);
+        // SAFETY: points at a static which is never mutated.
+        let named = unsafe { &*ffi::named() };
+        let name: &cxx::CxxString = named.first();
+        assert_eq!(name.to_str().unwrap(), "ada");
+        assert_eq!(ffi::value_of(named.second()).0, 4);
+        let keyed = inventory.keyed();
+        let key: &autocxx::c_int = keyed.first();
+        assert_eq!((key.0, ffi::value_of(keyed.second()).0), (5, 6));
+        let scalars = ffi::scalars();
+        let (number, flag): (&f64, &bool) = (scalars.first(), scalars.second());
+        assert_eq!((*number, *flag), (1.5, true));
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &["Inventory", "named", "total", "scalars", "value_of"],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["inline const ", "_autocxx_first_0x"], 4)),
+            Box::new(CppLineCount(&["inline const ", "_autocxx_second_0x"], 4)),
+        ])),
+        None,
+    );
+}
+
+/// The items of a container of pairs, and of an `iterable!` range of pairs,
+/// are pairs with `first` and `second`, which can still be passed to C++.
+#[test]
+fn test_std_pair_items_of_ranges() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <utility>
+            #include <vector>
+            class Ledger {
+            public:
+                Ledger() : pending_{{10, Item(1)}, {20, Item(2)}}, entries_{{30, Item(3)}} {}
+                const std::list<std::pair<int, Item>>& pending() const { return pending_; }
+                std::vector<std::pair<int, Item>>::const_iterator begin() const { return entries_.begin(); }
+                std::vector<std::pair<int, Item>>::const_iterator end() const { return entries_.end(); }
+            private:
+                std::list<std::pair<int, Item>> pending_;
+                std::vector<std::pair<int, Item>> entries_;
+            };
+            inline int total(const std::pair<int, Item>& p) { return p.first + p.second.value; }
+        "}
+    );
+    let rs = quote! {
+        let ledger = ffi::Ledger::new().within_unique_ptr();
+        let pending: Vec<(i32, i32)> = ledger
+            .pending()
+            .iter()
+            .map(|entry| (entry.first().0, ffi::value_of(entry.second()).0))
+            .collect();
+        assert_eq!(pending, [(10, 1), (20, 2)]);
+        let totals: Vec<i32> = ledger.iter().map(|entry| ffi::total(entry).0).collect();
+        assert_eq!(totals, [33]);
+        for entry in ledger.iter() {
+            assert_eq!((entry.first().0, ffi::value_of(entry.second()).0), (30, 3));
+        }
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("Ledger")
+            generate!("total")
+            generate!("value_of")
+            iterable!("Ledger")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A header's typedef of a pair names the pair's own type, accessors and all,
+/// as does a `concrete!` directive's name for a pair a signature reaches. A
+/// pair a `concrete!` directive alone names has no arguments autocxx could
+/// read, and gets no accessors.
+#[test]
+fn test_std_pair_accessors_through_typedefs_and_concrete() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <utility>
+            using Entry = std::pair<int, Item>;
+            inline Entry entry() { return Entry{1, Item(2)}; }
+            inline int entry_key(const Entry& e) { return e.first; }
+            inline const std::pair<long, Item>* wide() { static const std::pair<long, Item> p{3, Item(4)}; return &p; }
+        "}
+    );
+    let rs = quote! {
+        let entry: cxx::UniquePtr<ffi::Entry> = ffi::entry();
+        assert_eq!((entry.first().0, ffi::value_of(entry.second()).0), (1, 2));
+        assert_eq!(ffi::entry_key(&entry).0, 1);
+        let wide: &ffi::WidePair = unsafe { &*ffi::wide() };
+        assert_eq!((wide.first().0, ffi::value_of(wide.second()).0), (3, 4));
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("entry")
+            generate!("entry_key")
+            generate!("wide")
+            generate!("value_of")
+            concrete!("std::pair<long, Item>", WidePair)
+            concrete!("std::pair<short, Item>", ShortPair)
+        },
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["inline const ", "_autocxx_first_0x"], 2)),
+            Box::new(RustTextCount("pub fn first", 2)),
+        ])),
+        None,
+    );
+}
+
+/// Two blocks binding a list of pairs over a class the first generates each
+/// give the pair its own accessors, and nothing is defined twice.
+#[test]
+fn test_std_pair_accessors_in_two_blocks() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <utility>
+            inline const std::list<std::pair<int, Item>>* the_list() {
+                static const std::list<std::pair<int, Item>> l{{5, Item(6)}};
+                return &l;
+            }
+            inline const std::list<std::pair<int, Item>>* list_one() { return the_list(); }
+            inline const std::list<std::pair<int, Item>>* list_two() { return the_list(); }
+        "}
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("value_of")
+            generate!("list_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Item", crate::ffi::Item)
+            generate!("list_two")
+        }
+        fn main() {
+            // SAFETY: each points at a static which is never mutated.
+            let (one, two) = unsafe { (&*ffi::list_one(), &*ffi2::list_two()) };
+            let one: Vec<i32> = one.iter().map(|entry| entry.first().0).collect();
+            let two: Vec<i32> = two.iter().map(|entry| ffi::value_of(entry.second()).0).collect();
+            assert_eq!((one, two), (vec![5], vec![6]));
+        }
+    };
+    do_run_test_manual("", &hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A member which is itself a pair or a container is handed out as that
+/// type, with its own accessors or operations; a member which can be neither
+/// copied nor default-constructed is handed out by reference all the same.
+/// A pair named only as another pair's member is a type the block does not
+/// otherwise bind: its accessor is withheld, saying how to bind it.
+#[test]
+fn test_std_pair_members_of_every_kind() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <tuple>
+            #include <utility>
+            struct Pinned {
+                Pinned() : v(5) {}
+                Pinned(const Pinned&) = delete;
+                Pinned& operator=(const Pinned&) = delete;
+                int v;
+            };
+            inline int pinned_value(const Pinned& p) { return p.v; }
+            class Members {
+            public:
+                Members()
+                    : nested_{1, {2, Item(3)}}, groups_{{4, {Item(5), Item(6)}}},
+                      pinned_{std::piecewise_construct, std::forward_as_tuple(7), std::forward_as_tuple()},
+                      unnamed_{8, {static_cast<short>(9), static_cast<short>(10)}} {}
+                const std::pair<int, std::pair<int, Item>>& nested() const { return nested_; }
+                const std::list<std::pair<int, std::list<Item>>>& groups() const { return groups_; }
+                const std::pair<int, Pinned>& pinned() const { return pinned_; }
+                const std::pair<int, std::pair<short, short>>& unnamed() const { return unnamed_; }
+            private:
+                std::pair<int, std::pair<int, Item>> nested_;
+                std::list<std::pair<int, std::list<Item>>> groups_;
+                std::pair<int, Pinned> pinned_;
+                std::pair<int, std::pair<short, short>> unnamed_;
+            };
+        "}
+    );
+    let rs = quote! {
+        let members = ffi::Members::new().within_unique_ptr();
+        let nested = members.nested();
+        let inner: &ffi::InnerPair = nested.second();
+        assert_eq!((nested.first().0, inner.first().0, ffi::value_of(inner.second()).0), (1, 2, 3));
+        let group = members.groups().iter().next().unwrap();
+        let values: Vec<i32> = group.second().iter().map(|i| ffi::value_of(i).0).collect();
+        assert_eq!((group.first().0, values), (4, vec![5, 6]));
+        let pinned = members.pinned();
+        assert_eq!((pinned.first().0, ffi::pinned_value(pinned.second()).0), (7, 5));
+        assert_eq!(members.unnamed().first().0, 8);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("Members")
+            generate!("Pinned")
+            generate!("pinned_value")
+            generate!("value_of")
+            concrete!("std::pair<int, Item>", InnerPair)
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx has not generated `second` for this type, because its member second,"
+                .to_string(),
+            "is not otherwise bound by this include_cpp! block: name it in concrete!".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A member which is an enum, a pointer or a class nothing else in the block
+/// binds costs the pair that accessor alone, saying why; the other stays, and
+/// a container of such pairs still iterates.
+#[test]
+fn test_std_pair_accessor_withheld() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <utility>
+            enum class Colour { Red, Green };
+            struct Other { int v; };
+            class Odd {
+            public:
+                Odd() : coloured_{1, Colour::Green}, pointed_{&item_, 2}, other_{3, Other{4}}, item_(5) {}
+                const std::pair<int, Colour>& coloured() const { return coloured_; }
+                const std::pair<const Item*, int>& pointed() const { return pointed_; }
+                const std::pair<int, Other>& other() const { return other_; }
+            private:
+                std::pair<int, Colour> coloured_;
+                std::pair<const Item*, int> pointed_;
+                std::pair<int, Other> other_;
+                Item item_;
+            };
+            inline const std::list<std::pair<long, Other>>* others() {
+                static const std::list<std::pair<long, Other>> l{{6L, Other{7}}};
+                return &l;
+            }
+        "}
+    );
+    let rs = quote! {
+        let odd = ffi::Odd::new().within_unique_ptr();
+        assert_eq!(odd.coloured().first().0, 1);
+        assert_eq!(odd.pointed().second().0, 2);
+        assert_eq!(odd.other().first().0, 3);
+        let others = unsafe { &*ffi::others() };
+        let keys: Vec<i64> = others.iter().map(|entry| entry.first().0.into()).collect();
+        assert_eq!(keys, [6]);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Odd", "Item", "others"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `second` for this type, because its member second, Colour, is an enum".to_string(),
+                "autocxx has not generated `first` for this type, because its member first is a pointer".to_string(),
+                "autocxx has not generated `second` for this type, because its member second, Other, is not otherwise bound by this include_cpp! block: name it in generate!, or take it from another block with extern_cpp_type!".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn first", 3)),
+            Box::new(RustTextCount("pub fn second", 1)),
+        ])),
+        None,
+    );
+}
+
+/// A pair over a type the headers only declare stays usable by pointer, as it
+/// was, and gets no accessors and no C++ for them: its definition cannot be
+/// instantiated.
+#[test]
+fn test_std_pair_of_an_incomplete_type_gets_no_accessors() {
+    let hdr = indoc! {"
+        #include <utility>
+        struct Fwd;
+        inline const std::pair<int, Fwd>* missing() { return nullptr; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::missing().is_null());
+        },
+        directives_from_lists(&["missing"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `first` for this type, because its template argument Fwd is only declared by the headers this block includes".to_string(),
+                "autocxx has not generated `second` for this type, because its template argument Fwd is only declared by the headers this block includes".to_string(),
+            ]),
+            Box::new(CppLineCount(&["addressof(pair."], 0)),
+        ])),
+        None,
+    );
+}
+
+/// Under `unsafe_references_wrapped` a pair gets no accessors, which would
+/// hand out plain references, and its documentation says so. autocxx accepts
+/// the policy only on nightly Rust.
+#[test]
+fn test_std_pair_accessors_withheld_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let hdr = indoc! {"
+        #include <utility>
+        inline const std::pair<int, int>* numbers() { static const std::pair<int, int> p{1, 2}; return &p; }
+        inline int sum(const std::pair<int, int>* p) { return p->first + p->second; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::sum(ffi::numbers()) }.0, 3);
+        },
+        directives_from_lists(&["numbers", "sum"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `first` for this type, because the unsafe_references_wrapped safety policy".to_string(),
+            ]),
+            Box::new(CppLineCount(&["addressof(pair."], 0)),
+        ])),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+/// A member's reference borrows the pair: it lives as long as a pair reached
+/// through a `Pin<&mut Self>` receiver, and an item of a range outlives the
+/// iterator which yielded it.
+#[test]
+fn test_std_pair_accessor_lifetimes() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <utility>
+            class Shelf {
+            public:
+                Shelf() : front_{1, Item(2)}, all_{{3, Item(4)}, {5, Item(6)}} {}
+                std::pair<int, Item>& front() { return front_; }
+                const std::list<std::pair<int, Item>>& all() const { return all_; }
+            private:
+                std::pair<int, Item> front_;
+                std::list<std::pair<int, Item>> all_;
+            };
+        "}
+    );
+    let rs = quote! {
+        let mut shelf = ffi::Shelf::new().within_unique_ptr();
+        let front = shelf.pin_mut().front();
+        let key = front.first();
+        assert_eq!(key.0, 1);
+        let last = {
+            let mut items = shelf.all().iter();
+            items.next();
+            items.next().unwrap()
+        };
+        assert_eq!(ffi::value_of(last.second()).0, 6);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Shelf", "value_of"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A member's reference cannot outlive the pair it is a part of.
+#[test]
+fn test_std_pair_accessor_cannot_outlive_the_pair() {
+    let hdr = indoc! {"
+        #include <utility>
+        inline std::pair<int, int> make() { return {1, 2}; }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {
+            let first = ffi::make().first();
+            assert_eq!(first.0, 1);
+        },
+        quote! {
+            generate!("make")
+        },
+        "temporary value dropped while borrowed",
+    );
+}
+
+/// A class of the header's own with a method called `first` keeps it.
+#[test]
+fn test_std_pair_accessors_leave_other_methods_alone() {
+    let hdr = indoc! {"
+        #include <utility>
+        class Range {
+        public:
+            int first() const { return 1; }
+            int second() const { return 2; }
+            std::pair<int, int> both() const { return {3, 4}; }
+        };
+    "};
+    let rs = quote! {
+        let range = ffi::Range::new().within_unique_ptr();
+        assert_eq!((range.first().0, range.second().0), (1, 2));
+        let both = range.both();
+        assert_eq!((both.first().0, both.second().0), (3, 4));
+    };
+    run_test("", hdr, rs, &["Range"], &[]);
+}
+
+/// A member which is `volatile` through a typedef costs the pair that
+/// accessor, as one spelled `volatile` would: no Rust reference may refer to
+/// it.
+#[test]
+fn test_std_pair_volatile_member_through_a_typedef() {
+    let hdr = indoc! {"
+        #include <utility>
+        using Register = volatile int;
+        inline const std::pair<int, Register>* registers() {
+            static const std::pair<int, Register> p{1, 2};
+            return &p;
+        }
+    "};
+    let rs = quote! {
+        let registers = unsafe { &*ffi::registers() };
+        assert_eq!(registers.first().0, 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Register", "registers"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `second` for this type, because its member second is volatile".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn second", 0)),
+        ])),
+        None,
+    );
+}
+
+/// A member which is a reference through a typedef costs the pair both
+/// accessors and their C++, as one spelled `&` does; so does one which is
+/// only declared through a typedef.
+#[test]
+fn test_std_pair_reference_or_incomplete_member_through_a_typedef() {
+    let hdr = indoc! {"
+        #include <utility>
+        struct Fwd;
+        using Ref = int&;
+        using FwdAlias = Fwd;
+        inline const std::pair<int, Ref>* referring() { return nullptr; }
+        inline const std::pair<int, FwdAlias>* declared() { return nullptr; }
+    "};
+    let rs = quote! {
+        assert!(ffi::referring().is_null());
+        assert!(ffi::declared().is_null());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["referring", "declared"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `first` for this type, because its member second is a reference".to_string(),
+            ]),
+            Box::new(CppLineCount(&["addressof(pair."], 0)),
+            Box::new(RustTextCount("pub fn first", 0)),
+        ])),
+        None,
+    );
+    // A pair over an abstract class does not build either way: only what is
+    // generated is checked.
+    let hdr = indoc! {"
+        #include <utility>
+        struct Shape {
+            virtual ~Shape() = default;
+            virtual int sides() const = 0;
+        };
+        using ShapeAlias = Shape;
+        inline const std::pair<int, ShapeAlias>* shapes() { return nullptr; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["Shape", "shapes"], &[], None),
+        None,
+        Some(make_checks_without_building(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `first` for this type, because its member second,"
+                    .to_string(),
+                "is abstract, so a pair cannot hold one".to_string(),
+            ]),
+            Box::new(CppLineCount(&["addressof(pair."], 0)),
+        ])),
+        None,
+    );
+}
+
+/// A `const std::string` member, first or second, is handed out as
+/// `cxx::CxxString`.
+#[test]
+fn test_std_pair_const_string_members() {
+    let hdr = indoc! {"
+        #include <list>
+        #include <string>
+        #include <utility>
+        inline const std::list<std::pair<const std::string, int>>* firsts() {
+            static const std::list<std::pair<const std::string, int>> l{{\"ada\", 1}};
+            return &l;
+        }
+        inline const std::list<std::pair<int, const std::string>>* seconds() {
+            static const std::list<std::pair<int, const std::string>> l{{2, \"grace\"}};
+            return &l;
+        }
+    "};
+    let rs = quote! {
+        let firsts = unsafe { &*ffi::firsts() };
+        let name: &cxx::CxxString = firsts.iter().next().unwrap().first();
+        assert_eq!(name.to_str().unwrap(), "ada");
+        let seconds = unsafe { &*ffi::seconds() };
+        let name: &cxx::CxxString = seconds.iter().next().unwrap().second();
+        assert_eq!(name.to_str().unwrap(), "grace");
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["firsts", "seconds"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// The accessors of a pair over a class whose name ends in an underscore, and
+/// of one over a class in a namespace named after a Rust keyword, build and
+/// work.
+#[test]
+fn test_std_pair_accessors_over_awkward_names() {
+    let hdr = indoc! {"
+        #include <utility>
+        struct Item_ { int v; };
+        namespace loop {
+            struct Item { int v; };
+            inline const std::pair<int, Item>* looped() { static const std::pair<int, Item> p{1, Item{2}}; return &p; }
+        }
+        inline const std::pair<int, Item_>* underscored() { static const std::pair<int, Item_> p{3, Item_{4}}; return &p; }
+        inline int item_value(const Item_& i) { return i.v; }
+        inline int loop_value(const loop::Item& i) { return i.v; }
+    "};
+    let rs = quote! {
+        let looped = unsafe { &*ffi::loop_::looped() };
+        assert_eq!((looped.first().0, ffi::loop_value(looped.second()).0), (1, 2));
+        let underscored = unsafe { &*ffi::underscored() };
+        assert_eq!((underscored.first().0, ffi::item_value(underscored.second()).0), (3, 4));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "Item_",
+                "loop_::Item",
+                "loop_::looped",
+                "underscored",
+                "item_value",
+                "loop_value",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(RustTextCount("pub fn second", 2))),
+        None,
+    );
+}
