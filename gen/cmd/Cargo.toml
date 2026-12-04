@@ -33,8 +33,6 @@ tempfile = "3.20"
 
 [dev-dependencies]
 assert_cmd = "2"
-# This is necessary for building the projects created
-# by the trybuild test system...
 autocxx = { path = "../.." }
 autocxx-integration-tests = { path = "../../integration-tests", version = "=0.31.0" }
 cxx = "1.0.161"
