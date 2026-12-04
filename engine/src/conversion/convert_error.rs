@@ -471,19 +471,14 @@ pub enum ConvertErrorFromCpp {
     /// arguments itself.
     #[error("concrete!(\"{0}\") names a {1} specialization. autocxx names each {1} specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates. Its `new()` makes an empty one where the comparator, hasher, key equality and allocator are the standard library's.")]
     ConcreteDirectiveForIdentityTemplate(String, String),
-    /// An identity template's specialization passed by value, or taken or
-    /// returned by value or by rvalue reference by an overridable method.
+    /// A completed specialization passed by value, or taken or returned by
+    /// value or by rvalue reference by an overridable method.
     #[error("A {0} is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]
     SpecializationByValue(String),
-    /// An identity template's specialization returned by `const` value, which
-    /// the wrapper could only copy into its `std::unique_ptr`.
-    #[error("A {0} returned by const value is not supported: the const return cannot be moved from, so binding it would copy every element and would not compile for a move-only value. Return it non-const.")]
+    /// A completed specialization returned by `const` value, which the
+    /// wrapper could only copy into its `std::unique_ptr`.
+    #[error("A {0} returned by const value is not supported: the const return cannot be moved from, so binding it would copy it with every element it holds, which would not compile for a type that cannot be copied. Return it non-const.")]
     SpecializationByConstValue(String),
-    /// A specialization of a template other than a map's, which autocxx
-    /// names by all of its arguments, returned or taken by value or held in
-    /// a smart pointer.
-    #[error("A {0} specialization which autocxx names by all of its template arguments is bound by reference or pointer only: returning one by value, taking one by value or holding one in a std::unique_ptr or std::shared_ptr is not supported.")]
-    UnownableSpecialization(String),
     #[error("This is a typedef to a type in an anonymous namespace, not currently supported.")]
     TypedefToTypeInAnonymousNamespace,
     #[error("This type refers to a generic type parameter of an outer type, which is not yet supported.")]

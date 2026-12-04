@@ -339,27 +339,24 @@ impl CanonicalTemplate {
         }
     }
 
+    /// The template's C++ name.
+    pub(crate) fn cpp_name(&self) -> &str {
+        match self {
+            Self::Map(container) => container.cpp_name(),
+            Self::Other(template) => template,
+        }
+    }
+
     /// Why a signature may not take a specialization by value.
     pub(crate) fn by_value_refusal(&self) -> ConvertErrorFromCpp {
-        match self {
-            Self::Map(container) => {
-                ConvertErrorFromCpp::SpecializationByValue(container.cpp_name().to_string())
-            }
-            Self::Other(template) => ConvertErrorFromCpp::UnownableSpecialization(template.clone()),
-        }
+        ConvertErrorFromCpp::SpecializationByValue(self.cpp_name().to_string())
     }
 
     /// Why a function may not return a specialization by value, `const` if
     /// `is_const`, if it may not.
     pub(crate) fn by_value_return_refusal(&self, is_const: bool) -> Option<ConvertErrorFromCpp> {
-        match self {
-            Self::Map(container) => is_const.then(|| {
-                ConvertErrorFromCpp::SpecializationByConstValue(container.cpp_name().to_string())
-            }),
-            Self::Other(template) => Some(ConvertErrorFromCpp::UnownableSpecialization(
-                template.clone(),
-            )),
-        }
+        is_const
+            .then(|| ConvertErrorFromCpp::SpecializationByConstValue(self.cpp_name().to_string()))
     }
 }
 

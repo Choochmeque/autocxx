@@ -1558,17 +1558,6 @@ impl<'a> TypeConverter<'a> {
         )
     }
 
-    /// Refuses `ty`, a smart pointer's payload, if it is a specialization a
-    /// signature may only borrow.
-    fn refuse_owned_specialization(&self, ty: &Type) -> Result<(), ConvertErrorFromCpp> {
-        match self.specialization(ty) {
-            Some(CanonicalTemplate::Other(template)) => {
-                Err(ConvertErrorFromCpp::UnownableSpecialization(template))
-            }
-            _ => Ok(()),
-        }
-    }
-
     fn specialization(&self, ty: &Type) -> Option<CanonicalTemplate> {
         match ty {
             Type::Path(typ) => self
@@ -1849,11 +1838,6 @@ impl<'a> TypeConverter<'a> {
                         &TypeConversionContext::WithinContainer,
                     )?;
                     ab.args = innerty.ty;
-                    for arg in ab.args.iter() {
-                        if let GenericArgument::Type(arg) = arg {
-                            self.refuse_owned_specialization(arg)?;
-                        }
-                    }
                     match generic_behavior {
                         CxxGenericType::CppUniquePtr => {
                             rename_unique_ptr_payloads(
@@ -2431,7 +2415,6 @@ impl<'a> TypeConverter<'a> {
         let Some(mut payload) = self.convert_const_payload(typ, ns)? else {
             return Ok(None);
         };
-        self.refuse_owned_specialization(&payload.ty)?;
         extra_apis.append(&mut payload.extra_apis);
         let ty = Box::new(payload.ty.into());
         let deps = payload.types_encountered;
