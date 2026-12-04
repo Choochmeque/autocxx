@@ -49816,10 +49816,10 @@ fn test_pod_struct_with_padding_built_by_literal() {
 /// enum's derive list, which rustc rejects outright: E0665, because bindgen
 /// marks no variant `#[default]`.
 ///
-/// It happens because bindgen's `lookup_can_derive_default` treats an item its
-/// derive analysis never visited as derivable, and an enum nested inside a
-/// class autocxx makes opaque - as it does the standard library's internals -
-/// is exactly such an item. This fixture stands in for the libstdc++ shape
+/// It happened because bindgen's derive analysis answers yes for an enum it
+/// treats as opaque or never visited, and an enum nested inside a class
+/// autocxx makes opaque - as it does the standard library's internals - is
+/// such an item. This fixture stands in for the libstdc++ shape
 /// that broke CI (an anonymous enum inside `std::_Rb_tree`) without depending
 /// on any particular standard library being installed.
 fn test_no_default_derive_on_enum_in_opaqued_class() {
@@ -49840,6 +49840,20 @@ fn test_no_default_derive_on_enum_in_opaqued_class() {
     "};
     // Nothing to call - the generated bindings simply have to compile.
     run_test("", hdr, quote! {}, &["Wrapper", "read_wrapper"], &[]);
+}
+
+/// The same for an enum which is opaque by its own name rather than by its
+/// class's, and which a function bound here takes.
+#[test]
+fn test_no_default_derive_on_enum_opaqued_by_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace std {
+        enum _Mode { MODE_A = 1, MODE_B = 2 };
+        }
+        inline uint32_t mode_value(std::_Mode m) { return static_cast<uint32_t>(m); }
+    "};
+    run_test("", hdr, quote! {}, &["mode_value"], &[]);
 }
 
 /// A struct mixing bitfields with an ordinary field, for the tests below.
