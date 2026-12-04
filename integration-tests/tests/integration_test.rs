@@ -74498,3 +74498,263 @@ fn test_std_container_of_elements_it_cannot_hold() {
         None,
     );
 }
+
+/// Counts the generated Rust's occurrences of a piece of its text.
+struct RustTextCount(&'static str, usize);
+
+impl CodeCheckerFns for RustTextCount {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let found = rs.to_token_stream().to_string().matches(self.0).count();
+        if found == self.1 {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "found {found} of '{}', wanted {}",
+                self.0, self.1
+            )))
+        }
+    }
+}
+
+/// Each standard container in the table has `is_empty`, and each but
+/// `std::forward_list` `len`, on full and empty containers, by reference and
+/// through a `UniquePtr`. The iterator of one with `len` is exact and counts
+/// down; `std::forward_list`'s has no size.
+#[test]
+fn test_std_containers_len_and_is_empty() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <deque>
+            #include <forward_list>
+            #include <list>
+            #include <set>
+            #include <unordered_set>
+            class Shelf {
+            public:
+                Shelf()
+                    : set_{Item(3), Item(1)}, multiset_{Item(2), Item(2), Item(2)}, uset_{Item(5)},
+                      list_{Item(7), Item(8)}, deque_{Item(9), Item(10), Item(11), Item(12)},
+                      flist_{Item(13)} {}
+                const std::set<Item>& set() const { return set_; }
+                const std::multiset<Item>& multiset() const { return multiset_; }
+                const std::unordered_set<Item, ItemHash>& uset() const { return uset_; }
+                const std::unordered_multiset<Item, ItemHash>& umultiset() const { return umultiset_; }
+                const std::list<Item>& list() const { return list_; }
+                const std::deque<Item>& deque() const { return deque_; }
+                const std::forward_list<Item>& flist() const { return flist_; }
+                const std::forward_list<Item>& no_flist() const { return no_flist_; }
+            private:
+                std::set<Item> set_;
+                std::multiset<Item> multiset_;
+                std::unordered_set<Item, ItemHash> uset_;
+                std::unordered_multiset<Item, ItemHash> umultiset_;
+                std::list<Item> list_;
+                std::deque<Item> deque_;
+                std::forward_list<Item> flist_;
+                std::forward_list<Item> no_flist_;
+            };
+            inline std::set<Item> make_set() { return {Item(2), Item(1)}; }
+            inline std::list<Item> make_empty_list() { return {}; }
+        "}
+    );
+    let rs = quote! {
+        let shelf = ffi::Shelf::new().within_unique_ptr();
+        assert_eq!((shelf.set().len(), shelf.set().is_empty()), (2, false));
+        assert_eq!(shelf.multiset().len(), 3);
+        assert_eq!(shelf.uset().len(), 1);
+        assert_eq!((shelf.umultiset().len(), shelf.umultiset().is_empty()), (0, true));
+        assert_eq!(shelf.list().len(), 2);
+        assert_eq!(shelf.deque().len(), 4);
+        assert!(!shelf.flist().is_empty());
+        assert!(shelf.no_flist().is_empty());
+        let mut items = shelf.deque().iter();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items.size_hint(), (4, Some(4)));
+        items.next();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items.by_ref().count(), 3);
+        assert_eq!(items.len(), 0);
+        assert_eq!(items.next().map(|_| ()), None);
+        assert_eq!(items.len(), 0);
+        let collected: Vec<&ffi::Item> = shelf.multiset().iter().collect();
+        assert_eq!(collected.len(), 3);
+        assert!(collected.capacity() >= 3);
+        assert_eq!(shelf.flist().iter().count(), 1);
+        assert_eq!(shelf.umultiset().iter().len(), 0);
+        let set = ffi::make_set();
+        assert_eq!((set.len(), set.is_empty()), (2, false));
+        assert_eq!(set.iter().len(), 2);
+        let empty = ffi::make_empty_list();
+        assert_eq!((empty.len(), empty.is_empty()), (0, true));
+        assert_eq!(empty.iter().next().map(|_| ()), None);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &["Shelf", "value_of", "make_set", "make_empty_list"],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(
+                &["inline ::std::size_t ", "_autocxx_len_0x"],
+                6,
+            )),
+            Box::new(CppLineCount(&["inline bool ", "_autocxx_is_empty_0x"], 7)),
+            Box::new(RustTextCount("pub fn len", 6)),
+            Box::new(RustTextCount("pub fn is_empty", 7)),
+            Box::new(RustTextCount("ExactSizeIterator for", 6)),
+            make_string_finder(vec![
+                "autocxx has not generated `len` for this type, because std::forward_list has no size()".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// A container whose iteration is withheld still has `len` and
+/// `is_empty`: they do not touch its elements.
+#[test]
+fn test_std_container_size_without_iteration() {
+    let hdr = indoc! {"
+        #include <set>
+        enum class Colour { Red, Green };
+        inline const std::set<Colour>* colours() { static const std::set<Colour> s{Colour::Red, Colour::Green}; return &s; }
+    "};
+    let rs = quote! {
+        let colours = unsafe { &*ffi::colours() };
+        assert_eq!((colours.len(), colours.is_empty()), (2, false));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["colours"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 0)),
+            Box::new(CppLineCount(&["inline ::std::size_t ", "_autocxx_len_0x"], 1)),
+            make_string_finder(vec![
+                "autocxx has not generated `iter` for this type, because its element Colour is an enum".to_string(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// Two blocks each binding one container give each its own `len` and
+/// `is_empty`, and both link.
+#[test]
+fn test_std_container_size_in_two_blocks() {
+    let hdr = indoc! {"
+        #include <list>
+        inline const std::list<int>* the_list() { static const std::list<int> l{1, 2, 3}; return &l; }
+        inline const std::list<int>* list_one() { return the_list(); }
+        inline const std::list<int>* list_two() { return the_list(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("list_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("list_two")
+        }
+        fn main() {
+            // SAFETY: each points at a static which is never mutated.
+            let (one, two) = unsafe { (&*ffi::list_one(), &*ffi2::list_two()) };
+            assert_eq!((one.len(), two.len()), (3, 3));
+            assert!(!one.is_empty() && !two.is_empty());
+            assert_eq!(one.iter().len() + two.iter().len(), 6);
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// `len` converts the `size_type` an allocator declares, narrower than
+/// `std::size_t` or as wide, to `usize`.
+#[test]
+fn test_std_container_len_with_an_allocators_size_type() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <list>
+        template <typename T, typename S> struct SizedAllocator {
+            using value_type = T;
+            using size_type = S;
+            using difference_type = std::ptrdiff_t;
+            template <typename U> struct rebind { using other = SizedAllocator<U, S>; };
+            SizedAllocator() {}
+            template <typename U> SizedAllocator(const SizedAllocator<U, S>&) {}
+            T* allocate(S n) { return static_cast<T*>(::operator new(static_cast<std::size_t>(n) * sizeof(T))); }
+            void deallocate(T* p, S) { ::operator delete(p); }
+        };
+        template <typename T, typename U, typename S>
+        bool operator==(const SizedAllocator<T, S>&, const SizedAllocator<U, S>&) { return true; }
+        template <typename T, typename U, typename S>
+        bool operator!=(const SizedAllocator<T, S>&, const SizedAllocator<U, S>&) { return false; }
+        inline const std::list<int, SizedAllocator<int, unsigned int>>* narrow() {
+            static const std::list<int, SizedAllocator<int, unsigned int>> l{1, 2};
+            return &l;
+        }
+        inline const std::list<int, SizedAllocator<int, std::size_t>>* same() {
+            static const std::list<int, SizedAllocator<int, std::size_t>> l{1, 2, 3};
+            return &l;
+        }
+    "};
+    let rs = quote! {
+        let (narrow, same) = unsafe { (&*ffi::narrow(), &*ffi::same()) };
+        assert_eq!((narrow.len(), same.len()), (2, 3));
+        assert_eq!(narrow.iter().len() + same.iter().len(), 5);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["narrow", "same"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A container which cannot hold its element gets no `len` or `is_empty`
+/// either, saying why.
+#[test]
+fn test_std_container_size_of_elements_it_cannot_hold() {
+    let hdr = indoc! {"
+        #include <list>
+        struct Shape {
+            virtual ~Shape() = default;
+            virtual int sides() const = 0;
+        };
+        inline const std::list<Shape>* shapes() { return nullptr; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::shapes().is_null());
+        },
+        directives_from_lists(&["Shape", "shapes"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `len` for this type, because its element Shape is abstract".to_string(),
+                "autocxx has not generated `is_empty` for this type, because its element Shape is abstract".to_string(),
+            ]),
+            Box::new(CppLineCount(&["_autocxx_len_0x"], 0)),
+            Box::new(CppLineCount(&["_autocxx_is_empty_0x"], 0)),
+        ])),
+        None,
+    );
+}
