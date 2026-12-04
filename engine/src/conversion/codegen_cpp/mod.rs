@@ -590,7 +590,7 @@ impl<'a> CppCodeGenerator<'a> {
                     (directive, Some(resolved))
                 }
                 IterableOrigin::Automatic(container) => (
-                    format!("autocxx: iterating a {}", container.cpp_name()),
+                    format!("autocxx: iterating the {} {range}", container.cpp_name()),
                     None,
                 ),
             };
