@@ -442,7 +442,7 @@ impl<'a> RsCodeGenerator<'a> {
             self.names_duplicated_by_bindgen,
         );
         bindgen_sanitizer::remove_unbound_type_aliases(&mut self.bindgen_mod);
-        bindgen_sanitizer::remove_unwanted_defaults(&mut self.bindgen_mod);
+        bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
         self.bindgen_mod.vis = parse_quote! {};

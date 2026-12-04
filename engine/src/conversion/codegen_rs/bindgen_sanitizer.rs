@@ -86,28 +86,9 @@
 //! unit and padding field bindgen wrote for it.
 //! For a struct whose fields are all default-able that is exactly what
 //! we want - bindgen adds `#[derive(Default)]` and every field
-//! supplies its own default. It also has two consequences we don't
-//! want, and this pass withdraws both.
-//!
-//! ## On an `enum`
-//!
-//! Nothing makes one enumerator of a C++ enum the default, so autocxx
-//! should never offer `Default` for one - and Rust agrees: a
-//! `#[derive(Default)]` on an enum with no variant marked `#[default]`
-//! is E0665, a hard error. bindgen marks no variant, and its enum
-//! codegen puts `Default` in the derive list whenever `derive_default`
-//! is on and its analysis says the item can derive it, so the mod
-//! simply fails to compile. That is what happened to
-//! `_Rb_tree__bindgen_ty_1`, an anonymous enum inside libstdc++, once
-//! `derive_default` was turned on: invisible on a libc++ box, fatal on
-//! CI. Whether any given enum trips it depends on the standard library
-//! and libclang in front of us, so we strip `Default` from every enum's
-//! derive list rather than reacting to the ones we happen to have seen.
-//!
-//! ## Zero-filled, on anything
-//!
-//! Unlike everything above, this one is about code which compiles
-//! perfectly well and is unsound.
+//! supplies its own default. It also has a consequence we don't want,
+//! which this pass withdraws. (An enum gets no `Default` derive: the
+//! vendored bindgen leaves it out.)
 //!
 //! For a type which *cannot* derive `Default`, bindgen instead writes
 //! an `impl Default` of its own which zeroes the object's bytes. That
@@ -254,64 +235,22 @@ pub(super) fn remove_unbound_type_aliases(bindgen_mod: &mut ItemMod) {
     }
 }
 
-/// Withdraw the two kinds of `Default` we asked bindgen for by accident,
-/// keeping the one we wanted:
-///
-/// * the `impl Default` blocks bindgen wrote by hand, which zero the object's
-///   bytes;
-/// * `Default` in the derive list of an `enum`.
+/// Withdraw the `impl Default` blocks bindgen wrote by hand, which zero the
+/// object's bytes.
 ///
 /// A struct's `#[derive(Default)]` is left alone: it delegates to each field's
 /// own `Default`, and is the reason we turn `derive_default` on at all.
 ///
-/// See the module documentation for both rationales.
-pub(super) fn remove_unwanted_defaults(bindgen_mod: &mut ItemMod) {
+/// See the module documentation for the rationale.
+pub(super) fn remove_zero_filling_defaults(bindgen_mod: &mut ItemMod) {
     if let Some((_, items)) = &mut bindgen_mod.content {
         items.retain(|item| !is_zero_filling_default_impl(item));
         for item in items {
-            match item {
-                Item::Enum(e) => remove_default_from_derives(&mut e.attrs),
-                Item::Mod(m) => remove_unwanted_defaults(m),
-                _ => {}
+            if let Item::Mod(m) = item {
+                remove_zero_filling_defaults(m);
             }
         }
     }
-}
-
-/// Take `Default` out of any `#[derive(...)]` among `attrs`, dropping the
-/// attribute altogether if nothing else was being derived.
-///
-/// A `derive` we can't parse is left exactly as it was: this is a narrowing of
-/// what bindgen asked for, so declining to act is always the safe answer.
-fn remove_default_from_derives(attrs: &mut Vec<Attribute>) {
-    attrs.retain_mut(|attr| {
-        if !attr.path().is_ident("derive") {
-            return true;
-        }
-        let mut kept: Vec<Path> = Vec::new();
-        let mut found_default = false;
-        let parsed = attr.parse_nested_meta(|meta| {
-            if meta
-                .path
-                .segments
-                .last()
-                .is_some_and(|seg| seg.ident == "Default")
-            {
-                found_default = true;
-            } else {
-                kept.push(meta.path.clone());
-            }
-            Ok(())
-        });
-        if parsed.is_err() || !found_default {
-            return true;
-        }
-        if kept.is_empty() {
-            return false;
-        }
-        *attr = parse_quote! { #[derive(#(#kept),*)] };
-        true
-    });
 }
 
 /// Whether `item` is an `impl Default` whose `default` zeroes the object's
@@ -941,9 +880,8 @@ pub(super) fn collapse_colliding_type_names(
 /// type - an opaque one with no fields - which is why `derive!` refuses to
 /// name one of those rather than decorating a definition nobody can reach.)
 ///
-/// Runs after the passes above, so that a `Default` we are asked for is not
-/// then stripped back out by [`remove_unwanted_defaults`], and so that we
-/// never decorate a placeholder [`collapse_colliding_type_names`] left behind.
+/// Runs after the passes above, so that we never decorate a placeholder
+/// [`collapse_colliding_type_names`] left behind.
 pub(super) fn add_requested_derives(bindgen_mod: &mut ItemMod, requested: &DeriveRequests) {
     if requested.is_empty() {
         return;
@@ -1742,15 +1680,10 @@ mod tests {
                         pub _bitfield_1: root::__BindgenBitfieldUnit<[u8; 1usize]>,
                     }
                     #[repr(u32)]
-                    #[derive(Default, Clone, Hash, PartialEq, Eq)]
+                    #[derive(Clone, Hash, PartialEq, Eq)]
                     pub enum Fruit {
                         APPLE = 1,
                         PEAR = 2,
-                    }
-                    #[repr(u32)]
-                    #[derive(Default)]
-                    pub enum Lonely {
-                        ONLY = 1,
                     }
                     #[repr(C)]
                     pub struct Basket {
@@ -1803,7 +1736,7 @@ mod tests {
     #[test]
     fn strips_only_the_zero_filling_default_impl() {
         let mut m = mod_with_default_impls();
-        remove_unwanted_defaults(&mut m);
+        remove_zero_filling_defaults(&mut m);
         let remaining = default_impl_self_types(&m);
         // The zero-filler for a type holding an enum is the unsound one.
         assert!(
@@ -1828,49 +1761,13 @@ mod tests {
     #[test]
     fn leaves_a_structs_derived_default_alone() {
         let mut m = mod_with_default_impls();
-        remove_unwanted_defaults(&mut m);
+        remove_zero_filling_defaults(&mut m);
         // A struct's derive delegates to its fields, and is the whole point
         // of asking bindgen for `derive_default` in the first place.
         let attrs = derives_of(&m, "Bitfieldy");
         assert!(
             attrs.contains(&"Default".to_string()),
             "the struct's derive was disturbed: {attrs:?}"
-        );
-    }
-
-    /// Nothing makes one enumerator the default, and rustc rejects the derive
-    /// outright (E0665), so `Default` comes off every enum - but only
-    /// `Default`.
-    #[test]
-    fn strips_default_from_enum_derives_and_keeps_the_rest() {
-        let mut m = mod_with_default_impls();
-        remove_unwanted_defaults(&mut m);
-        let attrs = derives_of(&m, "Fruit");
-        assert!(
-            !attrs.contains(&"Default".to_string()),
-            "Default survived on an enum: {attrs:?}"
-        );
-        assert_eq!(
-            attrs,
-            vec!["Clone", "Hash", "PartialEq", "Eq"],
-            "the other derives were disturbed"
-        );
-    }
-
-    #[test]
-    fn drops_the_derive_attribute_when_only_default_was_in_it() {
-        let mut m = mod_with_default_impls();
-        remove_unwanted_defaults(&mut m);
-        // An empty `#[derive()]` is legal but pointless; check we removed the
-        // attribute rather than emptying it.
-        assert!(
-            derives_of(&m, "Lonely").is_empty(),
-            "expected no derive attribute at all"
-        );
-        let rendered = enum_tokens(&m, "Lonely");
-        assert!(
-            !rendered.contains("derive"),
-            "an empty derive was left behind: {rendered}"
         );
     }
 
@@ -2032,23 +1929,6 @@ mod tests {
         }
         walk(item_mod, name, &mut found);
         found
-    }
-
-    fn enum_tokens(item_mod: &ItemMod, name: &str) -> String {
-        fn walk(item_mod: &ItemMod, name: &str, out: &mut String) {
-            if let Some((_, items)) = &item_mod.content {
-                for item in items {
-                    match item {
-                        Item::Enum(e) if e.ident == name => *out = e.to_token_stream().to_string(),
-                        Item::Mod(m) => walk(m, name, out),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        let mut out = String::new();
-        walk(item_mod, name, &mut out);
-        out
     }
 
     /// The named method of the first `impl` block in the mod, as tokens with

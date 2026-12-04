@@ -98,9 +98,8 @@ pub(crate) fn resolve_derive_directives(
         };
         for path in traits {
             // Nothing makes one enumerator of a C++ enum the default, so
-            // bindgen's `Default` is stripped from every enum before this and
-            // a derived one here would be `error[E0665]` rather than a
-            // default anybody wanted.
+            // bindgen writes no `Default` for an enum and a derived one here
+            // would be `error[E0665]` rather than a default anybody wanted.
             if target == DeriveTarget::Enum && path.is_ident("Default") {
                 return Err(ConvertErrorFromCpp::DeriveDefaultOnEnum(
                     cpp_name.to_string(),
