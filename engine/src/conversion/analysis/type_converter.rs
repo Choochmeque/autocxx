@@ -2581,6 +2581,7 @@ impl<'a> TypeConverter<'a> {
                 cpp_definition,
                 incomplete_argument,
                 provenance,
+                std_container,
                 ..
             }) => extra_apis.push(Api::ConcreteType {
                 name,
@@ -2590,6 +2591,7 @@ impl<'a> TypeConverter<'a> {
                 constructor_and_allocator_deps: Vec::new(),
                 incomplete_argument,
                 provenance,
+                std_container,
             }),
             _ => {
                 if let Some(surface) = surface {
@@ -2720,6 +2722,7 @@ impl<'a> TypeConverter<'a> {
                     constructor_and_allocator_deps: Vec::new(),
                     incomplete_argument: incomplete_argument.clone(),
                     provenance,
+                    std_container: None,
                 };
                 if provenance == ConcreteProvenance::CanonicalSpecialization {
                     self.canonical_specializations.insert(
@@ -2833,6 +2836,36 @@ impl<'a> TypeConverter<'a> {
         }
         deps.extend(converted.types_encountered);
         Ok(Box::new(converted.ty.into()))
+    }
+
+    /// A standard container's element, converted as the target of a
+    /// reference. A conversion which fails interns nothing: what it
+    /// manufactured on the way never reaches the `Api`s.
+    pub(crate) fn convert_container_element(
+        &mut self,
+        element: Type,
+    ) -> Result<Annotated<Type>, ConvertErrorFromCpp> {
+        // Each of these only ever gains entries at its end while converting.
+        let interned = (
+            self.concrete_templates.len(),
+            self.canonical_specializations.len(),
+            self.instantiations_on_incomplete_types.len(),
+            self.deferred_surfaces.len(),
+        );
+        let converted = self.convert_type(
+            element,
+            &Namespace::new(),
+            &TypeConversionContext::WithinReference {
+                within_struct_field: false,
+            },
+        );
+        if converted.is_err() {
+            self.concrete_templates.truncate(interned.0);
+            self.canonical_specializations.truncate(interned.1);
+            self.instantiations_on_incomplete_types.truncate(interned.2);
+            self.deferred_surfaces.truncate(interned.3);
+        }
+        converted
     }
 
     /// The first template argument of `rs_definition` which names a type we
@@ -3372,6 +3405,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                 constructor_and_allocator_deps,
                 incomplete_argument,
                 provenance,
+                std_container,
             } => {
                 let holder_surface = surfaces.shift_remove(&name.name);
                 Api::ConcreteType {
@@ -3382,6 +3416,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
                     constructor_and_allocator_deps,
                     incomplete_argument,
                     provenance,
+                    std_container,
                 }
             }
             _ => api,
@@ -3399,6 +3434,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             constructor_and_allocator_deps,
             incomplete_argument,
             provenance,
+            std_container,
         } => Api::ConcreteType {
             name,
             rs_definition,
@@ -3407,6 +3443,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
             constructor_and_allocator_deps,
             incomplete_argument,
             provenance,
+            std_container,
         },
         Api::IgnoredItem { name, err, ctx } => Api::IgnoredItem { name, err, ctx },
         _ => panic!("Function analysis created an unexpected type of extra API"),

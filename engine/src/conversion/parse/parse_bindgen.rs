@@ -181,6 +181,7 @@ impl<'a> ParseBindgen<'a> {
                         // about a typedef whose target autocxx could not see.
                         incomplete_argument: None,
                         provenance: ConcreteProvenance::Written,
+                        std_container: None,
                     }
                 }),
         );

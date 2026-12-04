@@ -29,6 +29,7 @@ use crate::conversion::{
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
+    std_containers::is_std_string,
     type_helpers::unwrap_const,
     ConvertErrorFromCpp,
 };
@@ -37,9 +38,6 @@ use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::{ComparisonOperator, StandardFunctor};
 
 use super::fun::{FnPhase, PodAndDepAnalysis};
-
-/// `std::string` as a completed specialization's argument spells it.
-const STD_STRING: &str = "std::basic_string<char, std::char_traits<char>, std::allocator<char>>";
 
 /// The integer kinds bindgen renders under `std::os::raw`.
 const INTEGERS: &[&str] = &[
@@ -101,7 +99,7 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
         ["f32"] | ["f64"] => Kind::Float,
         ["std", "os", "raw", "c_char"] => Kind::Character,
         ["std", "os", "raw", builtin] if INTEGERS.contains(builtin) => Kind::Integral,
-        ["root", "std", .., "basic_string"] if spelling == STD_STRING => Kind::String,
+        ["root", "std", .., "basic_string"] if is_std_string(ty, spelling) => Kind::String,
         ["root", "std", .., "vector"] => Kind::Container,
         ["root", "std", ..] if !template_arguments(ty).is_empty() => {
             match MapContainer::of(&QualifiedName::from_type_path(typ)) {

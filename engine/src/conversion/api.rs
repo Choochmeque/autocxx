@@ -40,6 +40,7 @@ use super::{
     convert_error::{ConvertErrorWithContext, ErrorContext},
     generated_names,
     parse::CppRefQualifier,
+    std_containers::StdContainerFacts,
     ConvertErrorFromCpp, CppEffectiveName,
 };
 
@@ -2085,6 +2086,10 @@ pub(crate) enum Api<T: AnalysisPhase> {
         /// Where the template arguments this instantiation is named by came
         /// from.
         provenance: ConcreteProvenance,
+        /// For an instantiation of a standard container which gets
+        /// operations with no directive, what its element is. `None` for any
+        /// other concrete type, and until function analysis settles it.
+        std_container: Option<Box<StdContainerFacts>>,
     },
     /// A simple note that we want to make a constructor for
     /// a `std::string` on the heap.

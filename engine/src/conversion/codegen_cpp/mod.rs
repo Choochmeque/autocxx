@@ -16,7 +16,7 @@ pub(crate) mod type_to_cpp;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
-use crate::conversion::iterables::Iterables;
+use crate::conversion::iterables::{IterableOrigin, Iterables};
 use crate::{
     conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
     types::QualifiedName,
@@ -580,16 +580,25 @@ impl<'a> CppCodeGenerator<'a> {
         for entry in self.iterables.iter() {
             let range = format!("::{}", self.original_name_map.map(&entry.range));
             let item = self.original_name_map.type_to_cpp(&entry.item)?;
-            let request = &entry.request;
             let cursor = &entry.cursor;
-            let directive = format!("autocxx: iterable!(\\\"{request}\\\")");
+            let (directive, resolved) = match &entry.origin {
+                IterableOrigin::Requested(request) => {
+                    let directive = format!("autocxx: iterable!(\\\"{request}\\\")");
+                    let resolved = format!(
+                        "static_assert(::std::is_same<{range}, ::std::remove_cv<{request}>::type>::value, \"{directive} resolved to another type than {request}\");"
+                    );
+                    (directive, Some(resolved))
+                }
+                IterableOrigin::Automatic(container) => (
+                    format!("autocxx: iterating a {}", container.cpp_name()),
+                    None,
+                ),
+            };
+            lines.push(format!(
+                "struct {cursor} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
+            ));
+            lines.extend(resolved);
             lines.extend([
-                format!(
-                    "struct {cursor} {{ decltype({helpers}::first(::std::declval<const {range}&>(), 0)) current; decltype({helpers}::last(::std::declval<const {range}&>(), 0)) end; }};"
-                ),
-                format!(
-                    "static_assert(::std::is_same<{range}, ::std::remove_cv<{request}>::type>::value, \"{directive} resolved to another type than {request}\");"
-                ),
                 format!(
                     "static_assert(::std::is_lvalue_reference<decltype(*::std::declval<decltype({cursor}::current)&>())>::value, \"{directive}: dereferencing the iterator does not yield an lvalue reference, so there is no object for a Rust reference to refer to\");"
                 ),

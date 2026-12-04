@@ -13,6 +13,7 @@ mod overload_ambiguity;
 pub(crate) use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod signature_check;
+mod std_container_elements;
 mod subclass;
 pub(crate) use signature_check::{
     CheckedPosition, DeclaredType, Position, SignatureCheck, SignatureCheckTarget,
@@ -741,7 +742,12 @@ impl<'a> FnAnalyzer<'a> {
         let results = me.add_imports_beside_own_members(results, beside_own_members);
         let results = me.add_constructors_present(results);
         let mut results = me.add_subclass_constructors(results);
-        results.extend(me.extra_apis.into_iter().map(add_analysis));
+        results.extend(
+            std::mem::take(&mut me.extra_apis)
+                .into_iter()
+                .map(add_analysis),
+        );
+        let results = me.settle_std_container_elements(results);
         // Again, because the passes above convert types of their own and may
         // have worked out a surface for a holder since.
         attach_deferred_holder_surfaces(&mut me.type_converter, results)

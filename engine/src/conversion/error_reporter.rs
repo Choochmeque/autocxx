@@ -108,6 +108,7 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
                 constructor_and_allocator_deps,
                 incomplete_argument,
                 provenance,
+                std_container,
             } => Ok(Box::new(std::iter::once(Api::ConcreteType {
                 name,
                 rs_definition,
@@ -116,6 +117,7 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
                 constructor_and_allocator_deps,
                 incomplete_argument,
                 provenance,
+                std_container,
             }))),
             Api::ForwardDeclaration { name, err } => {
                 Ok(Box::new(std::iter::once(Api::ForwardDeclaration {

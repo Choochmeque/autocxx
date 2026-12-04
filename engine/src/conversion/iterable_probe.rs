@@ -21,6 +21,7 @@ use super::{
     },
     api::{Api, OpaqueTypedefReason, TypedefKind},
     apivec::ApiVec,
+    std_containers::STD_STRING,
     ConvertErrorFromCpp,
 };
 use crate::types::QualifiedName;
@@ -304,7 +305,7 @@ fn is_std_string_specialization(ty: &Type) -> bool {
         .collect();
     in_std
         && spellings.is_some_and(|spellings| {
-            spellings == ["char", "std::char_traits<char>", "std::allocator<char>"]
+            format!("std::basic_string<{}>", spellings.join(", ")) == STD_STRING
         })
 }
 

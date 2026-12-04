@@ -13,8 +13,9 @@ use autocxx_parser::IncludeCppConfig;
 
 use crate::{
     conversion::{
-        api::{Api, NestedCppNames},
+        api::{Api, ConcreteProvenance, NestedCppNames},
         apivec::ApiVec,
+        std_containers::Withheld,
     },
     types::QualifiedName,
 };
@@ -85,5 +86,96 @@ pub(crate) fn filter_apis_by_following_edges_from_allowlist(
         } // otherwise, probably an intrinsic e.g. uint32_t.
         done.insert(todo);
     }
-    output
+    retain_std_container_elements(output, by_typename)
+}
+
+/// Keeps what each surviving standard container's iteration needs beyond
+/// what the allowlist kept: only completed instantiations, which each bridge
+/// names by a name of its own, and types taken from another block. Anything
+/// else - a class, or anything one of those needs in turn, a map's mapped
+/// class say - binding it here could define cxx's support for it a second
+/// time beside another block's, so iteration is withheld instead.
+fn retain_std_container_elements(
+    output: ApiVec<FnPhase>,
+    mut pool: HashMap<QualifiedName, ApiVec<FnPhase>>,
+) -> ApiVec<FnPhase> {
+    let mut output: Vec<Api<FnPhase>> = output.into_iter().collect();
+    loop {
+        let bound: HashSet<QualifiedName> = output.iter().map(|api| api.name().clone()).collect();
+        let mut kept_more = false;
+        for index in 0..output.len() {
+            let Api::ConcreteType {
+                std_container: Some(facts),
+                ..
+            } = &output[index]
+            else {
+                continue;
+            };
+            let Ok(element) = &facts.element else {
+                continue;
+            };
+            let mut todo: Vec<QualifiedName> = element.deps.iter().cloned().collect();
+            let mut seen = HashSet::new();
+            let mut needed = Vec::new();
+            let mut culprit = None;
+            while let Some(dep) = todo.pop() {
+                if bound.contains(&dep) || !seen.insert(dep.clone()) {
+                    continue;
+                }
+                // Built in, or declared by nothing: settled elsewhere.
+                let Some(apis) = pool.get(&dep) else {
+                    continue;
+                };
+                if apis.iter().all(binds_alike_in_every_block) {
+                    // A container kept here settles its own iteration in turn.
+                    todo.extend(apis.iter().flat_map(|api| api.deps()).cloned());
+                    needed.push(dep);
+                } else {
+                    culprit = Some(dep);
+                    break;
+                }
+            }
+            match culprit {
+                Some(culprit) => {
+                    let why = if element.deps.contains(&culprit)
+                        && element.cpp == culprit.to_cpp_name()
+                    {
+                        Withheld::UnboundElement(element.cpp.clone())
+                    } else {
+                        Withheld::ElementNeedsUnbound(element.cpp.clone(), culprit.to_cpp_name())
+                    };
+                    if let Api::ConcreteType {
+                        std_container: Some(facts),
+                        ..
+                    } = &mut output[index]
+                    {
+                        facts.element = Err(why);
+                    }
+                }
+                None => {
+                    for name in needed {
+                        if let Some(apis) = pool.swap_remove(&name) {
+                            output.extend(apis.into_iter());
+                            kept_more = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !kept_more {
+            return output.into_iter().collect();
+        }
+    }
+}
+
+/// Whether binding `api` in this block as well as in another defines nothing
+/// twice.
+fn binds_alike_in_every_block(api: &Api<FnPhase>) -> bool {
+    matches!(
+        api,
+        Api::ConcreteType {
+            provenance: ConcreteProvenance::CanonicalSpecialization,
+            ..
+        } | Api::ExternCppType { .. }
+    )
 }

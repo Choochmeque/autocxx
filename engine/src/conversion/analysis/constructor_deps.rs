@@ -59,6 +59,7 @@ pub(crate) fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) ->
                 holder_surface,
                 incomplete_argument,
                 provenance,
+                std_container,
                 ..
             } => {
                 let constructor_and_allocator_deps = constructors_and_allocators_by_type
@@ -72,6 +73,7 @@ pub(crate) fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) ->
                     constructor_and_allocator_deps,
                     incomplete_argument,
                     provenance,
+                    std_container,
                 }
             }
             _ => api,

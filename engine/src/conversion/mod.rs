@@ -22,9 +22,10 @@ mod exception_classes;
 pub(crate) mod generated_names;
 mod inner_type_traits;
 pub(crate) mod iterable_probe;
-mod iterables;
+pub(crate) mod iterables;
 mod layout_assertions;
 mod parse;
+mod std_containers;
 mod type_helpers;
 mod utilities;
 
@@ -334,6 +335,10 @@ impl<'a> BridgeConverter<'a> {
                 let analyzed_apis = filter_apis_by_ignored_dependents(analyzed_apis);
                 Self::dump_apis("removing ignored dependents", &analyzed_apis);
                 let analyzed_apis = note_discarded_pure_virtual_overrides(analyzed_apis);
+                // Before garbage collection, which keeps an element only an
+                // iteration which is generated names.
+                let analyzed_apis =
+                    iterables::withhold_automatic_iteration(analyzed_apis, &unsafe_policy);
 
                 // After maps are settled, which says whether a map's own
                 // iterator stands.
@@ -346,10 +351,9 @@ impl<'a> BridgeConverter<'a> {
                     &pending_iterables.roots(),
                 );
                 // Determine what variably-sized C types (e.g. int) we need to include
-                analysis::ctypes::append_ctype_information(
-                    &mut analyzed_apis,
-                    &iterables::element_names(&pending_iterables),
-                );
+                let mut iterated_elements = iterables::element_names(&pending_iterables);
+                iterated_elements.extend(iterables::automatic_element_names(&analyzed_apis));
+                analysis::ctypes::append_ctype_information(&mut analyzed_apis, &iterated_elements);
                 Self::dump_apis("GC", &analyzed_apis);
                 // The parse phase confirmed that each explicitly requested item
                 // was present in the bindgen output, but the analysis phases above
