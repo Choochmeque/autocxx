@@ -480,6 +480,18 @@ fn main() {
 )
 ```
 
+A function returning one by value hands it to Rust in a
+[`cxx::UniquePtr`](https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html),
+which destroys it when dropped. A `std::unique_ptr` or `std::shared_ptr` of
+one in a signature is bound as well. The `std::unique_ptr` is filled with
+`new T(...)` from the returned value, which moves it. A type which can be
+neither moved nor copied is constructed in place only from C++17, so with an
+earlier standard such a return does not compile. A type whose destructor the
+generated code may not call fails the C++ build with a message naming the
+function. One specialization owned in several `include_cpp!` blocks gets
+`UniquePtr` support of its own in each, as does a `std::unique_ptr`,
+`std::shared_ptr` or `std::weak_ptr` of a `const` one.
+
 Which standard library templates take this route depends on the standard
 library: a template may drop a parameter in libc++ and keep it in libstdc++ or
 the MSVC standard library. `std::optional<Item>` is bound by reference either
@@ -507,8 +519,8 @@ second way.
 
 These are refused, with an error saying why:
 
-* owning one: returning one by value, taking one by value or holding one in a
-  `std::unique_ptr` or `std::shared_ptr`;
+* taking one by value or returning one by `const` value, which could only be
+  copied into its `UniquePtr`;
 * an argument clang cannot spell: a protected or private member class, an
   incomplete class, a non-type argument or a function type. Every argument
   has to be a builtin type, a pointer to a complete type or a complete class
