@@ -245,7 +245,11 @@ fn configure_builder(b: &mut BuilderBuild) -> &mut BuilderBuild {
         // tool family (so cl.exe no longer prints D9002 "ignoring unknown
         // option" once per fixture build), and emits it BEFORE per-test
         // modifier flags, so tests appending -std=c++17 still win.
-        .std("c++14");
+        .std("c++14")
+        // Fixtures are parsed at autocxx's default C++17 and compiled at
+        // C++14 on purpose, to prove the generated code is valid C++14, so
+        // the generated header's message about that mismatch is expected.
+        .define("AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH", None);
     // Ask cc for a warning set rather than leaving it to decide, because its
     // own choice is conditional in a way nobody would guess: it adds one only
     // when CXXFLAGS is absent from the environment. CI sets CXXFLAGS on every

@@ -64206,6 +64206,77 @@ fn test_parse_standard_probe_is_quiet_under_strict_clang_args() {
     );
 }
 
+/// The harness compiles every fixture at C++14 from a C++17 parse on purpose
+/// and says so by defining the macro which silences the generated header's
+/// message about it. Preprocessing a generated source shows the message is
+/// gone from a default build and comes back without the macro.
+#[test]
+fn test_harness_build_is_quiet_about_its_deliberate_standard_mismatch() {
+    const IGNORE: &str = "AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH";
+    const MESSAGE: &str = "#pragma message(\"autocxx: these bindings were generated";
+    struct PreprocessGenerated;
+    impl autocxx_integration_tests::BuilderModifierFns for PreprocessGenerated {
+        fn modify_autocxx_builder<'a>(
+            &self,
+            builder: autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext>,
+        ) -> autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext> {
+            builder
+        }
+        fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
+            let tool = builder.get_compiler();
+            let define = tool
+                .args()
+                .iter()
+                .find(|arg| arg.to_string_lossy().ends_with(IGNORE))
+                .cloned()
+                .expect("the harness defines the macro for every fixture build");
+            let preprocess = |with_define: bool| -> String {
+                let mut out = String::new();
+                for file in builder.get_files() {
+                    let mut cmd = std::process::Command::new(tool.path());
+                    cmd.args(
+                        tool.args()
+                            .iter()
+                            .filter(|arg| with_define || **arg != define),
+                    )
+                    .envs(tool.get_envs())
+                    .arg("-E")
+                    .arg(file);
+                    let output = cmd.output().expect("the C++ compiler runs");
+                    assert!(output.status.success(), "{output:?}");
+                    out.push_str(&String::from_utf8_lossy(&output.stdout));
+                }
+                out
+            };
+            assert!(
+                !preprocess(true).contains(MESSAGE),
+                "a default fixture build prints the message"
+            );
+            assert!(
+                preprocess(false).contains(MESSAGE),
+                "without the macro the message is not printed"
+            );
+            builder
+        }
+    }
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        inline std::string make_name() { return std::string(\"n\"); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::make_name().to_str().unwrap(), "n");
+        },
+        directives_from_lists(&["make_name"], &[], None),
+        Some(Box::new(PreprocessGenerated)),
+        None,
+        None,
+    );
+}
+
 /// The generated header compares the standard it is compiled at with the one
 /// clang parsed the headers at.
 #[test]
