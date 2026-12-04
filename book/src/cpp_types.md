@@ -438,7 +438,8 @@ instantiation: `Range<std::set<Item>>`.
 
 Such a type is opaque. A function or method may take or return one by
 reference or through a pointer, so you can borrow one from C++ and hand it
-back to C++. A standard container among these iterates with no directive, as
+back to C++. A standard container among these iterates and has `len` and
+`is_empty` with no directive, as
 [Standard containers](iteration.md#standard-containers) lists; walk any other
 with [`iterable!`](iteration.md). Every spelling of one
 specialization is one Rust type: `std::set<Item>`, `std::set<Item,

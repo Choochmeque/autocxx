@@ -147,6 +147,29 @@ missing and why:
 * `safety!(unsafe_references_wrapped)`;
 * a container whose binding already has a method called `iter`.
 
+### Size
+
+These containers also get `len` and `is_empty`, from `size()` and `empty()`.
+`std::forward_list` has no `size()`, so it gets `is_empty` alone. Where a
+container has `len`, its iterator is an `ExactSizeIterator`: `len` on the
+iterator counts down as items are taken, so `collect` allocates once.
+
+| Container | `iter` | `len` | `is_empty` | `ExactSizeIterator` |
+|---|---|---|---|---|
+| `std::set`, `std::multiset` | yes | yes | yes | yes |
+| `std::unordered_set`, `std::unordered_multiset` | yes | yes | yes | yes |
+| `std::list`, `std::deque` | yes | yes | yes | yes |
+| `std::forward_list` | yes | no | yes | no |
+
+Size does not depend on what the element is: a `std::set` of enums has `len`
+and `is_empty` but no `iter`. Size is withheld, with a note in the container's
+documentation as for `iter`, where the container cannot hold its element, a
+template argument is only declared or the container's binding already has a
+method of that name. `std::forward_list`'s documentation says why it has no
+`len`. A `size_type` wider than `std::size_t`, which an allocator of your own
+may declare, is clamped to `usize::MAX`: no address space holds more
+elements than that.
+
 A typedef of a container, `using ItemSet = std::set<Item>;`, is a Rust type of
 its own and gets nothing by itself: name it in `iterable!` to walk it. A
 container inside a template of your own, such as `Range<std::set<Item>>`,
@@ -287,7 +310,10 @@ These are refused, with an error naming the directive:
 ## The iterator
 
 `iter` returns an iterator borrowing the range. It is a `FusedIterator` and is
-neither `Send` nor `Sync`. It has no `len` and is not an `ExactSizeIterator`.
+neither `Send` nor `Sync`. For a range named in `iterable!` it has no `len` and
+is not an `ExactSizeIterator`: a `size()` the range may have says nothing
+about how many items its iterators walk. A standard container's is, as
+[Size](#size) describes.
 Each call to `iter` makes one C++ allocation for the cursor. Each item is one
 call into C++.
 
