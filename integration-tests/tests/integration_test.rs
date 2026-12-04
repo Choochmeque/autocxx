@@ -33056,6 +33056,505 @@ fn test_field_name_with_trailing_underscore_on_opaque_class() {
     run_test("", hdr, rs, &["Holder_"], &[]);
 }
 
+/// A namespace named after a Rust keyword. bindgen calls it `loop_`, which is
+/// what Rust and the directives name it by; C++ is written with `loop`.
+#[test]
+fn test_keyword_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace loop {
+            struct Plain { uint32_t v; };
+            inline uint32_t f(const Plain& p) { return p.v; }
+            inline Plain make(uint32_t v) { return Plain{v}; }
+        }
+    "};
+    let rs = quote! {
+        let p = ffi::loop_::make(4).within_unique_ptr();
+        assert_eq!(ffi::loop_::f(&p), 4);
+    };
+    run_test("", hdr, rs, &["loop_::f", "loop_::make"], &[]);
+}
+
+/// Everything `generate_ns!` finds in a keyword-named namespace: a class
+/// with constructors, a virtual method and a nested class, an enum, a
+/// typedef and a variable.
+#[test]
+fn test_keyword_namespace_generate_ns() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace match {
+            class Opaque {
+            public:
+                Opaque() : v(3) {}
+                explicit Opaque(uint32_t v_) : v(v_) {}
+                virtual ~Opaque() {}
+                virtual uint32_t get() const { return v; }
+                struct Nested { uint32_t n; };
+                Nested nested() const { return Nested{v}; }
+                uint32_t v;
+            };
+            enum class Colour { Red, Green };
+            inline Colour colour() { return Colour::Green; }
+            typedef Opaque OpaqueAlias;
+            inline uint32_t through_alias(const OpaqueAlias& o) { return o.get(); }
+            extern const uint32_t limit;
+            const uint32_t limit = 4;
+        }
+    "};
+    let rs = quote! {
+        let o = ffi::match_::Opaque::new().within_unique_ptr();
+        assert_eq!(o.get(), 3);
+        let p = ffi::match_::Opaque::new1(5).within_box();
+        assert_eq!(ffi::match_::through_alias(&p), 5);
+        moveit! { let copied = autocxx::moveit::new::copy(&*p); }
+        assert_eq!(copied.get(), 5);
+        assert_eq!(o.nested().within_unique_ptr().n(), 3);
+        assert!(ffi::match_::colour() == ffi::match_::Colour::Green);
+        assert_eq!(unsafe { ffi::match_::limit }, 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! { generate_ns!("match_") },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Keyword-named namespaces nested in each other and inside an ordinary one,
+/// and a class from one of them reaching a function in the global namespace,
+/// alone and as a template argument.
+#[test]
+fn test_nested_keyword_namespaces() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace a { namespace type { namespace mod {
+            struct Deep { uint32_t d; };
+            inline Deep make(uint32_t d) { return Deep{d}; }
+            inline uint32_t get(const Deep& deep) { return deep.d; }
+        } } }
+        namespace impl { namespace fn {
+            template <typename T> struct Box { T t; };
+            inline Box<a::type::mod::Deep> boxed(uint32_t d) { return Box<a::type::mod::Deep>{a::type::mod::Deep{d}}; }
+        } }
+        inline uint32_t unbox(const impl::fn::Box<a::type::mod::Deep>& b) { return b.t.d; }
+        inline uint32_t deep(const a::type::mod::Deep& d) { return d.d; }
+    "};
+    let rs = quote! {
+        let d = ffi::a::type_::mod_::make(6).within_unique_ptr();
+        assert_eq!(ffi::a::type_::mod_::get(&d), 6);
+        assert_eq!(ffi::deep(&d), 6);
+        assert_eq!(ffi::unbox(&ffi::impl_::fn_::boxed(7)), 7);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "a::type_::mod_::make",
+            "a::type_::mod_::get",
+            "impl_::fn_::boxed",
+            "unbox",
+            "deep",
+        ],
+        &[],
+    );
+}
+
+/// A Rust subclass of a class in a keyword-named namespace, called from C++.
+#[test]
+fn test_keyword_namespace_subclass() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        namespace impl {
+            class Base {
+            public:
+                Base() {}
+                virtual ~Base() {}
+                virtual uint32_t value() const { return 1; }
+            };
+            inline uint32_t ask(const Base& b) { return b.value() + 10; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = MySub::default_rust_owned();
+            assert_eq!(ffi::impl_::ask(sub.borrow().as_ref()), 12);
+        },
+        quote! {
+            generate!("impl_::ask")
+            subclass!("impl_::Base", MySub)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            #[derive(Default)]
+            pub struct MySub;
+            impl ffi::impl_::Base_methods for MySub {
+                fn value(&self) -> u32 {
+                    2
+                }
+            }
+        }),
+    );
+}
+
+/// A class in a keyword-named namespace thrown from C++ and caught in Rust
+/// as itself.
+#[test]
+fn test_keyword_namespace_exception_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace use {
+            class Failure {
+            public:
+                explicit Failure(uint32_t c) : c_(c) {}
+                uint32_t code() const { return c_; }
+            private:
+                uint32_t c_;
+            };
+            inline uint32_t risky(uint32_t c) {
+                if (c != 0) throw Failure(c);
+                return 0;
+            }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut e = ffi::use_::risky(3).err().unwrap();
+            let f = e.take_as::<ffi::use_::Failure>().expect("a copy of the thrown object");
+            assert_eq!(f.code(), 3);
+            assert_eq!(ffi::use_::risky(0).ok(), Some(0));
+        },
+        quote! {
+            generate!("use_::risky")
+            generate!("use_::Failure")
+            throws!("use_::risky")
+            exception!("use_::Failure")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Namespaces which are Rust keywords that cannot be raw identifiers, named
+/// with the trailing underscore like any other.
+#[test]
+fn test_namespaces_named_self_and_crate() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace self { struct S { uint32_t v; }; inline uint32_t s(const S& x) { return x.v + 1; } }
+        namespace crate { inline uint32_t c() { return 8; } }
+    "};
+    let rs = quote! {
+        let x = ffi::self_::S::new().within_unique_ptr();
+        assert_eq!(ffi::self_::s(&x), 1);
+        assert_eq!(ffi::crate_::c(), 8);
+    };
+    run_test("", hdr, rs, &["self_::S", "self_::s", "crate_::c"], &[]);
+}
+
+/// A namespace C++ itself names with a trailing underscore keeps it: the
+/// underscore is only taken off a name bindgen added it to.
+#[test]
+fn test_namespace_named_like_an_escaped_keyword() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace impl_ {
+            struct S { uint32_t v; };
+            inline S make(uint32_t v) { return S{v}; }
+            inline uint32_t get(const S& s) { return s.v; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::impl_::get(&ffi::impl_::make(2).within_unique_ptr()), 2);
+    };
+    run_test("", hdr, rs, &["impl_::make", "impl_::get"], &[]);
+}
+
+/// A namespace whose own name carries the suffix autocxx gives the functions
+/// it renames keeps it.
+#[test]
+fn test_namespace_named_with_bindgen_original_suffix() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace api_bindgen_original {
+            struct S { uint32_t v; };
+            inline uint32_t f() { return 1; }
+            inline S make(uint32_t v) { return S{v}; }
+            inline uint32_t g(const S& s) { return s.v; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::api_bindgen_original::f(), 1);
+        let s = ffi::api_bindgen_original::make(2).within_unique_ptr();
+        assert_eq!(ffi::api_bindgen_original::g(&s), 2);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "api_bindgen_original::f",
+            "api_bindgen_original::make",
+            "api_bindgen_original::g",
+        ],
+        &[],
+    );
+}
+
+/// Functions whose own names carry that suffix, in a keyword-named
+/// namespace, with and without a wrapper.
+#[test]
+fn test_keyword_namespace_functions_named_with_bindgen_original_suffix() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace loop {
+            inline uint32_t f_bindgen_original(uint32_t v) { return v + 1; }
+            inline std::string w_bindgen_original(std::string s) { return s + \"!\"; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::loop_::f_bindgen_original(1), 2);
+        assert_eq!(ffi::loop_::w_bindgen_original("a").to_str().unwrap(), "a!");
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["loop_::f_bindgen_original", "loop_::w_bindgen_original"],
+        &[],
+    );
+}
+
+const KEYWORD_AND_ESCAPED_NAMESPACES_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace loop {
+        struct P { uint32_t v; };
+        inline P make_p(uint32_t v) { return P{v}; }
+        inline uint32_t f(const P& p) { return p.v; }
+    }
+    namespace loop_ {
+        struct Q { uint32_t w; };
+        inline Q make_q(uint32_t w) { return Q{w}; }
+        inline uint32_t g(const Q& q) { return q.w; }
+    }
+"};
+
+/// `namespace loop` and `namespace loop_` side by side are one Rust module,
+/// and where both have items in it autocxx cannot tell whose an item is, so
+/// it refuses rather than spell one of them wrongly.
+#[test]
+fn test_keyword_namespace_beside_its_escaped_spelling_is_refused() {
+    run_test_expect_fail_with_error(
+        "",
+        KEYWORD_AND_ESCAPED_NAMESPACES_HDR,
+        quote! {},
+        &["loop_::f", "loop_::g"],
+        &[],
+        "which is one Rust module for the C++ namespaces 'loop' and 'loop_'",
+    );
+}
+
+/// Either namespace alone binds, the other contributing nothing to the module.
+#[test]
+fn test_keyword_namespace_beside_its_escaped_spelling_one_at_a_time() {
+    run_test(
+        "",
+        KEYWORD_AND_ESCAPED_NAMESPACES_HDR,
+        quote! {
+            assert_eq!(ffi::loop_::f(&ffi::loop_::make_p(3).within_unique_ptr()), 3);
+        },
+        &["loop_::f", "loop_::make_p"],
+        &[],
+    );
+    run_test(
+        "",
+        KEYWORD_AND_ESCAPED_NAMESPACES_HDR,
+        quote! {
+            assert_eq!(ffi::loop_::g(&ffi::loop_::make_q(4).within_unique_ptr()), 4);
+        },
+        &["loop_::g", "loop_::make_q"],
+        &[],
+    );
+}
+
+/// A class in a keyword-named namespace whose name a variable hides, reached
+/// through the typedef autocxx declares for it in its namespace.
+#[test]
+fn test_keyword_namespace_shadowed_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace loop {
+            struct bar { int32_t z; };
+            extern struct bar bar;
+            inline int32_t take(const struct bar& b) { return b.z; }
+        }
+    "};
+    let cpp = "struct loop::bar loop::bar = {5};";
+    let rs = quote! {
+        let b = ffi::loop_::bar { z: 6 };
+        assert_eq!(ffi::loop_::take(&b), 6);
+    };
+    run_test(cpp, hdr, rs, &["loop_::take"], &["loop_::bar"]);
+}
+
+/// A Rust subclass of a class in a keyword-named namespace whose constructor
+/// takes arguments and which has a pure virtual method, with a method called
+/// on the superclass.
+#[test]
+fn test_keyword_namespace_subclass_constructor_with_arguments() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace loop {
+            class Base {
+            public:
+                explicit Base(uint32_t v) : v_(v) {}
+                virtual ~Base() {}
+                virtual uint32_t value() const { return v_; }
+                virtual uint32_t pure() const = 0;
+                uint32_t plain() const { return v_ + 100; }
+            private:
+                uint32_t v_;
+            };
+            inline uint32_t ask(const Base& b) { return b.value() + b.pure(); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sub = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            assert_eq!(ffi::loop_::ask(sub.borrow().as_ref()), 7 + 20);
+            assert_eq!(sub.borrow().as_ref().plain(), 107);
+            assert_eq!(sub.borrow().peer().value_super(), 7);
+        },
+        quote! {
+            generate!("loop_::ask")
+            subclass!("loop_::Base", MySub)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::prelude::*;
+            #[subclass]
+            pub struct MySub;
+            impl ffi::loop_::Base_methods for MySub {
+                fn pure(&self) -> u32 {
+                    20
+                }
+            }
+            impl CppPeerConstructor<ffi::MySubCpp> for MySub {
+                fn make_peer(
+                    &mut self,
+                    peer_holder: CppSubclassRustPeerHolder<Self>,
+                ) -> cxx::UniquePtr<ffi::MySubCpp> {
+                    ffi::MySubCpp::new(peer_holder, 7)
+                }
+            }
+        }),
+    );
+}
+
+/// A range, a standard container and a completed instantiation of a template
+/// in a keyword-named namespace. `iterable!` names the range as C++ spells it,
+/// because C++ is what is asked about it.
+#[test]
+fn test_keyword_namespace_ranges_and_instantiations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <set>
+        #include <vector>
+        namespace loop {
+        class Item {
+        public:
+          explicit Item(uint32_t v) : v_(v) {}
+          uint32_t value() const { return v_; }
+          bool operator<(const Item& o) const { return v_ < o.v_; }
+        private:
+          uint32_t v_;
+        };
+        class Inventory {
+        public:
+          Inventory() : featured_{Item(3), Item(4)} { items_.emplace_back(1); items_.emplace_back(2); }
+          std::vector<Item>::const_iterator begin() const { return items_.begin(); }
+          std::vector<Item>::const_iterator end() const { return items_.end(); }
+          const std::set<Item>& featured() const { return featured_; }
+        private:
+          std::vector<Item> items_;
+          std::set<Item> featured_;
+        };
+        inline const std::set<Item>& featured(const Inventory& i) { return i.featured(); }
+        struct Tag {};
+        template <typename T, typename Unused> struct Box { T t; };
+        inline Box<Item, Tag> boxed(uint32_t v) { return Box<Item, Tag>{Item(v)}; }
+        inline uint32_t unbox(const Box<Item, Tag>& b) { return b.t.value(); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let inventory = ffi::loop_::Inventory::new().within_unique_ptr();
+            let values: Vec<u32> = inventory.iter().map(|item| item.value()).collect();
+            assert_eq!(values, [1, 2]);
+            let set = ffi::loop_::featured(&inventory);
+            assert_eq!(set.len(), 2);
+            let values: Vec<u32> = set.iter().map(|item| item.value()).collect();
+            assert_eq!(values, [3, 4]);
+            assert_eq!(ffi::loop_::unbox(&ffi::loop_::boxed(5)), 5);
+        },
+        quote! {
+            generate!("loop_::Inventory")
+            generate!("loop_::Item")
+            generate!("loop_::featured")
+            generate!("loop_::boxed")
+            generate!("loop_::unbox")
+            iterable!("loop::Inventory")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A keyword-named class in a keyword-named namespace is refused, as a
+/// keyword-named class is anywhere; the rest of the namespace binds.
+#[test]
+fn test_keyword_class_in_keyword_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace loop {
+            struct type { uint32_t v; };
+            inline uint32_t g() { return 5; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::loop_::g(), 5);
+        },
+        quote! { generate_ns!("loop_") },
+        None,
+        Some(make_string_finder(vec![
+            "The item name 'type' is a reserved word in Rust.".to_string(),
+        ])),
+        None,
+    );
+}
+
 #[test]
 fn test_doc_passthru() {
     let hdr = indoc! {"

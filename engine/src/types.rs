@@ -493,7 +493,8 @@ pub(crate) fn strip_bindgen_original_suffix_from_ident(
 #[cfg(test)]
 mod tests {
     use crate::types::{
-        dedup_name_stem, is_std_function, is_va_list, strip_bindgen_original_suffix,
+        dedup_name_stem, is_std_function, is_va_list, strip_bindgen_original_suffix, Namespace,
+        NamespaceSpellings,
     };
 
     use super::QualifiedName;
@@ -617,6 +618,39 @@ mod tests {
         // Only a trailing marker counts, so a name which merely mentions
         // one isn't mistaken for an overload.
         assert_eq!(dedup_name_stem("foo_autocxx_dedup_1_bar"), None);
+    }
+
+    #[test]
+    fn test_namespace_spellings() {
+        let mut spellings = NamespaceSpellings::default();
+        let ns = Namespace::from_user_input;
+        spellings.insert(ns("a"), "a".to_string());
+        spellings.insert(ns("a::type_"), "a::type".to_string());
+        spellings.insert(ns("a::type_::mod_"), "a::type::mod".to_string());
+        spellings.insert(ns("loop_"), "loop".to_string());
+        spellings.insert(ns("loop_"), "loop_".to_string());
+        spellings.insert(ns("loop_::inner"), "loop::inner".to_string());
+        assert_eq!(spellings.cpp_path(&ns("a::type_::mod_")), "a::type::mod");
+        assert_eq!(spellings.cpp_path(&ns("a")), "a");
+        assert_eq!(spellings.cpp_path(&ns("b::loop_")), "b::loop_");
+        assert_eq!(spellings.cpp_path(&ns("loop_::inner")), "loop::inner");
+        assert_eq!(
+            spellings.ambiguous(&ns("loop_")),
+            Some(&["loop".to_string(), "loop_".to_string()][..])
+        );
+        assert_eq!(spellings.cpp_path(&ns("loop_")), "loop_");
+        assert_eq!(spellings.ambiguous(&ns("a::type_")), None);
+        assert_eq!(
+            spellings.cpp_name_with_final_item(
+                &QualifiedName::new_from_cpp_name("a::type_::Plain"),
+                "Plain"
+            ),
+            "a::type::Plain"
+        );
+        assert_eq!(
+            spellings.cpp_name_with_final_item(&QualifiedName::new_from_cpp_name("Plain"), "Plain"),
+            "Plain"
+        );
     }
 
     #[test]
