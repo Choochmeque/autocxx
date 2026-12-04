@@ -72589,14 +72589,6 @@ const NAMED_ITEM: &str = indoc! {"
     struct TagA {};
 "};
 
-/// What a by-value or owning use of a `template` instantiation named by all
-/// of its arguments is refused with.
-fn unownable(template: &str) -> String {
-    format!(
-        "A {template} specialization which autocxx names by all of its template arguments is bound by reference or pointer only"
-    )
-}
-
 /// Each standard container whose template bindgen writes without some of
 /// its parameters is bound as a reference returned from a method, as a
 /// method's and a function's parameter and through a pointer.
@@ -73295,13 +73287,8 @@ const NAMED_REFUSALS: &str = indoc! {"
     public:
         template <typename T, typename Unused> struct Inner { T t; };
     };
-    inline std::list<Item> by_value_return() { return {}; }
     inline void by_value_param(std::list<Item> l) { (void)l; }
     inline const std::list<Item> const_return() { return {}; }
-    inline std::unique_ptr<std::set<Item>> unique_return() { return nullptr; }
-    inline void unique_param(std::unique_ptr<std::set<Item>> s) { (void)s; }
-    inline std::unique_ptr<const std::set<Item>> unique_const_return() { return nullptr; }
-    inline std::shared_ptr<std::set<Item>> shared_return() { return nullptr; }
     inline uint32_t fixed(const Fixed<Item, 2>&) { return 1; }
     inline uint32_t fn_box(const FnBox<int(int), TagA>&) { return 2; }
     inline uint32_t function(const std::function<int(int)>&) { return 3; }
@@ -73311,19 +73298,20 @@ const NAMED_REFUSALS: &str = indoc! {"
     inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
 "};
 
-/// Owning a specialization named by its arguments is refused: by value, as
-/// a return or a parameter, and in a `std::unique_ptr` or `std::shared_ptr`.
+/// Taking a specialization named by its arguments by value is refused, as is
+/// returning one by `const` value, as for a map.
 #[test]
-fn test_instantiation_owned_is_refused() {
+fn test_instantiation_by_value_parameter_and_const_return_are_refused() {
     let hdr = format!("{NAMED_ITEM}{NAMED_REFUSALS}");
-    for (function, template) in [
-        ("by_value_return", "std::list"),
-        ("by_value_param", "std::list"),
-        ("const_return", "std::list"),
-        ("unique_return", "std::set"),
-        ("unique_param", "std::set"),
-        ("unique_const_return", "std::set"),
-        ("shared_return", "std::set"),
+    for (function, expected) in [
+        (
+            "by_value_param",
+            "A std::list is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported",
+        ),
+        (
+            "const_return",
+            "A std::list returned by const value is not supported",
+        ),
     ] {
         run_test_expect_fail_with_errors_ex(
             "",
@@ -73331,7 +73319,7 @@ fn test_instantiation_owned_is_refused() {
             quote! {},
             directives_from_lists(&[function], &[], None),
             None,
-            &[&unownable(template)],
+            &[expected],
         );
     }
 }
@@ -73456,4 +73444,407 @@ fn test_instantiation_directives_take_precedence() {
             &["bindgen did not write all of the template parameters"],
         );
     }
+}
+
+/// A specialization named by all of its arguments returned by value arrives
+/// as a `UniquePtr`: standard containers and a user template with a hidden
+/// parameter.
+#[test]
+fn test_instantiation_returned_by_value_is_owned() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <deque>
+            #include <list>
+            #include <set>
+            template <typename T, typename Unused> struct Tagged { T value; };
+            inline std::list<Item> make_list() { return {Item(1), Item(2)}; }
+            inline std::set<Item> make_set() { return {Item(3), Item(1), Item(2)}; }
+            inline std::deque<Item> make_deque() { return {Item(4)}; }
+            inline Tagged<Item, TagA> make_tagged() { return Tagged<Item, TagA>{Item(5)}; }
+            inline uint32_t list_size(const std::list<Item>& l) { return static_cast<uint32_t>(l.size()); }
+            inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+            inline uint32_t deque_size(const std::deque<Item>& d) { return static_cast<uint32_t>(d.size()); }
+            inline int tagged_value(const Tagged<Item, TagA>& t) { return t.value.value; }
+        "}
+    );
+    let rs = quote! {
+        let list = ffi::make_list();
+        assert_eq!(ffi::list_size(&list), 2);
+        assert_eq!(ffi::set_size(&ffi::make_set()), 3);
+        assert_eq!(ffi::deque_size(&ffi::make_deque()), 1);
+        assert_eq!(ffi::tagged_value(&ffi::make_tagged()).0, 5);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "make_list",
+                "make_set",
+                "make_deque",
+                "make_tagged",
+                "list_size",
+                "set_size",
+                "deque_size",
+                "tagged_value",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["return std::unique_ptr<std_list_Item_std_allocator_Item_AutocxxConcrete>(new std_list_Item_std_allocator_Item_AutocxxConcrete(make_list()))"],
+            &["make_unique<std_list_Item"],
+        ))),
+        None,
+    );
+}
+
+/// Dropping the `UniquePtr` destroys the C++ object and every element.
+#[test]
+fn test_instantiation_owned_is_destroyed_on_drop() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <list>
+        inline int& live() { static int n = 0; return n; }
+        struct Counted {
+            explicit Counted(int value) : v(value) { ++live(); }
+            Counted(const Counted& other) : v(other.v) { ++live(); }
+            Counted(Counted&& other) : v(other.v) { ++live(); }
+            Counted& operator=(const Counted& other) { v = other.v; return *this; }
+            ~Counted() { --live(); }
+            int v;
+        };
+        inline std::list<Counted> make_counted() {
+            std::list<Counted> l;
+            l.emplace_back(1);
+            l.emplace_back(2);
+            return l;
+        }
+        inline uint32_t live_count() { return static_cast<uint32_t>(live()); }
+    "};
+    let rs = quote! {
+        {
+            let list = ffi::make_counted();
+            assert!(!list.is_null());
+            assert_eq!(ffi::live_count(), 2);
+        }
+        assert_eq!(ffi::live_count(), 0);
+    };
+    run_test("", hdr, rs, &["make_counted", "live_count"], &[]);
+}
+
+/// A `std::unique_ptr` or `std::shared_ptr` of a specialization named by all
+/// of its arguments is bound, as a return and as a parameter, as is a
+/// `std::unique_ptr` of a `const` one.
+#[test]
+fn test_instantiation_in_smart_pointers() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <deque>
+            #include <memory>
+            #include <set>
+            inline std::unique_ptr<std::set<Item>> owned() {
+                return std::unique_ptr<std::set<Item>>(new std::set<Item>{Item(1), Item(2)});
+            }
+            inline uint32_t sink(std::unique_ptr<std::set<Item>> s) { return static_cast<uint32_t>(s->size()); }
+            inline std::shared_ptr<std::deque<Item>> shared() {
+                return std::make_shared<std::deque<Item>>(1, Item(3));
+            }
+            inline uint32_t deque_size(const std::deque<Item>& d) { return static_cast<uint32_t>(d.size()); }
+            inline std::unique_ptr<const std::set<Item>> owned_const() {
+                return std::unique_ptr<const std::set<Item>>(new std::set<Item>{Item(4)});
+            }
+        "}
+    );
+    let rs = quote! {
+        let owned_const = ffi::owned_const();
+        drop(owned_const);
+        let s = ffi::owned();
+        assert_eq!(ffi::sink(s), 2);
+        let d = ffi::shared();
+        assert_eq!(ffi::deque_size(&d), 1);
+    };
+    run_test(
+        "",
+        &hdr,
+        rs,
+        &["owned", "sink", "shared", "deque_size", "owned_const"],
+        &[],
+    );
+}
+
+/// One specialization owned in two `include_cpp!` blocks of one crate: each
+/// bridge names its own `UniquePtr` support, and the crate links.
+#[test]
+fn test_instantiation_owned_in_two_bridges_links() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <list>
+            inline std::list<Item> list_one() { return {Item(1)}; }
+            inline std::list<Item> list_two() { return {Item(1), Item(2)}; }
+            inline uint32_t size_one(const std::list<Item>& l) { return static_cast<uint32_t>(l.size()); }
+            inline uint32_t size_two(const std::list<Item>& l) { return static_cast<uint32_t>(l.size()); }
+        "}
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("list_one")
+            generate!("size_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("list_two")
+            generate!("size_two")
+        }
+        fn main() {
+            assert_eq!(ffi::size_one(&ffi::list_one()), 1);
+            assert_eq!(ffi2::size_two(&ffi2::list_two()), 2);
+        }
+    };
+    do_run_test_manual("", &hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// Fails where one `cxxbridge1$` symbol is defined in two generated C++
+/// files, which two bridges' support for one type would do: macOS's linker
+/// lets some such pairs through, ELF and MSVC linkers do not.
+struct NoBridgeSymbolTwice;
+
+impl CodeCheckerFns for NoBridgeSymbolTwice {
+    fn check_cpp(&self, cpp: &[std::path::PathBuf]) -> Result<(), TestError> {
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (index, file) in cpp.iter().enumerate() {
+            if !file
+                .extension()
+                .is_some_and(|extension| extension == "cc" || extension == "cxx")
+            {
+                continue;
+            }
+            let text = std::fs::read_to_string(file).unwrap();
+            let mut symbols: Vec<&str> = text
+                .match_indices("cxxbridge1$")
+                .map(|(start, _)| {
+                    let rest = &text[start..];
+                    let end = rest
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+                        .unwrap_or(rest.len());
+                    &rest[..end]
+                })
+                .collect();
+            symbols.sort_unstable();
+            symbols.dedup();
+            for symbol in symbols {
+                if let Some(other) = seen.insert(symbol.to_string(), index) {
+                    if other != index {
+                        eprintln!("{symbol} is in two generated files");
+                        return Err(TestError::CppCodeExaminationFail);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Holders over one completed specialization - a `std::unique_ptr`,
+/// `std::shared_ptr` or `std::weak_ptr` of a `const` one, and the same over a
+/// map - in two `include_cpp!` blocks, each generating functions of its own:
+/// each bridge names its holders and their helpers itself, so no support is
+/// defined twice and the crate links.
+#[test]
+fn test_instantiation_holders_in_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <memory>
+        struct Tag {};
+        template <class T, class Unused> struct Value { T t; };
+        inline std::unique_ptr<const Value<int, Tag>> unique_one() {
+            return std::unique_ptr<const Value<int, Tag>>(new Value<int, Tag>{1});
+        }
+        inline std::unique_ptr<const Value<int, Tag>> unique_two() {
+            return std::unique_ptr<const Value<int, Tag>>(new Value<int, Tag>{2});
+        }
+        inline std::shared_ptr<const Value<int, Tag>> shared_one() {
+            return std::make_shared<const Value<int, Tag>>(Value<int, Tag>{3});
+        }
+        inline std::shared_ptr<const Value<int, Tag>> shared_two() {
+            return std::make_shared<const Value<int, Tag>>(Value<int, Tag>{4});
+        }
+        inline std::weak_ptr<const Value<int, Tag>> weak_one() { return {}; }
+        inline std::weak_ptr<const Value<int, Tag>> weak_two() { return {}; }
+        inline std::unique_ptr<const std::map<int, int>> map_one() {
+            return std::unique_ptr<const std::map<int, int>>(new std::map<int, int>{{1, 2}});
+        }
+        inline std::unique_ptr<const std::map<int, int>> map_two() {
+            return std::unique_ptr<const std::map<int, int>>(new std::map<int, int>{{3, 4}});
+        }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("unique_one")
+            generate!("shared_one")
+            generate!("weak_one")
+            generate!("map_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("unique_two")
+            generate!("shared_two")
+            generate!("weak_two")
+            generate!("map_two")
+        }
+        fn main() {
+            assert!(!ffi::unique_one().payload_is_null());
+            assert!(!ffi2::unique_two().payload_is_null());
+            assert_eq!(ffi::shared_one().use_count(), 1);
+            assert_eq!(ffi2::shared_two().use_count(), 1);
+            assert!(ffi::weak_one().expired());
+            assert!(ffi2::weak_two().expired());
+            assert!(!ffi::map_one().payload_is_null());
+            assert!(!ffi2::map_two().payload_is_null());
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A by-value return of a type whose destructor the wrapper may not call
+/// fails the C++ build, saying why. The function is only declared: C++
+/// refuses a definition returning one for the same reason.
+#[test]
+fn test_instantiation_returned_by_value_without_destructor_fails_the_build() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            template <typename T, typename Unused> class Sealed {
+            public:
+                T* value;
+            private:
+                ~Sealed() = default;
+            };
+            Sealed<Item, TagA> make_sealed();
+        "}
+    );
+    let err = do_run_test(
+        "",
+        &hdr,
+        quote! {},
+        directives_from_lists(&["make_sealed"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("Unexpected success");
+    let reported = format!("{err:?}");
+    assert!(
+        reported.contains("autocxx binds the return of make_sealed as a std::unique_ptr"),
+        "{reported}"
+    );
+}
+
+/// A `throws!` function returning one by value hands back the `UniquePtr`,
+/// or the exception.
+#[test]
+fn test_instantiation_returned_by_value_from_a_throwing_function() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <stdexcept>
+            inline std::list<Item> load(bool fail) {
+                if (fail) {
+                    throw std::runtime_error(\"no items\");
+                }
+                return {Item(1), Item(2)};
+            }
+            inline uint32_t list_size(const std::list<Item>& l) { return static_cast<uint32_t>(l.size()); }
+        "}
+    );
+    let rs = quote! {
+        let list = ffi::load(false).unwrap();
+        assert_eq!(ffi::list_size(&list), 2);
+        let err = ffi::load(true).err().unwrap();
+        assert_eq!(err.what(), "no items");
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("load")
+            generate!("list_size")
+            throws!("load")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A Rust subclass overrides a virtual method taking one by reference.
+#[test]
+fn test_instantiation_by_reference_in_a_subclass_override() {
+    let hdr = format!(
+        "{NAMED_ITEM}{}",
+        indoc! {"
+            #include <set>
+            class Observer {
+            public:
+                virtual ~Observer() {}
+                virtual uint32_t seen(const std::set<Item>& items) const = 0;
+            };
+            inline uint32_t notify(const Observer& observer) {
+                std::set<Item> items{Item(1), Item(2), Item(3)};
+                return observer.seen(items);
+            }
+            inline uint32_t count(const std::set<Item>& items) { return static_cast<uint32_t>(items.size()); }
+        "}
+    );
+    let rs = quote! {
+        use autocxx::subclass::CppSubclassDefault;
+        let watcher = Watcher::default_rust_owned();
+        assert_eq!(ffi::notify(watcher.borrow().as_ref()), 3);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        quote! {
+            generate!("notify")
+            generate!("count")
+            subclass!("Observer", Watcher)
+        },
+        None,
+        None,
+        Some(quote! {
+            #[autocxx::subclass::subclass]
+            #[derive(Default)]
+            pub struct Watcher {
+                calls: u32,
+            }
+            impl ffi::Observer_methods for Watcher {
+                fn seen(&self, items: &ffi::std_set_Item_std_less_Item_std_allocator_Item_AutocxxConcrete) -> u32 {
+                    ffi::count(items) + self.calls
+                }
+            }
+        }),
+    );
 }
