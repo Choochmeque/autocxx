@@ -198,11 +198,11 @@
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/macro.safety.html"><code>safety!</code></a> in the documentation for more details.</p>
 <h2 id="examples-with-and-without-safetyunsafe"><a class="header" href="#examples-with-and-without-safetyunsafe">Examples with and without <code>safety!(unsafe)</code></a></h2>
 <p>Without a <code>safety!</code> directive:</p>
-<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -216,11 +216,11 @@ fn main() {
 }
 </code></pre>
 <p>With a <code>safety!</code> directive:</p>
-<h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-1"><a class="header" href="#rust-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 

@@ -203,7 +203,7 @@ appears as a Rust <code>const</code>, so you can use it anywhere.</p>
 <p>A variable which instead lives at some address, such as one of
 <a href="cpp_types.html">POD</a> struct type, appears as a Rust <code>static</code>. Reading it is
 <code>unsafe</code>, because C++ may be changing it at the same time:</p>
-<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Point {
@@ -214,7 +214,7 @@ struct Point {
 extern const Point ORIGIN;
 
 </code></pre>
-<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 

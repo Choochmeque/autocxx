@@ -196,10 +196,10 @@ A <code>std::map</code> or <code>std::unordered_map</code> binds as a type of it
 <p>There are a few additional integer types, such as <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_int.html"><code>c_int</code></a>,
 which are not yet upstreamed to <code>cxx</code>. These are to support those pesky C/C++ integer types
 which do not have a predictable number of bits on different machines.</p>
-<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">inline int do_math(int a, int b) { return a+b; }
 </code></pre>
-<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -217,7 +217,7 @@ fn main() {
 wraps, so <code>println!("{}", ffi::some_count())</code> works without reaching for <code>.0</code>.
 A character type such as <code>c_uchar</code> prints its value as a number, which is what
 the wrapped type is.</p>
-<h3 id="inside-a-unique_ptr"><a class="header" href="#inside-a-unique_ptr">Inside a <code>unique_ptr</code></a></h3>
+<h2 id="inside-a-unique_ptr"><a class="header" href="#inside-a-unique_ptr">Inside a <code>unique_ptr</code></a></h2>
 <p><code>cxx</code> will not put one of its own integer types inside a <code>UniquePtr</code>, so a
 <code>std::unique_ptr&lt;uint32_t&gt;</code> arrives as a <code>UniquePtr&lt;autocxx::c_u32&gt;</code> rather
 than a <code>UniquePtr&lt;u32&gt;</code>. There is one of these wrappers per fixed width -
@@ -282,12 +282,12 @@ documentation because they’re dynamically generated in <em>your</em> code
 so that they can call through to a <code>make_string</code> implementation in
 the C++ that we’re injecting into your C++ build system.</p>
 <p>(None of that happens if you use <a href="https://docs.rs/autocxx/latest/autocxx/macro.exclude_utilities.html"><code>exclude_utilities</code></a>, so don’t do that.)</p>
-<h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;string&gt;
 #include &lt;cstdint&gt;
 inline uint32_t take_string(std::string a) { return static_cast&lt;uint32_t&gt;(a.size()); }
 </code></pre>
-<h4 id="rust-1"><a class="header" href="#rust-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -327,12 +327,12 @@ you vouch for with <code>safety!</code>. If the C++ keeps what it is lent, give 
 <p>The bytes are bytes. C++ asks nothing about the encoding of a <code>string_view</code>
 and neither does this, which is why <code>&amp;[u8]</code> is accepted alongside <code>&amp;str</code> and
 why a view may contain an interior NUL.</p>
-<h4 id="c-header-2"><a class="header" href="#c-header-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;string_view&gt;
 #include &lt;cstddef&gt;
 inline size_t take_view(std::string_view v) { return v.size(); }
 </code></pre>
-<h4 id="rust-2"><a class="header" href="#rust-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 

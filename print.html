@@ -200,11 +200,11 @@
 </ul>
 <h2 id="examples-to-give-you-a-feel-for-autocxx"><a class="header" href="#examples-to-give-you-a-feel-for-autocxx">Examples to give you a feel for <code>autocxx</code></a></h2>
 <p>Here’s a code example:</p>
-<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;stdint.h&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 // Use all the autocxx types which might be handy.
 use autocxx::prelude::*;
@@ -220,7 +220,7 @@ fn main() {
 }
 </code></pre>
 <p>A more complex example:</p>
-<h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 #include &lt;string&gt;
 
@@ -235,7 +235,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-1"><a class="header" href="#rust-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -649,7 +649,7 @@ There are no setters yet.</li>
 <p>Use <code>.within_unique_ptr()</code> to create objects on the C++ heap. This gives you a <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a> which works well with other autocxx and cxx APIs.</p>
 <p>There is a small disadvantage - <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a> is able to store <code>NULL</code> values. Therefore, each time you use the resulting object, there is an <code>unwrap()</code> (explicit or implicit). If this bothers you, use the <code>Box</code> option instead which can never be <code>NULL</code>.</p>
 <h3 id="construction-sounds-complicated-do-you-have-a-code-example"><a class="header" href="#construction-sounds-complicated-do-you-have-a-code-example">Construction sounds complicated. Do you have a code example?</a></h3>
-<h4 id="c-header-2"><a class="header" href="#c-header-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;stdint.h&gt;
 #include &lt;string&gt;
 struct A {
@@ -660,7 +660,7 @@ struct A {
 };
 
 </code></pre>
-<h4 id="rust-2"><a class="header" href="#rust-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -763,7 +763,7 @@ A plain <a href="https://docs.rs/autocxx/latest/autocxx/macro.generate.html"><co
 gives you an opaque type with no constants on it, which is unlikely to be what
 you wanted. The two rustified styles work with either, since a Rust <code>enum</code> is
 POD regardless.</p>
-<h4 id="c-header-1-1"><a class="header" href="#c-header-1-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">enum FileFlags : int {
     READ = 1 &lt;&lt; 0,
     WRITE = 1 &lt;&lt; 1,
@@ -772,7 +772,7 @@ POD regardless.</p>
 inline bool is_writable(FileFlags flags) { return flags &amp; FileFlags::WRITE; }
 
 </code></pre>
-<h4 id="rust-1-1"><a class="header" href="#rust-1-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -809,7 +809,7 @@ not look inside it, so there would be nothing for a derive to work from.
 <code>Default</code> on an enum is refused too: nothing makes one enumerator of a C++ enum
 the default, and a derived <code>Default</code> on an enum with no variant marked
 <code>#[default]</code> does not compile.</p>
-<h4 id="c-header-2-1"><a class="header" href="#c-header-2-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Point {
     uint32_t x;
@@ -817,7 +817,7 @@ struct Point {
 };
 
 </code></pre>
-<h4 id="rust-2-1"><a class="header" href="#rust-2-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -918,7 +918,7 @@ directive. As noted, though, these types are currently opaque and fairly
 useless without passing them back and forth to C++, so this is not a commonly
 used facility. It does, however, allow you to give a more descriptive name
 to the type in Rust:</p>
-<h4 id="c-header-3"><a class="header" href="#c-header-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;string&gt;
 struct Tapioca {
   std::string yuck;
@@ -936,7 +936,7 @@ inline Tea&lt;Tapioca&gt; prepare() {
 inline void drink(const Tea&lt;Tapioca&gt;&amp;) {}
 
 </code></pre>
-<h4 id="rust-3"><a class="header" href="#rust-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -962,7 +962,7 @@ at. A
 directive naming the <em>template</em> says that it is a smart pointer, and every
 instantiation of it then has a <code>get</code> method answering with a raw pointer to the
 payload:</p>
-<h4 id="c-header-4"><a class="header" href="#c-header-4">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Milk {
   uint32_t creaminess;
@@ -981,7 +981,7 @@ private:
 inline Jug&lt;Milk&gt; fetch() { return Jug&lt;Milk&gt;(new Milk{7}); }
 
 </code></pre>
-<h4 id="rust-4"><a class="header" href="#rust-4">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1239,7 +1239,7 @@ typedef, in a virtual method a Rust subclass overrides, and as the element of a
 <p>Two uses are common. An out-parameter, which C++ fills in with a pointer, is
 given the address of a Rust pointer variable. An array of pointers is given the
 address of its first element.</p>
-<h4 id="c-header-5"><a class="header" href="#c-header-5">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Widget {
     uint32_t id;
@@ -1253,7 +1253,7 @@ inline uint32_t sum_through(const uint32_t* const* items, int count) {
 }
 
 </code></pre>
-<h4 id="rust-5"><a class="header" href="#rust-5">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1283,7 +1283,7 @@ fn main() {
 <a href="https://docs.rs/autocxx/latest/autocxx/struct.ArgvHolder.html"><code>ArgvHolder</code></a>
 builds the pair from Rust strings and owns the storage C++ is pointed at, so
 keep it alive for as long as C++ keeps the pointer.</p>
-<h4 id="c-header-1-2"><a class="header" href="#c-header-1-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">inline int count_flags(int argc, char** argv) {
     int flags = 0;
     for (int i = 1; i &lt; argc; i++)
@@ -1292,7 +1292,7 @@ keep it alive for as long as C++ keeps the pointer.</p>
 }
 
 </code></pre>
-<h4 id="rust-1-2"><a class="header" href="#rust-1-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::ArgvHolder;
@@ -1448,10 +1448,10 @@ A <code>std::map</code> or <code>std::unordered_map</code> binds as a type of it
 <p>There are a few additional integer types, such as <a href="https://docs.rs/autocxx/latest/autocxx/struct.c_int.html"><code>c_int</code></a>,
 which are not yet upstreamed to <code>cxx</code>. These are to support those pesky C/C++ integer types
 which do not have a predictable number of bits on different machines.</p>
-<h4 id="c-header-6"><a class="header" href="#c-header-6">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">inline int do_math(int a, int b) { return a+b; }
 </code></pre>
-<h4 id="rust-6"><a class="header" href="#rust-6">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1469,7 +1469,7 @@ fn main() {
 wraps, so <code>println!("{}", ffi::some_count())</code> works without reaching for <code>.0</code>.
 A character type such as <code>c_uchar</code> prints its value as a number, which is what
 the wrapped type is.</p>
-<h3 id="inside-a-unique_ptr"><a class="header" href="#inside-a-unique_ptr">Inside a <code>unique_ptr</code></a></h3>
+<h2 id="inside-a-unique_ptr"><a class="header" href="#inside-a-unique_ptr">Inside a <code>unique_ptr</code></a></h2>
 <p><code>cxx</code> will not put one of its own integer types inside a <code>UniquePtr</code>, so a
 <code>std::unique_ptr&lt;uint32_t&gt;</code> arrives as a <code>UniquePtr&lt;autocxx::c_u32&gt;</code> rather
 than a <code>UniquePtr&lt;u32&gt;</code>. There is one of these wrappers per fixed width -
@@ -1534,12 +1534,12 @@ documentation because they’re dynamically generated in <em>your</em> code
 so that they can call through to a <code>make_string</code> implementation in
 the C++ that we’re injecting into your C++ build system.</p>
 <p>(None of that happens if you use <a href="https://docs.rs/autocxx/latest/autocxx/macro.exclude_utilities.html"><code>exclude_utilities</code></a>, so don’t do that.)</p>
-<h4 id="c-header-1-3"><a class="header" href="#c-header-1-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;string&gt;
 #include &lt;cstdint&gt;
 inline uint32_t take_string(std::string a) { return static_cast&lt;uint32_t&gt;(a.size()); }
 </code></pre>
-<h4 id="rust-1-3"><a class="header" href="#rust-1-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1579,12 +1579,12 @@ you vouch for with <code>safety!</code>. If the C++ keeps what it is lent, give 
 <p>The bytes are bytes. C++ asks nothing about the encoding of a <code>string_view</code>
 and neither does this, which is why <code>&amp;[u8]</code> is accepted alongside <code>&amp;str</code> and
 why a view may contain an interior NUL.</p>
-<h4 id="c-header-2-2"><a class="header" href="#c-header-2-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;string_view&gt;
 #include &lt;cstddef&gt;
 inline size_t take_view(std::string_view v) { return v.size(); }
 </code></pre>
-<h4 id="rust-2-2"><a class="header" href="#rust-2-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1619,7 +1619,7 @@ not get it says so by name.</p>
 <p>A <code>std::map</code> or <code>std::unordered_map</code> in a header you bind becomes an opaque
 Rust type owned by C++. The type comes with methods to read the map, walk it
 and change it.</p>
-<h4 id="c-header-7"><a class="header" href="#c-header-7">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 #include &lt;map&gt;
 #include &lt;string&gt;
@@ -1640,7 +1640,7 @@ inline uint32_t total(const Stock&amp; stock) {
 }
 }
 </code></pre>
-<h4 id="rust-7"><a class="header" href="#rust-7">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1805,7 +1805,7 @@ a <code>&amp;UniquePtr&lt;CxxString&gt;</code> or a <code>&amp;SharedPtr&lt;CxxS
 type which dereferences to a <code>CxxString</code> goes in as <code>&amp;*value</code>. On a map whose
 mapped type is <code>std::string</code>, <code>try_insert</code> and <code>insert_or_assign</code> take the
 value in the same forms, whatever the key.</p>
-<h4 id="c-header-1-4"><a class="header" href="#c-header-1-4">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;map&gt;
 #include &lt;memory&gt;
 #include &lt;string&gt;
@@ -1813,7 +1813,7 @@ inline std::unique_ptr&lt;std::map&lt;std::string, std::string&gt;&gt; ripeness(
     return std::make_unique&lt;std::map&lt;std::string, std::string&gt;&gt;();
 }
 </code></pre>
-<h4 id="rust-1-4"><a class="header" href="#rust-1-4">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1898,7 +1898,7 @@ its fields as plain Rust fields.</p>
 <a href="#withheld-methods">Withheld methods</a>. A class with a deleted or private
 destructor still binds by reference, as a key or a mapped type.</p>
 <h3 id="class-values"><a class="header" href="#class-values">Class values</a></h3>
-<h4 id="c-header-2-3"><a class="header" href="#c-header-2-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;map&gt;
 #include &lt;memory&gt;
 #include &lt;string&gt;
@@ -1912,7 +1912,7 @@ inline int east_of_well(const std::map&lt;std::string, Point&gt;&amp; m) {
     return m.at("well").x;
 }
 </code></pre>
-<h4 id="rust-2-3"><a class="header" href="#rust-2-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -1939,7 +1939,7 @@ without throwing. So a class mapped type has no <code>try_insert</code> or
 <code>insert_or_assign</code> unless the
 <a href="https://docs.rs/autocxx/latest/autocxx/macro.movable.html"><code>movable!</code></a>
 directive names it:</p>
-<h4 id="c-header-3-1"><a class="header" href="#c-header-3-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 #include &lt;map&gt;
 #include &lt;memory&gt;
@@ -1958,7 +1958,7 @@ inline std::string text_at(const std::map&lt;uint32_t, Note&gt;&amp; m, uint32_t
 }
 }
 </code></pre>
-<h4 id="rust-3-1"><a class="header" href="#rust-3-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2012,7 +2012,7 @@ keeps the stubs, which say why.</p>
 is the same Rust type as that specialization anywhere else, with all of its own
 methods. A typedef of the inner map is a Rust alias of that type, as <code>Titles</code> is
 here:</p>
-<h4 id="c-header-4-1"><a class="header" href="#c-header-4-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;map&gt;
 #include &lt;memory&gt;
 #include &lt;string&gt;
@@ -2033,7 +2033,7 @@ inline int copies(const Titles&amp; titles) {
     return n;
 }
 </code></pre>
-<h4 id="rust-4-1"><a class="header" href="#rust-4-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2089,7 +2089,7 @@ the enum’s underlying type. So <code>get</code> and <code>index_mut</code> are
 mapped type. <code>get_copied</code> takes their place: C++ hands over the stored value as
 an integer and Rust matches it against the enum’s variants. Insertion takes the
 enum by value.</p>
-<h4 id="c-header-5-1"><a class="header" href="#c-header-5-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;map&gt;
 #include &lt;memory&gt;
 #include &lt;unordered_map&gt;
@@ -2111,7 +2111,7 @@ inline std::unique_ptr&lt;std::unordered_map&lt;Colour, int&gt;&gt; shop_tins() 
     return m;
 }
 </code></pre>
-<h4 id="rust-5-1"><a class="header" href="#rust-5-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2271,7 +2271,7 @@ the class is enabled.</li>
 than <code>std::hash&lt;Key&gt;</code> and <code>std::equal_to&lt;Key&gt;</code> withholds the methods
 taking a key; <code>std::equal_to&lt;&gt;</code> still gets <code>new</code>.</li>
 </ul>
-<h4 id="c-header-6-1"><a class="header" href="#c-header-6-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;memory&gt;
 #include &lt;string&gt;
 #include &lt;unordered_map&gt;
@@ -2282,7 +2282,7 @@ inline std::unique_ptr&lt;std::unordered_map&lt;std::string, double&gt;&gt; pric
     return m;
 }
 </code></pre>
-<h4 id="rust-6-1"><a class="header" href="#rust-6-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2389,7 +2389,7 @@ no stub. Functions which take the map still bind and take it as a <code>CppRef</
 ffi mod. However, at present there is an internal limitation that
 autocxx can’t handle multiple types with the same identifier, even
 if they’re in different namespaces. This will be fixed in future.</p>
-<h4 id="c-header-8"><a class="header" href="#c-header-8">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 namespace generations {
   void hey_boomer();
@@ -2399,7 +2399,7 @@ namespace submarines {
 }
 
 </code></pre>
-<h4 id="rust-8"><a class="header" href="#rust-8">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2419,7 +2419,7 @@ fn main() {
 <p>There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type <code>A::B</code> will be given the Rust name
 <code>A_B</code> in the same module as its enclosing namespace.</p>
-<h4 id="c-header-1-5"><a class="header" href="#c-header-1-5">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 struct Turkey {
     struct Duck {
@@ -2430,7 +2430,7 @@ struct Turkey {
 };
 
 </code></pre>
-<h4 id="rust-1-5"><a class="header" href="#rust-1-5">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2453,7 +2453,7 @@ fn main() {
 <p>Functions taking <a href="#c-structs-enums-and-classes">non-POD</a> value parameters can take a <code>cxx::UniquePtr&lt;T&gt;</code>
 or a <code>&amp;T</code>. This gives you the choice of Rust semantics - where a parameter
 is absorbed and destroyed - or C++ semantics where the parameter is copied.</p>
-<h4 id="c-header-9"><a class="header" href="#c-header-9">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Goat {
@@ -2464,7 +2464,7 @@ struct Goat {
 void feed_goat(Goat g); // takes goat by value
 
 </code></pre>
-<h4 id="rust-9"><a class="header" href="#rust-9">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2489,7 +2489,7 @@ fn main() {
 </code></pre>
 <p>Specifically, you can pass anything which implements <a href="https://docs.rs/autocxx/latest/autocxx/trait.ValueParam.html"><code>ValueParam&lt;T&gt;</code></a>.</p>
 <p>If you’re keeping non-POD values on the Rust stack, you need to explicitly use <a href="https://docs.rs/autocxx/latest/autocxx/prelude/fn.as_mov.html"><code>as_mov</code></a> to indicate that you want to consume the object using move semantics:</p>
-<h4 id="c-header-1-6"><a class="header" href="#c-header-1-6">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Blimp {
@@ -2501,7 +2501,7 @@ void burst(Blimp b); // consumes blimp,
     // but because C++ is amazing, may copy the blimp first.
 
 </code></pre>
-<h4 id="rust-1-6"><a class="header" href="#rust-1-6">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2523,7 +2523,7 @@ fn main() {
 </code></pre>
 <p>RValue parameters are a little simpler, because (as you’d hope) they consume
 the object you’re passing in.</p>
-<h4 id="c-header-2-4"><a class="header" href="#c-header-2-4">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Cake {
@@ -2534,7 +2534,7 @@ struct Cake {
 void eat(Cake&amp;&amp; c); // consumes the cake. You can't have your cake and eat it.
 
 </code></pre>
-<h4 id="rust-2-4"><a class="header" href="#rust-2-4">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2579,7 +2579,7 @@ order <code>autocxx</code> met the declarations, which is usually the header’s
 not guaranteed to be - a member function template, for one, is met after every
 ordinary method. The same note names the C++ function behind a name Rust would
 not accept as an identifier, where <code>type</code> reaches you as <code>type_</code>.</p>
-<h4 id="c-header-3-2"><a class="header" href="#c-header-3-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;string&gt;
 struct View {
@@ -2594,7 +2594,7 @@ void saw(const View&amp;);
 void saw(const Tree&amp;);
 
 </code></pre>
-<h4 id="rust-3-2"><a class="header" href="#rust-3-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2620,7 +2620,7 @@ we can pass tuples of different parameter types into a single function
 implementation.</p>
 <h2 id="methods-1"><a class="header" href="#methods-1">Methods</a></h2>
 <p>Calling a <em>const</em> method is simple:</p>
-<h4 id="c-header-4-2"><a class="header" href="#c-header-4-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 class Sloth {
 public:
@@ -2628,7 +2628,7 @@ public:
 };
 
 </code></pre>
-<h4 id="rust-4-2"><a class="header" href="#rust-4-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2648,7 +2648,7 @@ fn main() {
 references to C++ objects must be <a href="https://doc.rust-lang.org/std/pin/">pinned</a>.
 In practice, this means you must call <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html#method.pin_mut"><code>.pin_mut()</code></a>
 every time you call a method:</p>
-<h4 id="c-header-5-2"><a class="header" href="#c-header-5-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 class Sloth {
 public:
@@ -2657,7 +2657,7 @@ public:
 };
 
 </code></pre>
-<h4 id="rust-5-2"><a class="header" href="#rust-5-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2677,7 +2677,7 @@ fn main() {
 <p>A method qualified with <code>&amp;</code> is called just like any other method - autocxx
 always has an lvalue to call it on, so the qualifier makes no difference to
 how you use it.</p>
-<h4 id="c-header-6-2"><a class="header" href="#c-header-6-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;cstdint&gt;
 class Sloth {
@@ -2686,7 +2686,7 @@ public:
 };
 
 </code></pre>
-<h4 id="rust-6-2"><a class="header" href="#rust-6-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2749,13 +2749,13 @@ Constructors take a slightly different shape, for reasons the
 own carries, register it with <code>exception!</code>: see
 <a href="#exception-classes">Exception classes</a>.</p>
 <h2 id="basic-usage"><a class="header" href="#basic-usage">Basic usage</a></h2>
-<h4 id="c-header-10"><a class="header" href="#c-header-10">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 void do_risky_thing();
 
 </code></pre>
-<h4 id="rust-10"><a class="header" href="#rust-10">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2776,14 +2776,14 @@ fn main() {
 <h2 id="functions-with-return-values"><a class="header" href="#functions-with-return-values">Functions with return values</a></h2>
 <p>Functions that return values work the same way - the return type becomes
 <code>Result&lt;T, autocxx::Exception&gt;</code>:</p>
-<h4 id="c-header-1-7"><a class="header" href="#c-header-1-7">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
 uint32_t parse_number(const char* s);
 
 </code></pre>
-<h4 id="rust-1-7"><a class="header" href="#rust-1-7">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2815,19 +2815,19 @@ whether or not it derives from <code>std::exception</code>, as
 <a href="#exception-classes">Exception classes</a> describes, and a registered string,
 number or enum arrives as its value, as
 <a href="#thrown-strings-and-values">Thrown strings and values</a> describes.</p>
-<h4 id="c-header-2-5"><a class="header" href="#c-header-2-5">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 void roll_dice();
 
 </code></pre>
-<h4 id="c-implementation"><a class="header" href="#c-implementation">C++ implementation:</a></h4>
+<p><strong>C++ implementation:</strong></p>
 <pre><code class="language-cpp">
 void roll_dice() {
     throw 6;
 }
 
 </code></pre>
-<h4 id="rust-2-5"><a class="header" href="#rust-2-5">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2885,7 +2885,7 @@ namespace. For example, <code>throws!("do_something")</code> will match both a t
 <code>do_something</code> and <code>my_namespace::do_something</code> - and, since what is dropped
 there is the whole qualification rather than the class alone, a
 <code>MyClass::do_something</code> as well.</p>
-<h4 id="c-header-3-3"><a class="header" href="#c-header-3-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 namespace utils {
@@ -2893,7 +2893,7 @@ namespace utils {
 }
 
 </code></pre>
-<h4 id="rust-3-3"><a class="header" href="#rust-3-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -2969,7 +2969,7 @@ from a base, or re-exported with <code>using Base::method;</code>, falls under t
 any typedef for it. A subclass’s peer constructor falls under the peer class,
 <code>throws!("MySubclassCpp::*")</code>, not under the superclass. <code>throws!("*")</code> reaches
 it too, so implement <code>try_make_peer</code> as <a href="#subclasses">Subclasses</a> describes.</p>
-<h4 id="c-header-4-3"><a class="header" href="#c-header-4-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -2989,7 +2989,7 @@ private:
 inline uint32_t count_goats() { return 3; }
 
 </code></pre>
-<h4 id="rust-4-3"><a class="header" href="#rust-4-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3034,7 +3034,7 @@ one, in which case the method becomes fallible as named.</li>
 <code>ns::*::f</code> - is refused where it is written. Only <code>throws!</code> takes wildcards.</p>
 <h2 id="constructors"><a class="header" href="#constructors">Constructors</a></h2>
 <p>A constructor is named in <code>throws!</code> the way C++ names it - <code>Class::Class</code>:</p>
-<h4 id="c-header-5-3"><a class="header" href="#c-header-5-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -3050,7 +3050,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-5-3"><a class="header" href="#rust-5-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3096,7 +3096,7 @@ names differ rather than just the return types.</p>
 which leaves nowhere for a failure to go. So the two halves are written
 separately, and the half which can fail is an ordinary expression which takes
 <code>?</code>:</p>
-<h4 id="c-header-6-3"><a class="header" href="#c-header-6-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;stdexcept&gt;
 #include &lt;cstdint&gt;
@@ -3112,7 +3112,7 @@ private:
 };
 
 </code></pre>
-<h4 id="rust-6-3"><a class="header" href="#rust-6-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3192,7 +3192,7 @@ for the same reason - see <a href="https://docs.rs/autocxx/latest/autocxx/macro.
 a class of your own which carries more, register it with <code>exception!</code> and the
 <code>autocxx::Exception</code> you get back holds a copy of the thrown object, with the
 ordinary generated methods:</p>
-<h4 id="c-header-7-1"><a class="header" href="#c-header-7-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;cstdint&gt;
 #include &lt;stdexcept&gt;
@@ -3212,7 +3212,7 @@ inline uint32_t parse(uint32_t input) {
 }
 
 </code></pre>
-<h4 id="rust-7-1"><a class="header" href="#rust-7-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3247,7 +3247,7 @@ too, or using <code>generate_all!</code>, changes nothing.</p>
 <p>A class which derives from nothing is registered the same way. Its message is
 still the fixed one for an exception which is not a <code>std::exception</code>, but the
 copy carries what it was thrown with:</p>
-<h4 id="c-header-8-1"><a class="header" href="#c-header-8-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;cstdint&gt;
 class ValveError {
@@ -3262,7 +3262,7 @@ inline void open_valve(uint32_t pressure) {
 }
 
 </code></pre>
-<h4 id="rust-8-1"><a class="header" href="#rust-8-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3315,7 +3315,7 @@ registered classes can be told apart: <code>RefusedError</code> below is not reg
 so it shows up as the <code>NetworkError</code> it derives from. A copy taken as a base
 class is made by the base’s copy constructor, so it is sliced and its virtual
 methods run the base’s versions.</p>
-<h4 id="c-header-9-1"><a class="header" href="#c-header-9-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;cstdint&gt;
 #include &lt;exception&gt;
@@ -3352,7 +3352,7 @@ inline void fetch(uint32_t what) {
 }
 
 </code></pre>
-<h4 id="rust-9-1"><a class="header" href="#rust-9-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3449,7 +3449,7 @@ with <code>exception!</code> and the error keeps what was thrown, read with the 
 and <code>take_as</code> as a class.</p>
 <p>A thrown string is taken as a <code>cxx::CxxString</code>. Register <code>std::string</code> for a
 thrown <code>std::string</code> and <code>const char*</code> for a string literal:</p>
-<h4 id="c-header-10-1"><a class="header" href="#c-header-10-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;string&gt;
 inline void open_door(int code) {
@@ -3458,7 +3458,7 @@ inline void open_door(int code) {
 }
 
 </code></pre>
-<h4 id="rust-10-1"><a class="header" href="#rust-10-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3485,7 +3485,7 @@ fn main() {
 that C++ type everywhere else: <code>int</code> is <code>autocxx::c_int</code>, <code>int32_t</code> is <code>i32</code>
 and an enum is the Rust enum <code>autocxx</code> generates for it. Registering an enum
 generates it, as registering a class does.</p>
-<h4 id="c-header-11"><a class="header" href="#c-header-11">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;cstdint&gt;
 enum class Fault : uint8_t { overheated = 1, unplugged = 2 };
@@ -3495,7 +3495,7 @@ inline void boil(int32_t step) {
 }
 
 </code></pre>
-<h4 id="rust-11"><a class="header" href="#rust-11">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -3718,7 +3718,7 @@ C++ classes. (Yes, even more experimental than all the rest of this!)
 See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a> for information about how you do this.
 This is useful primarily if you want to listen out for messages broadcast
 using the C++ observer/listener pattern.</p>
-<h4 id="c-header-12"><a class="header" href="#c-header-12">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">class GoatObserver {
 public:
     virtual void goat_full() const = 0;
@@ -3730,7 +3730,7 @@ void deregister_observer();
 void feed_goat();
 
 </code></pre>
-<h4 id="rust-12"><a class="header" href="#rust-12">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::subclass::*;
@@ -3821,7 +3821,7 @@ Only C++ can allocate a peer.</p>
 <p>Each subclass also implements a trait called <code>&lt;superclass name&gt;_supers</code> which
 includes all superclass methods. You can call methods on that, and if you
 don’t implement a particular method, that will be used as the default.</p>
-<h4 id="c-header-1-8"><a class="header" href="#c-header-1-8">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">
 #include &lt;iostream&gt;
 class Dinosaur {
@@ -3835,7 +3835,7 @@ public:
 
 
 </code></pre>
-<h4 id="rust-1-8"><a class="header" href="#rust-1-8">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::subclass::*;
@@ -3902,7 +3902,7 @@ appears as a Rust <code>const</code>, so you can use it anywhere.</p>
 <p>A variable which instead lives at some address, such as one of
 <a href="#c-structs-enums-and-classes">POD</a> struct type, appears as a Rust <code>static</code>. Reading it is
 <code>unsafe</code>, because C++ may be changing it at the same time:</p>
-<h4 id="c-header-13"><a class="header" href="#c-header-13">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 
 struct Point {
@@ -3913,7 +3913,7 @@ struct Point {
 extern const Point ORIGIN;
 
 </code></pre>
-<h4 id="rust-13"><a class="header" href="#rust-13">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -4173,11 +4173,11 @@ explanation.</p>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/macro.safety.html"><code>safety!</code></a> in the documentation for more details.</p>
 <h2 id="examples-with-and-without-safetyunsafe"><a class="header" href="#examples-with-and-without-safetyunsafe">Examples with and without <code>safety!(unsafe)</code></a></h2>
 <p>Without a <code>safety!</code> directive:</p>
-<h4 id="c-header-14"><a class="header" href="#c-header-14">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-14"><a class="header" href="#rust-14">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -4191,11 +4191,11 @@ fn main() {
 }
 </code></pre>
 <p>With a <code>safety!</code> directive:</p>
-<h4 id="c-header-1-9"><a class="header" href="#c-header-1-9">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 inline uint32_t do_math(uint32_t a, uint32_t b) { return a+b; }
 </code></pre>
-<h4 id="rust-1-9"><a class="header" href="#rust-1-9">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -4288,7 +4288,7 @@ impl SendMyType {
 <h1 id="structuring-a-large-codebase"><a class="header" href="#structuring-a-large-codebase">Structuring a large codebase</a></h1>
 <p>If you have multiple modules, it may be inconvenient to generate all bindings in one <code>include_cpp!</code> invocation.
 There is <em>limited</em> support to refer from one set of bindings to another, using the <code>extern_cpp_type!</code> directive.</p>
-<h4 id="c-header-15"><a class="header" href="#c-header-15">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct A {
     A() : a(0) {}
@@ -4301,7 +4301,7 @@ void handle_a(const A&amp; a);
 A create_a(B);
 
 </code></pre>
-<h4 id="rust-15"><a class="header" href="#rust-15">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 

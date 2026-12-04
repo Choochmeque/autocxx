@@ -256,7 +256,7 @@ typedef, in a virtual method a Rust subclass overrides, and as the element of a
 <p>Two uses are common. An out-parameter, which C++ fills in with a pointer, is
 given the address of a Rust pointer variable. An array of pointers is given the
 address of its first element.</p>
-<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Widget {
     uint32_t id;
@@ -270,7 +270,7 @@ inline uint32_t sum_through(const uint32_t* const* items, int count) {
 }
 
 </code></pre>
-<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -300,7 +300,7 @@ fn main() {
 <a href="https://docs.rs/autocxx/latest/autocxx/struct.ArgvHolder.html"><code>ArgvHolder</code></a>
 builds the pair from Rust strings and owns the storage C++ is pointed at, so
 keep it alive for as long as C++ keeps the pointer.</p>
-<h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">inline int count_flags(int argc, char** argv) {
     int flags = 0;
     for (int i = 1; i &lt; argc; i++)
@@ -309,7 +309,7 @@ keep it alive for as long as C++ keeps the pointer.</p>
 }
 
 </code></pre>
-<h4 id="rust-1"><a class="header" href="#rust-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 use autocxx::ArgvHolder;

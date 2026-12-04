@@ -251,7 +251,7 @@ There are no setters yet.</li>
 <p>Use <code>.within_unique_ptr()</code> to create objects on the C++ heap. This gives you a <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a> which works well with other autocxx and cxx APIs.</p>
 <p>There is a small disadvantage - <a href="https://docs.rs/cxx/latest/cxx/struct.UniquePtr.html"><code>cxx::UniquePtr&lt;T&gt;</code></a> is able to store <code>NULL</code> values. Therefore, each time you use the resulting object, there is an <code>unwrap()</code> (explicit or implicit). If this bothers you, use the <code>Box</code> option instead which can never be <code>NULL</code>.</p>
 <h3 id="construction-sounds-complicated-do-you-have-a-code-example"><a class="header" href="#construction-sounds-complicated-do-you-have-a-code-example">Construction sounds complicated. Do you have a code example?</a></h3>
-<h4 id="c-header"><a class="header" href="#c-header">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;stdint.h&gt;
 #include &lt;string&gt;
 struct A {
@@ -262,7 +262,7 @@ struct A {
 };
 
 </code></pre>
-<h4 id="rust"><a class="header" href="#rust">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -365,7 +365,7 @@ A plain <a href="https://docs.rs/autocxx/latest/autocxx/macro.generate.html"><co
 gives you an opaque type with no constants on it, which is unlikely to be what
 you wanted. The two rustified styles work with either, since a Rust <code>enum</code> is
 POD regardless.</p>
-<h4 id="c-header-1"><a class="header" href="#c-header-1">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">enum FileFlags : int {
     READ = 1 &lt;&lt; 0,
     WRITE = 1 &lt;&lt; 1,
@@ -374,7 +374,7 @@ POD regardless.</p>
 inline bool is_writable(FileFlags flags) { return flags &amp; FileFlags::WRITE; }
 
 </code></pre>
-<h4 id="rust-1"><a class="header" href="#rust-1">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -411,7 +411,7 @@ not look inside it, so there would be nothing for a derive to work from.
 <code>Default</code> on an enum is refused too: nothing makes one enumerator of a C++ enum
 the default, and a derived <code>Default</code> on an enum with no variant marked
 <code>#[default]</code> does not compile.</p>
-<h4 id="c-header-2"><a class="header" href="#c-header-2">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Point {
     uint32_t x;
@@ -419,7 +419,7 @@ struct Point {
 };
 
 </code></pre>
-<h4 id="rust-2"><a class="header" href="#rust-2">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -520,7 +520,7 @@ directive. As noted, though, these types are currently opaque and fairly
 useless without passing them back and forth to C++, so this is not a commonly
 used facility. It does, however, allow you to give a more descriptive name
 to the type in Rust:</p>
-<h4 id="c-header-3"><a class="header" href="#c-header-3">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;string&gt;
 struct Tapioca {
   std::string yuck;
@@ -538,7 +538,7 @@ inline Tea&lt;Tapioca&gt; prepare() {
 inline void drink(const Tea&lt;Tapioca&gt;&amp;) {}
 
 </code></pre>
-<h4 id="rust-3"><a class="header" href="#rust-3">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
@@ -564,7 +564,7 @@ at. A
 directive naming the <em>template</em> says that it is a smart pointer, and every
 instantiation of it then has a <code>get</code> method answering with a raw pointer to the
 payload:</p>
-<h4 id="c-header-4"><a class="header" href="#c-header-4">C++ header:</a></h4>
+<p><strong>C++ header:</strong></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Milk {
   uint32_t creaminess;
@@ -583,7 +583,7 @@ private:
 inline Jug&lt;Milk&gt; fetch() { return Jug&lt;Milk&gt;(new Milk{7}); }
 
 </code></pre>
-<h4 id="rust-4"><a class="header" href="#rust-4">Rust:</a></h4>
+<p><strong>Rust:</strong></p>
 <pre><code class="language-rust noplayground">
 use autocxx::prelude::*;
 
