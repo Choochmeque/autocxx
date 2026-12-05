@@ -5312,9 +5312,7 @@ impl<'a> FnAnalyzer<'a> {
         let holder = self
             .closure_holders
             .entry(key.clone())
-            .or_insert_with(|| {
-                generated_names::per_bridge(self.config, &format!("AutocxxClosure{next}"))
-            })
+            .or_insert_with(|| generated_names::closure_holder(self.config, next))
             .clone();
         let glue = ClosureGlue {
             holder,

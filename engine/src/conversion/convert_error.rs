@@ -777,6 +777,7 @@ impl ErrorContext {
         let qn = QualifiedName::new(&Namespace::new(), id.clone());
         if known_types().conflicts_with_built_in_type(&qn)
             || generated_names::is_reserved_for_holder_companions(qn.get_final_item())
+            || generated_names::is_reserved_for_closures(qn.get_final_item())
         {
             Some(make_ident(generated_names::companion(
                 qn.get_final_item(),
