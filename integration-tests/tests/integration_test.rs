@@ -3544,6 +3544,91 @@ fn test_map_identity_custom_comparator_binds() {
     );
 }
 
+/// A `std::map` ordered by `std::greater`, `std::less_equal` or
+/// `std::greater_equal`, over the key or transparent, binds as one ordered by
+/// a comparator class of the header's own: `iter`, `len` and `is_empty`, which
+/// never call the comparator, stay; every method taking a key and `new` are
+/// stubs naming the comparator. `std::greater` is a strict weak ordering, so
+/// its maps are filled and iterate in descending order; the other two are
+/// not, so filling a map ordered by one is undefined and their maps stay
+/// empty.
+#[test]
+fn test_map_ordered_by_another_standard_comparator_binds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <map>
+        #include <memory>
+        using Desc = std::map<int32_t, int32_t, std::greater<int32_t>>;
+        using AnyDesc = std::map<int32_t, int32_t, std::greater<>>;
+        using AtMost = std::map<int32_t, int32_t, std::less_equal<int32_t>>;
+        using AtLeast = std::map<int32_t, int32_t, std::greater_equal<int32_t>>;
+        inline std::unique_ptr<Desc> desc() {
+            return std::unique_ptr<Desc>(new Desc{{1, 10}, {3, 30}, {2, 20}});
+        }
+        inline Desc desc_by_value() { return Desc{{5, 50}, {4, 40}}; }
+        inline std::unique_ptr<AnyDesc> any_desc() {
+            return std::unique_ptr<AnyDesc>(new AnyDesc{{1, 10}, {2, 20}});
+        }
+        inline std::unique_ptr<AtMost> at_most() { return std::unique_ptr<AtMost>(new AtMost()); }
+        inline std::unique_ptr<AtLeast> at_least() { return std::unique_ptr<AtLeast>(new AtLeast()); }
+    "};
+    let rs = quote! {
+        let desc = ffi::desc();
+        assert_eq!(desc.len(), 3);
+        assert!(!desc.is_empty());
+        let items: Vec<(i32, i32)> = desc.iter().map(|(k, v)| (k.0, v.0)).collect();
+        assert_eq!(items, vec![(3, 30), (2, 20), (1, 10)]);
+        let by_value: Vec<i32> = ffi::desc_by_value().iter().map(|(k, _)| k.0).collect();
+        assert_eq!(by_value, vec![5, 4]);
+        let any_desc: Vec<i32> = ffi::any_desc().iter().map(|(k, _)| k.0).collect();
+        assert_eq!(any_desc, vec![2, 1]);
+        let at_most = ffi::at_most();
+        assert_eq!(at_most.len(), 0);
+        assert!(at_most.is_empty());
+        assert!(at_most.iter().next().is_none());
+        let at_least = ffi::at_least();
+        assert_eq!(at_least.len(), 0);
+        assert!(at_least.is_empty());
+        assert!(at_least.iter().next().is_none());
+    };
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+    for comparator in [
+        "std::greater<int>",
+        "std::greater<void>",
+        "std::less_equal<int>",
+        "std::greater_equal<int>",
+    ] {
+        let keyed = format!("the comparator `{comparator}` is not std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so the methods taking a key are generated only for the default comparator");
+        for method in [
+            "get",
+            "index_mut",
+            "try_insert",
+            "insert_or_assign",
+            "erase",
+        ] {
+            checks.push(Box::new(MapStubWithheldOwned(method, keyed.clone())));
+        }
+        checks.push(Box::new(MapStubWithheldOwned(
+            "new",
+            format!("the comparator `{comparator}` is not the standard library's default"),
+        )));
+    }
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["desc", "desc_by_value", "any_desc", "at_most", "at_least"],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
 /// An allocator template of the header's own: a user template's
 /// specialization as an argument, which autocxx does not name, so the map is
 /// refused as it always was.
@@ -17412,8 +17497,8 @@ fn map_held_fixtures(case: &HeldMapCase) -> String {
 
 /// Destroying an inner map destroys its functors and needs its hasher
 /// enabled. The outer map gets `new` and `erase` over a standard library
-/// functor specialization other than the default, and over inner `std::unordered_map`s keyed by an
-/// enum or an int. Over a functor class C++ may not destroy, a blocked one
+/// functor specialization other than the default, `std::greater` among them,
+/// and over inner `std::unordered_map`s keyed by an enum or an int. Over a functor class C++ may not destroy, a blocked one
 /// and a class key whose `std::hash` autocxx cannot see is enabled, both are
 /// stubs saying why.
 fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
@@ -17428,9 +17513,6 @@ fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
         case.blocked_inner
     );
     let hash_why = "the hasher `std::hash<nf::Cls>` hashes `nf::Cls`, which the standard library does not hash; autocxx cannot establish that it is enabled";
-    // Specialization completion does not model `std::greater`: the map over
-    // one is an opaque type, with no map surface.
-    checks.push(make_string_absence_finder(vec!["std_greater".to_string()]));
     let class_keyed_inner =
         "std::unordered_map<nf::Cls, int, std::hash<nf::Cls>, std::equal_to<nf::Cls>, std::allocator<std::pair<const nf::Cls, int>>>";
     for (inner, why) in [
@@ -17459,6 +17541,9 @@ fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
             let mut m = ffi::nf::IntKeyed::new();
             assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
             assert_eq!(ffi::nf::int_keyed(&m), 0);
+            let mut m = ffi::nf::Greater::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::greater(&m), 0);
         },
         directives_from_lists(
             &[
