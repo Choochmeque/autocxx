@@ -19,7 +19,7 @@
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
-use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
+use syn::{parse_quote, Type, TypePath};
 
 use crate::conversion::{
     api::{
@@ -29,7 +29,7 @@ use crate::conversion::{
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
-    std_containers::{is_std_string, C_INTEGERS},
+    std_containers::{is_std_string, std_arguments, template_arguments, C_INTEGERS},
     type_helpers::unwrap_const,
     ConvertErrorFromCpp,
 };
@@ -304,7 +304,7 @@ fn construction_checks(
         }
         _ => return Err(unreadable(map)),
     };
-    if !is_std_template(allocator.0, "allocator") {
+    if std_arguments(allocator.0, "allocator").is_none() {
         return Err(functor("allocator", allocator));
     }
     let mut checks = MapConstructionChecks::default();
@@ -422,7 +422,7 @@ fn held_map_checks(
                     checks.functors.push(functor);
                 }
             }
-            _ if is_std_template(ty, "hash") => {
+            _ if std_arguments(ty, "hash").is_some() => {
                 let hashed = match template_arguments(ty).as_slice() {
                     [argument] => cpp_name_parts(argument),
                     _ => None,
@@ -445,7 +445,7 @@ fn held_map_checks(
             }
             _ if STD_FUNCTION_OBJECTS
                 .iter()
-                .any(|template| is_std_template(ty, template)) => {}
+                .any(|template| std_arguments(ty, template).is_some()) => {}
             _ => {
                 return Err(refused(
                     "it is neither a class autocxx generates nor std::less, std::hash, std::equal_to or std::allocator",
@@ -514,17 +514,19 @@ fn destroyed_classes(
             }
             Ok(())
         }
-        Kind::Other if is_std_template(ty, "pair") => match template_arguments(ty).as_slice() {
-            [first, second] => {
-                for member in [first, second] {
-                    let (member, member_spelling) = cpp_name_parts(member)
-                        .ok_or_else(|| undestroyable("its member types cannot be read"))?;
-                    destroyed_classes(member, &member_spelling, checks)?;
+        Kind::Other if std_arguments(ty, "pair").is_some() => {
+            match template_arguments(ty).as_slice() {
+                [first, second] => {
+                    for member in [first, second] {
+                        let (member, member_spelling) = cpp_name_parts(member)
+                            .ok_or_else(|| undestroyable("its member types cannot be read"))?;
+                        destroyed_classes(member, &member_spelling, checks)?;
+                    }
+                    Ok(())
                 }
-                Ok(())
+                _ => Err(undestroyable("its member types cannot be read")),
             }
-            _ => Err(undestroyable("its member types cannot be read")),
-        },
+        }
         Kind::Other => match ty {
             Type::Path(typ) if typ.qself.is_none() => match unwrap_const(typ) {
                 Some(unqualified) => {
@@ -545,20 +547,11 @@ fn destroyed_classes(
 const OTHER_DESTROYED: &str =
     "it is not a built-in type, std::string, std::vector, std::pair, a const type or a class";
 
-/// Whether `ty` is `std::<template><…>`.
-fn is_std_template(ty: &Type, template: &str) -> bool {
-    matches!(ty, Type::Path(typ) if typ.qself.is_none()
-        && typ.path.segments.iter().map(|s| s.ident.to_string()).eq(["root", "std", template]))
-}
-
 /// Whether `functor` is `std::<template><Key>` or the transparent
 /// `std::<template><void>`.
 fn is_std_functor(functor: &Type, template: &str, key_cpp: &str) -> bool {
-    if !is_std_template(functor, template) {
-        return false;
-    }
-    match template_arguments(functor).as_slice() {
-        [argument] => match cpp_name_parts(argument) {
+    match std_arguments(functor, template).as_deref() {
+        Some([argument]) => match cpp_name_parts(argument) {
             Some((_, argument_cpp)) if argument_cpp == key_cpp => true,
             Some((Type::Path(TypePath { path, .. }), _)) => {
                 path.segments.last().is_some_and(|s| s.ident == "c_void")
@@ -571,9 +564,8 @@ fn is_std_functor(functor: &Type, template: &str, key_cpp: &str) -> bool {
 
 /// Whether `functor` is the transparent `std::<template><void>`.
 fn is_transparent(functor: &Type, template: &str) -> bool {
-    is_std_template(functor, template)
-        && matches!(template_arguments(functor).as_slice(),
-            [argument] if cpp_name_parts(argument).is_some_and(|(argument, spelling)| is_void(argument, &spelling)))
+    matches!(std_arguments(functor, template).as_deref(),
+            Some([argument]) if cpp_name_parts(argument).is_some_and(|(argument, spelling)| is_void(argument, &spelling)))
 }
 
 /// Whether a completed argument `ty`, spelled `spelling`, is the builtin
@@ -791,19 +783,9 @@ fn check_comparator(
     key_cpp: &str,
 ) -> Result<(), MapLookupRefusal> {
     let refused = || MapLookupRefusal::UserComparator(comparator_cpp.to_string());
-    let Type::Path(typ) = comparator else {
+    let Some(arguments) = std_arguments(comparator, "less") else {
         return Err(refused());
     };
-    let idents: Vec<String> = typ
-        .path
-        .segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect();
-    if typ.qself.is_some() || idents != ["root", "std", "less"] {
-        return Err(refused());
-    }
-    let arguments = template_arguments(comparator);
     let [argument] = arguments.as_slice() else {
         return Err(refused());
     };
@@ -830,42 +812,12 @@ fn check_default_functor(
     key_cpp: &str,
 ) -> Result<(), String> {
     let refused = || functor_cpp.to_string();
-    let Type::Path(typ) = functor else {
-        return Err(refused());
-    };
-    let idents: Vec<String> = typ
-        .path
-        .segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect();
-    if typ.qself.is_some() || idents != ["root", "std", template] {
-        return Err(refused());
-    }
-    match template_arguments(functor).as_slice() {
-        [argument] => match cpp_name_parts(argument) {
+    match std_arguments(functor, template).as_deref() {
+        Some([argument]) => match cpp_name_parts(argument) {
             Some((_, argument_cpp)) if argument_cpp == key_cpp => Ok(()),
             _ => Err(refused()),
         },
         _ => Err(refused()),
-    }
-}
-
-/// The type arguments of the last segment of `ty`.
-fn template_arguments(ty: &Type) -> Vec<&Type> {
-    let Type::Path(typ) = ty else {
-        return Vec::new();
-    };
-    match typ.path.segments.last().map(|s| &s.arguments) {
-        Some(PathArguments::AngleBracketed(args)) => args
-            .args
-            .iter()
-            .filter_map(|arg| match arg {
-                GenericArgument::Type(ty) => Some(ty),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
     }
 }
 

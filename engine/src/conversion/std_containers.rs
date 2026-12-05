@@ -1051,7 +1051,7 @@ fn spelled(ty: &Type) -> (&Type, String) {
 
 /// The type arguments of `ty`, if it is `std::<template>` with or without
 /// any.
-fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
+pub(crate) fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
     let Type::Path(typ) = ty else {
         return None;
     };
@@ -1065,7 +1065,15 @@ fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
     {
         return None;
     }
-    Some(match &typ.path.segments.last().map(|s| &s.arguments) {
+    Some(template_arguments(ty))
+}
+
+/// The type arguments of the last segment of `ty`.
+pub(crate) fn template_arguments(ty: &Type) -> Vec<&Type> {
+    let Type::Path(typ) = ty else {
+        return Vec::new();
+    };
+    match typ.path.segments.last().map(|s| &s.arguments) {
         Some(PathArguments::AngleBracketed(args)) => args
             .args
             .iter()
@@ -1075,7 +1083,7 @@ fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
             })
             .collect(),
         _ => Vec::new(),
-    })
+    }
 }
 
 /// Whether the allocator of `rs_definition`, an instantiation of
