@@ -906,7 +906,8 @@ what else the directive does and refuses.
 
 Under `safety!(unsafe_references_wrapped)` C++ references pass between Rust and
 C++ as `CppRef`. The methods taking a key take the key as a plain Rust
-reference. `iter` hands out plain references into the map. So every method but
+reference: `&K`, or for a `std::string` key an `autocxx::StringParam`, which
+only references implement. `iter` hands out plain references into the map. So every method but
 `len`, `is_empty` and `new` is withheld under this policy, each stub saying
 which of these applies. The exception is `iter` over a map whose key and mapped
 type are both enums: it copies both out, so it exists. `get_str` is absent with

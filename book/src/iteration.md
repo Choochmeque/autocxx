@@ -290,11 +290,14 @@ fn main() {
 
 `contains` and `count` hand out no reference and read no element, so neither
 depends on the element: a multimap whose mapped class the block does not bind
-has them, and `safety!(unsafe_references_wrapped)` keeps them. `get_all` hands
-out what `iter` does and is withheld wherever `iter` is, its note saying why
-`iter` is. All three are
-withheld, with a note in the container's documentation as for `iter`, where:
+has them. `get_all` hands out what `iter` does and is withheld wherever `iter`
+is, its note saying why `iter` is. All three are withheld, with a note in the
+container's documentation as for `iter`, where:
 
+* the policy is `safety!(unsafe_references_wrapped)`: each takes its key as a
+  plain Rust reference, `&K` or, for a `std::string` key, an
+  `autocxx::StringParam`, which only references implement. So they are
+  withheld, as a map's methods taking a key are. `len` and `is_empty` stay;
 * the key is a class, an enum, a floating-point type, a pointer or `char`;
 * the comparator is not `std::less` of the key type, the hasher not
   `std::hash` of it or the key equality not `std::equal_to` of it. That
