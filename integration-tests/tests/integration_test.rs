@@ -14442,17 +14442,27 @@ fn check_map_over_a_class_from_another_block(container: &str) {
 }
 
 /// A map over an enum another `include_cpp!` block generates and this one
-/// imports with `extern_cpp_type!`, as its mapped type or its key, binds with
-/// the methods handing either out withheld, saying why.
+/// imports with `extern_cpp_type!`, as its mapped type or its key, copies the
+/// enum out and checks it as for an enum the block generates: lookups,
+/// iteration, changes and `new` work, and a value C++ stored which is no
+/// enumerator panics, naming it.
 #[test]
-fn test_map_over_an_enum_from_another_block_withholds_its_lookups() {
+fn test_map_over_an_enum_from_another_block() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <map>
-        enum class E : uint32_t { A, B };
+        #include <unordered_map>
+        enum class E : uint32_t { A, B, C };
         inline uint32_t raw(E e) { return static_cast<uint32_t>(e); }
-        inline std::map<int, E> valued() { return std::map<int, E>{{1, E::B}}; }
-        inline std::map<E, int> keyed() { return std::map<E, int>{{E::A, 2}}; }
+        inline std::map<int32_t, E> valued() { return std::map<int32_t, E>{{1, E::B}, {2, E::C}}; }
+        inline std::map<E, int32_t> keyed() { return std::map<E, int32_t>{{E::A, 2}, {E::C, 5}}; }
+        inline std::unordered_map<E, E> both() { return std::unordered_map<E, E>{{E::B, E::A}}; }
+        inline void store_raw(std::map<int32_t, E>& m, int32_t key, uint32_t value) {
+            m[key] = static_cast<E>(value);
+        }
+        inline void store_raw_key(std::map<E, int32_t>& m, uint32_t key) {
+            m[static_cast<E>(key)] = 0;
+        }
     "};
     let hexathorpe = Token![#](Span::call_site());
     let rs = quote! {
@@ -14463,6 +14473,9 @@ fn test_map_over_an_enum_from_another_block_withholds_its_lookups() {
             safety!(unsafe_ffi)
             generate!("valued")
             generate!("keyed")
+            generate!("both")
+            generate!("store_raw")
+            generate!("store_raw_key")
             extern_cpp_type!("E", crate::ffi::E)
         }
         include_cpp! {
@@ -14471,25 +14484,55 @@ fn test_map_over_an_enum_from_another_block_withholds_its_lookups() {
             generate!("E")
             generate!("raw")
         }
+        fn panic_message(f: impl FnOnce()) -> String {
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+                .expect_err("no panic");
+            payload.downcast_ref::<String>().expect("a formatted message").clone()
+        }
         fn main() {
-            assert_eq!(ffi2::valued().len(), 1);
-            assert_eq!(ffi2::keyed().len(), 1);
-            assert_eq!(ffi::raw(ffi::E::B), 1);
+            use autocxx::c_int;
+            use ffi::E;
+            let mut valued = ffi2::valued();
+            assert!(valued.get_copied(&c_int(2)) == Some(E::C));
+            assert!(valued.get_copied(&c_int(3)).is_none());
+            assert!(valued.pin_mut().try_insert(&c_int(3), E::A));
+            assert!(valued.pin_mut().erase(&c_int(1)));
+            let items: Vec<(i32, E)> = valued.iter().map(|(k, v)| (k.0, v)).collect();
+            assert!(items == vec![(2, E::C), (3, E::A)]);
+
+            let mut keyed = ffi2::keyed();
+            assert_eq!(keyed.get(&E::C).map(|v| v.0), Some(5));
+            assert!(keyed.get(&E::B).is_none());
+            assert!(keyed.pin_mut().insert_or_assign(&E::B, c_int(7)));
+            let items: Vec<(E, i32)> = keyed.iter().map(|(k, v)| (k, v.0)).collect();
+            assert!(items == vec![(E::A, 2), (E::B, 7), (E::C, 5)]);
+
+            let both = ffi2::both();
+            assert!(both.get_copied(&E::B) == Some(E::A));
+            let items: Vec<(E, E)> = both.iter().collect();
+            assert!(items == vec![(E::B, E::A)]);
+            assert_eq!(ffi::raw(E::B), 1);
+
+            let mut fresh = ffi2::std_map_E_int_std_less_E_std_allocator_std_pair_const_E_int_AutocxxConcrete::new();
+            assert!(fresh.pin_mut().try_insert(&E::C, c_int(3)));
+            assert_eq!(fresh.get(&E::C).map(|v| v.0), Some(3));
+            let mut ufresh = ffi2::std_unordered_map_E_E_std_hash_E_std_equal_to_E_std_allocator_std_pair_const_E_E_AutocxxConcrete::new();
+            assert!(ufresh.pin_mut().try_insert(&E::A, E::C));
+            assert!(ufresh.get_copied(&E::A) == Some(E::C));
+
+            ffi2::store_raw(valued.pin_mut(), 9, 99);
+            let expected = "C++ stored 99 in a `E`, which is not one of its enumerators";
+            assert_eq!(panic_message(|| { valued.get_copied(&c_int(9)); }), expected);
+            assert_eq!(panic_message(|| { valued.iter().for_each(drop); }), expected);
+            assert!(valued.get_copied(&c_int(2)) == Some(E::C));
+            ffi2::store_raw_key(keyed.pin_mut(), 42);
+            assert_eq!(
+                panic_message(|| { keyed.iter().for_each(drop); }),
+                "C++ stored 42 in a `E`, which is not one of its enumerators"
+            );
         }
     };
-    let mut checks: Vec<autocxx_integration_tests::CodeChecker> =
-        vec![Box::new(NoBridgeSymbolTwice)];
-    for method in ["get", "iter"] {
-        checks.push(Box::new(MapStubWithheld(
-            method,
-            "the mapped type `E` is an enum this block imports with extern_cpp_type!; no reference to an enum is handed out; copying one out and checking it needs the enum generated in this block",
-        )));
-        checks.push(Box::new(MapStubWithheld(
-            method,
-            "the key type `E` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys",
-        )));
-    }
-    do_run_test_manual("", hdr, rs, None, Some(make_checks(checks))).unwrap();
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
 }
 
 /// A null string key panics before the moved value is released, so the value
