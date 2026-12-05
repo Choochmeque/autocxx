@@ -38027,6 +38027,27 @@ fn test_extern_cpp_type_namespace() {
     do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
+/// `extern_cpp_type!` naming a class template instantiation is refused with a
+/// message saying what the directive takes.
+#[test]
+fn test_extern_cpp_type_template_arguments_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Interval { T lo; T hi; };
+        inline int32_t fx_width(const fx_Interval<int32_t>& i) { return i.hi - i.lo; }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("fx_width")
+            extern_cpp_type!("fx_Interval<int32_t>", crate::fx_Interval_int32_t)
+        },
+        "extern_cpp_type!(\"fx_Interval<int32_t>\") names an instantiation of a class template",
+    );
+}
+
 #[test]
 /// Tests `extern_cpp_type!` pointing at an `ExternType` the user wrote out by
 /// hand, rather than one another `include_cpp!` generated.
