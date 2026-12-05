@@ -66,11 +66,13 @@ arrives in:
 
 * `std::set` and `std::multiset`;
 * `std::unordered_set` and `std::unordered_multiset`;
-* `std::list`, `std::deque` and `std::forward_list`.
+* `std::list`, `std::deque` and `std::forward_list`;
+* `std::multimap` and `std::unordered_multimap`.
 
-The element is the first template argument. The comparator, hash, key equality
-and allocator may be anything: they stay part of the container's type and
-iteration never looks at them.
+The element is the first template argument, except for the two multimaps:
+their element is the pair `std::pair<const K, V>` of their first two
+arguments. The comparator, hash, key equality and allocator may be anything:
+they stay part of the container's type and iteration never looks at them.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -119,7 +121,9 @@ fn main() {
 Items are shared references to the elements the container holds, of the types
 [Items](#items) lists. An element which is itself one of these containers
 arrives as that container's own type and iterates in turn:
-`std::list<std::set<Item>>` yields `&` the type a `std::set<Item>` gets.
+`std::list<std::set<Item>>` yields `&` the type a `std::set<Item>` gets. An
+element which is a `std::pair` arrives as the pair's type, with `first()` and
+`second()`.
 
 No promise is asked of you. An item borrows the container: Rust can change or
 destroy the container only through `Pin<&mut>` or by dropping its owner. The
@@ -129,6 +133,32 @@ hands out. Nothing else moves an element of these containers: an element of a
 `std::deque` stays put because nothing which invalidates element storage can
 run during the borrow. A rehash of an unordered container cannot run either.
 It would invalidate only the cursor.
+
+### Multimaps
+
+A multimap's items are its entries, every entry of a key that has several,
+each a `&` to the `std::pair<const K, V>` it holds. That is the Rust type a
+signature spelling `std::pair<const K, V>` gets, through any typedef and
+`std::string` included, so an item can be passed to a C++ function taking the
+entry. A pointer key is `K* const` in the entry: its `first()` is withheld as
+any pointer member's is, and `second()` stands. `first()` and
+`second()` read its key and value, as [`std::pair`](cpp_types.md#stdpair)
+describes:
+
+```rust,ignore
+for entry in inventory.by_shelf() {
+    let shelf: &autocxx::c_int = entry.first();
+    let item: &ffi::Item = entry.second();
+    ffi::audit(entry);
+}
+```
+
+A multimap is not a map here: it has no `get`, no insertion and no erasure,
+and its items are pairs rather than `(&K, &V)`. Iteration does not depend on
+the value class being bound in the block. Where it is not, the items have
+`first()` alone and the pair's documentation says how to get `second()`.
+
+### Withheld iteration
 
 Iteration is left out, never refused, where it cannot be generated. The
 container stays as usable as it was and its documentation says what is
@@ -147,6 +177,13 @@ missing and why:
 * `safety!(unsafe_references_wrapped)`;
 * a container whose binding already has a method called `iter`.
 
+Iterating a container, or reading a pair's member, needs the C++ definition of
+the element or the pair. A header which names a container or pair only by
+pointer, over a type whose instantiation does not compile, builds without
+that definition. With these operations generated the build fails instead,
+with the compiler's error for that instantiation. Such a type is not one a
+program can use: fix the instantiation or `block!` what names it.
+
 ### Size
 
 These containers also get `len` and `is_empty`, from `size()` and `empty()`.
@@ -160,6 +197,7 @@ iterator counts down as items are taken, so `collect` allocates once.
 | `std::unordered_set`, `std::unordered_multiset` | yes | yes | yes | yes |
 | `std::list`, `std::deque` | yes | yes | yes | yes |
 | `std::forward_list` | yes | no | yes | no |
+| `std::multimap`, `std::unordered_multimap` | yes | yes | yes | yes |
 
 Size does not depend on what the element is: a `std::set` of enums has `len`
 and `is_empty` but no `iter`. Size is withheld, with a note in the container's
@@ -183,7 +221,6 @@ These are not in the list, each for its reason:
   which iterate already;
 * `std::map` and `std::unordered_map` have methods of their own: see
   [Maps](maps.md);
-* the elements of `std::multimap` and `std::unordered_multimap` are pairs;
 * `std::queue`, `std::stack` and `std::priority_queue` have no `begin` and
   `end`;
 * `std::span` and `std::initializer_list` view storage they do not own, so
@@ -284,7 +321,17 @@ Nothing is copied. A range whose `const` iterator yields `T&` rather than
 * a class, or a typedef of one, which autocxx binds;
 * `std::string`, which arrives as `cxx::CxxString`;
 * `bool`, an integer type, `float` or `double`. An integer type arrives as the
-  type autocxx gives it in a function signature: `int` is `autocxx::c_int`.
+  type autocxx gives it in a function signature: `int` is `autocxx::c_int`;
+* a `std::pair`, which arrives as the pair's type with `first()` and
+  `second()`, as [`std::pair`](cpp_types.md#stdpair) describes. The item is
+  still the C++ object, so it can be passed to a C++ function taking the pair:
+
+```rust,ignore
+for entry in ledger.iter() {
+    let key: &autocxx::c_int = entry.first();
+    ffi::record(entry);
+}
+```
 
 C++ reports an integer element without its typedef. A range of `uint32_t`
 therefore yields `&autocxx::c_uint`, not `&u32`. `.copied()` gives the
