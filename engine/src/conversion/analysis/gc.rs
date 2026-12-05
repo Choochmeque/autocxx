@@ -169,7 +169,10 @@ fn retain_std_container_elements(
 }
 
 /// Whether binding `api` in this block as well as in another defines nothing
-/// twice.
+/// twice and owns nothing: a completed instantiation, which gets no
+/// smart-pointer support of its own, or a type another block binds. Any
+/// other concrete type is named per bridge too, but brings `UniquePtr`
+/// support which instantiates its destructor.
 fn binds_alike_in_every_block(api: &Api<FnPhase>) -> bool {
     matches!(
         api,

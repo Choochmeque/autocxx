@@ -180,7 +180,7 @@ impl<'a> ParseBindgen<'a> {
                         // are - which is the same thing `instantiable!` says
                         // about a typedef whose target autocxx could not see.
                         incomplete_argument: None,
-                        provenance: ConcreteProvenance::Written,
+                        provenance: ConcreteProvenance::Directive,
                         std_container: None,
                     }
                 }),
