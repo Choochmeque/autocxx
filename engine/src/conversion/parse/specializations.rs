@@ -623,6 +623,9 @@ const STD_TEMPLATES: &[(&str, usize)] = &[
     ("char_traits", 1),
     ("allocator", 1),
     ("less", 1),
+    ("greater", 1),
+    ("less_equal", 1),
+    ("greater_equal", 1),
     ("pair", 2),
     ("vector", 2),
 ];
@@ -809,7 +812,7 @@ fn expected_spelling(
                 [std, os, raw, builtin] if std == "std" && os == "os" && raw == "raw" => {
                     if builtin == "c_void" {
                         let transparent = match within {
-                            Some("less") => true,
+                            Some("less" | "greater" | "less_equal" | "greater_equal") => true,
                             Some("equal_to") => unordered,
                             _ => false,
                         };
@@ -1752,6 +1755,28 @@ mod tests {
             &[std_int_functor("equal_to", "void")]
         ));
         assert!(completed_map("map", &[std_int_functor("less", "void")]));
+    }
+
+    /// The standard library's other ordering function objects are allowed as
+    /// a comparator, over the key or transparent; a user template is not.
+    #[test]
+    fn standard_ordering_functors_are_completed() {
+        for template in ["greater", "less_equal", "greater_equal"] {
+            for argument in ["int", "void"] {
+                assert!(
+                    completed_map("map", &[std_int_functor(template, argument)]),
+                    "{template}<{argument}>"
+                );
+            }
+        }
+        assert!(!completed_map(
+            "map",
+            &[std_int_functor("not_equal_to", "int")]
+        ));
+        let user = "__bindgen_marker_CppName<__bindgen_marker_Specialization<root::Desc, \
+             (__bindgen_marker_CppName<::std::os::raw::c_int, \"int\">,)>, \"Desc<int>\">"
+            .to_string();
+        assert!(!completed_map("map", &[user]));
     }
 
     /// `std::hash` and `std::equal_to` are allowed in a `std::unordered_map`'s

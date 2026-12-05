@@ -381,7 +381,14 @@ fn destruction_checks(
 /// The standard library templates a bound map's functor or allocator can
 /// specialize besides `std::hash`, each of which C++ can destroy whatever it
 /// is specialized over. A map over any other is not bound.
-const STD_FUNCTION_OBJECTS: &[&str] = &["less", "equal_to", "allocator"];
+const STD_FUNCTION_OBJECTS: &[&str] = &[
+    "less",
+    "greater",
+    "less_equal",
+    "greater_equal",
+    "equal_to",
+    "allocator",
+];
 
 /// Adds to `checks` what destroying the held `container` specialization
 /// `map`, spelled `spelling`, waits on beyond its key and mapped type: every
@@ -2737,8 +2744,8 @@ mod tests {
             ordered_new(&int(), &by_long, &less(&int()), &allocator()),
             MapConstruction::Generated
         ));
-        // Specialization completion leaves a map over `std::greater` unbound;
-        // were one to reach here it would be refused, not guessed at.
+        // `std::greater`, as any standard ordering function object, C++ can
+        // destroy whatever it is specialized over.
         let greater: Type = parse_quote! {
             __bindgen_marker_CppName<root::std::greater<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::greater<int>">
         };
@@ -2746,10 +2753,10 @@ mod tests {
         let descending: Type = parse_quote! {
             __bindgen_marker_CppName<#descending, "std::map<int, int, std::greater<int>>">
         };
-        assert!(
-            refusal_text(ordered_new(&int(), &descending, &less(&int()), &allocator()))
-                .starts_with("destroying a `std::map<int, int, std::greater<int>>` destroys its comparator `std::greater<int>`")
-        );
+        assert!(matches!(
+            ordered_new(&int(), &descending, &less(&int()), &allocator()),
+            MapConstruction::Generated
+        ));
         let my_cmp: Type = parse_quote! {
             __bindgen_marker_CppName<root::MyCmp<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "MyCmp<int>">
         };
