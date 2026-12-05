@@ -19,9 +19,10 @@ mod utils;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
-    ContainerLookup, ContainerSize, IterableEntry, IterableOrigin, Iterables, KeyedShim,
-    PairAccessors,
+    ContainerLookup, ContainerMutation, ContainerSize, IterableEntry, IterableOrigin, Iterables,
+    KeyedShim, PairAccessors,
 };
+use crate::conversion::std_containers::{Mutator, Operand};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -377,6 +378,9 @@ impl<'a> RsCodeGenerator<'a> {
                 }
                 if let Some(lookup) = self.iterables.lookup_of(&name) {
                     self.generate_container_lookup(&name, lookup, &mut gen);
+                }
+                if let Some(mutation) = self.iterables.mutation_of(&name) {
+                    self.generate_container_mutation(&name, mutation, &mut gen);
                 }
                 ((name, gen), more_cpp_needed)
             })
@@ -880,7 +884,7 @@ impl<'a> RsCodeGenerator<'a> {
                         #[doc(hidden)]
                         fn #str_id(container: &#bridge_range, key: &str) -> #bridge_returns;
                     });
-                    string_param_call(&id, &str_id, quote! {})
+                    string_param_call(quote! { key }, &id, &str_id, quote! {})
                 }
                 None => quote! { cxxbridge::#id(self, key) },
             };
@@ -1006,6 +1010,161 @@ impl<'a> RsCodeGenerator<'a> {
                      policy. {storage} One C++ allocation per call, for the cursor."
                 )),
             );
+        }
+        result.output_mod_items.push(parse_quote! {
+            impl #id {
+                #(#methods)*
+            }
+        });
+    }
+
+    /// The methods changing a standard container, beside it in its
+    /// namespace's mod, each through `Pin<&mut Self>`. A `std::string` key is
+    /// any `autocxx::StringParam`, as for the methods looking one up.
+    fn generate_container_mutation(
+        &self,
+        range: &QualifiedName,
+        mutation: &ContainerMutation,
+        result: &mut RsCodegenResult,
+    ) {
+        let id = range.get_final_ident();
+        let bridge_range = self.bridge_type_names.get(range);
+        let container = mutation.container.cpp_name();
+        let string = mutation.operand.as_ref().is_some_and(|(_, string)| *string);
+        let mut methods: Vec<ImplItem> = Vec::new();
+        for (mutator, shim) in &mutation.mutators {
+            let multi = mutation.container.is_multi();
+            let (returns, bridge_returns, doc): (Option<Type>, Option<Type>, String) = match mutator
+            {
+                Mutator::TryInsert => (
+                    Some(parse_quote! { ::core::primitive::bool }),
+                    Some(parse_quote! { bool }),
+                    format!(
+                        " Inserts `value` if no element is equal to it, and answers whether it \
+                         did: one `{container}::insert`. An element already there stays as it \
+                         is."
+                    ),
+                ),
+                Mutator::Insert => (
+                    None,
+                    None,
+                    format!(
+                        " Inserts `value`, beside any element equal to it: one \
+                         `{container}::emplace`."
+                    ),
+                ),
+                Mutator::Erase if multi => (
+                    Some(parse_quote! { ::core::primitive::usize }),
+                    Some(parse_quote! { usize }),
+                    format!(
+                        " Removes and destroys every element whose key is `key`, and answers \
+                         how many there were: one `{container}::erase`, clamped to \
+                         `usize::MAX` as `len` is."
+                    ),
+                ),
+                Mutator::Erase => (
+                    Some(parse_quote! { ::core::primitive::bool }),
+                    Some(parse_quote! { bool }),
+                    format!(
+                        " Removes and destroys the element whose key is `key`, and answers \
+                         whether there was one: one `{container}::erase`."
+                    ),
+                ),
+                Mutator::Clear => (
+                    None,
+                    None,
+                    format!(" Removes and destroys every element: one `{container}::clear`."),
+                ),
+            };
+            let returns = returns.map(|returns| quote! { -> #returns });
+            let bridge_returns = bridge_returns.map(|returns| quote! { -> #returns });
+            let method = make_ident(mutator.method());
+            let shim_id = make_ident(&shim.shim);
+            // Each shim takes the container as `T&`, which cxx's `Pin<&mut T>`
+            // stands for: the exclusive borrow `self` holds, so no reference
+            // Rust handed out into the container is live across the call.
+            let (param, param_ty, bridge_param, str_param, doc) =
+                match (mutator.operand(), &mutation.operand) {
+                    (Some(operand), Some((ty, _))) => {
+                        let bridge_ty = unqualify_type(ty.clone(), self.bridge_type_names);
+                        let (param, param_ty, bridge_param, str_doc): (
+                            TokenStream,
+                            Type,
+                            TokenStream,
+                            String,
+                        ) = match operand {
+                            Operand::Inserted if string => (
+                                quote! { value },
+                                parse_quote! { impl autocxx::StringParam },
+                                quote! { value: &#bridge_ty },
+                                container_string_value_doc(),
+                            ),
+                            Operand::Inserted => (
+                                quote! { value },
+                                ty.clone(),
+                                quote! { value: #bridge_ty },
+                                String::new(),
+                            ),
+                            Operand::Looked if string => (
+                                quote! { key },
+                                parse_quote! { impl autocxx::StringParam },
+                                quote! { key: &#bridge_ty },
+                                map_string_key_doc(),
+                            ),
+                            Operand::Looked => (
+                                quote! { key },
+                                parse_quote! { &#ty },
+                                quote! { key: &#bridge_ty },
+                                String::new(),
+                            ),
+                        };
+                        let str_param = quote! { #param: &str };
+                        let doc = if str_doc.is_empty() {
+                            doc
+                        } else {
+                            format!("{doc}\n\n{str_doc}")
+                        };
+                        (
+                            Some(param),
+                            Some(param_ty),
+                            Some(bridge_param),
+                            Some(str_param),
+                            doc,
+                        )
+                    }
+                    _ => (None, None, None, None, doc),
+                };
+            let bridge_params = bridge_param.iter();
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #shim_id(container: Pin<&mut #bridge_range> #(, #bridge_params)*) #bridge_returns;
+            });
+            let call = match (&shim.str_shim, &param) {
+                (Some(str_shim), Some(param)) => {
+                    let str_id = make_ident(str_shim);
+                    let str_params = str_param.iter();
+                    result.extern_c_mod_items.push(parse_quote! {
+                        #[doc(hidden)]
+                        fn #str_id(container: Pin<&mut #bridge_range> #(, #str_params)*) #bridge_returns;
+                    });
+                    string_param_call(param.clone(), &shim_id, &str_id, quote! {})
+                }
+                _ => {
+                    let args = param.iter();
+                    quote! { cxxbridge::#shim_id(self #(, #args)*) }
+                }
+            };
+            let doc = format!("{doc}\n\n{}", container_mutation_doc(mutator.method()));
+            let params = param
+                .iter()
+                .zip(param_ty.iter())
+                .map(|(param, ty)| quote! { , #param: #ty });
+            methods.push(parse_quote! {
+                #[doc = #doc]
+                pub fn #method(self: ::core::pin::Pin<&mut Self> #(#params)*) #returns {
+                    #call
+                }
+            });
         }
         result.output_mod_items.push(parse_quote! {
             impl #id {
@@ -2507,7 +2666,7 @@ impl<'a> RsCodeGenerator<'a> {
             let id = make_ident(shim.cpp_name(name, self.config));
             if string_key {
                 let str_id = make_ident(str_shim.cpp_name(name, self.config));
-                string_param_call(&id, &str_id, rest)
+                string_param_call(quote! { key }, &id, &str_id, rest)
             } else {
                 quote! { cxxbridge::#id(self, key #rest) }
             }
@@ -4389,20 +4548,44 @@ fn map_get_str_doc() -> String {
         .to_string()
 }
 
-/// A call passing `key`, an `autocxx::StringParam`, and `rest`: a C++ string
-/// to the shim `id` taking `key_type`, a Rust string to its `_str` twin
-/// `str_id`.
+/// A call passing `param`, an `autocxx::StringParam`, and `rest`: a C++
+/// string to the shim `id` taking `key_type`, a Rust string to its `_str`
+/// twin `str_id`.
 fn string_param_call(
+    param: TokenStream,
     id: &crate::minisyn::Ident,
     str_id: &crate::minisyn::Ident,
     rest: TokenStream,
 ) -> TokenStream {
     quote! {
-        match autocxx::StringParam::string_form(&key) {
-            autocxx::StringForm::Cxx(key) => cxxbridge::#id(self, key #rest),
-            autocxx::StringForm::Str(key) => cxxbridge::#str_id(self, key #rest),
+        match autocxx::StringParam::string_form(&#param) {
+            autocxx::StringForm::Cxx(#param) => cxxbridge::#id(self, #param #rest),
+            autocxx::StringForm::Str(#param) => cxxbridge::#str_id(self, #param #rest),
         }
     }
+}
+
+fn container_string_value_doc() -> String {
+    "`value` is an [`autocxx::StringParam`]. A C++ string (`&CxxString`, or \
+     `&v` for `v` from `cxx::let_cxx_string!`) is copied into the container \
+     and left as it was. From a Rust string (`&str`, `&String`) the element \
+     is built from its bytes, NUL bytes included."
+        .to_string()
+}
+
+/// What every method changing a standard container says of borrows and
+/// exceptions.
+fn container_mutation_doc(method: &str) -> String {
+    format!(
+        "Needs the container pinned: `container.as_mut().{method}(..)` on a \
+         `Pin<&mut>`, or `container.pin_mut().{method}(..)` through a \
+         `UniquePtr`. No reference Rust handed out into the container - an \
+         item of `iter` or `get_all`, a pair's member - can be live across the \
+         call. C++ references and raw pointers into the container are yours to \
+         keep from use after it changes, as for every reference autocxx hands \
+         out. The shim is `noexcept`: if allocating or anything else C++ runs \
+         throws, the process terminates."
+    )
 }
 
 fn map_string_key_doc() -> String {
