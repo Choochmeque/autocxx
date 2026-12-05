@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a0825897.js";
+            window.path_to_searchindex_js = "searchindex-adc51e29.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -217,6 +217,14 @@ fn main() {
 wraps, so <code>println!("{}", ffi::some_count())</code> works without reaching for <code>.0</code>.
 A character type such as <code>c_uchar</code> prints its value as a number, which is what
 the wrapped type is.</p>
+<p>The integer newtypes also compute and compare as the integer they wrap, so
+values returned from C++ need no <code>.0</code> there either: <code>ffi::f() + ffi::g()</code>,
+<code>count -= c_int(1)</code>, <code>flags &amp; c_uint(0x30)</code>, <code>mask &gt;&gt; 4</code> and <code>-delta</code> all work,
+as do <code>==</code>, <code>&lt;</code> and <code>sort()</code> between two of them. Comparing with a plain
+integer is written <code>ffi::count() &gt; 3.into()</code> or <code>ffi::count().0 &gt; 3</code>. An operator does exactly what the wrapped
+integer’s does, so overflow panics in a debug build and wraps in a release one.
+Every integer newtype here has them, including the fixed-width ones below;
+<code>c_uchar</code> and the character types further down do not.</p>
 <h2 id="inside-a-unique_ptr"><a class="header" href="#inside-a-unique_ptr">Inside a <code>unique_ptr</code></a></h2>
 <p><code>cxx</code> will not put one of its own integer types inside a <code>UniquePtr</code>, so a
 <code>std::unique_ptr&lt;uint32_t&gt;</code> arrives as a <code>UniquePtr&lt;autocxx::c_u32&gt;</code> rather
