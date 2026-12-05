@@ -331,23 +331,30 @@ Any of these, or a container of your own, can still be walked through
 ### Changing a container
 
 These containers also change through `Pin<&mut Self>`. `K` is the key
-[Looking up a key](#looking-up-a-key) takes:
+[Looking up a key](#looking-up-a-key) takes. `T` is a sequence's element where
+it is `bool`, an integer type other than `char`, `float`, `double` or
+`std::string`:
 
 | Container | Methods |
 |---|---|
 | `std::set`, `std::unordered_set` | `try_insert(K) -> bool`, `erase(&K) -> bool`, `clear()` |
 | `std::multiset`, `std::unordered_multiset` | `insert(K)`, `erase(&K) -> usize`, `clear()` |
 | `std::multimap`, `std::unordered_multimap` | `erase(&K) -> usize`, `clear()` |
-| `std::list`, `std::deque`, `std::forward_list` | `clear()` |
+| `std::list`, `std::deque` | `push_back(T)`, `push_front(T)`, `pop_back() -> bool`, `pop_front() -> bool`, `clear()` |
+| `std::forward_list` | `push_front(T)`, `pop_front() -> bool`, `clear()` |
 
 `try_insert` adds the key unless an element equal to it is there and says
 whether it added it. An element already there is left as it is. `insert` adds
 the key beside any equal ones. `erase` removes and destroys every element with
 the key. It says how many there were, clamped as `len` is, or for a set
-whether there was one. `clear` removes and destroys every element. Methods
-taking a key take a `std::string` key as any `autocxx::StringParam`: a
-`&CxxString` is copied into the container and left as it was, while a `&str`
-or `&String` becomes a `std::string` built from its bytes, NUL bytes included.
+whether there was one. `clear` removes and destroys every element.
+`push_back` and `push_front` add the element at that end. `pop_back` and
+`pop_front` remove and destroy the element there and say whether there was
+one: on an empty sequence they do nothing and answer `false`. They do not hand
+the element back. Methods taking a key or an element take a `std::string` as
+any `autocxx::StringParam`: a `&CxxString` is copied into the container and
+left as it was, while a `&str` or `&String` becomes a `std::string` built from
+its bytes, NUL bytes included.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -382,8 +389,10 @@ fn main() {
     assert!(inventory.pin_mut().tags().erase("red"));
     inventory.pin_mut().sizes().insert(c_int(3));
     assert_eq!(inventory.pin_mut().sizes().erase(&c_int(3)), 2);
+    inventory.pin_mut().history().push_front(c_int(0));
+    assert!(inventory.pin_mut().history().pop_back());
     inventory.pin_mut().history().clear();
-    assert!(inventory.pin_mut().history().is_empty());
+    assert!(!inventory.pin_mut().history().pop_front());
 }
 }
 )
@@ -403,16 +412,19 @@ documentation saying why, where:
   whether it is. Changing the container runs the allocator's code;
 * for `try_insert`, `insert` and `erase`, the key or a functor withholds
   `contains`;
-* for `erase` and `clear`, removing an element destroys something autocxx does
-  not know C++ may destroy. Numbers, pointers, enums and `std::string` are
-  fine. So is a class the headers define with a destructor anyone may call,
-  whether the block binds it or not. A class taken from another block through
-  `extern_cpp_type!`, one only declared, one autocxx could not generate
-  bindings for or one with no destructor anyone may call is not. A `std::pair`
-  of fine types is fine. So is a container in the list holding them, unless
-  its allocator is not `std::allocator` or it finds elements by a key which is
-  not one `contains` takes: `std::list<std::set<Item>>` has no `clear`. A
-  multimap asks this of its key and its mapped type;
+* for `push_back` and `push_front`, the element is not one of the types `T`
+  above: a class, an enum, a pointer or `char`, say;
+* for `erase`, `clear`, `pop_back` and `pop_front`, removing an element
+  destroys something autocxx does not know C++ may destroy. Numbers, pointers,
+  enums and `std::string` are fine. So is a class the headers define with a
+  destructor anyone may call, whether the block binds it or not. A class taken
+  from another block through `extern_cpp_type!`, one only declared, one
+  autocxx could not generate bindings for or one with no destructor anyone may
+  call is not. A `std::pair` of fine types is fine. So is a container in the
+  list holding them, unless its allocator is not `std::allocator` or it finds
+  elements by a key which is not one `contains` takes:
+  `std::list<std::set<Item>>` has no `clear` and no pops. A multimap asks this
+  of its key and its mapped type;
 * a template argument is only declared or the container cannot hold its
   element, as for size;
 * the container's binding already has a method of that name.
