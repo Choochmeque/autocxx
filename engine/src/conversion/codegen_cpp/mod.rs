@@ -1672,33 +1672,14 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
-            // The pointer's type is the conversion function's own, so taking
-            // the address selects exactly it or fails to compile.
-            CppFunctionBody::ConversionFunctionCall {
-                class,
-                target,
-                receiver_mutability,
-                lvalue_ref_qualified,
-            } => {
+            // Not through a pointer to member function: MSVC refuses
+            // `&C::operator T` for a class `T` in a function which also
+            // placement-news a `T` (C2738), which is how a class returned by
+            // value reaches Rust.
+            CppFunctionBody::ConversionFunctionCall { target } => {
                 let receiver = receiver.expect("a conversion function call with no receiver");
-                let class = self.namespaced_name(class);
-                let constness = match receiver_mutability {
-                    ReceiverMutability::Const => " const",
-                    ReceiverMutability::Mutable => "",
-                };
-                let ref_qualifier = if *lvalue_ref_qualified { " &" } else { "" };
-                // MSVC rejects `operator` followed directly by `::` (C2738);
-                // `typename` before a qualified name is the same type.
-                let conversion_type = if target.starts_with("::") {
-                    format!("typename {target}")
-                } else {
-                    target.clone()
-                };
-                callee_declaration = format!(
-                    "{target} (::{class}::*{TYPED_CALLEE})(){constness}{ref_qualifier} = &::{class}::operator {conversion_type}; "
-                );
                 (
-                    format!("(({receiver}).*{TYPED_CALLEE})()"),
+                    format!("({receiver}).operator {target}()"),
                     "".to_string(),
                     false,
                 )

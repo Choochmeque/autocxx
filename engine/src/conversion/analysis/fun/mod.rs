@@ -4118,15 +4118,9 @@ impl<'a> FnAnalyzer<'a> {
             // A conversion function whose target cannot be written down has
             // been refused above, and takes the default body unemitted.
             let conversion_call = fun.conversion_target.as_ref().and_then(|target| {
-                let target = conversion_names::globally_qualified(&target.canonical)?;
-                let (class, receiver_mutability) =
-                    param_details.iter().find_map(|pd| pd.self_type.clone())?;
                 Some((
                     CppFunctionBody::ConversionFunctionCall {
-                        class,
-                        target,
-                        receiver_mutability,
-                        lvalue_ref_qualified: matches!(fun.ref_qualifier, CppRefQualifier::LValue),
+                        target: conversion_names::globally_qualified(&target.canonical)?,
                     },
                     CppFunctionKind::Method,
                 ))
