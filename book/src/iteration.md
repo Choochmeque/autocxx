@@ -154,8 +154,8 @@ for entry in inventory.by_shelf() {
 ```
 
 A multimap is not a map here: it has `contains`, `count` and `get_all` but no
-`get`. It has `erase` and `clear`, as
-[Changing a container](#changing-a-container) describes, but no insertion. Its
+`get`. It has `insert`, `erase` and `clear`, as
+[Changing a container](#changing-a-container) describes, but no `try_insert`. Its
 items are pairs rather than `(&K, &V)`. Iteration does not depend on the value class being bound in the
 block. Where it is not, the items have
 `first()` alone and the pair's documentation says how to get `second()`.
@@ -331,28 +331,29 @@ Any of these, or a container of your own, can still be walked through
 ### Changing a container
 
 These containers also change through `Pin<&mut Self>`. `K` is the key
-[Looking up a key](#looking-up-a-key) takes. `T` is a sequence's element where
-it is `bool`, an integer type other than `char`, `float`, `double` or
-`std::string`:
+[Looking up a key](#looking-up-a-key) takes. `T` is a sequence's element and
+`V` a multimap's mapped type, each where it is `bool`, an integer type other
+than `char`, `float`, `double` or `std::string`:
 
 | Container | Methods |
 |---|---|
 | `std::set`, `std::unordered_set` | `try_insert(K) -> bool`, `erase(&K) -> bool`, `clear()` |
 | `std::multiset`, `std::unordered_multiset` | `insert(K)`, `erase(&K) -> usize`, `clear()` |
-| `std::multimap`, `std::unordered_multimap` | `erase(&K) -> usize`, `clear()` |
+| `std::multimap`, `std::unordered_multimap` | `insert(K, V)`, `erase(&K) -> usize`, `clear()` |
 | `std::list`, `std::deque` | `push_back(T)`, `push_front(T)`, `pop_back() -> bool`, `pop_front() -> bool`, `clear()` |
 | `std::forward_list` | `push_front(T)`, `pop_front() -> bool`, `clear()` |
 
 `try_insert` adds the key unless an element equal to it is there and says
 whether it added it. An element already there is left as it is. `insert` adds
-the key beside any equal ones. `erase` removes and destroys every element with
+the key beside any equal ones, or on a multimap an entry of the key and the
+value beside any with that key. `erase` removes and destroys every element with
 the key. It says how many there were, clamped as `len` is, or for a set
 whether there was one. `clear` removes and destroys every element.
 `push_back` and `push_front` add the element at that end. `pop_back` and
 `pop_front` remove and destroy the element there and say whether there was
 one: on an empty sequence they do nothing and answer `false`. They do not hand
-the element back. Methods taking a key or an element take a `std::string` as
-any `autocxx::StringParam`: a `&CxxString` is copied into the container and
+the element back. Methods taking a key, an element or a mapped value take a
+`std::string` as any `autocxx::StringParam`: a `&CxxString` is copied into the container and
 left as it was, while a `&str` or `&String` becomes a `std::string` built from
 its bytes, NUL bytes included.
 
@@ -360,6 +361,7 @@ its bytes, NUL bytes included.
 autocxx_integration_tests::doctest(
 "",
 "#include <list>
+#include <map>
 #include <set>
 #include <string>
 class Inventory {
@@ -368,10 +370,12 @@ public:
     std::set<std::string>& tags() { return tags_; }
     std::multiset<int>& sizes() { return sizes_; }
     std::list<int>& history() { return history_; }
+    std::multimap<int, std::string>& notes() { return notes_; }
 private:
     std::set<std::string> tags_;
     std::multiset<int> sizes_;
     std::list<int> history_;
+    std::multimap<int, std::string> notes_;
 };",
 {
 use autocxx::prelude::*;
@@ -393,6 +397,9 @@ fn main() {
     assert!(inventory.pin_mut().history().pop_back());
     inventory.pin_mut().history().clear();
     assert!(!inventory.pin_mut().history().pop_front());
+    inventory.pin_mut().notes().insert(c_int(1), "first");
+    inventory.pin_mut().notes().insert(c_int(1), "again");
+    assert_eq!(inventory.pin_mut().notes().count(&c_int(1)), 2);
 }
 }
 )
@@ -413,7 +420,8 @@ documentation saying why, where:
 * for `try_insert`, `insert` and `erase`, the key or a functor withholds
   `contains`;
 * for `push_back` and `push_front`, the element is not one of the types `T`
-  above: a class, an enum, a pointer or `char`, say;
+  above: a class, an enum, a pointer or `char`, say. For a multimap's
+  `insert`, the mapped type is not one of the types `V`;
 * for `erase`, `clear`, `pop_back` and `pop_front`, removing an element
   destroys something autocxx does not know C++ may destroy. Numbers, pointers,
   enums and `std::string` are fine. So is a class the headers define with a
