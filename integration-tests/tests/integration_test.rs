@@ -26825,20 +26825,26 @@ fn test_inherited_method_declines_a_subobject_reached_through_a_private_path() {
     );
 }
 
-/// A base which declares an overload set is not imported onto the deriving
-/// class - the shim cannot select from a set - and the deriving class says so
-/// rather than losing the name without a word. The shape which found this: a
-/// config class whose every getter has a with-default overload, so the whole
-/// family went missing from the deriving class in silence.
+/// Each member of an overload set a base declares is imported onto the
+/// deriving class, numbered there as the class's own overloads are, the const
+/// ones and the mutable ones alike. The results say which member ran. The
+/// shape which found the gap: a config class whose every getter has a
+/// with-default overload, so the whole family went missing from the deriving
+/// class.
 #[test]
-fn test_inherited_overload_set_leaves_a_note() {
+fn test_inherited_overload_set_is_imported() {
     let hdr = indoc! {"
         #include <cstdint>
         class inh_OB {
         public:
-            uint32_t get(uint32_t a) const { return a; }
-            uint32_t get(uint32_t a, uint32_t b) const { return a + b; }
+            uint32_t get(uint32_t a) const { return a + 100; }
+            uint32_t get(uint32_t a, uint32_t b) const { return a + b + 200; }
+            void set(uint32_t a) { stored = a + 1000; }
+            void set(uint32_t a, uint32_t b) { stored = a + b + 2000; }
+            uint32_t read() const { return stored; }
             uint32_t solo() const { return 5; }
+        private:
+            uint32_t stored = 0;
         };
         class inh_OD : public inh_OB {};
     "};
@@ -26846,24 +26852,75 @@ fn test_inherited_overload_set_leaves_a_note() {
         "",
         hdr,
         quote! {
-            let d = ffi::inh_OD::new().within_unique_ptr();
-            // The name the base declares once still arrives.
+            let mut d = ffi::inh_OD::new().within_unique_ptr();
+            assert_eq!(d.get(1), 101);
+            assert_eq!(d.get1(1, 2), 203);
+            d.pin_mut().set(5);
+            assert_eq!(d.read(), 1005);
+            d.pin_mut().set1(5, 6);
+            assert_eq!(d.read(), 2011);
             assert_eq!(d.solo(), 5);
         },
         directives_from_lists(&["inh_OD"], &[], None),
         None,
-        Some(make_string_finder(vec![
-            "fn get (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "The base class inh_OB declares 2 functions of this name".to_string(),
-            "Call the overload you want on a reference to inh_OB instead".to_string(),
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "C++: overload `get(uint32_t) const`, inherited from `inh_OB`.".to_string(),
+                "C++: overload `get(uint32_t, uint32_t) const`, inherited from `inh_OB`."
+                    .to_string(),
+                "C++: overload `set(uint32_t, uint32_t)`, inherited from `inh_OB`.".to_string(),
+            ]),
+            // Nothing of either name was left out, so no note is left either.
+            make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
+            Box::new(CppMatcher::new(
+                &[
+                    "::uint32_t (::inh_OB::*autocxx_callee)(::uint32_t, ::uint32_t) const = &::inh_OB::get;",
+                    "void (::inh_OB::*autocxx_callee)(::uint32_t) = &::inh_OB::set;",
+                    "(static_cast<const ::inh_OB&>(",
+                    "(static_cast<::inh_OB&>(",
+                ],
+                &[],
+            )),
         ])),
         None,
     );
 }
 
-/// The note names the base by its C++ spelling. A nested base is the case
-/// which tells: bindgen's identifier for it is the flattened `inh_NOuter_OB`,
-/// which names nothing in C++, and the note has to say `inh_NOuter::OB`.
+/// The overload-set import in forced-wrapper mode, which gives every call a
+/// wrapper: the imported members keep their typed call.
+#[test]
+fn test_inherited_overload_set_is_imported_with_forced_wrappers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_FB {
+        public:
+            uint32_t get(uint32_t a) const { return a + 100; }
+            uint32_t get(uint32_t a, uint32_t b) const { return a + b + 200; }
+        };
+        class inh_FD : public inh_FB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_FD::new().within_unique_ptr();
+            assert_eq!(d.get(1), 101);
+            assert_eq!(d.get1(1, 2), 203);
+        },
+        directives_from_lists(&["inh_FD"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        Some(Box::new(CppMatcher::new(
+            &["(::inh_FB::*autocxx_callee)(::uint32_t) const = &::inh_FB::get;"],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// The note on a set left partly out names the base by its C++ spelling. A
+/// nested base is the case which tells: bindgen's identifier for it is the
+/// flattened `inh_NOuter_OB`, which names nothing in C++, and the note has to
+/// say `inh_NOuter::OB`.
 #[test]
 fn test_inherited_overload_set_note_spells_a_nested_base_in_cpp() {
     let hdr = indoc! {"
@@ -26872,8 +26929,8 @@ fn test_inherited_overload_set_note_spells_a_nested_base_in_cpp() {
         public:
             class OB {
             public:
-                uint32_t get(uint32_t a) const { return a; }
-                uint32_t get(uint32_t a, uint32_t b) const { return a + b; }
+                uint32_t get(uint32_t a) const { return a + 100; }
+                static uint32_t get(uint32_t a, uint32_t b) { return a + b; }
             };
         };
         class inh_ND : public inh_NOuter::OB {};
@@ -26882,15 +26939,506 @@ fn test_inherited_overload_set_note_spells_a_nested_base_in_cpp() {
         "",
         hdr,
         quote! {
-            let _d = ffi::inh_ND::new().within_unique_ptr();
+            let d = ffi::inh_ND::new().within_unique_ptr();
+            assert_eq!(d.get(1), 101);
         },
         directives_from_lists(&["inh_ND"], &[], None),
         None,
         Some(make_string_finder(vec![
-            "The base class inh_NOuter::OB declares 2 functions of this name".to_string(),
+            "C++: overload `get(uint32_t) const`, inherited from `inh_NOuter::OB`.".to_string(),
+            "The base class inh_NOuter::OB declares several members of this name".to_string(),
+            "`get(uint32_t, uint32_t)`: a static member function".to_string(),
             "on a reference to inh_NOuter::OB instead".to_string(),
         ])),
         None,
+    );
+}
+
+/// Overloads with default arguments, which a call by name could not tell
+/// apart: each binding reaches its own declaration.
+#[test]
+fn test_inherited_overloads_with_default_arguments_each_reach_their_own() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo(uint32_t) const { return 1; }
+            uint32_t foo(uint32_t, uint32_t = 0) const { return 2; }
+        };
+        class inh_Derived : public inh_Base {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo(7), 1);
+            assert_eq!(d.foo1(7, 0), 2);
+        },
+        &["inh_Derived"],
+        &[],
+    );
+}
+
+/// Overloads a call by name finds ambiguous, by value beside by `const&`: the
+/// pointer's type picks each.
+#[test]
+fn test_inherited_overloads_by_value_and_by_reference_are_both_callable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo(int32_t) const { return 1; }
+            uint32_t foo(const int32_t&) const { return 2; }
+        };
+        class inh_Derived : public inh_Base {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo(3), 1);
+            assert_eq!(d.foo1(&3), 2);
+        },
+        &["inh_Derived"],
+        &[],
+    );
+}
+
+/// Virtual overloads reached through the class between the base and the one
+/// which overrides them still dispatch on the dynamic type.
+#[test]
+fn test_inherited_virtual_overloads_dispatch_on_the_dynamic_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        class inh_VB {
+        public:
+            virtual ~inh_VB() {}
+            virtual uint32_t v(uint32_t) const { return 1; }
+            virtual uint32_t v(uint32_t, uint32_t) const { return 2; }
+        };
+        class inh_VM : public inh_VB {};
+        class inh_VD : public inh_VM {
+        public:
+            uint32_t v(uint32_t) const override { return 11; }
+            uint32_t v(uint32_t, uint32_t) const override { return 12; }
+        };
+        inline std::unique_ptr<inh_VM> inh_make_vd() {
+            return std::unique_ptr<inh_VM>(new inh_VD());
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let m = ffi::inh_make_vd();
+            assert_eq!(m.v(1), 11);
+            assert_eq!(m.v1(1, 2), 12);
+        },
+        &["inh_VM", "inh_make_vd"],
+        &[],
+    );
+}
+
+/// `&`-qualified overloads: the pointer's type carries the qualifier.
+#[test]
+fn test_inherited_lvalue_qualified_overloads() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_RB {
+        public:
+            uint32_t r(uint32_t) const & { return 1; }
+            uint32_t r(uint32_t, uint32_t) const & { return 2; }
+        };
+        class inh_RD : public inh_RB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_RD::new().within_unique_ptr();
+            assert_eq!(d.r(1), 1);
+            assert_eq!(d.r1(1, 2), 2);
+        },
+        directives_from_lists(&["inh_RD"], &[], None),
+        None,
+        Some(Box::new(CppMatcher::new(
+            &["(::inh_RB::*autocxx_callee)(::uint32_t) const & = &::inh_RB::r;"],
+            &[],
+        ))),
+        None,
+    );
+}
+
+/// A set with members no typed pointer can bind: the instance member which can
+/// be is imported, and one note lists the rest with why.
+#[test]
+fn test_inherited_overload_set_lists_what_it_leaves_out() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_MB {
+        public:
+            uint32_t foo(uint32_t a) const { return a + 1; }
+            static uint32_t foo(uint32_t a, uint32_t b) { return a + b; }
+            template <typename T> uint32_t foo(T, T, T) const { return 3; }
+            uint32_t foo(uint32_t, uint32_t, uint32_t, uint32_t) volatile { return 4; }
+            uint32_t foo(float) && { return 5; }
+        };
+        class inh_MD : public inh_MB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_MD::new().within_unique_ptr();
+            assert_eq!(d.foo(1), 2);
+        },
+        directives_from_lists(&["inh_MD"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "The base class inh_MB declares several members of this name".to_string(),
+            "a static member function".to_string(),
+            "it is a `volatile` member function".to_string(),
+            "it is `&&`-qualified".to_string(),
+            "a member function template `foo` with 1 template parameters of its own".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A deriving class which declares the name hides the whole set: nothing of
+/// it is imported.
+#[test]
+fn test_inherited_overload_set_hidden_by_a_member_of_the_deriving_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo(uint32_t) const { return 1; }
+            uint32_t foo(uint32_t, uint32_t) const { return 2; }
+        };
+        class inh_Derived : public inh_Base {
+        public:
+            uint32_t foo(double) const { return 3; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo(1.5), 3);
+        },
+        directives_from_lists(&["inh_Derived"], &[], None),
+        None,
+        Some(Box::new(NoMethodNamed {
+            ty: "inh_Derived",
+            method: "foo1",
+        })),
+        None,
+    );
+}
+
+/// Bases reached in each of the ways the single-member import handles: from a
+/// namespace and through an intermediate class, nested in another class, and
+/// at a non-zero offset within the deriving class.
+#[test]
+fn test_inherited_overload_sets_from_indirect_nested_and_offset_bases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace inh_ns {
+        class B {
+        public:
+            uint32_t ns_get(uint32_t a) const { return a + 10; }
+            uint32_t ns_get(uint32_t a, uint32_t b) const { return a + b + 20; }
+        };
+        }
+        class inh_M : public inh_ns::B {};
+        class inh_D1 : public inh_M {};
+        class inh_Outer {
+        public:
+            class B {
+            public:
+                uint32_t nested_get(uint32_t a) const { return a + 30; }
+                uint32_t nested_get(uint32_t a, uint32_t b) const { return a + b + 40; }
+            };
+        };
+        class inh_D2 : public inh_Outer::B {};
+        class inh_First {
+        public:
+            uint64_t padding = 12;
+        };
+        class inh_Second {
+        public:
+            uint32_t held_get(uint32_t a) const { return held + a; }
+            uint32_t held_get(uint32_t a, uint32_t b) const { return held + a + b; }
+        private:
+            uint32_t held = 42;
+        };
+        class inh_D3 : public inh_First, public inh_Second {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d1 = ffi::inh_D1::new().within_unique_ptr();
+            assert_eq!(d1.ns_get(1), 11);
+            assert_eq!(d1.ns_get1(1, 2), 23);
+            let d2 = ffi::inh_D2::new().within_unique_ptr();
+            assert_eq!(d2.nested_get(1), 31);
+            assert_eq!(d2.nested_get1(1, 2), 43);
+            let d3 = ffi::inh_D3::new().within_unique_ptr();
+            assert_eq!(d3.held_get(1), 43);
+            assert_eq!(d3.held_get1(1, 2), 45);
+        },
+        &["inh_D1", "inh_D2", "inh_D3"],
+        &[],
+    );
+}
+
+/// The imports are numbered on the deriving class, around a Rust name its own
+/// member already holds.
+#[test]
+fn test_inherited_overloads_numbered_around_an_own_member() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo(uint32_t a) const { return a + 1; }
+            uint32_t foo(uint32_t a, uint32_t b) const { return a + b + 2; }
+        };
+        class inh_Derived : public inh_Base {
+        public:
+            uint32_t foo1() const { return 99; }
+        };
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo1(), 99);
+            assert_eq!(d.foo(1), 2);
+            assert_eq!(d.foo2(1, 2), 5);
+        },
+        &["inh_Derived"],
+        &[],
+    );
+}
+
+/// `std::string` parameters, by reference and by value, and classes returned
+/// by value, through imported overloads.
+#[test]
+fn test_inherited_overloads_with_strings_and_class_returns() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        class inh_Val {
+        public:
+            uint32_t get() const { return v; }
+            uint32_t v = 0;
+        };
+        class inh_SB {
+        public:
+            uint32_t len(const std::string& s) const { return static_cast<uint32_t>(s.size()); }
+            uint32_t len(std::string s, uint32_t extra) const {
+                return static_cast<uint32_t>(s.size()) + extra;
+            }
+            inh_Val make(uint32_t a) const { inh_Val r; r.v = a; return r; }
+            inh_Val make(uint32_t a, uint32_t b) const { inh_Val r; r.v = a + b; return r; }
+        };
+        class inh_SD : public inh_SB {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_SD::new().within_unique_ptr();
+            cxx::let_cxx_string!(s = "abc");
+            assert_eq!(d.len(&s), 3);
+            assert_eq!(d.len1("abcd", 2), 6);
+            assert_eq!(d.make(3).within_unique_ptr().get(), 3);
+            assert_eq!(d.make1(3, 4).within_unique_ptr().get(), 7);
+        },
+        &["inh_SD", "inh_Val"],
+        &[],
+    );
+}
+
+/// A base's own `foo1` keeps its name on the deriving class: the second
+/// member of the `foo` set is numbered past it rather than taking it.
+#[test]
+fn test_inherited_overloads_leave_an_inherited_numbered_name_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo() const { return 1; }
+            uint32_t foo(uint32_t a) const { return a + 10; }
+            uint32_t foo1(uint32_t a) const { return a + 100; }
+        };
+        class inh_Derived : public inh_Base {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo1(5), 105);
+            assert_eq!(d.foo(), 1);
+            assert_eq!(d.foo2(5), 15);
+        },
+        &["inh_Derived"],
+        &[],
+    );
+}
+
+/// As above, with `foo1` inherited from another base than the `foo` set.
+#[test]
+fn test_inherited_overloads_leave_a_numbered_name_from_another_base_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_B1 {
+        public:
+            uint32_t foo() const { return 1; }
+            uint32_t foo(uint32_t a) const { return a + 10; }
+        };
+        class inh_B2 {
+        public:
+            uint32_t foo1(uint32_t a) const { return a + 100; }
+        };
+        class inh_Derived : public inh_B1, public inh_B2 {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo1(5), 105);
+            assert_eq!(d.foo(), 1);
+            assert_eq!(d.foo2(5), 15);
+        },
+        &["inh_Derived"],
+        &[],
+    );
+}
+
+/// A data member and a static member named like a numbered import keep that
+/// name out of the set's numbering too.
+#[test]
+fn test_inherited_overloads_numbered_past_a_field_and_a_static_of_the_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo() const { return 1; }
+            uint32_t foo(uint32_t a) const { return a + 10; }
+            uint32_t foo(uint32_t a, uint32_t b) const { return a + b + 20; }
+            static uint32_t foo2() { return 2; }
+            uint32_t foo1 = 7;
+        };
+        class inh_Derived : public inh_Base {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo(), 1);
+            assert_eq!(d.foo3(5), 15);
+            assert_eq!(d.foo4(5, 6), 31);
+        },
+        &["inh_Derived"],
+        &[],
+    );
+}
+
+/// Two sets whose numbered names would cross: neither takes the other's.
+#[test]
+fn test_inherited_overload_sets_whose_numbering_would_cross() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo() const { return 1; }
+            uint32_t foo(uint32_t a) const { return a + 10; }
+            uint32_t foo1() const { return 2; }
+            uint32_t foo1(uint32_t a) const { return a + 100; }
+        };
+        class inh_Derived : public inh_Base {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::inh_Derived::new().within_unique_ptr();
+            assert_eq!(d.foo(), 1);
+            assert_eq!(d.foo2(5), 15);
+            assert_eq!(d.foo1(), 2);
+            assert_eq!(d.foo11(5), 105);
+        },
+        &["inh_Derived"],
+        &[],
+    );
+}
+
+/// A set none of whose members can be imported still leaves its note.
+#[test]
+fn test_inherited_overload_set_wholly_left_out_leaves_a_note() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_WB {
+        public:
+            uint32_t f(int32_t) volatile { return 1; }
+            uint32_t f(double) && { return 2; }
+        };
+        class inh_WD : public inh_WB {};
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::inh_WD::new().within_unique_ptr();
+        },
+        directives_from_lists(&["inh_WB", "inh_WD"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "The base class inh_WB declares several members of this name".to_string(),
+            "it is a `volatile` member function".to_string(),
+            "it is `&&`-qualified".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Two deriving classes of one base, in one block: each gets the set.
+#[test]
+fn test_inherited_overload_set_onto_two_deriving_classes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo(uint32_t a) const { return a + 1; }
+            uint32_t foo(uint32_t a, uint32_t b) const { return a + b + 2; }
+        };
+        class inh_A : public inh_Base {};
+        class inh_B : public inh_Base {};
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::inh_A::new().within_unique_ptr();
+            let b = ffi::inh_B::new().within_unique_ptr();
+            assert_eq!(a.foo(1), 2);
+            assert_eq!(a.foo1(1, 2), 5);
+            assert_eq!(b.foo(3), 4);
+            assert_eq!(b.foo1(3, 4), 9);
+        },
+        &["inh_A", "inh_B"],
+        &[],
     );
 }
 
@@ -27209,7 +27757,18 @@ fn test_inherited_method_from_a_base_which_overloads_it_with_a_template() {
         let d = ffi::inh_Derived::new().within_unique_ptr();
         assert_eq!(d.foo(2), 3);
     };
-    run_test("", hdr, rs, &["inh_Derived"], &[]);
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["inh_Derived"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            "C++: overload `foo(uint32_t) const`, inherited from `inh_Base`.".to_string(),
+            "a member function template `foo` with 1 template parameters of its own".to_string(),
+        ])),
+        None,
+    );
 }
 
 /// The base is a nested class nobody asked autocxx to generate, so it is
@@ -27816,33 +28375,6 @@ fn test_inherited_method_declines_the_same_name_from_two_bases() {
         None,
         Some(Box::new(NoMethodNamed {
             ty: "inh_D",
-            method: "foo",
-        })),
-        None,
-    );
-}
-
-#[test]
-fn test_inherited_method_declines_a_name_the_base_overloads() {
-    let hdr = indoc! {"
-        #include <cstdint>
-        class inh_Base {
-        public:
-            uint32_t foo(uint32_t) const { return 1; }
-            uint32_t foo(uint32_t, uint32_t = 0) const { return 2; }
-        };
-        class inh_Derived : public inh_Base {};
-    "};
-    run_test_ex(
-        "",
-        hdr,
-        quote! {
-            let _d = ffi::inh_Derived::new().within_unique_ptr();
-        },
-        directives_from_lists(&["inh_Derived"], &[], None),
-        None,
-        Some(Box::new(NoMethodNamed {
-            ty: "inh_Derived",
             method: "foo",
         })),
         None,
