@@ -121,11 +121,17 @@ impl FnAnalyzer<'_> {
                                 }
                             });
                             let value =
-                                container.is_sequence().then(|| match &incomplete_argument {
-                                    Some(argument) => {
-                                        Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
+                                (container.is_sequence() || container.has_mapped()).then(|| {
+                                    match &incomplete_argument {
+                                        Some(argument) => Err(Withheld::IncompleteArgument(
+                                            argument.to_cpp_name(),
+                                        )),
+                                        None => self.convert_value(
+                                            &rs_definition,
+                                            container,
+                                            &mut manufactured,
+                                        ),
                                     }
-                                    None => self.convert_value(&rs_definition, &mut manufactured),
                                 });
                             let parts = match (&incomplete_argument, container) {
                                 (
@@ -260,11 +266,13 @@ impl FnAnalyzer<'_> {
         })
     }
 
-    /// The element of the sequence `rs_definition`, as the methods adding
-    /// one take it, converted as iteration's element is.
+    /// The element of the sequence `rs_definition`, or the mapped type of the
+    /// multimap, as the methods adding one take it, converted as iteration's
+    /// element is.
     fn convert_value(
         &mut self,
         rs_definition: &Type,
+        container: StdContainer,
         manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
     ) -> Result<LookupKey, Withheld> {
         let mut deps = HashSet::new();
@@ -277,7 +285,7 @@ impl FnAnalyzer<'_> {
             deps.extend(converted.types_encountered);
             Ok(converted.ty)
         };
-        let (value, string) = inserted_value(rs_definition, &mut convert)?;
+        let (value, string) = inserted_value(rs_definition, container, &mut convert)?;
         Ok(LookupKey {
             ty: Box::new(value.into()),
             string,

@@ -113,7 +113,33 @@ pub(crate) struct ContainerMutation {
     /// whether it is `std::string`, so that each such method has a shim
     /// taking a Rust string beside it.
     pub(crate) operand: Option<(Type, bool)>,
-    pub(crate) mutators: Vec<(Mutator, KeyedShim)>,
+    /// A multimap's mapped value as `insert` takes it, as for `operand`.
+    pub(crate) mapped: Option<(Type, bool)>,
+    pub(crate) mutators: Vec<(Mutator, MutatorShims)>,
+}
+
+/// The C++ functions behind one method changing a container: C++ names, and
+/// the bridge's.
+#[derive(Debug)]
+pub(crate) struct MutatorShims {
+    /// Taking each `std::string` as one.
+    pub(crate) shim: String,
+    /// Taking the key or the element as a Rust string.
+    pub(crate) str_shim: Option<String>,
+    /// Taking a multimap's mapped value as a Rust string, and the key as
+    /// `shim` does.
+    pub(crate) str_value_shim: Option<String>,
+    /// Taking the key and the mapped value as Rust strings.
+    pub(crate) str_str_value_shim: Option<String>,
+}
+
+/// What a method changing a container takes, converted.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MutatorOperands {
+    /// The key or the element, for a method taking one.
+    pub(crate) operand: Option<LookupKey>,
+    /// A multimap's mapped value, for `insert`.
+    pub(crate) mapped: Option<LookupKey>,
 }
 
 /// The methods taking a key generated for a keyed container, each where it
@@ -261,9 +287,8 @@ pub(crate) struct AutomaticOperations {
     /// `get_all`, over `equal_range`, with the key it takes; `None` as for
     /// `count`.
     pub(crate) get_all: Option<Result<LookupKey, Withheld>>,
-    /// Each method changing the container, with the key it takes if it takes
-    /// one.
-    pub(crate) mutators: Vec<(Mutator, Result<Option<LookupKey>, Withheld>)>,
+    /// Each method changing the container, with what it takes.
+    pub(crate) mutators: Vec<(Mutator, Result<MutatorOperands, Withheld>)>,
 }
 
 /// The C++ functions behind a standard container's `len` and `is_empty`,
@@ -406,13 +431,22 @@ pub(crate) fn automatic_operations(
                     ),
                     None => None,
                 };
+                let mapped = match mutator {
+                    Mutator::Insert if facts.container.has_mapped() => Some(
+                        facts
+                            .value
+                            .clone()
+                            .expect("a multimap's mapped type is converted")?,
+                    ),
+                    _ => None,
+                };
                 if mutator.destroys() {
                     destruction.clone()?;
                 }
                 if has_method(range, mutator.method(), apis) {
                     return Err(Withheld::MethodClash(mutator.method()));
                 }
-                Ok(operand)
+                Ok(MutatorOperands { operand, mapped })
             })();
             (mutator, outcome)
         })
@@ -907,22 +941,34 @@ pub(crate) fn settle(
             );
         }
         let mut operand = None;
+        let mut mapped = None;
         let mut mutators = Vec::new();
         for (mutator, outcome) in operations.mutators {
             let method = mutator.method();
             match outcome {
-                Ok(key) => {
-                    let str_shim = key
-                        .as_ref()
-                        .and_then(|key| key.string.then(|| shim(&range, &format!("{method}_str"))));
-                    if let Some(key) = key {
-                        operand.get_or_insert(((*key.ty).clone().into(), key.string));
+                Ok(operands) => {
+                    let string = |part: &Option<LookupKey>| part.as_ref().is_some_and(|p| p.string);
+                    let (string_operand, string_mapped) =
+                        (string(&operands.operand), string(&operands.mapped));
+                    let twin = |present: bool, role: &str| {
+                        present.then(|| shim(&range, &format!("{method}_{role}")))
+                    };
+                    if let Some(key) = operands.operand {
+                        operand.get_or_insert(((*key.ty).into(), key.string));
+                    }
+                    if let Some(value) = operands.mapped {
+                        mapped.get_or_insert(((*value.ty).into(), value.string));
                     }
                     mutators.push((
                         mutator,
-                        KeyedShim {
+                        MutatorShims {
                             shim: shim(&range, method),
-                            str_shim,
+                            str_shim: twin(string_operand, "str"),
+                            str_value_shim: twin(string_mapped, "str_value"),
+                            str_str_value_shim: twin(
+                                string_operand && string_mapped,
+                                "str_str_value",
+                            ),
                         },
                     ));
                 }
@@ -935,6 +981,7 @@ pub(crate) fn settle(
                 ContainerMutation {
                     container: operations.container,
                     operand,
+                    mapped,
                     mutators,
                 },
             );
@@ -1711,7 +1758,7 @@ mod tests {
             if !container.is_keyed() {
                 facts.key = None;
             }
-            if container.is_sequence() {
+            if container.is_sequence() || container.has_mapped() {
                 facts.value = Some(int_key());
             }
         }
@@ -1731,8 +1778,11 @@ mod tests {
                 StdContainer::UnorderedMultiset,
                 &["insert", "erase", "clear"],
             ),
-            (StdContainer::Multimap, &["erase", "clear"]),
-            (StdContainer::UnorderedMultimap, &["erase", "clear"]),
+            (StdContainer::Multimap, &["insert", "erase", "clear"]),
+            (
+                StdContainer::UnorderedMultimap,
+                &["insert", "erase", "clear"],
+            ),
             (
                 StdContainer::List,
                 &["push_back", "push_front", "pop_back", "pop_front", "clear"],
@@ -1860,6 +1910,7 @@ mod tests {
                 cpp: "Item".into(),
                 deps: Default::default(),
             }));
+            facts.value = Some(Err(Withheld::UnsupportedMapped("Item".into())));
         }
         api
     }
@@ -1867,6 +1918,7 @@ mod tests {
     #[test]
     fn removal_needs_every_part_destroyable() {
         let undestroyable = |why: &str| Err(Withheld::Undestroyable("Item".into(), why.into()));
+        let unsupported = || Err(Withheld::UnsupportedMapped("Item".into()));
         // Taken from another block, only declared and declared by nothing.
         let mut apis = ApiVec::new();
         apis.push(Api::ExternCppType {
@@ -1884,7 +1936,11 @@ mod tests {
         );
         assert_eq!(
             mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
-            [("erase", imported.clone()), ("clear", imported)]
+            [
+                ("insert", unsupported()),
+                ("erase", imported.clone()),
+                ("clear", imported)
+            ]
         );
         let mut apis = ApiVec::new();
         apis.push(Api::ForwardDeclaration {
@@ -1895,12 +1951,16 @@ mod tests {
         let declared = undestroyable("it is only declared by the headers this block includes");
         assert_eq!(
             mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
-            [("erase", declared.clone()), ("clear", declared)]
+            [
+                ("insert", unsupported()),
+                ("erase", declared.clone()),
+                ("clear", declared)
+            ]
         );
         let mut apis = ApiVec::new();
         apis.push(multimap_of_item());
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[1],
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[2],
             (
                 "clear",
                 undestroyable("nothing the headers this block includes declares it")
@@ -1916,7 +1976,11 @@ mod tests {
         apis.push(multimap_of_item());
         assert_eq!(
             mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
-            [("erase", Ok(())), ("clear", Ok(()))]
+            [
+                ("insert", unsupported()),
+                ("erase", Ok(())),
+                ("clear", Ok(()))
+            ]
         );
     }
 
@@ -1935,7 +1999,7 @@ mod tests {
             .filter(|api| api.name().get_final_item() != "Item")
             .collect();
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[1],
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[2],
             (
                 "clear",
                 Err(Withheld::Undestroyable(

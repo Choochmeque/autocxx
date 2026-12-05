@@ -47,8 +47,9 @@ pub(crate) struct StdContainerFacts {
     /// withheld; `None` otherwise. Not an element: nothing is kept or
     /// withheld for it but those methods.
     pub(crate) key: Option<Result<LookupKey, Withheld>>,
-    /// For a sequence, the element as the methods adding one take it, or why
-    /// they are withheld; `None` otherwise.
+    /// For a sequence, the element, and for a multimap, the mapped type, as
+    /// the methods adding one take it, or why they are withheld; `None`
+    /// otherwise.
     pub(crate) value: Option<Result<LookupKey, Withheld>>,
     /// What removing an element destroys, converted: the element, a
     /// multimap's key and mapped type or a pair's members. Kept whatever
@@ -224,6 +225,8 @@ pub(crate) enum Withheld {
     WrappedMutation,
     /// The element is not a type the methods adding one take.
     UnsupportedValue(String),
+    /// A multimap's mapped type is not a type `insert` takes.
+    UnsupportedMapped(String),
 }
 
 impl Withheld {
@@ -308,7 +311,8 @@ impl Withheld {
             | Self::UnreadableAllocator(_)
             | Self::Undestroyable(..)
             | Self::WrappedMutation
-            | Self::UnsupportedValue(_) => std::fmt::Display::fmt(self, f),
+            | Self::UnsupportedValue(_)
+            | Self::UnsupportedMapped(_) => std::fmt::Display::fmt(self, f),
         }
     }
 }
@@ -431,6 +435,10 @@ impl std::fmt::Display for Withheld {
                 f,
                 "its element {element} is none of bool, float, double, std::string and the integer types other than char"
             ),
+            Self::UnsupportedMapped(mapped) => write!(
+                f,
+                "its mapped type {mapped} is none of bool, float, double, std::string and the integer types other than char"
+            ),
         }
     }
 }
@@ -518,6 +526,11 @@ impl StdContainer {
         matches!(self, Self::List | Self::Deque | Self::ForwardList)
     }
 
+    /// Whether its element pairs a key with a mapped value: the multimaps.
+    pub(crate) fn has_mapped(self) -> bool {
+        matches!(self, Self::Multimap | Self::UnorderedMultimap)
+    }
+
     /// Whether it finds elements by key: the sets and the multimaps.
     pub(crate) fn is_keyed(self) -> bool {
         matches!(
@@ -575,7 +588,9 @@ impl StdContainer {
             Self::Multiset | Self::UnorderedMultiset => {
                 &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
             }
-            Self::Multimap | Self::UnorderedMultimap => &[Mutator::Erase, Mutator::Clear],
+            Self::Multimap | Self::UnorderedMultimap => {
+                &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
+            }
             Self::List | Self::Deque => &[
                 Mutator::PushBack,
                 Mutator::PushFront,
@@ -824,19 +839,25 @@ pub(crate) fn lookup_key(
     Ok((key, kind == KeyKind::String))
 }
 
-/// The element of `rs_definition`, a sequence as autocxx named it, as the
-/// methods adding one take it: converted as iteration's element is, and
-/// whether it is `std::string`; or why they are withheld. It is `bool`, an
-/// integer but plain `char`, `float`, `double` or `std::string`.
+/// The element of `rs_definition`, a sequence as autocxx named it, or its
+/// mapped type for a multimap, as the methods adding one take it: converted
+/// as iteration's element is, and whether it is `std::string`; or why they
+/// are withheld. It is `bool`, an integer but plain `char`, `float`, `double`
+/// or `std::string`.
 pub(crate) fn inserted_value(
     rs_definition: &Type,
+    container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
 ) -> Result<(Type, bool), Withheld> {
-    let (value, cpp) = argument_of(rs_definition, 0).ok_or_else(|| {
-        Withheld::UnsupportedValue(quote::ToTokens::to_token_stream(rs_definition).to_string())
-    })?;
+    let (index, unsupported): (usize, fn(String) -> Withheld) = if container.has_mapped() {
+        (1, Withheld::UnsupportedMapped)
+    } else {
+        (0, Withheld::UnsupportedValue)
+    };
+    let (value, cpp) = argument_of(rs_definition, index)
+        .ok_or_else(|| unsupported(quote::ToTokens::to_token_stream(rs_definition).to_string()))?;
     if !is_plain_path(&value) {
-        return Err(Withheld::UnsupportedValue(cpp));
+        return Err(unsupported(cpp));
     }
     let value = convert(&value).map_err(|why| Withheld::ElementNotGenerated(cpp.clone(), why))?;
     let floating = matches!(&value, Type::Path(typ) if typ.path.leading_colon.is_none()
@@ -844,7 +865,7 @@ pub(crate) fn inserted_value(
     match key_kind(&value) {
         Some(kind) => Ok((value, kind == KeyKind::String)),
         None if floating => Ok((value, false)),
-        None => Err(Withheld::UnsupportedValue(cpp)),
+        None => Err(unsupported(cpp)),
     }
 }
 
@@ -1772,7 +1793,7 @@ mod tests {
         );
         assert_eq!(
             StdContainer::UnorderedMultimap.mutators(),
-            [Mutator::Erase, Mutator::Clear]
+            [Mutator::Insert, Mutator::Erase, Mutator::Clear]
         );
         assert_eq!(
             StdContainer::ForwardList.mutators(),
@@ -1782,7 +1803,7 @@ mod tests {
     }
 
     fn value(ty: Type) -> Result<(String, bool), Withheld> {
-        inserted_value(&ty, &mut convert)
+        inserted_value(&ty, StdContainer::List, &mut convert)
             .map(|(value, string)| (value.to_token_stream().to_string(), string))
     }
 
@@ -1819,5 +1840,40 @@ mod tests {
                 Err(Withheld::UnsupportedValue(spelling.value()))
             );
         }
+    }
+
+    fn mapped(ty: Type) -> Result<(String, bool), Withheld> {
+        inserted_value(&ty, StdContainer::Multimap, &mut convert)
+            .map(|(value, string)| (value.to_token_stream().to_string(), string))
+    }
+
+    #[test]
+    fn multimaps_insert_numbers_bools_and_strings() {
+        assert_eq!(
+            mapped(parse_quote! {
+                root::std::multimap<
+                    __bindgen_marker_CppName<root::std::string, "std::string">,
+                    __bindgen_marker_CppName<f64, "double">
+                >
+            }),
+            Ok(("f64".into(), false))
+        );
+        assert_eq!(
+            mapped(parse_quote! { root::std::unordered_multimap<root::Key, root::std::string> }),
+            Ok(("cxx :: CxxString".into(), true))
+        );
+        assert_eq!(
+            mapped(parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Item> }),
+            Err(Withheld::UnsupportedMapped("Item".into()))
+        );
+        assert_eq!(
+            mapped(parse_quote! {
+                root::std::multimap<
+                    __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                    __bindgen_marker_CppName<::std::os::raw::c_char, "char">
+                >
+            }),
+            Err(Withheld::UnsupportedMapped("char".into()))
+        );
     }
 }
