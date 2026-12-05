@@ -719,7 +719,12 @@ impl<'a> CppCodeGenerator<'a> {
     /// constructs the inserted `std::string` from the bytes, or builds the
     /// key `erase` looks up: `try_insert`'s builds the `std::string` before
     /// `insert`, so a key longer than the small-string buffer allocates a
-    /// temporary even where it is present. Only the key types, functors and
+    /// temporary even where it is present. A class `movable!` names arrives
+    /// as the pointer Rust released, owned by a `std::unique_ptr` as the
+    /// shim's first statement and moved from into the new element; a
+    /// `static_assert` fails the build where its move constructor may throw.
+    /// Its move assignment is not needed, as no element is assigned.
+    /// Only the key types, functors and
     /// `std::allocator` autocxx checks are accepted, but `std::allocator` and
     /// copying a `std::string` throw where allocating fails and a destructor
     /// may throw: any exception which escapes terminates the process, as the
@@ -788,11 +793,41 @@ impl<'a> CppCodeGenerator<'a> {
                 .operand
                 .as_ref()
                 .is_some_and(|(_, form)| *form == InsertedValue::ByReference);
+            let moved_element = mutation
+                .operand
+                .as_ref()
+                .is_some_and(|(_, form)| *form == InsertedValue::Moved);
+            let (moved_parameter, own_moved) =
+                moved_value_parameter(&format!("{range}::value_type"));
             let inserted = if string {
                 format!("const {range}::value_type& value")
+            } else if moved_element {
+                moved_parameter
             } else {
                 format!("{range}::value_type value")
             };
+            if let Some(cpp) = &mutation.moved {
+                let (moved, member) = match &mutation.mapped {
+                    Some(_) => (vec!["insert"], "mapped_type"),
+                    None => (
+                        mutation
+                            .mutators
+                            .iter()
+                            .filter(|(mutator, _)| {
+                                matches!(mutator, Mutator::PushBack | Mutator::PushFront)
+                            })
+                            .map(|(mutator, _)| mutator.method())
+                            .collect(),
+                        "value_type",
+                    ),
+                };
+                lines.push(nothrow_move_construction_assert(
+                    &format!("{range}::{member}"),
+                    cpp,
+                    &moved.join(" and "),
+                    "the container",
+                ));
+            }
             let looked = format!("const {range}::key_type& key");
             let from_bytes =
                 |name: &str| format!("{range}::{name}(autocxx_str.data(), autocxx_str.size())");
@@ -800,9 +835,8 @@ impl<'a> CppCodeGenerator<'a> {
                 let name = &shim.shim;
                 let multi = mutation.container.is_multi();
                 if let (Mutator::Insert, Some((_, form))) = (mutator, &mutation.mapped) {
-                    let string_value = *form == InsertedValue::ByReference;
-                    string_keys |= string || string_value;
-                    lines.extend(multimap_insert_shims(&range, shim, string, string_value));
+                    string_keys |= string || *form == InsertedValue::ByReference;
+                    lines.extend(multimap_insert_shims(&range, shim, string, *form));
                     continue;
                 }
                 // (returns, parameter, body, str twin's body)
@@ -838,10 +872,15 @@ impl<'a> CppCodeGenerator<'a> {
                             Mutator::PushBack => "emplace_back",
                             _ => "emplace_front",
                         };
+                        let body = if moved_element {
+                            format!("{own_moved}container.{emplace}({MOVED_VALUE});")
+                        } else {
+                            format!("container.{emplace}(value);")
+                        };
                         (
                             "void",
                             Some(&inserted),
-                            format!("container.{emplace}(value);"),
+                            body,
                             format!(
                                 "container.{emplace}(autocxx_str.data(), autocxx_str.size());"
                             ),
@@ -893,6 +932,13 @@ impl<'a> CppCodeGenerator<'a> {
             .any(|(_, mutation)| mutation.mapped.is_some())
         {
             headers.extend([Header::System("tuple"), Header::System("utility")]);
+        }
+        if self
+            .iterables
+            .mutations()
+            .any(|(_, mutation)| mutation.moved.is_some())
+        {
+            headers.extend([Header::System("memory"), Header::System("utility")]);
         }
         if self
             .iterables
@@ -2417,27 +2463,25 @@ impl<'a> CppCodeGenerator<'a> {
                 shims.push(MapShim::EraseStr);
             }
         }
+        let mapped_type = format!("{holder}::mapped_type");
+        let (moved_param, own_moved) = moved_value_parameter(&mapped_type);
         let (value_param, value_arg) = match which.insertion {
-            Some(InsertedValue::ByReference) => {
-                (format!("const {holder}::mapped_type& value"), "value")
-            }
-            Some(InsertedValue::Moved) => (
-                format!("{holder}::mapped_type* autocxx_value"),
-                "::std::move(*value)",
-            ),
-            _ => (format!("{holder}::mapped_type value"), "value"),
+            Some(InsertedValue::ByReference) => (format!("const {mapped_type}& value"), "value"),
+            Some(InsertedValue::Moved) => (moved_param, MOVED_VALUE),
+            _ => (format!("{mapped_type} value"), "value"),
         };
         // A moved value arrives as the pointer Rust released, owned before
         // anything else runs.
         let own_value = match which.insertion {
-            Some(InsertedValue::Moved) => {
-                format!("::std::unique_ptr<{holder}::mapped_type> value(autocxx_value); ")
-            }
+            Some(InsertedValue::Moved) => own_moved,
             _ => String::new(),
         };
         if let (Some(cpp), Some(InsertedValue::Moved)) = (&which.moved, which.insertion) {
-            lines.push(format!(
-                "static_assert(::std::is_nothrow_move_constructible<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which try_insert and insert_or_assign move into the map, but its move constructor may throw or cannot be called\");"
+            lines.push(nothrow_move_construction_assert(
+                &mapped_type,
+                cpp,
+                "try_insert and insert_or_assign",
+                "the map",
             ));
             lines.push(format!(
                 "static_assert(::std::is_nothrow_move_assignable<{holder}::mapped_type>::value, \"autocxx: movable! names {cpp}, which insert_or_assign move-assigns over the value of a present key, but its move assignment may throw or cannot be called\");"
@@ -2871,25 +2915,57 @@ impl<'a> CppCodeGenerator<'a> {
     }
 }
 
+/// The parameter through which a shim takes a `ty` moved in from Rust, the
+/// pointer `UniquePtr::into_raw` released, and the statement which owns it,
+/// the shim's first: on every path it is then destroyed exactly once, moved
+/// from or not.
+fn moved_value_parameter(ty: &str) -> (String, String) {
+    (
+        format!("{ty}* autocxx_value"),
+        format!("::std::unique_ptr<{ty}> value(autocxx_value); "),
+    )
+}
+
+/// What a shim moves the value [`moved_value_parameter`] owns out of.
+const MOVED_VALUE: &str = "::std::move(*value)";
+
+/// The `static_assert` that `ty`, a class `movable!` names as `cpp`, is
+/// nothrow move-constructible, as `methods` moving it `into` need: a move
+/// which throws would unwind into cxx's `noexcept` thunk.
+fn nothrow_move_construction_assert(ty: &str, cpp: &str, methods: &str, into: &str) -> String {
+    format!(
+        "static_assert(::std::is_nothrow_move_constructible<{ty}>::value, \"autocxx: movable! names {cpp}, which {methods} move into {into}, but its move constructor may throw or cannot be called\");"
+    )
+}
+
 /// `insert` on the multimap `range`, and its twins taking a Rust string for a
-/// `std::string` key (`string_key`) or mapped value (`string_value`): one
-/// piecewise `emplace`, the key and the mapped value each constructed in the
-/// node from what the shim takes, its iterator discarded.
+/// `std::string` key (`string_key`) or mapped value: one piecewise `emplace`,
+/// the key and the mapped value each constructed in the node from what the
+/// shim takes, its iterator discarded. A class moved in arrives as the
+/// pointer Rust released, owned before anything else runs.
 fn multimap_insert_shims(
     range: &str,
     shims: &MutatorShims,
     string_key: bool,
-    string_value: bool,
+    value_form: InsertedValue,
 ) -> Vec<String> {
     let key = if string_key {
         format!("const {range}::key_type& key")
     } else {
         format!("{range}::key_type key")
     };
-    let value = if string_value {
-        format!("const {range}::mapped_type& value")
-    } else {
-        format!("{range}::mapped_type value")
+    let mapped_type = format!("{range}::mapped_type");
+    let (value, own, value_args) = match value_form {
+        InsertedValue::ByReference => (
+            format!("const {mapped_type}& value"),
+            String::new(),
+            "value",
+        ),
+        InsertedValue::Moved => {
+            let (parameter, own) = moved_value_parameter(&mapped_type);
+            (parameter, own, MOVED_VALUE)
+        }
+        InsertedValue::ByValue => (format!("{mapped_type} value"), String::new(), "value"),
     };
     let str_key = (
         "::rust::Str autocxx_str".to_string(),
@@ -2899,7 +2975,7 @@ fn multimap_insert_shims(
         "::rust::Str autocxx_value".to_string(),
         "autocxx_value.data(), autocxx_value.size()",
     );
-    let (key, value) = ((key, "key"), (value, "value"));
+    let (key, value) = ((key, "key"), (value, value_args));
     [
         (Some(&shims.shim), &key, &value),
         (shims.str_shim.as_ref(), &str_key, &value),
@@ -2909,7 +2985,7 @@ fn multimap_insert_shims(
     .into_iter()
     .filter_map(|(name, (key, key_args), (value, value_args))| {
         Some(format!(
-            "inline void {}({range}& container, {key}, {value}) noexcept {{ static_cast<void>(container.emplace(::std::piecewise_construct, ::std::forward_as_tuple({key_args}), ::std::forward_as_tuple({value_args}))); }}",
+            "inline void {}({range}& container, {key}, {value}) noexcept {{ {own}static_cast<void>(container.emplace(::std::piecewise_construct, ::std::forward_as_tuple({key_args}), ::std::forward_as_tuple({value_args}))); }}",
             name?
         ))
     })
