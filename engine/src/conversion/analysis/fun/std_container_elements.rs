@@ -12,11 +12,12 @@ use syn::Type;
 use super::{FnAnalyzer, FnPrePhase3};
 use crate::conversion::{
     analysis::type_converter::{add_analysis, MemberQualification},
-    api::Api,
+    api::{Api, MappedClass},
     apivec::ApiVec,
     std_containers::{
-        argument_of, lookup_key, multimap_element, raw_argument, ContainerElement, LookupKey,
-        StdContainer, StdContainerFacts, Withheld,
+        argument_of, check_allocator, inserted_value, lookup_key, multimap_element, raw_argument,
+        ClassValue, ContainerElement, InsertedKind, LookupKey, StdContainer, StdContainerFacts,
+        Withheld,
     },
 };
 use crate::types::QualifiedName;
@@ -120,11 +121,53 @@ impl FnAnalyzer<'_> {
                                     self.convert_key(&rs_definition, container, &mut manufactured)
                                 }
                             });
+                            let value =
+                                (container.is_sequence() || container.has_mapped()).then(|| {
+                                    match &incomplete_argument {
+                                        Some(argument) => Err(Withheld::IncompleteArgument(
+                                            argument.to_cpp_name(),
+                                        )),
+                                        None => self.convert_value(
+                                            &rs_definition,
+                                            container,
+                                            &mut manufactured,
+                                        ),
+                                    }
+                                });
+                            let parts = match (&incomplete_argument, container) {
+                                (
+                                    None,
+                                    StdContainer::Multimap | StdContainer::UnorderedMultimap,
+                                ) => (0..2)
+                                    .map(|index| {
+                                        self.convert_argument(
+                                            &rs_definition,
+                                            index,
+                                            &mut manufactured,
+                                        )
+                                    })
+                                    .collect(),
+                                _ => vec![element.clone()],
+                            };
+                            let allocator = match &incomplete_argument {
+                                Some(argument) => {
+                                    Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
+                                }
+                                None => self.check_allocator(
+                                    &rs_definition,
+                                    container,
+                                    &mut manufactured,
+                                ),
+                            };
                             Box::new(StdContainerFacts {
                                 container,
                                 element,
                                 second: None,
                                 key,
+                                value,
+                                parts,
+                                allocator,
+                                destruction: None,
                             })
                         });
                         Api::ConcreteType {
@@ -162,13 +205,37 @@ impl FnAnalyzer<'_> {
             None => self.convert_pair_member(rs_definition, index, manufactured),
         };
         let element = member(0);
-        let second = Some(member(1));
+        let second = member(1);
         StdContainerFacts {
             container: StdContainer::Pair,
+            parts: vec![element.clone(), second.clone()],
             element,
-            second,
+            second: Some(second),
             key: None,
+            value: None,
+            allocator: Ok(()),
+            destruction: None,
         }
+    }
+
+    /// Whether the allocator of the `container` `rs_definition` is
+    /// `std::allocator` of its element, arguments converted as the key's
+    /// functors' are.
+    fn check_allocator(
+        &mut self,
+        rs_definition: &Type,
+        container: StdContainer,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<(), Withheld> {
+        let mut convert = |ty: &Type| -> Result<Type, String> {
+            let mut converted = self
+                .type_converter
+                .convert_container_element(ty.clone())
+                .map_err(|err| err.to_string())?;
+            manufactured.append(&mut converted.extra_apis);
+            Ok(converted.ty)
+        };
+        check_allocator(rs_definition, container, &mut convert)
     }
 
     /// The key of the keyed `container` `rs_definition`, as the methods
@@ -197,6 +264,48 @@ impl FnAnalyzer<'_> {
             ty: Box::new(key.into()),
             string,
             deps,
+            class: None,
+        })
+    }
+
+    /// The element of the sequence `rs_definition`, or the mapped type of the
+    /// multimap, as the methods adding one take it, converted as iteration's
+    /// element is.
+    fn convert_value(
+        &mut self,
+        rs_definition: &Type,
+        container: StdContainer,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<LookupKey, Withheld> {
+        let mut deps = HashSet::new();
+        let mut convert = |ty: &Type| -> Result<Type, String> {
+            let mut converted = self
+                .type_converter
+                .convert_container_element(ty.clone())
+                .map_err(|err| err.to_string())?;
+            manufactured.append(&mut converted.extra_apis);
+            deps.extend(converted.types_encountered);
+            Ok(converted.ty)
+        };
+        let (value, kind) = inserted_value(rs_definition, container, &mut convert)?;
+        let class = match (&kind, &value) {
+            (InsertedKind::Class(cpp), Type::Path(path)) => Some(Box::new(ClassValue {
+                name: QualifiedName::from_type_path(path),
+                cpp: cpp.clone(),
+                role: if container.has_mapped() {
+                    "mapped type"
+                } else {
+                    "element"
+                },
+                insertion: MappedClass::Unsettled,
+            })),
+            _ => None,
+        };
+        Ok(LookupKey {
+            ty: Box::new(value.into()),
+            string: kind == InsertedKind::String,
+            deps,
+            class,
         })
     }
 

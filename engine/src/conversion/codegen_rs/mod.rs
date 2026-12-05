@@ -19,9 +19,10 @@ mod utils;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
-    ContainerLookup, ContainerSize, IterableEntry, IterableOrigin, Iterables, KeyedShim,
-    PairAccessors,
+    ContainerLookup, ContainerMutation, ContainerSize, IterableEntry, IterableOrigin, Iterables,
+    KeyedShim, MutatorShims, PairAccessors,
 };
+use crate::conversion::std_containers::{Mutator, Operand};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -377,6 +378,9 @@ impl<'a> RsCodeGenerator<'a> {
                 }
                 if let Some(lookup) = self.iterables.lookup_of(&name) {
                     self.generate_container_lookup(&name, lookup, &mut gen);
+                }
+                if let Some(mutation) = self.iterables.mutation_of(&name) {
+                    self.generate_container_mutation(&name, mutation, &mut gen);
                 }
                 ((name, gen), more_cpp_needed)
             })
@@ -880,7 +884,7 @@ impl<'a> RsCodeGenerator<'a> {
                         #[doc(hidden)]
                         fn #str_id(container: &#bridge_range, key: &str) -> #bridge_returns;
                     });
-                    string_param_call(&id, &str_id, quote! {})
+                    string_param_call(quote! { key }, &id, &str_id, quote! {})
                 }
                 None => quote! { cxxbridge::#id(self, key) },
             };
@@ -1012,6 +1016,367 @@ impl<'a> RsCodeGenerator<'a> {
                 #(#methods)*
             }
         });
+    }
+
+    /// The methods changing a standard container, beside it in its
+    /// namespace's mod, each through `Pin<&mut Self>`. A `std::string` key is
+    /// any `autocxx::StringParam`, as for the methods looking one up.
+    fn generate_container_mutation(
+        &self,
+        range: &QualifiedName,
+        mutation: &ContainerMutation,
+        result: &mut RsCodegenResult,
+    ) {
+        let id = range.get_final_ident();
+        let bridge_range = self.bridge_type_names.get(range);
+        let container = mutation.container.cpp_name();
+        let string = mutation
+            .operand
+            .as_ref()
+            .is_some_and(|(_, form)| *form == InsertedValue::ByReference);
+        let moved = mutation
+            .operand
+            .as_ref()
+            .is_some_and(|(_, form)| *form == InsertedValue::Moved);
+        let mut methods: Vec<ImplItem> = Vec::new();
+        for (mutator, shim) in &mutation.mutators {
+            if let (Mutator::Insert, Some(mapped), Some(key)) =
+                (mutator, &mutation.mapped, &mutation.operand)
+            {
+                methods.push(self.generate_multimap_insert(
+                    mutation,
+                    &bridge_range,
+                    shim,
+                    key,
+                    mapped,
+                    result,
+                ));
+                continue;
+            }
+            let multi = mutation.container.is_multi();
+            let (returns, bridge_returns, doc): (Option<Type>, Option<Type>, String) = match mutator
+            {
+                Mutator::TryInsert => (
+                    Some(parse_quote! { ::core::primitive::bool }),
+                    Some(parse_quote! { bool }),
+                    format!(
+                        " Inserts `value` if no element is equal to it, and answers whether it \
+                         did: one `{container}::insert`. An element already there stays as it \
+                         is."
+                    ),
+                ),
+                Mutator::Insert => (
+                    None,
+                    None,
+                    format!(
+                        " Inserts `value`, beside any element equal to it: one \
+                         `{container}::emplace`."
+                    ),
+                ),
+                Mutator::Erase if multi => (
+                    Some(parse_quote! { ::core::primitive::usize }),
+                    Some(parse_quote! { usize }),
+                    format!(
+                        " Removes and destroys every element whose key is `key`, and answers \
+                         how many there were: one `{container}::erase`, clamped to \
+                         `usize::MAX` as `len` is."
+                    ),
+                ),
+                Mutator::Erase => (
+                    Some(parse_quote! { ::core::primitive::bool }),
+                    Some(parse_quote! { bool }),
+                    format!(
+                        " Removes and destroys the element whose key is `key`, and answers \
+                         whether there was one: one `{container}::erase`."
+                    ),
+                ),
+                Mutator::Clear => (
+                    None,
+                    None,
+                    format!(" Removes and destroys every element: one `{container}::clear`."),
+                ),
+                Mutator::PushBack | Mutator::PushFront => {
+                    let (end, emplace) = match mutator {
+                        Mutator::PushBack => ("back", "emplace_back"),
+                        _ => ("front", "emplace_front"),
+                    };
+                    (
+                        None,
+                        None,
+                        format!(" Adds `value` at the {end}: one `{container}::{emplace}`."),
+                    )
+                }
+                Mutator::PopBack | Mutator::PopFront => {
+                    let (end, pop) = match mutator {
+                        Mutator::PopBack => ("back", "pop_back"),
+                        _ => ("front", "pop_front"),
+                    };
+                    (
+                        Some(parse_quote! { ::core::primitive::bool }),
+                        Some(parse_quote! { bool }),
+                        format!(
+                            " Removes and destroys the element at the {end}, and answers \
+                             whether there was one: one `{container}::{pop}` where `empty()` \
+                             says there is an element. The element is not handed back."
+                        ),
+                    )
+                }
+            };
+            let returns = returns.map(|returns| quote! { -> #returns });
+            let bridge_returns = bridge_returns.map(|returns| quote! { -> #returns });
+            let method = make_ident(mutator.method());
+            let shim_id = make_ident(&shim.shim);
+            // Each shim takes the container as `T&`, which cxx's `Pin<&mut T>`
+            // stands for: the exclusive borrow `self` holds, so no reference
+            // Rust handed out into the container is live across the call.
+            let (param, param_ty, bridge_param, str_param, doc) =
+                match (mutator.operand(), &mutation.operand) {
+                    (Some(operand), Some((ty, _))) => {
+                        let bridge_ty = unqualify_type(ty.clone(), self.bridge_type_names);
+                        let (param, param_ty, bridge_param, str_doc): (
+                            TokenStream,
+                            Type,
+                            TokenStream,
+                            String,
+                        ) = match operand {
+                            Operand::Inserted if moved => (
+                                quote! { value },
+                                parse_quote! { ::cxx::UniquePtr<#ty> },
+                                quote! { value: *mut #bridge_ty },
+                                container_moved_doc(),
+                            ),
+                            Operand::Inserted if string => (
+                                quote! { value },
+                                parse_quote! { impl autocxx::StringParam },
+                                quote! { value: &#bridge_ty },
+                                container_string_doc("value", "element"),
+                            ),
+                            Operand::Inserted => (
+                                quote! { value },
+                                ty.clone(),
+                                quote! { value: #bridge_ty },
+                                String::new(),
+                            ),
+                            Operand::Looked if string => (
+                                quote! { key },
+                                parse_quote! { impl autocxx::StringParam },
+                                quote! { key: &#bridge_ty },
+                                map_string_key_doc(),
+                            ),
+                            Operand::Looked => (
+                                quote! { key },
+                                parse_quote! { &#ty },
+                                quote! { key: &#bridge_ty },
+                                String::new(),
+                            ),
+                        };
+                        let str_param = quote! { #param: &str };
+                        let doc = if str_doc.is_empty() {
+                            doc
+                        } else {
+                            format!("{doc}\n\n{str_doc}")
+                        };
+                        (
+                            Some(param),
+                            Some(param_ty),
+                            Some(bridge_param),
+                            Some(str_param),
+                            doc,
+                        )
+                    }
+                    _ => (None, None, None, None, doc),
+                };
+            let bridge_params = bridge_param.iter();
+            let moves = moved && mutator.operand().is_some();
+            let shim_unsafety = moves.then(|| quote! { unsafe });
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                #shim_unsafety fn #shim_id(container: Pin<&mut #bridge_range> #(, #bridge_params)*) #bridge_returns;
+            });
+            let call = match (&shim.str_shim, &param) {
+                (Some(str_shim), Some(param)) => {
+                    let str_id = make_ident(str_shim);
+                    let str_params = str_param.iter();
+                    result.extern_c_mod_items.push(parse_quote! {
+                        #[doc(hidden)]
+                        fn #str_id(container: Pin<&mut #bridge_range> #(, #str_params)*) #bridge_returns;
+                    });
+                    string_param_call(param.clone(), &shim_id, &str_id, quote! {})
+                }
+                _ if moves => {
+                    let released = released_value();
+                    moved_value_call(quote! { cxxbridge::#shim_id(self, #released) })
+                }
+                _ => {
+                    let args = param.iter();
+                    quote! { cxxbridge::#shim_id(self #(, #args)*) }
+                }
+            };
+            let (null_check, unique_ptr_bound, doc) = match (moves, &mutation.operand) {
+                (true, Some((ty, _))) => (
+                    Some(moved_value_null_check(
+                        mutator.method(),
+                        mutation
+                            .moved
+                            .as_deref()
+                            .expect("a class moved in is one movable! names"),
+                        "the container",
+                    )),
+                    self.config.exclude_impls.then(|| unique_ptr_bound(ty)),
+                    self.moved_without_impls_doc(doc),
+                ),
+                _ => (None, None, doc),
+            };
+            let doc = format!("{doc}\n\n{}", container_mutation_doc(mutator.method()));
+            let params = param
+                .iter()
+                .zip(param_ty.iter())
+                .map(|(param, ty)| quote! { , #param: #ty });
+            methods.push(parse_quote! {
+                #[doc = #doc]
+                pub fn #method(self: ::core::pin::Pin<&mut Self> #(#params)*) #returns #unique_ptr_bound {
+                    #null_check
+                    #call
+                }
+            });
+        }
+        result.output_mod_items.push(parse_quote! {
+            impl #id {
+                #(#methods)*
+            }
+        });
+    }
+
+    /// `doc`, saying where `exclude_impls!` leaves the block without the
+    /// `UniquePtr` support a method moving a class in needs.
+    fn moved_without_impls_doc(&self, doc: String) -> String {
+        if self.config.exclude_impls {
+            format!("{doc}\n\n{}", map_moved_without_impls_doc())
+        } else {
+            doc
+        }
+    }
+
+    /// A multimap's `insert`, taking the key and the mapped value each by
+    /// value, a `std::string` as any `autocxx::StringParam`, and its shims.
+    fn generate_multimap_insert(
+        &self,
+        mutation: &ContainerMutation,
+        bridge_range: &crate::minisyn::Ident,
+        shims: &MutatorShims,
+        (key, key_form): &(Type, InsertedValue),
+        (value, value_form): &(Type, InsertedValue),
+        result: &mut RsCodegenResult,
+    ) -> ImplItem {
+        let string_key = *key_form == InsertedValue::ByReference;
+        let string_value = *value_form == InsertedValue::ByReference;
+        let moved = *value_form == InsertedValue::Moved;
+        let part = |ty: &Type, form: InsertedValue| -> (Type, TokenStream) {
+            let bridge_ty = unqualify_type(ty.clone(), self.bridge_type_names);
+            match form {
+                InsertedValue::ByReference => (
+                    parse_quote! { impl autocxx::StringParam },
+                    quote! { &#bridge_ty },
+                ),
+                InsertedValue::Moved => (
+                    parse_quote! { ::cxx::UniquePtr<#ty> },
+                    quote! { *mut #bridge_ty },
+                ),
+                InsertedValue::ByValue => (ty.clone(), quote! { #bridge_ty }),
+            }
+        };
+        let (key_param, bridge_key) = part(key, *key_form);
+        let (value_param, bridge_value) = part(value, *value_form);
+        let str_ty = quote! { &str };
+        let shim_unsafety = moved.then(|| quote! { unsafe });
+        // Released in the argument list, after the key is converted.
+        let value_arg = if moved {
+            released_value()
+        } else {
+            quote! { value }
+        };
+        let mut declare = |shim: &str, key: &TokenStream, value: &TokenStream| {
+            let id = make_ident(shim);
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                #shim_unsafety fn #id(container: Pin<&mut #bridge_range>, key: #key, value: #value);
+            });
+            quote! { cxxbridge::#id(self, key, #value_arg) }
+        };
+        let cxx_cxx = declare(&shims.shim, &bridge_key, &bridge_value);
+        let str_cxx = shims
+            .str_shim
+            .as_ref()
+            .map(|shim| declare(shim, &str_ty, &bridge_value));
+        let cxx_str = shims
+            .str_value_shim
+            .as_ref()
+            .map(|shim| declare(shim, &bridge_key, &str_ty));
+        let str_str = shims
+            .str_str_value_shim
+            .as_ref()
+            .map(|shim| declare(shim, &str_ty, &str_ty));
+        // The key is converted, then the value, then C++ is called.
+        let by_value = |cxx: TokenStream, str: Option<TokenStream>| match str {
+            Some(str) => quote! {
+                match autocxx::StringParam::string_form(&value) {
+                    autocxx::StringForm::Cxx(value) => #cxx,
+                    autocxx::StringForm::Str(value) => #str,
+                }
+            },
+            None => cxx,
+        };
+        let call = match str_cxx {
+            Some(str_cxx) => {
+                let cxx = by_value(cxx_cxx, cxx_str);
+                let str = by_value(str_cxx, str_str);
+                quote! {
+                    match autocxx::StringParam::string_form(&key) {
+                        autocxx::StringForm::Cxx(key) => #cxx,
+                        autocxx::StringForm::Str(key) => #str,
+                    }
+                }
+            }
+            None => by_value(cxx_cxx, cxx_str),
+        };
+        let (call, null_check, unique_ptr_bound) = if moved {
+            (
+                moved_value_call(call),
+                Some(moved_value_null_check(
+                    "insert",
+                    mutation
+                        .moved
+                        .as_deref()
+                        .expect("a class moved in is one movable! names"),
+                    "the container",
+                )),
+                self.config.exclude_impls.then(|| unique_ptr_bound(value)),
+            )
+        } else {
+            (call, None, None)
+        };
+        let mut doc = format!(
+            " Inserts an entry of `key` and `value`, beside any entry with that key: \
+             one `{}::emplace`, constructing both in the new entry.",
+            mutation.container.cpp_name()
+        );
+        if moved {
+            doc = self.moved_without_impls_doc(format!("{doc}\n\n{}", container_moved_doc()));
+        }
+        if string_key {
+            doc = format!("{doc}\n\n{}", container_string_doc("key", "key"));
+        }
+        if string_value {
+            doc = format!("{doc}\n\n{}", container_string_doc("value", "mapped value"));
+        }
+        let doc = format!("{doc}\n\n{}", container_mutation_doc("insert"));
+        parse_quote! {
+            #[doc = #doc]
+            pub fn insert(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) #unique_ptr_bound {
+                #null_check
+                #call
+            }
+        }
     }
 
     /// `first` and `second` of a pair, beside it in its namespace's mod.
@@ -2510,7 +2875,7 @@ impl<'a> RsCodeGenerator<'a> {
             let id = make_ident(shim.cpp_name(name, self.config));
             if string_key {
                 let str_id = make_ident(str_shim.cpp_name(name, self.config));
-                string_param_call(&id, &str_id, rest)
+                string_param_call(quote! { key }, &id, &str_id, rest)
             } else {
                 quote! { cxxbridge::#id(self, key #rest) }
             }
@@ -2787,7 +3152,8 @@ impl<'a> RsCodeGenerator<'a> {
                     // Released in the argument list: converting the key, which
                     // may panic, comes first and leaves the value owned.
                     let value_arg = if moved {
-                        quote! { , ::cxx::UniquePtr::into_raw(value) }
+                        let released = released_value();
+                        quote! { , #released }
                     } else {
                         quote! { , value }
                     };
@@ -2803,12 +3169,9 @@ impl<'a> RsCodeGenerator<'a> {
                         }
                     }
                 };
-                // SAFETY: the shim gets the non-null pointer `into_raw`
-                // released, owned by nothing else; its first act is to own it
-                // in a `std::unique_ptr`, which destroys it moved-from or not.
                 let moved_call = |call: TokenStream| -> TokenStream {
                     if moved {
-                        quote! { unsafe { #call } }
+                        moved_value_call(call)
                     } else {
                         call
                     }
@@ -2825,28 +3188,19 @@ impl<'a> RsCodeGenerator<'a> {
                     MapShim::InsertOrAssignStrValue,
                     MapShim::InsertOrAssignStrStrValue,
                 ));
-                // The shim dereferences the pointer it moves from.
                 let null_check = |method: &str| {
                     moved.then(|| {
-                        let message = format!(
-                            "{method} was handed a null UniquePtr<{}>, so there is no value to move into the map",
-                            lookup.value_cpp().unwrap_or_default()
-                        );
-                        quote! {
-                            if value.is_null() {
-                                ::core::panic!("{}", #message);
-                            }
-                        }
+                        moved_value_null_check(
+                            method,
+                            lookup.value_cpp().unwrap_or_default(),
+                            "the map",
+                        )
                     })
                 };
                 let try_insert_null_check = null_check("try_insert");
                 let insert_or_assign_null_check = null_check("insert_or_assign");
-                // `exclude_impls!` withholds this bridge's `UniquePtr` support
-                // for the class. Higher-ranked, the bound is checked where the
-                // methods are called rather than where they are defined.
-                let unique_ptr_bound = (moved && self.config.exclude_impls).then(|| {
-                    quote! { where for<'a> #value: ::cxx::memory::UniquePtrTarget }
-                });
+                let unique_ptr_bound =
+                    (moved && self.config.exclude_impls).then(|| unique_ptr_bound(value));
                 [
                     parse_quote! {
                         #[doc = #try_insert_doc]
@@ -4392,20 +4746,92 @@ fn map_get_str_doc() -> String {
         .to_string()
 }
 
-/// A call passing `key`, an `autocxx::StringParam`, and `rest`: a C++ string
-/// to the shim `id` taking `key_type`, a Rust string to its `_str` twin
-/// `str_id`.
+/// A call passing `param`, an `autocxx::StringParam`, and `rest`: a C++
+/// string to the shim `id` taking `key_type`, a Rust string to its `_str`
+/// twin `str_id`.
 fn string_param_call(
+    param: TokenStream,
     id: &crate::minisyn::Ident,
     str_id: &crate::minisyn::Ident,
     rest: TokenStream,
 ) -> TokenStream {
     quote! {
-        match autocxx::StringParam::string_form(&key) {
-            autocxx::StringForm::Cxx(key) => cxxbridge::#id(self, key #rest),
-            autocxx::StringForm::Str(key) => cxxbridge::#str_id(self, key #rest),
+        match autocxx::StringParam::string_form(&#param) {
+            autocxx::StringForm::Cxx(#param) => cxxbridge::#id(self, #param #rest),
+            autocxx::StringForm::Str(#param) => cxxbridge::#str_id(self, #param #rest),
         }
     }
+}
+
+/// What a method changing a standard container says of `param`, a
+/// `std::string` it takes as any `autocxx::StringParam` and which becomes the
+/// `built`.
+fn container_string_doc(param: &str, built: &str) -> String {
+    let cxx = &param[..1];
+    format!(
+        "`{param}` is an [`autocxx::StringParam`]. A C++ string (`&CxxString`, or \
+         `&{cxx}` for `{cxx}` from `cxx::let_cxx_string!`) is copied into the container \
+         and left as it was. From a Rust string (`&str`, `&String`) the {built} \
+         is built from its bytes, NUL bytes included."
+    )
+}
+
+/// Panics, naming `method` and `class`, where the `UniquePtr` `value` a
+/// method moves a `class` out of `into` its container is null: the shim
+/// dereferences the pointer it moves from.
+fn moved_value_null_check(method: &str, class: &str, into: &str) -> TokenStream {
+    let message = format!(
+        "{method} was handed a null UniquePtr<{class}>, so there is no value to move into {into}"
+    );
+    quote! {
+        if value.is_null() {
+            ::core::panic!("{}", #message);
+        }
+    }
+}
+
+/// `value`, a `UniquePtr`, released to a shim: in its argument list, so that
+/// any argument converted before it, which may panic, leaves it owned.
+fn released_value() -> TokenStream {
+    quote! { ::cxx::UniquePtr::into_raw(value) }
+}
+
+/// `call`, which hands a shim the pointer [`released_value`] released.
+fn moved_value_call(call: TokenStream) -> TokenStream {
+    // SAFETY: the shim gets the non-null pointer `into_raw` released, owned
+    // by nothing else; its first act is to own it in a `std::unique_ptr`,
+    // which destroys it moved-from or not.
+    quote! { unsafe { #call } }
+}
+
+/// The bound a method moving a `value` out of a `UniquePtr` takes where
+/// `exclude_impls!` withholds this bridge's `UniquePtr` support for the
+/// class. Higher-ranked, it is checked where the method is called rather
+/// than where it is defined.
+fn unique_ptr_bound(value: &Type) -> TokenStream {
+    quote! { where for<'a> #value: ::cxx::memory::UniquePtrTarget }
+}
+
+fn container_moved_doc() -> String {
+    "`value` is a `UniquePtr` to a class `movable!` names. C++ moves its \
+     pointee into the container and destroys the moved-from `value` before \
+     this returns. Panics if `value` is null, before anything reaches C++."
+        .to_string()
+}
+
+/// What every method changing a standard container says of borrows and
+/// exceptions.
+fn container_mutation_doc(method: &str) -> String {
+    format!(
+        "Needs the container pinned: `container.as_mut().{method}(..)` on a \
+         `Pin<&mut>`, or `container.pin_mut().{method}(..)` through a \
+         `UniquePtr`. No reference Rust handed out into the container - an \
+         item of `iter` or `get_all`, a pair's member - can be live across the \
+         call. C++ references and raw pointers into the container are yours to \
+         keep from use after it changes, as for every reference autocxx hands \
+         out. The shim is `noexcept`: if allocating or anything else C++ runs \
+         throws, the process terminates."
+    )
 }
 
 fn map_string_key_doc() -> String {

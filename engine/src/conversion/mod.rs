@@ -354,6 +354,10 @@ impl<'a> BridgeConverter<'a> {
                     self.config,
                     &blocked_enums,
                 );
+                // Likewise for the class a sequence holds or a multimap maps,
+                // whose insertion `movable!` decides as a map's.
+                let analyzed_apis =
+                    iterables::settle_class_values(analyzed_apis, self.config, &blocked_enums);
                 // During parsing or subsequent processing we might have encountered
                 // items which we couldn't process due to as-yet-unsupported features.
                 // There might be other items depending on such things. Let's remove them
@@ -856,7 +860,8 @@ fn confirm_smart_pointer_directives_obeyed(
 /// diagnostic, and saying "matched nothing" about it would be untrue.
 ///
 /// `movable!` gets its own wording too: it is asked only of a class some bound
-/// map has as its mapped type, which the shared message does not say.
+/// map has as its mapped type, or a standard sequence holds or a multimap
+/// maps, which the shared message does not say.
 ///
 /// `returns_borrow_from!` gets its own wording, because it is asked only of a
 /// function which really does return a reference: a directive naming one which
