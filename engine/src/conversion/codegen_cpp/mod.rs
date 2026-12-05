@@ -18,6 +18,7 @@ pub(crate) mod type_to_cpp;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{IterableOrigin, Iterables};
+use crate::conversion::std_containers::Mutator;
 use crate::{
     conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
     types::QualifiedName,
@@ -704,6 +705,20 @@ impl<'a> CppCodeGenerator<'a> {
     /// `std::string` key from the Rust string's bytes, NUL bytes included;
     /// that allocation failing terminates the process, as each shim is
     /// `noexcept`.
+    ///
+    /// The methods changing a container take it as `Pin<&mut>` in Rust and
+    /// as a non-const reference here: `try_insert` is `insert` answering
+    /// `.second`, so a present key adds no node; a multi container's
+    /// `insert` is `emplace`, its iterator discarded; `erase` answers its
+    /// count, or for a unique container whether it was not zero; `clear` is
+    /// `clear`. A `_str` twin constructs the inserted `std::string` from the
+    /// bytes, or builds the key `erase` looks up: `try_insert`'s builds the
+    /// `std::string` before `insert`, so a key longer than the small-string
+    /// buffer allocates a temporary even where it is present. Only the key
+    /// types, functors and `std::allocator` autocxx checks are accepted, but
+    /// `std::allocator` and copying a `std::string` throw where allocating
+    /// fails and a destructor may throw: any exception which escapes
+    /// terminates the process, as the shim is `noexcept`.
     fn generate_container_sizes(&mut self) {
         let helpers = generated_names::size_helpers(self.config);
         let mut lines = Vec::new();
@@ -758,6 +773,62 @@ impl<'a> CppCodeGenerator<'a> {
                     string_keys = true;
                     lines.push(format!(
                         "inline {returns} {str_shim}(const {range}& container, ::rust::Str key) noexcept {{ return {name}(container, {range}::key_type(key.data(), key.size())); }}"
+                    ));
+                }
+            }
+        }
+        for (range, mutation) in self.iterables.mutations() {
+            let range = format!("::{}", self.original_name_map.map(range));
+            let string = mutation.operand.as_ref().is_some_and(|(_, string)| *string);
+            let inserted = if string {
+                format!("const {range}::value_type& value")
+            } else {
+                format!("{range}::value_type value")
+            };
+            let looked = format!("const {range}::key_type& key");
+            let from_bytes =
+                |name: &str| format!("{range}::{name}(autocxx_str.data(), autocxx_str.size())");
+            for (mutator, shim) in &mutation.mutators {
+                let name = &shim.shim;
+                let multi = mutation.container.is_multi();
+                // (returns, parameter, body, str twin's body)
+                let (returns, parameter, body, str_body) = match mutator {
+                    Mutator::TryInsert => (
+                        "bool",
+                        Some(&inserted),
+                        "return container.insert(value).second;".to_string(),
+                        format!("return container.insert({}).second;", from_bytes("value_type")),
+                    ),
+                    Mutator::Insert => (
+                        "void",
+                        Some(&inserted),
+                        "static_cast<void>(container.emplace(value));".to_string(),
+                        "static_cast<void>(container.emplace(autocxx_str.data(), autocxx_str.size()));"
+                            .to_string(),
+                    ),
+                    Mutator::Erase if multi => (
+                        "::std::size_t",
+                        Some(&looked),
+                        format!("return {helpers}::to_size_t(container.erase(key));"),
+                        format!("return {name}(container, {});", from_bytes("key_type")),
+                    ),
+                    Mutator::Erase => (
+                        "bool",
+                        Some(&looked),
+                        "return container.erase(key) != 0;".to_string(),
+                        format!("return {name}(container, {});", from_bytes("key_type")),
+                    ),
+                    Mutator::Clear => ("void", None, "container.clear();".to_string(), String::new()),
+                };
+                let parameter =
+                    parameter.map_or(String::new(), |parameter| format!(", {parameter}"));
+                lines.push(format!(
+                    "inline {returns} {name}({range}& container{parameter}) noexcept {{ {body} }}"
+                ));
+                if let Some(str_shim) = &shim.str_shim {
+                    string_keys = true;
+                    lines.push(format!(
+                        "inline {returns} {str_shim}({range}& container, ::rust::Str autocxx_str) noexcept {{ {str_body} }}"
                     ));
                 }
             }
