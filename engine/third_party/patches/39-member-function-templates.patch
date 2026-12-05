@@ -259,10 +259,10 @@ the option off nothing changes at all.
 +    /// `clang_getTemplateCursorKind` answers with the kind the declaration
 +    /// would have had had it not been a template, and among a class's children
 +    /// it answers one of three: a member function, a constructor, and a
-+    /// conversion function. The last is passed over, as a conversion function
-+    /// of any other kind already is here, and could not be reported as it
-+    /// stands in any case - libclang spells one `operator type-parameter-0-0`
-+    /// rather than `operator T`.
++    /// conversion function. The last is passed over and no method is made of
++    /// one: libclang spells it `operator type-parameter-0-0` rather than
++    /// `operator T`, which loses the target type, the whole of what tells one
++    /// conversion function from another.
 +    ///
 +    /// Those three are all C++ allows here - [temp.mem]/2 rules out a
 +    /// destructor template and [temp.mem]/3 a virtual member function
