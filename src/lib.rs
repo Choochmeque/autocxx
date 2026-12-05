@@ -1038,7 +1038,11 @@ macro_rules! iterable {
 
 /// States that a C++ class is nothrow move-constructible and nothrow
 /// move-assignable, so that a bound `std::map` or `std::unordered_map` whose
-/// mapped type it is gets `try_insert` and `insert_or_assign`.
+/// mapped type it is gets `try_insert` and `insert_or_assign`. A
+/// `std::list`, `std::deque` or `std::forward_list` holding it gets
+/// `push_back` and `push_front` where it has that end, and a `std::multimap`
+/// or `std::unordered_multimap` mapping it gets `insert`, each taking the
+/// class from a [`cxx::UniquePtr`]. These only move-construct it.
 ///
 /// The syntax is:
 /// `movable!("ns::Widget")`
@@ -1065,7 +1069,8 @@ macro_rules! iterable {
 ///
 /// The claim is `std::is_nothrow_move_constructible` and
 /// `std::is_nothrow_move_assignable` of the class, and each generated helper
-/// `static_assert`s the trait it needs, so a false claim fails the C++ build
+/// `static_assert`s the trait it needs, move assignment only for a map's
+/// `insert_or_assign`, so a false claim fails the C++ build
 /// with a message naming the class and this directive. `noexcept` is required,
 /// not merely movable: the helpers are called through cxx's `noexcept`
 /// boundary, and an exception thrown by a move would terminate the process. A
@@ -1076,8 +1081,8 @@ macro_rules! iterable {
 /// A class autocxx knows to be abstract, or to have no destructor it may call,
 /// keeps the stubs, which say why, as does a map whose methods taking a key
 /// are withheld, for its key or its comparator, say. A directive which names
-/// no class mapped by a bound map is a build error, since it permitted
-/// nothing.
+/// no class mapped by a bound map, or held by one of those standard
+/// containers, is a build error, since it permitted nothing.
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.

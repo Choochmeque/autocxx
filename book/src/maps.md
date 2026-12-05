@@ -402,10 +402,17 @@ constructor or move assignment without `noexcept` fails.
 Name the class in full as C++ spells it, enclosing classes included:
 `movable!("ns::Outer::Value")`, not the flattened `ns::Outer_Value`. A
 `movable!` is a build error unless some bound map has the class as its mapped
-type. Where that map's methods taking a key are withheld, for its key or its
-comparator or hasher, the directive is accepted and the insertion stubs give
-that reason. An abstract class, or one with no destructor autocxx may call,
-keeps the stubs, which say why.
+type, or a `std::list`, `std::deque`, `std::forward_list`, `std::multimap` or
+`std::unordered_multimap` holds it as its element or mapped type. Where that
+map's methods taking a key are withheld, for its key or its comparator or
+hasher, the directive is accepted and the insertion stubs give that reason. An
+abstract class, or one with no destructor autocxx may call, keeps the stubs,
+which say why.
+
+The same directive lets those standard containers take the class from a
+`UniquePtr`, as [Class elements](iteration.md#class-elements) describes.
+They only move-construct it, so there `movable!` needs nothrow move
+construction alone.
 
 ### Maps of maps
 

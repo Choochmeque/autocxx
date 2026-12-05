@@ -333,7 +333,8 @@ Any of these, or a container of your own, can still be walked through
 These containers also change through `Pin<&mut Self>`. `K` is the key
 [Looking up a key](#looking-up-a-key) takes. `T` is a sequence's element and
 `V` a multimap's mapped type, each where it is `bool`, an integer type other
-than `char`, `float`, `double` or `std::string`:
+than `char`, `float`, `double` or `std::string`, or `UniquePtr<C>` for a class
+`C` as [Class elements](#class-elements) describes:
 
 | Container | Methods |
 |---|---|
@@ -420,7 +421,8 @@ documentation saying why, where:
 * for `try_insert`, `insert` and `erase`, the key or a functor withholds
   `contains`;
 * for `push_back` and `push_front`, the element is not one of the types `T`
-  above: a class, an enum, a pointer or `char`, say. For a multimap's
+  above: an enum, a pointer or `char`, say, or a class
+  [Class elements](#class-elements) does not move in. For a multimap's
   `insert`, the mapped type is not one of the types `V`;
 * for `erase`, `clear`, `pop_back` and `pop_front`, removing an element
   destroys something autocxx does not know C++ may destroy. Numbers, pointers,
@@ -451,6 +453,75 @@ throw where allocating fails: `std::allocator` making a node, or copying a
 as the C++ behind each method is `noexcept`. `try_insert` adds no node for a
 key already there, but a Rust string key longer than the small-string buffer
 is built into a temporary `std::string` first, which allocates.
+
+### Class elements
+
+A sequence of a class, or a multimap whose mapped type is a class, takes the
+class from a `UniquePtr` where
+[`movable!`](maps.md#inserting-class-values) names it, as a map's
+`try_insert` does: `push_back(UniquePtr<C>)` and `push_front(UniquePtr<C>)`
+on a sequence, `insert(K, UniquePtr<C>)` on a multimap. C++ moves the object
+out of the `UniquePtr` into the new element and destroys the moved-from object
+before the call returns. A null `UniquePtr` panics before anything reaches
+C++, with a message such as `push_back was handed a null UniquePtr<Note>, so
+there is no value to move into the container`.
+
+Unlike a map's `insert_or_assign`, these methods never assign an element, so
+`movable!` states nothrow move construction alone here, and the generated C++
+`static_assert`s only that, naming the class and the methods. A class whose
+move assignment is deleted or may throw is moved in all the same.
+
+The class must be one the block binds: named in `generate!`, or reached from
+a function or method the block generates. A container never binds its element
+by itself. Where the pushes or `insert` are not generated, the note in the
+container's documentation says which of these is missing:
+
+* no `movable!` names the class;
+* nothing else in the block binds it;
+* the block takes it from another block with `extern_cpp_type!`, so knows
+  nothing of how C++ moves or destroys one. Move it in from the block which
+  generates it;
+* it has no destructor autocxx may call.
+
+A set of a class takes no such insertion, as its element is its key, which
+methods taking a key do not take, and a `movable!` naming a class only a set
+holds is a build error.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <list>
+#include <memory>
+#include <string>
+struct Note { std::string text; };
+inline std::unique_ptr<Note> make_note(std::string text) {
+    return std::unique_ptr<Note>(new Note{text});
+}
+inline std::unique_ptr<std::list<Note>> notes() {
+    return std::unique_ptr<std::list<Note>>(new std::list<Note>());
+}",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Note")
+    generate!("make_note")
+    generate!("notes")
+    movable!("Note")
+}
+
+fn main() {
+    let mut notes = ffi::notes();
+    notes.pin_mut().push_back(ffi::make_note("milk"));
+    notes.pin_mut().push_front(ffi::make_note("eggs"));
+    assert_eq!(notes.len(), 2);
+    assert!(notes.pin_mut().pop_front());
+}
+}
+)
+```
 
 ## Naming the range
 
