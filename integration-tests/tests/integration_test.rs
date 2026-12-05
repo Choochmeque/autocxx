@@ -79292,29 +79292,26 @@ fn test_concrete_names_in_inline_namespaces() {
         inline int32_t one_value(const lib::v1::Bin<int>& b) { return b.one; }
         inline int32_t two_value(const lib::v2::Bin<int>& b) { return b.two + b.extra; }
     "};
-    for (text, which) in [("lib::v2::Bin<int>", "two")] {
-        let which = syn::Ident::new(which, Span::call_site());
-        run_test_ex(
-            "",
-            hdr,
-            quote! {
-                // SAFETY: statics which are never mutated.
-                let (one, two) = unsafe { (&*ffi::one(), &*ffi::two()) };
-                let _: &ffi::Named = #which;
-                assert_eq!((ffi::one_value(one), ffi::two_value(two)), (1, 5));
-            },
-            quote! {
-                generate!("one")
-                generate!("two")
-                generate!("one_value")
-                generate!("two_value")
-                concrete!(#text, Named)
-            },
-            None,
-            None,
-            None,
-        );
-    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: statics which are never mutated.
+            let (one, two) = unsafe { (&*ffi::one(), &*ffi::two()) };
+            let _: &ffi::Named = two;
+            assert_eq!((ffi::one_value(one), ffi::two_value(two)), (1, 5));
+        },
+        quote! {
+            generate!("one")
+            generate!("two")
+            generate!("one_value")
+            generate!("two_value")
+            concrete!("lib::v2::Bin<int>", Named)
+        },
+        None,
+        None,
+        None,
+    );
     run_test_ex(
         "",
         hdr,
