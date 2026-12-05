@@ -482,6 +482,35 @@ fn check_iterable_request(request: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name becomes the identifier of the type in the bridge, so each segment
+/// between `::`s has to be one.
+fn check_extern_cpp_type_name(directive: &str, name: &str) -> Result<(), String> {
+    let is_identifier = |segment: &str| {
+        syn::parse::Parser::parse_str(<syn::Ident as syn::ext::IdentExt>::parse_any, segment)
+            .is_ok()
+    };
+    let (scopes, last) = name.rsplit_once("::").unwrap_or(("", name));
+    if is_identifier(last)
+        && scopes
+            .split("::")
+            .all(|segment| segment.is_empty() || is_identifier(segment))
+    {
+        return Ok(());
+    }
+    let accepted = format!(
+        "{directive}! takes a C++ type by its name, qualified with `::` where it is declared in a namespace or class, such as {directive}!(\"ns::Widget\", crate::base::ns::Widget)"
+    );
+    if name.contains('<') {
+        Err(format!(
+            "{directive}!(\"{name}\") names an instantiation of a class template, which {directive}! cannot take: bind the instantiation in each include_cpp! block which uses it. {accepted}"
+        ))
+    } else {
+        Err(format!(
+            "{directive}!(\"{name}\") is not a name {directive}! can take. {accepted}"
+        ))
+    }
+}
+
 /// `throws!`, which is a [`StringList`] except that it refuses a `*` anywhere
 /// it would not be read as a wildcard.
 struct Throws;
@@ -710,6 +739,13 @@ impl Directive for ExternCppType {
         _ident_span: &Span,
     ) -> ParseResult<()> {
         let definition: syn::LitStr = args.parse()?;
+        let directive = if self.opaque {
+            "extern_cpp_opaque_type"
+        } else {
+            "extern_cpp_type"
+        };
+        check_extern_cpp_type_name(directive, &definition.value())
+            .map_err(|message| syn::Error::new(definition.span(), message))?;
         args.parse::<syn::token::Comma>()?;
         let rust_path: syn::TypePath = args.parse()?;
         config.externs.0.insert(
@@ -955,7 +991,7 @@ impl Directive for ReturnsBorrowFromDirective {
 
 #[cfg(test)]
 mod tests {
-    use super::{get_directives, EnumStyle};
+    use super::{check_extern_cpp_type_name, get_directives, EnumStyle};
 
     /// The dictionary the weekly fuzz job runs with. Its header promises it
     /// lists every directive, and a directive missing from it costs the
@@ -1000,6 +1036,45 @@ mod tests {
                 entries.contains(style.as_str()),
                 "parse_include_cpp.dict is missing the {} enum style",
                 style.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn extern_cpp_type_takes_qualified_names() {
+        for name in [
+            "A",
+            "b::B",
+            "::A",
+            "ns::Outer::Inner",
+            "_x9",
+            "a\u{b7}b",
+            "type",
+        ] {
+            assert_eq!(check_extern_cpp_type_name("extern_cpp_type", name), Ok(()));
+        }
+    }
+
+    #[test]
+    fn extern_cpp_type_refuses_template_arguments() {
+        let err = check_extern_cpp_type_name("extern_cpp_type", "Interval<int>").unwrap_err();
+        assert!(
+            err.starts_with(
+                "extern_cpp_type!(\"Interval<int>\") names an instantiation of a class template"
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn extern_cpp_type_refuses_other_spellings() {
+        for name in ["", "ns::", "unsigned int", "A*", "9a", "a\u{b2}"] {
+            let err = check_extern_cpp_type_name("extern_cpp_opaque_type", name).unwrap_err();
+            assert!(
+                err.starts_with(&format!(
+                    "extern_cpp_opaque_type!(\"{name}\") is not a name extern_cpp_opaque_type! can take"
+                )),
+                "{err}"
             );
         }
     }
