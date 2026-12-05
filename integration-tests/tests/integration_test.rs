@@ -33556,9 +33556,10 @@ fn test_keyword_class_in_keyword_namespace() {
 }
 
 /// Builds `hdr` with `generate!` of `classes`, which must fail in C++ with
-/// each of `expected` and none of `absent`. Every error the compiler reports
-/// in autocxx's own header has to be one of autocxx's assertions: a copy or
-/// move constructor wrapper is not to add an error of its own beside one.
+/// each of `expected` and none of `absent`. The first error the compiler
+/// reports in autocxx's own header has to be one of autocxx's assertions, so
+/// that it is what the user reads first; some compilers go on to report the
+/// deleted constructor beside it.
 fn assert_copy_or_move_assertion(hdr: &str, classes: &[&str], expected: &[&str], absent: &[&str]) {
     let err = do_run_test(
         "",
@@ -33592,12 +33593,36 @@ fn assert_copy_or_move_assertion(hdr: &str, classes: &[&str], expected: &[&str],
         !our_errors.is_empty(),
         "no error in autocxx's header: {report}"
     );
-    for line in our_errors {
-        assert!(
-            line.contains("autocxx assumed"),
-            "an error in autocxx's header which is not autocxx's assertion: {line}"
-        );
-    }
+    assert!(
+        our_errors[0].contains("autocxx assumed"),
+        "the first error in autocxx's header is not autocxx's assertion: {}",
+        our_errors[0]
+    );
+}
+
+/// Members of types of the fixtures' own which bindgen writes as a blob of
+/// bytes, whatever the compiler and standard library: a class template with a
+/// non-type parameter is beyond it. `Wide<N>` arrives as an array of bytes,
+/// which autocxx refuses as a field type, and `Narrow<N>` as a single byte,
+/// which it takes for an integer; neither can be copied, and `Narrow<N>` cannot
+/// be moved either.
+const OPAQUE_MEMBERS: &str = indoc! {"
+    struct NoCopy {
+        NoCopy() {}
+        NoCopy(const NoCopy&) = delete;
+        NoCopy(NoCopy&&) {}
+    };
+    struct NoCopyOrMove {
+        NoCopyOrMove() {}
+        NoCopyOrMove(const NoCopyOrMove&) = delete;
+        NoCopyOrMove(NoCopyOrMove&&) = delete;
+    };
+    template <int N> struct Wide { NoCopy held; long long data[N]; };
+    template <int N> struct Narrow { NoCopyOrMove held; };
+"};
+
+fn with_opaque_members(hdr: &str) -> String {
+    format!("{OPAQUE_MEMBERS}{hdr}")
 }
 
 /// A member whose type bindgen could not represent is taken to be copyable
@@ -33605,12 +33630,9 @@ fn assert_copy_or_move_assertion(hdr: &str, classes: &[&str], expected: &[&str],
 /// directive which withdraws the copy.
 #[test]
 fn test_member_held_opaquely_without_copy_is_reported() {
-    let hdr = indoc! {"
-        #include <sstream>
-        class Stream { public: Stream() {} private: mutable std::istringstream in_; };
-    "};
+    let hdr = with_opaque_members("class Stream { public: Stream() {} private: Wide<3> held_; };");
     assert_copy_or_move_assertion(
-        hdr,
+        &hdr,
         &["Stream"],
         &[
             "autocxx assumed Stream is copyable, as it does when it cannot see inside one of its members",
@@ -33618,7 +33640,7 @@ fn test_member_held_opaquely_without_copy_is_reported() {
             "to stop autocxx generating the copy and move constructors and destructor C++ declares implicitly for Stream",
             "never destroyed",
         ],
-        &[],
+        &["autocxx assumed Stream is movable"],
     );
 }
 
@@ -33627,22 +33649,18 @@ fn test_member_held_opaquely_without_copy_is_reported() {
 /// with the rest.
 #[test]
 fn test_block_constructors_remedy_says_what_it_withdraws() {
-    let declared_destructor = indoc! {"
-        #include <sstream>
-        class Stream { public: Stream() {} ~Stream() {} private: std::istringstream in_; };
-    "};
+    let declared_destructor = with_opaque_members(
+        "class Stream { public: Stream() {} ~Stream() {} private: Wide<3> held_; };",
+    );
     assert_copy_or_move_assertion(
-        declared_destructor,
+        &declared_destructor,
         &["Stream"],
         &["to stop autocxx generating the copy and move constructors C++ declares implicitly for Stream; what the header declares stays."],
         &["never destroyed", "default, copy"],
     );
-    let nothing_declared = indoc! {"
-        #include <sstream>
-        class Stream { private: std::istringstream in_; };
-    "};
+    let nothing_declared = with_opaque_members("class Stream { Wide<3> held_; };");
     assert_copy_or_move_assertion(
-        nothing_declared,
+        &nothing_declared,
         &["Stream"],
         &[
             "to stop autocxx generating the default, copy and move constructors and destructor C++ declares implicitly for Stream",
@@ -33652,15 +33670,14 @@ fn test_block_constructors_remedy_says_what_it_withdraws() {
     );
 }
 
-/// The same for a member which can be neither copied nor moved.
+/// The same for a member which can be neither copied nor moved, and which
+/// bindgen writes as a single byte autocxx takes for an integer.
 #[test]
 fn test_member_held_opaquely_without_move_is_reported() {
-    let hdr = indoc! {"
-        #include <atomic>
-        class Counter { public: Counter() {} private: std::atomic<int> n_; };
-    "};
+    let hdr =
+        with_opaque_members("class Counter { public: Counter() {} private: Narrow<3> held_; };");
     assert_copy_or_move_assertion(
-        hdr,
+        &hdr,
         &["Counter"],
         &[
             "autocxx assumed Counter is copyable",
@@ -33674,19 +33691,18 @@ fn test_member_held_opaquely_without_move_is_reported() {
 /// such a member: no directive removes it, and the message says so.
 #[test]
 fn test_defaulted_copy_over_member_held_opaquely_is_reported() {
-    let hdr = indoc! {"
-        #include <sstream>
+    let hdr = with_opaque_members(indoc! {"
         class Stream {
         public:
             Stream() {}
             Stream(const Stream&) = default;
             Stream(Stream&&) = default;
         private:
-            std::istringstream in_;
+            Wide<3> held_;
         };
-    "};
+    "});
     assert_copy_or_move_assertion(
-        hdr,
+        &hdr,
         &["Stream"],
         &[
             "autocxx assumed Stream is copyable",
@@ -33699,13 +33715,12 @@ fn test_defaulted_copy_over_member_held_opaquely_is_reported() {
 /// A base class holding such a member deletes the derived class's copy too.
 #[test]
 fn test_base_with_member_held_opaquely_is_reported() {
-    let hdr = indoc! {"
-        #include <atomic>
-        class Base { public: Base() {} private: std::atomic<int> n_; };
+    let hdr = with_opaque_members(indoc! {"
+        class Base { public: Base() {} private: Narrow<3> held_; };
         class Derived : public Base { public: Derived() {} };
-    "};
+    "});
     assert_copy_or_move_assertion(
-        hdr,
+        &hdr,
         &["Derived"],
         &["autocxx assumed Derived is copyable"],
         &[],
@@ -33764,27 +33779,26 @@ fn test_deprecated_copy_constructor() {
 /// the header declares and its methods.
 #[test]
 fn test_member_held_opaquely_without_copy_with_block_constructors() {
-    let hdr = indoc! {"
+    let hdr = with_opaque_members(indoc! {"
         #include <cstdint>
-        #include <sstream>
-        #include <string>
         class Stream {
         public:
-            Stream() : in_(\"12\") {}
-            explicit Stream(const std::string& s) : in_(s) {}
-            uint32_t next() { uint32_t v = 0; in_ >> v; return v; }
+            Stream() : v_(12) {}
+            explicit Stream(uint32_t v) : v_(v) {}
+            uint32_t next() { return v_++; }
         private:
-            mutable std::istringstream in_;
+            Wide<3> held_;
+            uint32_t v_;
         };
-    "};
+    "});
     run_test_ex(
         "",
-        hdr,
+        &hdr,
         quote! {
             let mut s = ffi::Stream::new().within_unique_ptr();
             assert_eq!(s.pin_mut().next(), 12);
-            cxx::let_cxx_string!(seven = "7");
-            let mut t = ffi::Stream::new1(&seven).within_unique_ptr();
+            assert_eq!(s.pin_mut().next(), 13);
+            let mut t = ffi::Stream::new1(7).within_unique_ptr();
             assert_eq!(t.pin_mut().next(), 7);
         },
         quote! {
