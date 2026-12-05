@@ -749,6 +749,21 @@ pub(crate) enum CppFunctionBody {
         method: CppEffectiveName,
         receiver_mutability: ReceiverMutability,
     },
+    /// A call of the receiver's conversion function to `target`, through a
+    /// pointer to member function whose type is that function's own: target,
+    /// receiver constness and ref-qualifier. A cast to the target would not
+    /// do: it may pick a constructor of the target instead, and never calls a
+    /// conversion function to the receiver's own class or to a base of it.
+    ///
+    /// `target` is the canonical type with every name qualified from the
+    /// global namespace, so nothing the class declares can stand in for one;
+    /// see `conversion_names::globally_qualified`.
+    ConversionFunctionCall {
+        class: QualifiedName,
+        target: String,
+        receiver_mutability: ReceiverMutability,
+        lvalue_ref_qualified: bool,
+    },
     /// Read a data member off the receiver, by the name C++ gives it. This is
     /// the whole body of a synthesized field accessor; see
     /// `analysis::field_accessors`.

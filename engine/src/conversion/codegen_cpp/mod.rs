@@ -1672,6 +1672,30 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
+            // The pointer's type is the conversion function's own, so taking
+            // the address selects exactly it or fails to compile.
+            CppFunctionBody::ConversionFunctionCall {
+                class,
+                target,
+                receiver_mutability,
+                lvalue_ref_qualified,
+            } => {
+                let receiver = receiver.expect("a conversion function call with no receiver");
+                let class = self.namespaced_name(class);
+                let constness = match receiver_mutability {
+                    ReceiverMutability::Const => " const",
+                    ReceiverMutability::Mutable => "",
+                };
+                let ref_qualifier = if *lvalue_ref_qualified { " &" } else { "" };
+                callee_declaration = format!(
+                    "{target} (::{class}::*{TYPED_CALLEE})(){constness}{ref_qualifier} = &::{class}::operator {target}; "
+                );
+                (
+                    format!("(({receiver}).*{TYPED_CALLEE})()"),
+                    "".to_string(),
+                    false,
+                )
+            }
             // The receiver has already been converted to whatever C++ needs to
             // read a member off it, which for the `const T&` an accessor takes
             // is `(*autocxx_gen_this)`.
