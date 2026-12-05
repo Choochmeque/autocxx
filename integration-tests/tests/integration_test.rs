@@ -34047,7 +34047,7 @@ fn test_error_generated_for_array_dependent_function() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <functional>
-        inline void take_func(std::function<bool(const uint32_t number)>) {
+        inline void take_func(std::function<bool(const uint32_t number)>&&) {
         }
     "};
     let rs = quote! {};
@@ -34076,7 +34076,7 @@ fn test_error_generated_for_array_dependent_method() {
         #include <cstdint>
         #include <functional>
         struct A {
-            void take_func(std::function<bool(const uint32_t number)>) {
+            void take_func(std::function<bool(const uint32_t number)>&&) {
             }
         };
     "};
@@ -56746,6 +56746,755 @@ fn test_dropping_an_impl_new_is_diagnosed_with_instructions() {
     run_test_expect_fail_with_error("", hdr, rs, &["Bob"], &[], ".within_unique_ptr()");
 }
 
+/// The C++ side of the closure tests: functions and methods taking a
+/// `std::function`, and a store which keeps one for later calls.
+const CLOSURE_HDR: &str = indoc! {"
+    #include <condition_variable>
+    #include <cstdint>
+    #include <functional>
+    #include <mutex>
+    #include <string>
+    #include <thread>
+    #include <utility>
+    namespace cb {
+    struct Item {
+        int32_t v;
+    };
+    inline std::function<void(int32_t)>& stored() {
+        static std::function<void(int32_t)> f;
+        return f;
+    }
+    inline void store(std::function<void(int32_t)> f) { stored() = std::move(f); }
+    inline void store_and_call(const std::function<void(int32_t)>& f, int32_t v) {
+        stored() = f;
+        stored()(v);
+    }
+    inline void fire(int32_t v) { stored()(v); }
+    inline void fire_copies(int32_t v) {
+        std::function<void(int32_t)> a = stored();
+        std::function<void(int32_t)> b = a;
+        a(v);
+        b(v);
+    }
+    inline void fire_on_thread(int32_t v) {
+        std::function<void(int32_t)> f = stored();
+        std::thread t([f, v] { f(v); });
+        t.join();
+    }
+    inline void release_on_thread() {
+        // The only copy left is the one the other thread destroys.
+        std::function<void(int32_t)>* last = new std::function<void(int32_t)>(stored());
+        stored() = nullptr;
+        std::thread t([last] { delete last; });
+        t.join();
+    }
+    inline void clear() { stored() = nullptr; }
+    // Two threads call two copies of the stored function at once: each waits
+    // until both are ready, then calls `times` times.
+    inline void fire_concurrently(int32_t times) {
+        std::function<void(int32_t)> a = stored();
+        std::function<void(int32_t)> b = a;
+        std::mutex m;
+        std::condition_variable cv;
+        bool go = false;
+        int ready = 0;
+        auto run = [&](const std::function<void(int32_t)>* f) {
+            {
+                std::unique_lock<std::mutex> lock(m);
+                ++ready;
+                cv.notify_all();
+                cv.wait(lock, [&] { return go; });
+            }
+            for (int32_t i = 0; i < times; ++i) {
+                (*f)(1);
+            }
+        };
+        std::thread t1(run, &a);
+        std::thread t2(run, &b);
+        {
+            std::unique_lock<std::mutex> lock(m);
+            cv.wait(lock, [&] { return ready == 2; });
+            go = true;
+        }
+        cv.notify_all();
+        t1.join();
+        t2.join();
+    }
+    inline int32_t scalar_references(std::function<int32_t(const bool&, const int32_t&, const double&, char)> f) {
+        bool b = true;
+        int32_t i = 5;
+        double d = 0.5;
+        return f(b, i, d, 'x');
+    }
+    inline bool is_stored() { return static_cast<bool>(stored()); }
+    inline int32_t apply(const std::function<int32_t(int32_t, int32_t)>& op, int32_t a, int32_t b) {
+        return op(a, b);
+    }
+    inline int64_t apply_by_value(std::function<int64_t(int64_t)> op, int64_t a) { return op(a); }
+    inline double kinds(std::function<double(bool, int8_t, uint64_t, float, double)> f) {
+        return f(true, static_cast<int8_t>(-3), static_cast<uint64_t>(1) << 40, 1.5f, 2.25);
+    }
+    inline bool returns_bool(std::function<bool(int32_t)> f) { return f(4); }
+    inline int32_t c_ints(std::function<int(int, unsigned int)> f) { return f(-2, 3u); }
+    inline int32_t by_reference(std::function<int32_t(const Item&, const std::string&)> f) {
+        Item item{40};
+        std::string text(\"ab\");
+        return f(item, text);
+    }
+    inline int32_t by_pointer(std::function<int32_t(Item*, const char*)> f) {
+        Item item{7};
+        int32_t got = f(&item, \"xyz\");
+        return got + item.v;
+    }
+    inline int32_t calls_twice(std::function<int32_t(int32_t)> f) { return f(f(1)); }
+    class Widget {
+    public:
+        Widget() {}
+        explicit Widget(std::function<int32_t()> f) : source_(std::move(f)) {}
+        void set_handler(std::function<void(const std::string&)> h) { handler_ = std::move(h); }
+        void click(const std::string& s) const { handler_(s); }
+        int32_t from_source() const { return source_ ? source_() : -1; }
+        static int32_t twice(std::function<int32_t(int32_t)> f) { return f(2) * 2; }
+        virtual int32_t transform(std::function<int32_t(int32_t)> f) const { return f(10); }
+        virtual ~Widget() {}
+    private:
+        std::function<void(const std::string&)> handler_;
+        std::function<int32_t()> source_;
+    };
+    class FancyWidget : public Widget {
+    public:
+        FancyWidget() {}
+        int32_t fancy() const { return 5; }
+    };
+    using Callback = std::function<void(int32_t)>;
+    inline void store_typedef(Callback f) { store(std::move(f)); }
+    inline void store_typedef_ref(const Callback& f) { store(f); }
+    }
+"};
+
+/// A closure passed where C++ takes a `std::function` by value or by `const`
+/// reference: called during the call, stored and called later, copied by
+/// C++, called on another thread, and dropped exactly once when C++ releases
+/// the last copy.
+#[test]
+fn test_closure_as_std_function_stored_and_called() {
+    let rs = quote! {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        {
+            let calls = calls.clone();
+            let guard = DropCounter(drops.clone());
+            let seen = seen.clone();
+            let prefix = String::from("v=");
+            ffi::cb::store_and_call(
+                move |v| {
+                    let _ = &guard;
+                    calls.fetch_add(1, SeqCst);
+                    seen.lock().unwrap().push((format!("{prefix}{v}"), std::thread::current().id()));
+                },
+                1,
+            );
+        }
+        assert_eq!(calls.load(SeqCst), 1);
+        // The temporary std::function is gone; the stored copy keeps the closure.
+        assert_eq!(drops.load(SeqCst), 0);
+        ffi::cb::fire(5);
+        assert_eq!(calls.load(SeqCst), 2);
+        ffi::cb::fire_copies(6);
+        assert_eq!(calls.load(SeqCst), 4);
+        assert_eq!(drops.load(SeqCst), 0);
+        ffi::cb::fire_on_thread(7);
+        assert_eq!(calls.load(SeqCst), 5);
+        let me = std::thread::current().id();
+        {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen[1].0, "v=5");
+            assert!(seen.iter().any(|(v, t)| v == "v=7" && *t != me));
+        }
+        let before = calls.load(SeqCst);
+        ffi::cb::fire_concurrently(1000);
+        assert_eq!(calls.load(SeqCst), before + 2000);
+        ffi::cb::clear();
+        assert_eq!(drops.load(SeqCst), 1);
+        assert!(!ffi::cb::is_stored());
+        // By value, with an un-annotated closure, and a named function.
+        let total = ffi::cb::apply(|a, b| a + b, 2, 3);
+        assert_eq!(total, 5);
+        fn double(a: i64) -> i64 {
+            a * 2
+        }
+        assert_eq!(ffi::cb::apply_by_value(double, 21), 42);
+    };
+    run_test_ex(
+        "",
+        CLOSURE_HDR,
+        rs,
+        directives_from_lists(
+            &[
+                "cb::store_and_call",
+                "cb::fire",
+                "cb::fire_copies",
+                "cb::fire_on_thread",
+                "cb::fire_concurrently",
+                "cb::clear",
+                "cb::is_stored",
+                "cb::apply",
+                "cb::apply_by_value",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        Some(closure_test_helpers()),
+    );
+}
+
+/// Each argument and return kind a closure takes in this version: `bool`,
+/// fixed-width and C integers, floating point, `const` references to a bound
+/// class and to `std::string`, and raw pointers.
+#[test]
+fn test_closure_argument_and_return_kinds() {
+    let rs = quote! {
+        let got = ffi::cb::kinds(|b, i, u, f, d| {
+            assert!(b);
+            assert_eq!(i, -3);
+            assert_eq!(u, 1u64 << 40);
+            assert_eq!(f, 1.5f32);
+            f64::from(f) + d + f64::from(i)
+        });
+        assert_eq!(got, 0.75);
+        assert!(ffi::cb::returns_bool(|v| v == 4));
+        let got = ffi::cb::c_ints(|a, b| autocxx::c_int(a.0 * i32::try_from(b.0).unwrap()));
+        assert_eq!(got, -6);
+        let got = ffi::cb::by_reference(|item, text| item.v + i32::try_from(text.len()).unwrap());
+        assert_eq!(got, 42);
+        let got = ffi::cb::by_pointer(|item, text| {
+            // SAFETY: C++ passes the address of a live `Item` and of a
+            // NUL-terminated string, both valid for the call.
+            unsafe {
+                (*item).v = 8;
+                i32::try_from(std::ffi::CStr::from_ptr(text).to_bytes().len()).unwrap()
+            }
+        });
+        assert_eq!(got, 11);
+        let got = ffi::cb::scalar_references(|b, i, d, c| {
+            assert!(*b);
+            assert_eq!(*d, 0.5);
+            assert_eq!(c as u8, b'x');
+            *i + 1
+        });
+        assert_eq!(got, 6);
+    };
+    run_test(
+        "",
+        CLOSURE_HDR,
+        rs,
+        &[
+            "cb::kinds",
+            "cb::returns_bool",
+            "cb::c_ints",
+            "cb::by_reference",
+            "cb::by_pointer",
+            "cb::scalar_references",
+        ],
+        &["cb::Item"],
+    );
+}
+
+/// Methods, a static method, a constructor, a virtual method and the same
+/// method reached through a derived class, in both wrapper modes.
+#[test]
+fn test_closure_as_std_function_on_methods() {
+    let rs = quote! {
+        use std::sync::{Arc, Mutex};
+        let got = Arc::new(Mutex::new(String::new()));
+        let mut w = ffi::cb::Widget::new().within_unique_ptr();
+        let sink = got.clone();
+        w.pin_mut().set_handler(move |s| *sink.lock().unwrap() = s.to_string_lossy().into_owned());
+        cxx::let_cxx_string!(hello = "hello");
+        w.click(&hello);
+        assert_eq!(*got.lock().unwrap(), "hello");
+        assert_eq!(ffi::cb::Widget::twice(|v| v + 1), 6);
+        assert_eq!(w.transform(|v| v * 3), 30);
+        let base = 9;
+        let sourced = ffi::cb::Widget::new1(move || base).within_unique_ptr();
+        assert_eq!(sourced.from_source(), 9);
+        let fancy = ffi::cb::FancyWidget::new().within_unique_ptr();
+        assert_eq!(fancy.fancy(), 5);
+        assert_eq!(fancy.transform(|v| v - 1), 9);
+    };
+    for modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            CLOSURE_HDR,
+            rs.clone(),
+            directives_from_lists(&["cb::Widget", "cb::FancyWidget"], &[], None),
+            modifier,
+            None,
+            None,
+        );
+    }
+}
+
+/// A closure can outlive the std::function which held it only as long as a
+/// call is running: one which makes C++ release the last copy still has its
+/// captures until it returns. It may also call back into C++ which calls it
+/// again, and its last copy may be released on another thread.
+#[test]
+fn test_closure_releasing_itself_recursion_and_foreign_drop() {
+    let rs = quote! {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Arc, Mutex};
+        let drops = Arc::new(AtomicUsize::new(0));
+        let after_release = Arc::new(Mutex::new(String::new()));
+        {
+            let guard = DropCounter(drops.clone());
+            let captured = String::from("still here");
+            let after_release = after_release.clone();
+            ffi::cb::store(move |_| {
+                ffi::cb::clear();
+                let _ = &guard;
+                *after_release.lock().unwrap() = captured.clone();
+            });
+        }
+        ffi::cb::fire(1);
+        assert_eq!(*after_release.lock().unwrap(), "still here");
+        assert_eq!(drops.load(SeqCst), 1);
+        assert!(!ffi::cb::is_stored());
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        {
+            let calls = calls.clone();
+            ffi::cb::store(move |v| {
+                calls.fetch_add(1, SeqCst);
+                if v > 0 {
+                    ffi::cb::fire(v - 1);
+                }
+            });
+        }
+        ffi::cb::fire(3);
+        assert_eq!(calls.load(SeqCst), 4);
+        assert_eq!(ffi::cb::calls_twice(|v| v + 10), 21);
+
+        let dropped_on = Arc::new(Mutex::new(None));
+        {
+            let guard = ThreadRecorder(dropped_on.clone());
+            ffi::cb::store(move |_| {
+                let _ = &guard;
+            });
+        }
+        ffi::cb::release_on_thread();
+        let dropped_on = dropped_on.lock().unwrap().expect("dropped");
+        assert_ne!(dropped_on, std::thread::current().id());
+        ffi::cb::clear();
+    };
+    run_test_ex(
+        "",
+        CLOSURE_HDR,
+        rs,
+        directives_from_lists(
+            &[
+                "cb::store",
+                "cb::fire",
+                "cb::clear",
+                "cb::is_stored",
+                "cb::calls_twice",
+                "cb::release_on_thread",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        Some(closure_test_helpers()),
+    );
+}
+
+/// A `std::function` named through a typedef takes a closure by value. By
+/// `const` reference such a typedef was bound before, as a reference to an
+/// opaque type, and keeps that binding.
+#[test]
+fn test_closure_through_typedef() {
+    let rs = quote! {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        ffi::cb::store_typedef(move |v| {
+            counted.fetch_add(usize::try_from(v).unwrap(), SeqCst);
+        });
+        ffi::cb::fire(2);
+        ffi::cb::clear();
+        assert_eq!(calls.load(SeqCst), 2);
+        let _: fn(&ffi::cb::Callback) = ffi::cb::store_typedef_ref;
+    };
+    run_test(
+        "",
+        CLOSURE_HDR,
+        rs,
+        &[
+            "cb::store_typedef",
+            "cb::store_typedef_ref",
+            "cb::fire",
+            "cb::clear",
+        ],
+        &[],
+    );
+}
+
+/// The glue for one signature is per bridge, so two bridges taking closures
+/// of the same signature link.
+#[test]
+fn test_closure_in_two_bridges_links() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("cb::apply")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("cb::apply")
+        }
+        fn main() {
+            assert_eq!(ffi::cb::apply(|a, b| a + b, 1, 2), 3);
+            assert_eq!(ffi2::cb::apply(|a, b| a * b, 4, 5), 20);
+        }
+    };
+    do_run_test_manual("", CLOSURE_HDR, rs, None, None).unwrap();
+}
+
+/// Overloads keep the names they had when the one taking a `std::function`
+/// was refused, which reserved its name: it now binds under that name.
+#[test]
+fn test_closure_overload_names_are_stable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace ov {
+        struct Item { int32_t v; };
+        inline int32_t over(int32_t v) { return v; }
+        inline int32_t over(std::function<int32_t()> f) { return f() + 100; }
+        inline int32_t over(const Item& i) { return i.v + 200; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ov::over(1), 1);
+        assert_eq!(ffi::ov::over1(|| 2), 102);
+        let item = ffi::ov::Item { v: 3 };
+        assert_eq!(ffi::ov::over2(&item), 203);
+    };
+    run_test("", hdr, rs, &["ov::over"], &["ov::Item"]);
+}
+
+/// Templates over a function type other than `std::function` are refused
+/// as before.
+#[test]
+fn test_closure_not_for_other_templates_over_a_function_type() {
+    let hdr = indoc! {"
+        #include <functional>
+        #include <future>
+        template <class F> struct Callback { F* f; };
+        inline void user_template(Callback<void(int)> c) { (void)c; }
+        inline void packaged(std::packaged_task<void(int)>& t) { (void)t; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("user_template") },
+        None,
+        &["Encountered type not yet supported by autocxx"],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("packaged") },
+        None,
+        &["std::packaged_task"],
+    );
+}
+
+/// A `std::function` whose signature is beyond a closure in this version,
+/// or which is taken other than by value or `const` reference, leaves the
+/// function refused, saying which part is unsupported.
+#[test]
+fn test_closure_unsupported_shapes_are_refused() {
+    let hdr = indoc! {"
+        #include <functional>
+        struct Item { int v; };
+        inline void class_by_value(std::function<void(Item)> f) { (void)f; }
+        inline void returns_class(std::function<Item()> f) { (void)f; }
+        inline void returns_reference(std::function<const Item&()> f) { (void)f; }
+        inline void mutable_reference(std::function<void(Item&)> f) { (void)f; }
+        inline void rvalue_reference(std::function<void(Item&&)> f) { (void)f; }
+        inline void nested(std::function<void(std::function<void()>)> f) { (void)f; }
+        void variadic(std::function<void(int, ...)> f);
+        void noexcept_function(std::function<void() noexcept> f);
+        inline void by_rvalue(std::function<void()>&& f) { (void)f; }
+        inline void by_mutable_reference(std::function<void()>& f) { (void)f; }
+        inline std::function<void()> returned() { return {}; }
+    "};
+    for (function, expected) in [
+        (
+            "class_by_value",
+            "parameter 1 takes a class or enum by value",
+        ),
+        ("returns_class", "it returns a class or enum by value"),
+        ("returns_reference", "it returns a reference"),
+        ("mutable_reference", "parameter 1 is a non-const reference"),
+        ("rvalue_reference", "parameter 1 is an rvalue reference"),
+        (
+            "nested",
+            "takes or returns another instantiation over a function type",
+        ),
+        ("variadic", "the function type is C-variadic"),
+        ("noexcept_function", "the function type is noexcept"),
+        (
+            "by_rvalue",
+            "std::function is not supported by bindgen or cxx",
+        ),
+        (
+            "by_mutable_reference",
+            "std::function is not supported by bindgen or cxx",
+        ),
+        (
+            "returned",
+            "std::function is not supported by bindgen or cxx",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// A closure is handed only values valid for every bit pattern C++ can
+/// pass, or opaque classes: an enum, whose Rust type allows only its
+/// enumerators, is refused by value and by reference, and so is a type which
+/// is only named like a scalar.
+#[test]
+fn test_closure_enum_and_lookalike_arguments_are_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace demo {
+        enum class E : unsigned { A = 0 };
+        enum class c_int : unsigned { A = 0 };
+        struct u32 { uint32_t v; };
+        inline void enum_reference(std::function<void(const E&)> f) { f(static_cast<E>(1)); }
+        inline void enum_value(std::function<void(E)> f) { (void)f; }
+        inline void enum_named_c_int(std::function<void(c_int)> f) { (void)f; }
+        inline void enum_named_c_int_returned(std::function<c_int()> f) { (void)f; }
+        inline void class_named_u32(std::function<void(u32)> f) { (void)f; }
+        inline void class_named_u32_returned(std::function<u32()> f) { (void)f; }
+        inline void char32(std::function<void(char32_t)> f) { (void)f; }
+        inline void char32_reference(std::function<void(const char32_t&)> f) { (void)f; }
+        }
+    "};
+    for (function, expected) in [
+        ("enum_reference", "parameter 1 refers to an enum"),
+        ("enum_value", "parameter 1 takes a class or enum by value"),
+        (
+            "enum_named_c_int",
+            "parameter 1 takes a class or enum by value",
+        ),
+        (
+            "enum_named_c_int_returned",
+            "it returns a class or enum by value",
+        ),
+        (
+            "class_named_u32",
+            "parameter 1 takes a class or enum by value",
+        ),
+        (
+            "class_named_u32_returned",
+            "it returns a class or enum by value",
+        ),
+        ("char32", "parameter 1 has an unsupported type"),
+        (
+            "char32_reference",
+            "parameter 1 refers to an unsupported type",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&[&format!("demo::{function}")], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// Under `unsafe_references_wrapped` a closure parameter is withheld: a
+/// reference handed to it would arrive as a `CppRef`, which a closure could
+/// keep. autocxx accepts the policy only on nightly Rust.
+#[test]
+fn test_closure_withheld_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let err = do_run_test(
+        "",
+        CLOSURE_HDR,
+        quote! {},
+        directives_from_lists(&["cb::apply"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .expect_err("Unexpected success");
+    let message = format!("{err:?}");
+    assert!(
+        message.contains("only outside safety!(unsafe_references_wrapped)"),
+        "{message}"
+    );
+}
+
+/// The closure must be `'static`, `Send` and `Sync`, and a reference it is
+/// handed cannot leave the call.
+#[test]
+fn test_closure_bounds_are_enforced() {
+    for (rs, expected) in [
+        (
+            quote! {
+                let local = 3;
+                let borrowed = &local;
+                ffi::cb::apply(|a, b| a + b + *borrowed, 1, 2);
+            },
+            "`local` does not live long enough",
+        ),
+        (
+            quote! {
+                let shared = std::rc::Rc::new(3);
+                ffi::cb::apply(move |a, b| a + b + *shared, 1, 2);
+            },
+            "cannot be sent between threads safely",
+        ),
+        (
+            quote! {
+                thread_local! {
+                    static KEPT: std::cell::RefCell<Option<&'static ffi::cb::Item>> =
+                        const { std::cell::RefCell::new(None) };
+                }
+                ffi::cb::by_reference(|item, _| {
+                    KEPT.with(|kept| *kept.borrow_mut() = Some(item));
+                    0
+                });
+            },
+            "borrowed data escapes outside of closure",
+        ),
+        (
+            quote! {
+                static ITEM: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+                ffi::cb::store(|_| -> &'static i32 { ITEM.get_or_init(|| 1) });
+            },
+            "expected `()`, found `&i32`",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            CLOSURE_HDR,
+            rs,
+            directives_from_lists(&["cb::apply", "cb::by_reference", "cb::store"], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// A panic in the closure, or in its destructor, cannot unwind into C++: cxx
+/// aborts the process instead. Each is run in a child process.
+#[test]
+fn test_closure_panics_abort() {
+    let rs = quote! {
+        match std::env::var("AUTOCXX_CLOSURE_CHILD").as_deref() {
+            Ok("call") => {
+                ffi::cb::store(|_| panic!("panicked in the closure"));
+                ffi::cb::fire(1);
+                unreachable!("the panic aborts the process");
+            }
+            Ok("drop") => {
+                let guard = PanicOnDrop;
+                ffi::cb::store(move |_| {
+                    let _ = &guard;
+                });
+                ffi::cb::clear();
+                unreachable!("the panic aborts the process");
+            }
+            _ => {}
+        }
+        for mode in ["call", "drop"] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .env("AUTOCXX_CLOSURE_CHILD", mode)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(!out.status.success(), "{mode}: {stderr}");
+            assert!(stderr.contains("panic in ffi function"), "{mode}: {stderr}");
+        }
+    };
+    run_test_ex(
+        "",
+        CLOSURE_HDR,
+        rs,
+        directives_from_lists(&["cb::store", "cb::fire", "cb::clear"], &[], None),
+        None,
+        None,
+        Some(closure_test_helpers()),
+    );
+}
+
+/// Helpers the closure tests share.
+fn closure_test_helpers() -> TokenStream {
+    quote! {
+        /// Counts its own drops.
+        pub struct DropCounter(pub std::sync::Arc<std::sync::atomic::AtomicUsize>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        /// Records the thread it is dropped on.
+        pub struct ThreadRecorder(pub std::sync::Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>);
+        impl Drop for ThreadRecorder {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = Some(std::thread::current().id());
+            }
+        }
+        /// Panics when dropped.
+        pub struct PanicOnDrop;
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("panicked dropping the closure");
+            }
+        }
+    }
+}
+
 #[test]
 fn test_std_function_parameter_says_what_went_wrong() {
     // What autocxx used to report was whichever of bindgen's limits the type
@@ -56759,10 +57508,11 @@ fn test_std_function_parameter_says_what_went_wrong() {
     // MSVC's spells it as a partial specialization over a function type, which
     // bindgen keeps as a named class with a discarded template parameter
     // (`ConvertErrorFromCpp::UnsupportedStdFunction`). Both end at the same
-    // advice, which is the part a user acts on.
+    // advice, which is the part a user acts on. By rvalue reference, which
+    // no closure is passed as.
     let hdr = indoc! {"
         #include <functional>
-        inline void takes_callback(std::function<void(int)> f) { (void) f; }
+        inline void takes_callback(std::function<void(int)>&& f) { (void) f; }
     "};
     run_test_expect_fail_with_error(
         "",
@@ -56783,7 +57533,8 @@ fn test_std_function_method_costs_only_that_method() {
         class Requester {
         public:
             Requester() {}
-            using RespHandler = std::function<void(int)>;
+            // A signature no closure can stand for: the method stays refused.
+            using RespHandler = std::function<void(int&)>;
             void sendRequest(RespHandler handler) { (void) handler; }
             uint32_t answer() const { return 42; }
         };
@@ -76540,7 +77291,7 @@ const NAMED_REFUSALS: &str = indoc! {"
     inline const std::list<Item> const_return() { return {}; }
     inline uint32_t fixed(const Fixed<Item, 2>&) { return 1; }
     inline uint32_t fn_box(const FnBox<int(int), TagA>&) { return 2; }
-    inline uint32_t function(const std::function<int(int)>&) { return 3; }
+    inline uint32_t function(std::function<int(int)>&) { return 3; }
     inline uint32_t partial(const Partial<Item*, TagA>& p) { return static_cast<uint32_t>(p.extra); }
     inline uint32_t keyword(const a::b::loop<Item, TagA>&) { return 5; }
     inline uint32_t member(const Outer::Inner<Item, TagA>&) { return 6; }
