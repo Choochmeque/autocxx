@@ -77557,10 +77557,12 @@ fn test_std_container_lookup_takes_keys_from_iteration() {
         }
         for key in keys.typed().iter() {
             assert_eq!(keys.typed().count(key), 2);
+            assert_eq!(keys.typed().get_all(key).count(), 2);
             looked_up += 1;
         }
         for entry in keys.by_u32().iter() {
             assert_eq!(keys.by_u32().count(entry.first()), 2);
+            assert_eq!(keys.by_u32().get_all(entry.first()).count(), 2);
             looked_up += 1;
         }
         assert_eq!(looked_up, 10);
@@ -77797,6 +77799,7 @@ fn test_std_container_lookup_in_two_blocks() {
             let (one, two) = unsafe { (&*ffi::set_one(), &*ffi2::set_two()) };
             assert_eq!((one.count(&c_int(1)), two.count(&c_int(1))), (2, 2));
             assert!(one.contains(&c_int(2)) && two.contains(&c_int(2)));
+            assert_eq!(one.get_all(&c_int(1)).count() + two.get_all(&c_int(1)).count(), 4);
             let (one, two) = unsafe { (&*ffi::names_one(), &*ffi2::names_two()) };
             assert!(one.contains("a") && two.contains("a"));
             assert!(!one.contains("b") && !two.contains("b"));
@@ -77806,8 +77809,8 @@ fn test_std_container_lookup_in_two_blocks() {
 }
 
 /// `contains` hands out no reference, so the `unsafe_references_wrapped`
-/// policy keeps it, as it keeps `len`. autocxx accepts the policy only on
-/// nightly Rust.
+/// policy keeps it, as it keeps `len`; `get_all`, which hands out what `iter`
+/// does, goes with `iter`. autocxx accepts the policy only on nightly Rust.
 #[test]
 fn test_std_container_contains_under_wrapped_references() {
     if !rustversion::cfg!(nightly) {
@@ -77828,7 +77831,13 @@ fn test_std_container_contains_under_wrapped_references() {
         },
         directives_from_lists(&["numbers"], &[], None),
         None,
-        Some(Box::new(RustTextCount("pub fn contains", 1))),
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn contains", 1)),
+            Box::new(RustTextCount("pub fn get_all", 0)),
+            make_string_finder(vec![
+                "autocxx has not generated `get_all` for this type, because it needs iter, which autocxx has not generated, because the unsafe_references_wrapped safety policy".to_string(),
+            ]),
+        ])),
         None,
         "unsafe_references_wrapped",
         Some(quote! {
@@ -77836,4 +77845,136 @@ fn test_std_container_contains_under_wrapped_references() {
         }),
     )
     .unwrap();
+}
+
+/// `get_all` walks the elements with one key of each container which may
+/// hold a key more than once, through an iterator which is not exact.
+#[test]
+fn test_std_containers_get_all() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <map>
+            #include <set>
+            #include <string>
+            #include <unordered_map>
+            #include <unordered_set>
+            class Shelves {
+            public:
+                Shelves()
+                    : multiset_{2, 2, 5}, tags_{\"x\", \"x\", \"y\"},
+                      multimap_{{1, Item(10)}, {2, Item(12)}, {1, Item(11)}},
+                      umultimap_{{7, Item(13)}, {7, Item(14)}} {}
+                const std::multiset<int>& multiset() const { return multiset_; }
+                const std::unordered_multiset<std::string>& tags() const { return tags_; }
+                const std::multimap<int, Item>& multimap() const { return multimap_; }
+                const std::unordered_multimap<int, Item>& umultimap() const { return umultimap_; }
+            private:
+                std::multiset<int> multiset_;
+                std::unordered_multiset<std::string> tags_;
+                std::multimap<int, Item> multimap_;
+                std::unordered_multimap<int, Item> umultimap_;
+            };
+        "}
+    );
+    let rs = quote! {
+        use autocxx::c_int;
+        let shelves = ffi::Shelves::new().within_unique_ptr();
+        let twos: Vec<i32> = shelves.multiset().get_all(&c_int(2)).map(|v| v.0).collect();
+        assert_eq!(twos, [2, 2]);
+        assert_eq!(shelves.multiset().get_all(&c_int(3)).next().map(|_| ()), None);
+        let xs: Vec<String> = shelves.tags().get_all("x").map(|s| s.to_string()).collect();
+        assert_eq!(xs, ["x", "x"]);
+        cxx::let_cxx_string!(y = "y");
+        assert_eq!(shelves.tags().get_all(&y).count(), 1);
+        let ones: Vec<(i32, i32)> = shelves
+            .multimap()
+            .get_all(&c_int(1))
+            .map(|entry| (entry.first().0, ffi::value_of(entry.second()).0))
+            .collect();
+        assert_eq!(ones, [(1, 10), (1, 11)]);
+        let mut sevens: Vec<i32> = shelves
+            .umultimap()
+            .get_all(&c_int(7))
+            .map(|entry| ffi::value_of(entry.second()).0)
+            .collect();
+        sevens.sort();
+        assert_eq!(sevens, [13, 14]);
+        let mut walk = shelves.umultimap().get_all(&c_int(8));
+        assert_eq!(walk.next().map(|_| ()), None);
+        assert_eq!(walk.next().map(|_| ()), None);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Shelves", "value_of"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn get_all", 4)),
+            Box::new(RustTextCount("ExactSizeIterator for", 4)),
+            Box::new(CppLineCount(&["_autocxx_get_all_0x", "equal_range"], 4)),
+        ])),
+        None,
+    );
+}
+
+/// What `get_all` returns borrows the container alone: the key, and the
+/// `std::string` a Rust string key becomes, may go at once.
+#[test]
+fn test_std_container_get_all_borrows_the_container_not_the_key() {
+    let hdr = indoc! {"
+        #include <set>
+        #include <string>
+        inline const std::multiset<int>* numbers() { static const std::multiset<int> s{1, 1, 2}; return &s; }
+        inline const std::multiset<std::string>* words() { static const std::multiset<std::string> s{\"a\", \"a\"}; return &s; }
+    "};
+    let rs = quote! {
+        // SAFETY: each points at a static which is never mutated.
+        let (numbers, words) = unsafe { (&*ffi::numbers(), &*ffi::words()) };
+        let ones = {
+            let key = autocxx::c_int(1);
+            numbers.get_all(&key)
+        };
+        assert_eq!(ones.count(), 2);
+        let found = {
+            let key = String::from("a");
+            words.get_all(key.as_str())
+        };
+        let first = {
+            let mut found = found;
+            found.next().unwrap()
+        };
+        assert_eq!(first.to_str().unwrap(), "a");
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["numbers", "words"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// What `get_all` returns cannot outlive the container.
+#[test]
+fn test_std_container_get_all_cannot_outlive_the_container() {
+    let hdr = indoc! {"
+        #include <set>
+        inline std::multiset<int> make() { return {1, 1}; }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {
+            let found = ffi::make().get_all(&autocxx::c_int(1));
+            assert_eq!(found.count(), 2);
+        },
+        quote! {
+            generate!("make")
+        },
+        "temporary value dropped while borrowed",
+    );
 }
