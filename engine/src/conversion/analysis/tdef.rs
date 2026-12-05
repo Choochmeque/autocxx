@@ -22,11 +22,12 @@ use crate::{
             },
         },
         api::{
-            AnalysisPhase, Api, ApiName, ConcreteProvenance, NestedCppNames, NullPhase,
-            OpaqueTypedefReason, TypedefKind,
+            is_named_by_directive, AnalysisPhase, Api, ApiName, ConcreteProvenance, NestedCppNames,
+            NullPhase, OpaqueTypedefReason, TypedefKind,
         },
         apivec::ApiVec,
         check_for_fatal_attrs,
+        concrete_probe::ConcreteNames,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         error_reporter::convert_apis,
         type_helpers::unwrap_function_pointer,
@@ -82,8 +83,10 @@ pub(crate) fn convert_typedef_targets(
     config: &IncludeCppConfig,
     apis: ApiVec<NullPhase>,
     parse_callback_results: &ParseCallbackResults,
+    concrete_names: &ConcreteNames,
 ) -> ApiVec<TypedefPhase> {
-    let mut type_converter = TypeConverter::new(config, &apis, parse_callback_results);
+    let mut type_converter =
+        TypeConverter::new(config, &apis, parse_callback_results, concrete_names);
     let mut extra_apis = ApiVec::new();
     let mut results = ApiVec::new();
     convert_apis(
@@ -503,11 +506,20 @@ pub(crate) fn instantiable_concrete_types<P: AnalysisPhase<TypedefAnalysis = Typ
         }
     };
     for (name, instantiation) in &concrete {
-        consider(
-            name,
-            spellings(name, Some(instantiation.cpp_definition)),
-            instantiation.can_be_instantiable,
+        let mut all = spellings(name, Some(instantiation.cpp_definition));
+        // The text of the directive naming it, which another spelling of the
+        // type may have made it from.
+        all.extend(
+            config
+                .concretes
+                .0
+                .iter()
+                .filter(|(_, chosen)| {
+                    is_named_by_directive(name, config) && **chosen == name.get_final_item()
+                })
+                .map(|(text, _)| text.clone()),
         );
+        consider(name, all, instantiation.can_be_instantiable);
     }
     let targets = typedef_targets(apis);
     for api in apis.iter() {

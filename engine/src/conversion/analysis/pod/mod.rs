@@ -36,6 +36,7 @@ use crate::{
 };
 
 use super::tdef::{TypedefAnalysis, TypedefPhase};
+use crate::conversion::concrete_probe::ConcreteNames;
 
 #[derive(std::fmt::Debug)]
 
@@ -137,6 +138,7 @@ pub(crate) fn analyze_pod_apis(
     apis: ApiVec<TypedefPhase>,
     config: &IncludeCppConfig,
     parse_callback_results: &ParseCallbackResults,
+    concrete_names: &ConcreteNames,
 ) -> Result<ApiVec<PodPhase>, ConvertErrorFromCpp> {
     // This next line will return an error if any of the 'generate_pod'
     // directives from the user can't be met because, for instance,
@@ -147,7 +149,8 @@ pub(crate) fn analyze_pod_apis(
     // C++ gives it; see google/autocxx#1422.
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
     let mut extra_apis = ApiVec::new();
-    let mut type_converter = TypeConverter::new(config, &apis, parse_callback_results);
+    let mut type_converter =
+        TypeConverter::new(config, &apis, parse_callback_results, concrete_names);
     let mut results = ApiVec::new();
     convert_apis(
         apis,

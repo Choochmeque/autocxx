@@ -51,6 +51,9 @@
 //! writes that specialization spelled directly, so both spellings are one
 //! type; any other keeps the mark for the type converter to refuse.
 
+use std::cell::RefCell;
+
+use super::identity::{identity_of_marker, WrittenIdentities};
 use crate::conversion::api::MapContainer;
 use crate::conversion::type_helpers::unwrap_written_arguments_differ;
 use crate::known_types::{known_types, CxxGenericType};
@@ -67,7 +70,7 @@ const CPP_NAME: &str = "__bindgen_marker_CppName";
 const CONST: &str = "__bindgen_marker_Const";
 
 /// `Written` and the canonical arguments, if `typ` is a marker.
-fn marker_parts(typ: &TypePath) -> Option<(&Type, &Type)> {
+pub(super) fn marker_parts(typ: &TypePath) -> Option<(&Type, &Type)> {
     let args = marker_arguments(typ, MARKER)?;
     let mut args = args.iter();
     match (args.next(), args.next(), args.next()) {
@@ -98,28 +101,42 @@ fn marker_arguments<'a>(
 
 /// Writes every marker back as its `Written`, which is what bindgen emits
 /// without the marker. The written-arguments mark is dropped too unless
-/// `keep_differ`.
-struct Strip {
+/// `keep_differ`. Each marker written back for the analysis is recorded with
+/// its identity.
+struct Strip<'a> {
     keep_differ: bool,
+    record: Option<&'a RefCell<WrittenIdentities>>,
 }
 
-/// For layout: the verbatim mod, fields and variables.
-fn strip(ty: &mut Type) {
-    Strip { keep_differ: false }.visit_type_mut(ty);
+/// For layout: fields and variables.
+fn strip(ty: &mut Type, record: &RefCell<WrittenIdentities>) {
+    Strip {
+        keep_differ: false,
+        record: Some(record),
+    }
+    .visit_type_mut(ty);
 }
 
 /// For a use, where an instantiation written with the wrong arguments has to
 /// stay recognisable.
-fn strip_keeping_differ(ty: &mut Type) {
-    Strip { keep_differ: true }.visit_type_mut(ty);
+fn strip_keeping_differ(ty: &mut Type, record: &RefCell<WrittenIdentities>) {
+    Strip {
+        keep_differ: true,
+        record: Some(record),
+    }
+    .visit_type_mut(ty);
 }
 
-impl VisitMut for Strip {
+impl VisitMut for Strip<'_> {
     fn visit_type_mut(&mut self, ty: &mut Type) {
         if let Type::Path(typ) = ty {
-            if let Some((written, _)) = marker_parts(typ) {
+            if let Some((written, arguments)) = marker_parts(typ) {
+                let identity = identity_of_marker(written, arguments);
                 *ty = written.clone();
                 self.visit_type_mut(ty);
+                if let Some(record) = self.record {
+                    record.borrow_mut().record(ty, identity);
+                }
                 return;
             }
             if !self.keep_differ {
@@ -137,7 +154,11 @@ impl VisitMut for Strip {
 /// The bindgen mod as bindgen writes it without the marker: what is emitted
 /// verbatim.
 pub(crate) fn strip_specialization_markers(module: &mut ItemMod) {
-    Strip { keep_differ: false }.visit_item_mod_mut(module);
+    Strip {
+        keep_differ: false,
+        record: None,
+    }
+    .visit_item_mod_mut(module);
 }
 
 /// The C++ name bindgen reported for the class or enum it calls by a
@@ -160,17 +181,23 @@ pub(crate) struct TemplateFacts<'a> {
     pub(crate) generated_alias: &'a dyn Fn(&str) -> bool,
 }
 
-/// The items the analysis reads: every marker completed or written back.
-pub(crate) fn items_for_analysis(items: &[Item], facts: &TemplateFacts) -> Vec<Item> {
+/// The items the analysis reads: every marker completed or written back,
+/// with the identity of each written back.
+pub(crate) fn items_for_analysis(
+    items: &[Item],
+    facts: &TemplateFacts,
+) -> (Vec<Item>, WrittenIdentities) {
     let mut items = items.to_vec();
+    let record = RefCell::new(WrittenIdentities::default());
     for item in &mut items {
         Resolve(Cx {
             facts,
             any_template: true,
+            record: &record,
         })
         .visit_item_mut(item);
     }
-    items
+    (items, record.into_inner())
 }
 
 #[derive(Clone, Copy)]
@@ -179,6 +206,7 @@ struct Cx<'a> {
     /// Whether an instantiation of a template other than a map's may be
     /// completed here: anywhere but in the target of a header's alias.
     any_template: bool,
+    record: &'a RefCell<WrittenIdentities>,
 }
 
 /// Applies [`resolve`] to every type outside a field or variable.
@@ -193,21 +221,21 @@ impl VisitMut for Resolve<'_> {
                 visit_mut::visit_item_type_mut(self, alias);
                 self.0.any_template = outer;
             }
-            Item::Struct(s) => strip_fields(&mut s.fields),
+            Item::Struct(s) => strip_fields(&mut s.fields, self.0.record),
             Item::Union(u) => {
                 for field in u.fields.named.iter_mut() {
-                    strip(&mut field.ty);
+                    strip(&mut field.ty, self.0.record);
                 }
             }
             // A variable's type is the layout of its storage.
-            Item::Static(s) => strip(&mut s.ty),
-            Item::Const(c) => strip(&mut c.ty),
+            Item::Static(s) => strip(&mut s.ty, self.0.record),
+            Item::Const(c) => strip(&mut c.ty, self.0.record),
             _ => visit_mut::visit_item_mut(self, item),
         }
     }
 
     fn visit_foreign_item_static_mut(&mut self, item: &mut syn::ForeignItemStatic) {
-        strip(&mut item.ty);
+        strip(&mut item.ty, self.0.record);
     }
 
     fn visit_type_mut(&mut self, ty: &mut Type) {
@@ -215,9 +243,9 @@ impl VisitMut for Resolve<'_> {
     }
 }
 
-fn strip_fields(fields: &mut Fields) {
+fn strip_fields(fields: &mut Fields, record: &RefCell<WrittenIdentities>) {
     for field in fields.iter_mut() {
-        strip(&mut field.ty);
+        strip(&mut field.ty, record);
     }
 }
 
@@ -243,7 +271,7 @@ fn resolve(ty: &mut Type, cx: Cx) {
                 });
                 match resolved {
                     Some(resolved) => *ty = resolved,
-                    None => strip_keeping_differ(ty),
+                    None => strip_keeping_differ(ty, cx.record),
                 }
                 return;
             }
@@ -253,8 +281,10 @@ fn resolve(ty: &mut Type, cx: Cx) {
                 } else if let Some(resolved) = complete_any(written, arguments, false, cx) {
                     *ty = resolved;
                 } else {
+                    let identity = identity_of_marker(written, arguments);
                     *ty = written.clone();
                     resolve(ty, cx);
+                    cx.record.borrow_mut().record(ty, identity);
                 }
                 return;
             }
@@ -266,7 +296,7 @@ fn resolve(ty: &mut Type, cx: Cx) {
                             if holds_a_use {
                                 resolve(arg, cx);
                             } else {
-                                strip_keeping_differ(arg);
+                                strip_keeping_differ(arg, cx.record);
                             }
                         }
                     }
@@ -285,7 +315,7 @@ fn resolve(ty: &mut Type, cx: Cx) {
                 resolve(ret, cx);
             }
         }
-        _ => strip_keeping_differ(ty),
+        _ => strip_keeping_differ(ty, cx.record),
     }
 }
 
@@ -975,7 +1005,7 @@ mod tests {
     }
 
     fn analysed_with_facts(item: Item, facts: &TemplateFacts) -> String {
-        items_for_analysis(&[item], facts)[0]
+        items_for_analysis(&[item], facts).0[0]
             .to_token_stream()
             .to_string()
     }

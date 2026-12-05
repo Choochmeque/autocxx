@@ -7,12 +7,14 @@
 // except according to those terms.
 
 mod extern_fun_signatures;
+mod identity;
 mod parse_bindgen;
 mod parse_foreign_mod;
 mod ref_qualifier;
 mod shadowed_types;
 mod specializations;
 
+pub(crate) use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
 pub(crate) use parse_bindgen::ParseBindgen;
 pub(crate) use ref_qualifier::CppRefQualifier;
 pub(crate) use shadowed_types::find_shadowed_types;

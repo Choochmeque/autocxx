@@ -20,9 +20,12 @@ use crate::{
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
+        concrete_probe::ConcreteNames,
         fatal_attr_besides_a_dropped_parameter,
         inner_type_traits::inner_types_required_of_params,
-        parse::cpp_name_parts,
+        parse::{
+            cpp_name_parts, identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities,
+        },
         std_containers::is_std_string,
         type_helpers::{
             extract_pinned_mutable_reference_type, is_pointer, is_volatile_qualified,
@@ -456,6 +459,25 @@ pub(crate) struct TypeConverter<'a> {
     canonical_specializations: HashMap<QualifiedName, CanonicalTemplate>,
     config: &'a IncludeCppConfig,
     original_name_map: CppNameMap,
+    /// The names `concrete!` directives give the instantiations they name.
+    concrete_names: &'a ConcreteNames,
+    /// The identity of each concrete type made under a directive's name.
+    directive_identities: HashMap<QualifiedName, InstantiationIdentity>,
+}
+
+/// What [`identity_of`] reads in the type converter: aliases are followed.
+struct ConverterIdentityFacts<'a> {
+    written: &'a WrittenIdentities,
+    alias_targets: &'a HashMap<QualifiedName, Type>,
+}
+
+impl IdentityFacts for ConverterIdentityFacts<'_> {
+    fn written(&self) -> &WrittenIdentities {
+        self.written
+    }
+    fn alias_target(&self, name: &QualifiedName) -> Option<&Type> {
+        self.alias_targets.get(name)
+    }
 }
 
 /// Why a class may not be destroyed here: the member which cannot be
@@ -494,6 +516,7 @@ impl<'a> TypeConverter<'a> {
         config: &'a IncludeCppConfig,
         apis: &ApiVec<A>,
         parse_callback_results: &ParseCallbackResults,
+        concrete_names: &'a ConcreteNames,
     ) -> Self
     where
         A::TypedefAnalysis: TypedefTarget,
@@ -540,7 +563,17 @@ impl<'a> TypeConverter<'a> {
             config,
             original_name_map: CppNameMap::new_for_analysis(apis)
                 .with_namespace_spellings(parse_callback_results.namespace_spellings()),
+            concrete_names,
+            directive_identities: HashMap::new(),
         };
+        me.directive_identities = me
+            .concrete_definitions
+            .iter()
+            .filter(|(name, _)| {
+                name.get_namespace().is_empty() && concrete_names.is_chosen(name.get_final_item())
+            })
+            .map(|(name, definition)| (name.clone(), me.identity(definition)))
+            .collect();
         // Last, because it reads the maps above.
         me.classes_we_may_not_destroy =
             me.find_classes_we_may_not_destroy(apis, parse_callback_results);
@@ -2732,6 +2765,72 @@ impl<'a> TypeConverter<'a> {
         std::mem::take(&mut self.deferred_surfaces)
     }
 
+    /// The name autocxx makes up for the instantiation `cpp_definition`, unique
+    /// among the concrete types made so far.
+    fn generated_concrete_name(
+        &self,
+        cpp_definition: &str,
+        provenance: ConcreteProvenance,
+        count: usize,
+    ) -> String {
+        let synthetic_ident = generated_names::concrete_type(cpp_definition);
+        // Ensure we're not duplicating some existing concrete template name,
+        // nor taking a name a directive chose, whichever comes first. If so,
+        // we'll invent a name which is guaranteed to be unique.
+        let taken = |name: &str| {
+            self.concrete_names.is_chosen(name)
+                || self
+                    .concrete_templates
+                    .values()
+                    .any(|n| n.get_final_item() == name)
+        };
+        if !taken(&synthetic_ident) {
+            return synthetic_ident;
+        }
+        // A completed specialization, new here, takes a name derived
+        // from its definition, which depends on nothing else.
+        let retry = match provenance {
+            ConcreteProvenance::Written => generated_names::concrete_type_numbered(count),
+            ConcreteProvenance::CanonicalSpecialization => {
+                generated_names::concrete_type_hashed(cpp_definition)
+            }
+            ConcreteProvenance::Directive => {
+                unreachable!("a concrete! type is registered, never converted")
+            }
+        };
+        if taken(&retry) {
+            generated_names::concrete_type_hashed(cpp_definition)
+        } else {
+            retry
+        }
+    }
+
+    /// The name a `concrete!` directive gives the instantiation
+    /// `rs_definition`, however it is spelled.
+    fn directive_name_for(&self, rs_definition: &Type) -> Option<(String, InstantiationIdentity)> {
+        if self.concrete_names.is_empty() {
+            return None;
+        }
+        let identity = self.identity(rs_definition);
+        self.concrete_names
+            .directive_for(&identity)
+            .map(|directive| (directive.name.clone(), identity))
+    }
+
+    fn identity(&self, rs_definition: &Type) -> InstantiationIdentity {
+        let facts = ConverterIdentityFacts {
+            written: self.concrete_names.written(),
+            alias_targets: &self.alias_targets,
+        };
+        identity_of(rs_definition, &facts)
+    }
+
+    /// The identity of the concrete type `made`, from what it was made from:
+    /// here, or in an earlier phase.
+    fn identity_of_made(&self, made: &QualifiedName) -> Option<&InstantiationIdentity> {
+        self.directive_identities.get(made)
+    }
+
     /// What a conversion reaching the concrete type `name`, which a
     /// `concrete!` directive registered from its C++ spelling alone, found it
     /// to be built from: `None` where none has reached it.
@@ -2826,29 +2925,34 @@ impl<'a> TypeConverter<'a> {
                 Ok((tn.clone(), None))
             }
             None => {
-                let synthetic_ident = generated_names::concrete_type(&cpp_definition);
-                // Ensure we're not duplicating some existing concrete template name.
-                // If so, we'll invent a name which is guaranteed to be unique.
-                let synthetic_ident = match self
-                    .concrete_templates
-                    .values()
-                    .map(|n| n.get_final_item())
-                    .find(|s| s == &synthetic_ident)
-                {
-                    None => synthetic_ident,
-                    // A completed specialization, new here, takes a name derived
-                    // from its definition, which depends on nothing else.
-                    Some(_) => match provenance {
-                        ConcreteProvenance::Written => {
-                            generated_names::concrete_type_numbered(count)
+                let directive_name = self.directive_name_for(rs_definition);
+                // Another spelling of the type a directive named made it
+                // already, in this phase or an earlier one.
+                if let Some((name, identity)) = &directive_name {
+                    let made = self
+                        .concrete_templates
+                        .values()
+                        .find(|made| {
+                            made.get_namespace().is_empty() && made.get_final_item() == name
+                        })
+                        .cloned();
+                    if let Some(made) = made {
+                        if self.identity_of_made(&made) != Some(identity) {
+                            return Err(ConvertErrorFromCpp::ConcreteNameOfAnotherType(
+                                name.clone(),
+                            ));
                         }
-                        ConcreteProvenance::CanonicalSpecialization => {
-                            generated_names::concrete_type_hashed(&cpp_definition)
-                        }
-                        ConcreteProvenance::Directive => {
-                            unreachable!("a concrete! type is registered, never converted")
-                        }
-                    },
+                        self.concrete_templates.insert(cpp_definition, made.clone());
+                        return Ok((made, None));
+                    }
+                }
+                let synthetic_ident = match directive_name {
+                    Some((name, identity)) => {
+                        self.directive_identities
+                            .insert(QualifiedName::new_from_cpp_name(&name), identity);
+                        name
+                    }
+                    None => self.generated_concrete_name(&cpp_definition, provenance, count),
                 };
                 // The arguments are read here, before anything converts them,
                 // because this is the only place they are looked at at all: a

@@ -1196,21 +1196,32 @@ pub(crate) fn map_cursor_name(holder: &QualifiedName, config: &IncludeCppConfig)
 }
 
 /// The concrete types each bridge names through a [`bridge_alias_name`] of
-/// its own, with the helpers beside a holder: every one but a `concrete!`
-/// type, whose C++ name is the one its directive chose.
+/// its own, with the helpers beside a holder: every one but a type a
+/// `concrete!` directive names, whose C++ name is the one its directive chose.
 pub(crate) fn named_per_bridge<P: AnalysisPhase>(
     apis: &super::apivec::ApiVec<P>,
+    config: &IncludeCppConfig,
 ) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
-            Api::ConcreteType { provenance, .. }
-                if *provenance != ConcreteProvenance::Directive =>
-            {
+            Api::ConcreteType { .. } if !is_named_by_directive(api.name(), config) => {
                 Some(api.name().clone())
             }
             _ => None,
         })
         .collect()
+}
+
+/// Whether the concrete type `name` has the name a `concrete!` directive
+/// chose. Nothing else may have such a name: see
+/// `ConcreteProbes::confirm_names_free`.
+pub(crate) fn is_named_by_directive(name: &QualifiedName, config: &IncludeCppConfig) -> bool {
+    name.get_namespace().is_empty()
+        && config
+            .concretes
+            .0
+            .values()
+            .any(|chosen| chosen == name.get_final_item())
 }
 
 /// What a holder's helpers are named after: the holder, or its per-bridge
@@ -2369,9 +2380,29 @@ impl<T: AnalysisPhase> Api<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::SubclassName;
-    use crate::types::Namespace;
+    use super::{is_named_by_directive, SubclassName};
+    use crate::types::{Namespace, QualifiedName};
     use std::collections::HashSet;
+
+    /// The names `concrete!` chose, at the root, and nothing else.
+    #[test]
+    fn named_by_directive_is_the_chosen_name_at_the_root() {
+        let config: autocxx_parser::IncludeCppConfig = syn::parse_quote! {
+            concrete!("std::set<Item>", ItemSet)
+        };
+        assert!(is_named_by_directive(
+            &QualifiedName::new_from_cpp_name("ItemSet"),
+            &config
+        ));
+        assert!(!is_named_by_directive(
+            &QualifiedName::new_from_cpp_name("ns::ItemSet"),
+            &config
+        ));
+        assert!(!is_named_by_directive(
+            &QualifiedName::new_from_cpp_name("std_set_Item_AutocxxConcrete"),
+            &config
+        ));
+    }
 
     /// The escape which keeps a peer class's `_super` helper clear of the
     /// superclass method names the peer also has to declare.

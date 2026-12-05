@@ -545,6 +545,15 @@ pub(crate) struct PendingIterables(Vec<(String, Result<Option<Generated>, Conver
 impl PendingIterables {
     /// What garbage collection keeps for these requests: each range autocxx
     /// generates iteration for, and its element.
+    /// The range of each request whose iteration is generated.
+    pub(crate) fn ranges(&self) -> Vec<QualifiedName> {
+        self.0
+            .iter()
+            .filter_map(|(_, outcome)| outcome.as_ref().ok().and_then(Option::as_ref))
+            .map(|generated| generated.range.clone())
+            .collect()
+    }
+
     pub(crate) fn roots(&self) -> Vec<QualifiedName> {
         self.0
             .iter()

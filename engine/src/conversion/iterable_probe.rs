@@ -38,6 +38,9 @@ pub(crate) struct ProbeNames {
     /// Per request, the alias naming the range and the alias naming what
     /// dereferencing its iterator yields, reference and all.
     aliases: Vec<(String, String)>,
+    /// The text of each `concrete!` directive by the name it chose, which
+    /// C++ does not know.
+    concrete_texts: Vec<(String, String)>,
 }
 
 impl ProbeNames {
@@ -52,6 +55,12 @@ impl ProbeNames {
                         name(&format!("autocxx_iterable_item_{index}")),
                     )
                 })
+                .collect(),
+            concrete_texts: config
+                .concretes
+                .0
+                .iter()
+                .map(|(text, name)| (name.to_string(), text.clone()))
                 .collect(),
         }
     }
@@ -114,6 +123,11 @@ impl ProbeNames {
         let mut lines = self.helpers();
         for (index, request) in requests.iter().enumerate() {
             let range = self.range_alias(index);
+            let request = self
+                .concrete_texts
+                .iter()
+                .find(|(name, _)| name == request)
+                .map_or(*request, |(_, text)| text.as_str());
             lines.push(format!("using {range} = {request};"));
             lines.push(format!(
                 "using {} = decltype((void){detail}::last(std::declval<const {range}&>(), 0), *std::declval<decltype({detail}::first(std::declval<const {range}&>(), 0))&>());",
@@ -181,28 +195,7 @@ fn failed_request(
 ) -> Option<ProbeFailure> {
     let first_alias_line = first_line + helper_lines;
     let mut found: Option<(usize, FailedAlias)> = None;
-    let located = format!("{file}:");
-    for line in diagnostics.lines() {
-        // clang names the file by its path, which on Windows holds a colon.
-        let Some(rest) = line.match_indices(&located).find_map(|(at, _)| {
-            let before = line[..at].chars().next_back();
-            matches!(before, None | Some('/' | '\\')).then(|| &line[at + located.len()..])
-        }) else {
-            continue;
-        };
-        let mut parts = rest.splitn(3, ':');
-        let (Some(number), Some(_column), Some(message)) =
-            (parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let message = message.trim_start();
-        if !message.starts_with("error") && !message.starts_with("fatal error") {
-            continue;
-        }
-        let Ok(number) = number.parse::<usize>() else {
-            continue;
-        };
+    for (number, message) in clang_errors_in(diagnostics, file) {
         if number < first_line || number >= first_alias_line + 2 * request_count {
             continue;
         }
@@ -225,6 +218,33 @@ fn failed_request(
         };
     }
     found.map(|(index, alias)| ProbeFailure::Request(index, alias))
+}
+
+/// Each error or fatal error clang reported in `diagnostics` on a line of
+/// `file`, with that line's number.
+pub(crate) fn clang_errors_in<'a>(
+    diagnostics: &'a str,
+    file: &str,
+) -> impl Iterator<Item = (usize, &'a str)> {
+    let located = format!("{file}:");
+    diagnostics.lines().filter_map(move |line| {
+        // clang names the file by its path, which on Windows holds a colon.
+        let rest = line.match_indices(&located).find_map(|(at, _)| {
+            let before = line[..at].chars().next_back();
+            matches!(before, None | Some('/' | '\\')).then(|| &line[at + located.len()..])
+        })?;
+        let mut parts = rest.splitn(3, ':');
+        let (Some(number), Some(_column), Some(message)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        let message = message.trim_start();
+        if !message.starts_with("error") && !message.starts_with("fatal error") {
+            return None;
+        }
+        Some((number.parse::<usize>().ok()?, message))
+    })
 }
 
 /// What the item alias of one request was, as bindgen wrote it.
@@ -688,6 +708,16 @@ mod tests {
         for line in names.helpers() {
             assert!(!line.contains("(adl_"), "{line}");
         }
+        let named: IncludeCppConfig = parse_quote! {
+            concrete!("Ring<int>", IntRing)
+            iterable!("IntRing")
+        };
+        let names = ProbeNames::new(&named);
+        let text = names.probe_text(&["IntRing"]);
+        assert!(
+            text.contains(&format!("using {} = Ring<int>;", names.range_alias(0))),
+            "{text}"
+        );
         let none: IncludeCppConfig = parse_quote! { generate!("A") };
         assert!(ProbeNames::new(&none).probe_text(&[]).is_empty());
     }

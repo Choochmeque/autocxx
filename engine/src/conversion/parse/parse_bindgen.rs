@@ -89,36 +89,19 @@ impl<'a> ParseBindgen<'a> {
 
     /// Parses items found in the `bindgen` output and returns a set of
     /// `Api`s, with the names of the enums `block!` kept out of them.
+    /// `text_directives` are the `concrete!` directives which name their
+    /// text rather than a type the analysis reaches.
     pub(crate) fn parse_items(
         mut self,
         items: &[Item],
         source_file_contents: &str,
+        text_directives: &HashSet<String>,
     ) -> Result<(ApiVec<NullPhase>, HashSet<QualifiedName>), ConvertError> {
         let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
-        // A `concrete!` directive is keyed on the text the user wrote, so one
-        // naming a map specialization would be a second type for the one
-        // autocxx names by its arguments, and an instantiable one.
-        if let Some((cpp_definition, template)) =
-            self.config
-                .concrete_templates()
-                .find_map(|(cpp_definition, template)| {
-                    let template = QualifiedName::new_from_cpp_name(template);
-                    known_types()
-                        .is_identity_template(&template)
-                        .then_some((cpp_definition, template))
-                })
-        {
-            return Err(ConvertError::Cpp(
-                ConvertErrorFromCpp::ConcreteDirectiveForIdentityTemplate(
-                    cpp_definition.to_string(),
-                    template.to_cpp_name(),
-                ),
-            ));
-        }
         if !self.config.exclude_utilities() {
             generate_utilities(&mut self.apis, self.config);
         }
-        self.add_apis_from_config(source_file_contents)
+        self.add_apis_from_config(source_file_contents, text_directives)
             .map_err(ConvertError::Rust)?;
         let root_ns = Namespace::new();
         self.parse_mod_items(items, root_ns);
@@ -133,6 +116,7 @@ impl<'a> ParseBindgen<'a> {
     fn add_apis_from_config(
         &mut self,
         source_file_contents: &str,
+        text_directives: &HashSet<String>,
     ) -> Result<(), LocatedConvertErrorFromRust> {
         self.apis
             .extend(self.config.subclasses.iter().map(|sc| Api::Subclass {
@@ -164,6 +148,7 @@ impl<'a> ParseBindgen<'a> {
                 .concretes
                 .0
                 .iter()
+                .filter(|(cpp_definition, _)| text_directives.contains(*cpp_definition))
                 .map(|(cpp_definition, rust_id)| {
                     let name = ApiName::new_in_root_namespace(rust_id.clone().into());
                     Api::ConcreteType {
