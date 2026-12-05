@@ -33,6 +33,7 @@ pub(crate) use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::FnAnalyzer;
+pub(crate) use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
 };

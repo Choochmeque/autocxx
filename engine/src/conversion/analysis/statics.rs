@@ -287,6 +287,7 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             exception_specification: ExceptionSpecification::None,
             explicit_object: false,
             is_volatile: false,
+            conversion_target: None,
         }),
         name,
         analysis: (),

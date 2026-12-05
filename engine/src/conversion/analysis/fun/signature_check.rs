@@ -176,7 +176,7 @@ pub(super) fn declaration_scope(name: &ApiName, fun: &FuncToConvert) -> Declarat
 
 /// The class a method is declared in: its `this`, or for a static method the
 /// type bindgen said it belongs to.
-fn receiver_class(fun: &FuncToConvert) -> Option<QualifiedName> {
+pub(super) fn receiver_class(fun: &FuncToConvert) -> Option<QualifiedName> {
     fun.self_ty.clone().or_else(|| {
         fun.inputs.iter().find_map(|arg| match &arg.0 {
             syn::FnArg::Typed(pt) => match (pt.pat.as_ref(), pt.ty.as_ref()) {

@@ -8,6 +8,7 @@
 
 use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
+use crate::conversion::ConversionTarget;
 use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
@@ -327,18 +328,20 @@ pub(crate) struct MemberFunctionTemplate {
 
 /// One conversion function of a class, as bindgen reported it.
 ///
-/// bindgen parses no member from a conversion function, so this is the only
-/// thing which says such a member exists. Which is what makes it worth keeping:
-/// a class whose only reader is a conversion function is otherwise generated as
-/// a type nothing can read, with nothing saying why.
+/// A public one bindgen generated a method for is bound as that method; the
+/// report is what tells the method apart from the others and names it. For the
+/// rest, this is the only thing which says such a member exists, and what a
+/// note about it stands on.
 #[derive(Debug, Clone)]
 pub(crate) struct ConversionFunction {
-    /// What the function converts to, as libclang spells the type. A C++
-    /// spelling and not a Rust one - there is no function here for autocxx to
-    /// have converted a signature for - so it goes in a message and nowhere
-    /// else.
+    /// What the function converts to, as libclang spells the type the
+    /// declaration wrote: a C++ spelling, used for names and messages and
+    /// never written into generated C++.
     pub(crate) target_type: String,
     pub(crate) visibility: Visibility,
+    /// Whether bindgen made a method of it. Whether the method then reached
+    /// the generated output is for the caller to find out.
+    pub(crate) generated: bool,
 }
 
 /// One call operator of a class, as bindgen reported it.
@@ -478,6 +481,9 @@ pub(crate) struct UnindexedParseCallbackResults {
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
+    /// The methods bindgen generated for conversion functions, with what each
+    /// converts to.
+    conversion_function_methods: HashMap<DiscoveredItemId, ConversionTarget>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
     /// Kept apart from `names`: a variable may share its name with a type in
     /// the same scope, and the index built from `names` answers one item per
@@ -848,6 +854,13 @@ impl ParseCallbackResults {
     pub(crate) fn is_volatile_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.volatile_members.contains(&id))
+    }
+
+    /// What a method bindgen generated for a conversion function converts to,
+    /// as the declaration spells it; `None` for any other function.
+    pub(crate) fn conversion_target(&self, name: &QualifiedName) -> Option<ConversionTarget> {
+        self.id_by_name(name)
+            .and_then(|id| self.results.conversion_function_methods.get(&id).cloned())
     }
 
     /// The class-key C++ defined a struct, class or union with.
@@ -1497,17 +1510,26 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         parent: DiscoveredItemId,
         function: ConversionFunctionInfo<'_>,
     ) {
-        self.results
-            .borrow_mut()
+        let mut results = self.results.borrow_mut();
+        if let Some(id) = function.function {
+            results.conversion_function_methods.insert(
+                id,
+                ConversionTarget {
+                    written: function.target_type.to_string(),
+                    canonical: function.canonical_target_type.to_string(),
+                },
+            );
+        }
+        results
             .conversion_functions
             .entry(parent)
             .or_default()
             .push(ConversionFunction {
                 target_type: function.target_type.to_string(),
-                // `is_const` is reported and not kept: it says how a receiver
-                // must be taken to call the function, and autocxx calls none of
-                // them.
+                // `is_const` is reported and not kept: a generated method has
+                // a receiver which says so, and a note does not need it.
                 visibility: function.visibility,
+                generated: function.function.is_some(),
             });
     }
 
