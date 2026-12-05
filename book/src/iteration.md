@@ -153,10 +153,10 @@ for entry in inventory.by_shelf() {
 }
 ```
 
-A multimap is not a map here: it has `contains` and `count` but no `get`, no
-insertion and no erasure. Its items are pairs rather than `(&K, &V)`.
-Iteration does not depend on the value class being bound in the block. Where
-it is not, the items have
+A multimap is not a map here: it has `contains`, `count` and `get_all` but no
+`get`, no insertion and no erasure. Its items are pairs rather than
+`(&K, &V)`. Iteration does not depend on the value class being bound in the
+block. Where it is not, the items have
 `first()` alone and the pair's documentation says how to get `second()`.
 
 ### Withheld iteration
@@ -214,15 +214,19 @@ elements than that.
 The sets and the multimaps take a key whose type is `bool`, an integer type
 other than `char` or `std::string`:
 
-| Container | `contains` | `count` |
-|---|---|---|
-| `std::set`, `std::unordered_set` | yes | no |
-| `std::multiset`, `std::unordered_multiset` | yes | yes |
-| `std::multimap`, `std::unordered_multimap` | yes | yes |
+| Container | `contains` | `count` | `get_all` |
+|---|---|---|---|
+| `std::set`, `std::unordered_set` | yes | no | no |
+| `std::multiset`, `std::unordered_multiset` | yes | yes | yes |
+| `std::multimap`, `std::unordered_multimap` | yes | yes | yes |
 
 `contains(&key)` says whether an element has that key, through one `find`.
 `count(&key)` says how many do, through one `count`, which walks each of
-them; it is clamped as `len` is. A container holding each key at most once has
+them; it is clamped as `len` is. `get_all(&key)` walks the elements with that
+key, found through one `equal_range`: shared references to what the container
+holds, as `iter` yields, so a multimap's are its entries. Its iterator is not
+an `ExactSizeIterator`. It borrows the container and not the key, which may go
+as soon as `get_all` returns. A container holding each key at most once has
 `contains` alone, which says as much. A `std::string` key is any
 `autocxx::StringParam`: a `&CxxString` is looked up as it is, while a `&str` or
 `&String` has a `std::string` built from its bytes on each call, NUL bytes
@@ -262,6 +266,7 @@ include_cpp! {
     #include "input.h"
     safety!(unsafe_ffi)
     generate!("Inventory")
+    generate!("Item")
 }
 
 fn main() {
@@ -271,15 +276,23 @@ fn main() {
     assert!(inventory.by_shelf().contains(&c_int(3)));
     assert_eq!(inventory.by_shelf().count(&c_int(3)), 2);
     assert_eq!(inventory.by_shelf().count(&c_int(4)), 0);
+    let ids: Vec<i32> = inventory
+        .by_shelf()
+        .get_all(&c_int(3))
+        .map(|entry| entry.second().id().0)
+        .collect();
+    assert_eq!(ids, [1, 2]);
 }
 }
 )
 ```
 
-Neither method hands out a reference or reads an element, so neither depends
-on the element: the multimap above has them though `Item` is not bound in the
-block, and `safety!(unsafe_references_wrapped)` keeps them. They are withheld,
-with a note in the container's documentation as for `iter`, where:
+`contains` and `count` hand out no reference and read no element, so neither
+depends on the element: a multimap whose mapped class the block does not bind
+has them, and `safety!(unsafe_references_wrapped)` keeps them. `get_all` hands
+out what `iter` does and is withheld wherever `iter` is, its note saying why
+`iter` is. All three are
+withheld, with a note in the container's documentation as for `iter`, where:
 
 * the key is a class, an enum, a floating-point type, a pointer or `char`;
 * the comparator is not `std::less` of the key type, the hasher not
@@ -288,7 +301,8 @@ with a note in the container's documentation as for `iter`, where:
   argument left out is that default, which cannot throw for these keys;
 * a template argument is only declared, or the container cannot hold its
   element, as for size;
-* the container's binding already has a method of that name.
+* the container's binding already has a method of that name, or for
+  `get_all` another item already has the name of its iterator type.
 
 A typedef of a container, `using ItemSet = std::set<Item>;`, is a Rust type of
 its own and gets nothing by itself: name it in `iterable!` to walk it. A

@@ -586,7 +586,7 @@ back to C++. A standard container among these iterates and has `len` and
 `is_empty` with no directive, as
 [Standard containers](iteration.md#standard-containers) lists. A set or
 multimap over a `bool`, integer or `std::string` key also has `contains`, and
-`count` where it may hold a key more than once, as
+`count` and `get_all` where it may hold a key more than once, as
 [Looking up a key](iteration.md#looking-up-a-key) describes. Walk any other
 with [`iterable!`](iteration.md). Every spelling of one
 specialization is one Rust type: `std::set<Item>`, `std::set<Item,

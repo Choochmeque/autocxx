@@ -597,7 +597,7 @@ can be walked the same way once named in
 directive.
 
 `std::multimap` and `std::unordered_multimap` are among those containers, not
-maps in the sense of this chapter. They have `contains` and `count`, as
+maps in the sense of this chapter. They have `contains`, `count` and `get_all`, as
 [Looking up a key](iteration.md#looking-up-a-key) describes, but no `get`,
 insertion or erasure. Their items are the pairs they hold rather than
 `(&K, &V)`: see [Multimaps](iteration.md#multimaps).
