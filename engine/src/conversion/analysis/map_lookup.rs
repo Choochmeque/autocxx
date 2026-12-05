@@ -67,6 +67,9 @@ enum Kind {
 
 /// What the argument `ty`, the `T` of a `__bindgen_marker_CppName<T,
 /// "spelling">`, is.
+///
+/// Kept apart from the container table's `key_kind`, which reads converted
+/// types and knows no enums, classes or maps.
 fn kind(ty: &Type, spelling: &str) -> Kind {
     let typ = match ty {
         Type::Ptr(_) => return Kind::Pointer,
@@ -304,6 +307,9 @@ fn construction_checks(
         }
         _ => return Err(unreadable(map)),
     };
+    // Any `std::allocator` passes, unlike the container table's
+    // `check_allocator`, which also reads its argument and withholds only
+    // the mutators.
     if std_arguments(allocator.0, "allocator").is_none() {
         return Err(functor("allocator", allocator));
     }
@@ -459,6 +465,9 @@ fn held_map_checks(
 /// Adds to `checks` the classes C++ has to destroy to destroy a `ty`, and
 /// for a map what [`destruction_checks`] asks of it, or says why autocxx
 /// cannot tell whether it can.
+///
+/// Kept apart from the container table's `part_destruction`, which walks
+/// converted parts through the facts analysis keeps for each container.
 fn destroyed_classes(
     ty: &Type,
     spelling: &str,
@@ -769,6 +778,9 @@ fn unspelled(argument: &Type) -> MapLookupRefusal {
 /// Whether `comparator` is `std::less<Key>`. Its argument is compared by
 /// spelling, which the specialization's completion checked against the
 /// argument's type.
+///
+/// Kept apart from the container table's `check_functor`, which compares
+/// converted types, as a table instantiation need not be completed.
 fn check_comparator(
     comparator: &Type,
     comparator_cpp: &str,
