@@ -1,0 +1,882 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! bindgen's `__bindgen_marker_FunctionSignature<T, "template", "qualifiers", F>`.
+//!
+//! bindgen puts it on an instantiation of a class template whose only template
+//! argument is a function type: `T` is what it emits for the instantiation
+//! without the marker, `template` the qualified name of the class template,
+//! `qualifiers` what the function type has beyond `R(Args...)` and `F` the
+//! function type as `unsafe extern "C" fn(..) -> R`. Each marker is recorded
+//! against the place it was found and written back as `T`, so nothing after
+//! [`read_and_strip_function_signatures`] sees one.
+
+use std::fmt::{self, Display};
+
+use quote::ToTokens;
+use syn::{
+    visit_mut::{self, VisitMut},
+    Expr, GenericArgument, ItemMod, Lit, PathArguments, ReturnType, Type, TypeFnPtr,
+};
+
+use crate::{conversion::type_helpers::ptr_is_mut, types::Namespace};
+
+/// The marker's name.
+const MARKER: &str = "__bindgen_marker_FunctionSignature";
+
+/// The class template whose instantiations a Rust closure can stand in for.
+const STD_FUNCTION: &str = "std::function";
+
+/// Where a marker was found, within the namespace [`FoundSignature::ns`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SignaturePosition {
+    /// Parameter `index` of the function bindgen calls `function`, counting
+    /// a method's receiver.
+    Parameter {
+        function: String,
+        index: usize,
+        passing: Passing,
+    },
+    /// The return type of the function bindgen calls `function`.
+    Return { function: String, passing: Passing },
+    /// The target of the typedef bindgen calls `name`.
+    Typedef { name: String },
+    /// The type of field `field` of the class bindgen calls `class`.
+    Field { class: String, field: String },
+    /// Anywhere else: a template argument, inside another signature, a layout
+    /// check.
+    Other,
+}
+
+/// How a parameter or return holds the instantiation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Passing {
+    Value,
+    ConstReference,
+    MutableReference,
+    RValueReference,
+    /// Behind a pointer, or deeper than one reference.
+    Other,
+}
+
+/// A marker and where it was.
+#[derive(Debug, Clone)]
+pub(crate) struct FoundSignature {
+    pub(crate) ns: Namespace,
+    pub(crate) position: SignaturePosition,
+    pub(crate) signature: FunctionSignature,
+}
+
+/// What one marker says.
+#[derive(Debug, Clone)]
+pub(crate) struct FunctionSignature {
+    /// The qualified name of the class template, empty where bindgen could
+    /// not establish one.
+    pub(crate) template: String,
+    pub(crate) shape: SignatureShape,
+}
+
+impl FunctionSignature {
+    /// Whether this instantiation is one a Rust closure can stand in for:
+    /// `std::function`, and no other template over a function type.
+    pub(crate) fn is_closure_target(&self) -> bool {
+        self.template == STD_FUNCTION
+    }
+}
+
+/// The function type, split into what a closure would take and return, or
+/// why it cannot be.
+#[derive(Debug, Clone)]
+pub(crate) enum SignatureShape {
+    Supported {
+        params: Vec<SignatureType>,
+        /// `None` for `void`.
+        ret: Option<Box<SignatureType>>,
+    },
+    Unsupported(UnsupportedSignature),
+}
+
+/// One parameter or the return type of a supported signature, as bindgen
+/// rendered it.
+#[derive(Debug, Clone)]
+pub(crate) struct SignatureType {
+    pub(crate) kind: SignatureTypeKind,
+    pub(crate) ty: Type,
+}
+
+impl Display for SignatureType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} {}", self.kind, self.ty.to_token_stream())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignatureTypeKind {
+    /// `bool`, an integer or a floating-point type.
+    Scalar,
+    /// A raw pointer.
+    Pointer,
+    /// A `const` lvalue reference.
+    ConstReference,
+}
+
+/// Why a signature is out of reach of a closure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UnsupportedSignature {
+    CVariadic,
+    Noexcept,
+    QualifiedFunctionType(String),
+    NestedFunction,
+    ClassByValueParameter(usize),
+    ClassByValueReturn,
+    ReferenceReturn,
+    MutableReferenceParameter(usize),
+    RValueReferenceParameter(usize),
+    OtherParameter(usize),
+    ReferenceToOtherParameter(usize),
+    OtherReturn,
+}
+
+impl Display for UnsupportedSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CVariadic => write!(f, "the function type is C-variadic"),
+            Self::Noexcept => write!(f, "the function type is noexcept"),
+            Self::QualifiedFunctionType(q) => {
+                write!(f, "the function type is qualified ({q})")
+            }
+            Self::NestedFunction => write!(
+                f,
+                "the function type takes or returns another instantiation over a function type"
+            ),
+            Self::ClassByValueParameter(i) => {
+                write!(f, "parameter {} takes a class or enum by value", i + 1)
+            }
+            Self::ClassByValueReturn => write!(f, "it returns a class or enum by value"),
+            Self::ReferenceReturn => write!(f, "it returns a reference"),
+            Self::MutableReferenceParameter(i) => {
+                write!(f, "parameter {} is a non-const reference", i + 1)
+            }
+            Self::RValueReferenceParameter(i) => {
+                write!(f, "parameter {} is an rvalue reference", i + 1)
+            }
+            Self::OtherParameter(i) => write!(f, "parameter {} has an unsupported type", i + 1),
+            Self::ReferenceToOtherParameter(i) => {
+                write!(f, "parameter {} refers to an unsupported type", i + 1)
+            }
+            Self::OtherReturn => write!(f, "it returns an unsupported type"),
+        }
+    }
+}
+
+impl Display for FoundSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let template = if self.signature.template.is_empty() {
+            "an unnamed template"
+        } else {
+            &self.signature.template
+        };
+        write!(f, "{template} at ")?;
+        let ns = self.ns.to_cpp_path();
+        let ns = if ns.is_empty() { ns } else { format!("{ns}::") };
+        match &self.position {
+            SignaturePosition::Parameter {
+                function,
+                index,
+                passing,
+            } => write!(f, "parameter {index} of {ns}{function} ({passing:?})")?,
+            SignaturePosition::Return { function, passing } => {
+                write!(f, "the return of {ns}{function} ({passing:?})")?
+            }
+            SignaturePosition::Typedef { name } => write!(f, "typedef {ns}{name}")?,
+            SignaturePosition::Field { class, field } => write!(f, "field {ns}{class}::{field}")?,
+            SignaturePosition::Other => write!(f, "another position in {}", self.ns)?,
+        }
+        if !self.signature.is_closure_target() {
+            write!(f, ", not a closure target")?;
+        }
+        match &self.signature.shape {
+            SignatureShape::Supported { params, ret } => {
+                write!(f, ": (")?;
+                for (i, param) in params.iter().enumerate() {
+                    let sep = if i == 0 { "" } else { ", " };
+                    write!(f, "{sep}{param}")?;
+                }
+                match ret {
+                    Some(ret) => write!(f, ") -> {ret}"),
+                    None => write!(f, ")"),
+                }
+            }
+            SignatureShape::Unsupported(reason) => write!(f, ": unsupported, {reason}"),
+        }
+    }
+}
+
+/// Every marker in `module`, each replaced by what bindgen emits without it.
+pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Vec<FoundSignature> {
+    let mut strip = Strip {
+        mods: Vec::new(),
+        position: Vec::new(),
+        found: Vec::new(),
+    };
+    strip.visit_item_mod_mut(module);
+    for found in &strip.found {
+        log::info!("Function signature: {found}");
+    }
+    strip.found
+}
+
+/// The parts of a marker: the type it stands for, the template and
+/// qualifiers, and the function type.
+struct MarkerParts {
+    inner: Type,
+    template: String,
+    qualifiers: String,
+    function: Type,
+}
+
+fn marker_parts(ty: &Type) -> Option<MarkerParts> {
+    let Type::Path(typ) = ty else { return None };
+    if typ.qself.is_some() {
+        return None;
+    }
+    let seg = typ.path.segments.last()?;
+    if seg.ident != MARKER {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return None;
+    };
+    let string = |arg: &GenericArgument| match arg {
+        GenericArgument::Const(Expr::Lit(lit)) => match &lit.lit {
+            Lit::Str(s) => Some(s.value()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut it = args.args.iter();
+    let (
+        Some(GenericArgument::Type(inner)),
+        Some(template),
+        Some(qualifiers),
+        Some(GenericArgument::Type(function)),
+        None,
+    ) = (it.next(), it.next(), it.next(), it.next(), it.next())
+    else {
+        return None;
+    };
+    Some(MarkerParts {
+        inner: inner.clone(),
+        template: string(template)?,
+        qualifiers: string(qualifiers)?,
+        function: function.clone(),
+    })
+}
+
+/// The last path segment's name, if `ty` is a path.
+fn path_ident(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(typ) => typ.path.segments.last().map(|s| s.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// The single type argument of the generic path `ty`, if its last segment is
+/// called `name`.
+fn generic_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
+    let Type::Path(typ) = ty else { return None };
+    let seg = typ.path.segments.last()?;
+    if seg.ident != name {
+        return None;
+    }
+    let PathArguments::AngleBracketed(args) = &seg.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        GenericArgument::Type(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// How `ty`, a parameter or return type, holds a marker directly under it.
+fn passing_of(ty: &Type) -> Passing {
+    if marker_parts(ty).is_some() {
+        return Passing::Value;
+    }
+    // A named instantiation keeps its `const`; a blob has none to keep.
+    let behind_pointer = |inner: &Type| match inner {
+        Type::Ptr(ptr) => {
+            let pointee =
+                generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem);
+            marker_parts(pointee).map(|_| !ptr_is_mut(&ptr.mutability))
+        }
+        _ => None,
+    };
+    if let Some(inner) = generic_argument(ty, "__bindgen_marker_Reference") {
+        return match behind_pointer(inner) {
+            Some(true) => Passing::ConstReference,
+            Some(false) => Passing::MutableReference,
+            None => Passing::Other,
+        };
+    }
+    if let Some(inner) = generic_argument(ty, "__bindgen_marker_RValueReference") {
+        if behind_pointer(inner).is_some() {
+            return Passing::RValueReference;
+        }
+    }
+    Passing::Other
+}
+
+/// Whether a marker appears anywhere in `ty`.
+fn contains_marker(ty: &Type) -> bool {
+    ty.to_token_stream().to_string().contains(MARKER)
+}
+
+/// The C and fixed-width integer, floating-point and `bool` types as bindgen
+/// renders them in a signature: a Rust primitive by its bare name, or a C type
+/// by its full path from the root. A class or enum is a path from `root`
+/// whatever it is called, so a C++ type named `c_int` or `u32` is none of
+/// these.
+fn is_scalar(ty: &Type) -> bool {
+    let Type::Path(typ) = ty else { return false };
+    if typ.qself.is_some() || typ.path.segments.iter().any(|s| !s.arguments.is_empty()) {
+        return false;
+    }
+    let segments: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
+    match (typ.path.leading_colon.is_some(), segments.as_slice()) {
+        (
+            false,
+            ["bool" | "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize"
+            | "usize" | "f32" | "f64"],
+        ) => true,
+        (true, ["std", "os", "raw", c] | ["core", "ffi", c]) => matches!(
+            *c,
+            "c_char"
+                | "c_schar"
+                | "c_uchar"
+                | "c_short"
+                | "c_ushort"
+                | "c_int"
+                | "c_uint"
+                | "c_long"
+                | "c_ulong"
+                | "c_longlong"
+                | "c_ulonglong"
+                | "c_float"
+                | "c_double"
+        ),
+        _ => false,
+    }
+}
+
+/// What a parameter or return type is, for a closure.
+enum Classified {
+    Supported(SignatureTypeKind),
+    ClassByValue,
+    MutableReference,
+    RValueReference,
+    ReferenceToOther,
+    Other,
+}
+
+fn classify(ty: &Type) -> Classified {
+    if is_scalar(ty) {
+        return Classified::Supported(SignatureTypeKind::Scalar);
+    }
+    if let Type::Ptr(_) = ty {
+        return Classified::Supported(SignatureTypeKind::Pointer);
+    }
+    if let Some(inner) = generic_argument(ty, "__bindgen_marker_Reference") {
+        return match inner {
+            // A scalar, or something named which may be a class; whether it
+            // is an enum is for whoever knows the names to tell.
+            Type::Ptr(ptr) if !ptr_is_mut(&ptr.mutability) => {
+                let referent =
+                    generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem);
+                if is_scalar(referent) || matches!(classify(referent), Classified::ClassByValue) {
+                    Classified::Supported(SignatureTypeKind::ConstReference)
+                } else {
+                    Classified::ReferenceToOther
+                }
+            }
+            _ => Classified::MutableReference,
+        };
+    }
+    if generic_argument(ty, "__bindgen_marker_RValueReference").is_some() {
+        return Classified::RValueReference;
+    }
+    match path_ident(ty).as_deref() {
+        // A function pointer, and the types bindgen marks or renames which are
+        // none of a class's.
+        Some("Option") => Classified::Other,
+        Some(
+            "__bindgen_marker_Opaque"
+            | "__bindgen_marker_Specialization"
+            | "__bindgen_marker_WrittenArgumentsDiffer",
+        ) => Classified::ClassByValue,
+        Some(name) if name.starts_with("__bindgen_marker_") || name.starts_with("bindgen_c") => {
+            Classified::Other
+        }
+        Some(_) => Classified::ClassByValue,
+        None => Classified::Other,
+    }
+}
+
+fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
+    use UnsupportedSignature::*;
+    let unsupported = |reason| SignatureShape::Unsupported(reason);
+    let words: Vec<&str> = qualifiers.split_whitespace().collect();
+    if words.contains(&"variadic") {
+        return unsupported(CVariadic);
+    }
+    if words.contains(&"noexcept") {
+        return unsupported(Noexcept);
+    }
+    if !words.is_empty() {
+        return unsupported(QualifiedFunctionType(words.join(" ")));
+    }
+    let Type::FnPtr(TypeFnPtr {
+        inputs,
+        output,
+        variadic,
+        ..
+    }) = function
+    else {
+        return unsupported(OtherReturn);
+    };
+    if variadic.is_some() {
+        return unsupported(CVariadic);
+    }
+    if contains_marker(function) {
+        return unsupported(NestedFunction);
+    }
+    let mut params = Vec::new();
+    for (index, input) in inputs.iter().enumerate() {
+        let ty = &input.ty;
+        let kind = match classify(ty) {
+            Classified::Supported(kind) => kind,
+            Classified::ClassByValue => return unsupported(ClassByValueParameter(index)),
+            Classified::MutableReference => return unsupported(MutableReferenceParameter(index)),
+            Classified::RValueReference => return unsupported(RValueReferenceParameter(index)),
+            Classified::Other => return unsupported(OtherParameter(index)),
+            Classified::ReferenceToOther => return unsupported(ReferenceToOtherParameter(index)),
+        };
+        params.push(SignatureType {
+            kind,
+            ty: ty.clone(),
+        });
+    }
+    let ret = match output {
+        ReturnType::Default => None,
+        ReturnType::Type(_, ty) => match classify(ty) {
+            Classified::Supported(SignatureTypeKind::Scalar) => Some(Box::new(SignatureType {
+                kind: SignatureTypeKind::Scalar,
+                ty: (**ty).clone(),
+            })),
+            Classified::Supported(SignatureTypeKind::Pointer) => Some(Box::new(SignatureType {
+                kind: SignatureTypeKind::Pointer,
+                ty: (**ty).clone(),
+            })),
+            Classified::Supported(SignatureTypeKind::ConstReference)
+            | Classified::MutableReference
+            | Classified::RValueReference
+            | Classified::ReferenceToOther => return unsupported(ReferenceReturn),
+            Classified::ClassByValue => return unsupported(ClassByValueReturn),
+            Classified::Other => return unsupported(OtherReturn),
+        },
+    };
+    SignatureShape::Supported { params, ret }
+}
+
+struct Strip {
+    /// The modules entered, from the outermost.
+    mods: Vec<String>,
+    /// Where the visitor is, if at a position [`SignaturePosition`] names.
+    position: Vec<SignaturePosition>,
+    found: Vec<FoundSignature>,
+}
+
+impl Strip {
+    /// The namespace of the modules entered: those inside `root`.
+    fn ns(&self) -> Namespace {
+        let mut ns = Namespace::new();
+        for m in self.mods.iter().skip_while(|m| *m != "root").skip(1) {
+            ns = ns.push(m.clone());
+        }
+        ns
+    }
+
+    fn with_position(&mut self, position: SignaturePosition, f: impl FnOnce(&mut Self)) {
+        self.position.push(position);
+        f(self);
+        self.position.pop();
+    }
+}
+
+impl VisitMut for Strip {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Some(parts) = marker_parts(ty) {
+            let position = self
+                .position
+                .last()
+                .cloned()
+                .unwrap_or(SignaturePosition::Other);
+            self.found.push(FoundSignature {
+                ns: self.ns(),
+                position,
+                signature: FunctionSignature {
+                    template: parts.template,
+                    shape: shape_of(&parts.qualifiers, &parts.function),
+                },
+            });
+            *ty = parts.inner;
+            // Whatever is inside is somewhere other than the position this
+            // marker was at.
+            self.with_position(SignaturePosition::Other, |s| {
+                s.visit_type_mut(ty);
+            });
+            return;
+        }
+        visit_mut::visit_type_mut(self, ty);
+    }
+
+    fn visit_item_mod_mut(&mut self, m: &mut ItemMod) {
+        self.mods.push(m.ident.to_string());
+        visit_mut::visit_item_mod_mut(self, m);
+        self.mods.pop();
+    }
+
+    fn visit_foreign_item_fn_mut(&mut self, f: &mut syn::ForeignItemFn) {
+        let function = f.sig.ident.to_string();
+        for (index, input) in f.sig.inputs.iter_mut().enumerate() {
+            let syn::FnArg::Typed(pt) = input else {
+                continue;
+            };
+            let passing = passing_of(&pt.ty);
+            self.with_position(
+                SignaturePosition::Parameter {
+                    function: function.clone(),
+                    index,
+                    passing,
+                },
+                |s| s.visit_type_mut(&mut pt.ty),
+            );
+        }
+        if let ReturnType::Type(_, ty) = &mut f.sig.output {
+            let passing = passing_of(ty);
+            self.with_position(SignaturePosition::Return { function, passing }, |s| {
+                s.visit_type_mut(ty)
+            });
+        }
+    }
+
+    fn visit_item_type_mut(&mut self, t: &mut syn::ItemType) {
+        let position = if passing_of(&t.ty) == Passing::Value {
+            SignaturePosition::Typedef {
+                name: t.ident.to_string(),
+            }
+        } else {
+            SignaturePosition::Other
+        };
+        self.with_position(position, |s| s.visit_type_mut(&mut t.ty));
+    }
+
+    fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
+        let class = s.ident.to_string();
+        for field in s.fields.iter_mut() {
+            let position = match &field.ident {
+                Some(ident) if passing_of(&field.ty) == Passing::Value => {
+                    SignaturePosition::Field {
+                        class: class.clone(),
+                        field: ident.to_string(),
+                    }
+                }
+                _ => SignaturePosition::Other,
+            };
+            self.with_position(position, |st| st.visit_type_mut(&mut field.ty));
+        }
+    }
+
+    // Any other item puts what it holds at some other position.
+    fn visit_item_mut(&mut self, item: &mut syn::Item) {
+        match item {
+            syn::Item::Mod(_)
+            | syn::Item::ForeignMod(_)
+            | syn::Item::Type(_)
+            | syn::Item::Struct(_) => visit_mut::visit_item_mut(self, item),
+            _ => self.with_position(SignaturePosition::Other, |s| {
+                visit_mut::visit_item_mut(s, item)
+            }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use syn::parse_quote;
+
+    fn read(module: ItemMod) -> (ItemMod, Vec<FoundSignature>) {
+        let mut module = module;
+        let found = read_and_strip_function_signatures(&mut module);
+        (module, found)
+    }
+
+    #[test]
+    fn records_each_position_and_writes_the_marker_back() {
+        let (module, found) = read(parse_quote! {
+            mod bindgen {
+                pub mod root {
+                    pub mod cb {
+                        pub type Handler = __bindgen_marker_FunctionSignature<
+                            __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                            unsafe extern "C" fn(arg1: ::std::os::raw::c_int)
+                        >;
+                        extern "C" {
+                            pub fn on_change(cb: __bindgen_marker_FunctionSignature<
+                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                                unsafe extern "C" fn(arg1: ::std::os::raw::c_int)
+                            >);
+                            pub fn apply(op: __bindgen_marker_Reference<*const __bindgen_marker_FunctionSignature<
+                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                                unsafe extern "C" fn(arg1: i32, arg2: *mut root::cb::Button) -> f64
+                            >>, a: i32);
+                            pub fn make() -> __bindgen_marker_FunctionSignature<
+                                root::cb::Callback, "cb::Callback", "",
+                                unsafe extern "C" fn(arg1: __bindgen_marker_Reference<*const root::std::string>)
+                            >;
+                        }
+                        pub struct Button {
+                            pub handler: __bindgen_marker_FunctionSignature<
+                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                                unsafe extern "C" fn()
+                            >,
+                        }
+                    }
+                }
+            }
+        });
+        let text = module.to_token_stream().to_string();
+        assert!(!text.contains(MARKER), "{text}");
+        assert!(text.contains("pub type Handler = __bindgen_marker_Opaque < [u64 ; 4] >"));
+        assert!(text.contains("pub fn make () -> root :: cb :: Callback"));
+        let cb = Namespace::new().push("cb".into());
+        assert_eq!(found.len(), 5);
+        assert!(found.iter().all(|f| f.ns == cb));
+        assert_eq!(
+            found[0].position,
+            SignaturePosition::Typedef {
+                name: "Handler".into()
+            }
+        );
+        assert_eq!(
+            found[1].position,
+            SignaturePosition::Parameter {
+                function: "on_change".into(),
+                index: 0,
+                passing: Passing::Value
+            }
+        );
+        assert!(found[1].signature.is_closure_target());
+        assert_eq!(
+            found[2].position,
+            SignaturePosition::Parameter {
+                function: "apply".into(),
+                index: 0,
+                passing: Passing::ConstReference
+            }
+        );
+        let apply = &found[2].signature;
+        let SignatureShape::Supported { params, ret } = &apply.shape else {
+            panic!("{apply:?}")
+        };
+        assert_eq!(
+            params.iter().map(|p| p.kind).collect::<Vec<_>>(),
+            [SignatureTypeKind::Scalar, SignatureTypeKind::Pointer]
+        );
+        assert_eq!(ret.as_ref().unwrap().kind, SignatureTypeKind::Scalar);
+        assert_eq!(
+            found[3].position,
+            SignaturePosition::Return {
+                function: "make".into(),
+                passing: Passing::Value
+            }
+        );
+        assert!(!found[3].signature.is_closure_target());
+        assert_eq!(
+            found[4].position,
+            SignaturePosition::Field {
+                class: "Button".into(),
+                field: "handler".into()
+            }
+        );
+    }
+
+    fn shape(qualifiers: &str, function: Type) -> SignatureShape {
+        shape_of(qualifiers, &function)
+    }
+
+    fn reason(qualifiers: &str, function: Type) -> UnsupportedSignature {
+        match shape(qualifiers, function) {
+            SignatureShape::Unsupported(reason) => reason,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn classifies_unsupported_shapes() {
+        use UnsupportedSignature::*;
+        assert_eq!(
+            reason("variadic", parse_quote!(unsafe extern "C" fn(a: i32, ...))),
+            CVariadic
+        );
+        assert_eq!(
+            reason("noexcept", parse_quote!(unsafe extern "C" fn())),
+            Noexcept
+        );
+        assert_eq!(
+            reason("const &", parse_quote!(unsafe extern "C" fn())),
+            QualifiedFunctionType("const &".into())
+        );
+        assert_eq!(
+            reason(
+                "",
+                parse_quote!(
+                    unsafe extern "C" fn(
+                        a: __bindgen_marker_FunctionSignature<
+                            __bindgen_marker_Opaque<[u64; 4]>,
+                            "std::function",
+                            "",
+                            unsafe extern "C" fn(),
+                        >,
+                    )
+                )
+            ),
+            NestedFunction
+        );
+        assert_eq!(
+            reason("", parse_quote!(unsafe extern "C" fn(a: root::demo::c_int))),
+            ClassByValueParameter(0)
+        );
+        assert_eq!(
+            reason("", parse_quote!(unsafe extern "C" fn() -> root::u32)),
+            ClassByValueReturn
+        );
+        assert!(matches!(
+            shape(
+                "",
+                parse_quote!(
+                    unsafe extern "C" fn(
+                        a: __bindgen_marker_Reference<*const __bindgen_marker_Const<bool>>,
+                    )
+                )
+            ),
+            SignatureShape::Supported { .. }
+        ));
+        assert_eq!(
+            reason(
+                "",
+                parse_quote!(
+                    unsafe extern "C" fn(a: __bindgen_marker_Reference<*const bindgen_cchar32_t>)
+                )
+            ),
+            ReferenceToOtherParameter(0)
+        );
+        assert!(matches!(
+            shape(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: ::std::os::raw::c_int, b: bool) -> f64)
+            ),
+            SignatureShape::Supported { .. }
+        ));
+        assert_eq!(
+            reason(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: i32, b: root::Thing))
+            ),
+            ClassByValueParameter(1)
+        );
+        assert_eq!(
+            reason("", parse_quote!(unsafe extern "C" fn() -> root::Thing)),
+            ClassByValueReturn
+        );
+        assert_eq!(
+            reason(
+                "",
+                parse_quote!(unsafe extern "C" fn() -> __bindgen_marker_Reference<*const i32>)
+            ),
+            ReferenceReturn
+        );
+        assert_eq!(
+            reason(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_Reference<*mut i32>))
+            ),
+            MutableReferenceParameter(0)
+        );
+        assert_eq!(
+            reason(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_RValueReference<*mut i32>))
+            ),
+            RValueReferenceParameter(0)
+        );
+    }
+
+    #[test]
+    fn const_reference_to_a_named_instantiation() {
+        let (_, found) = read(parse_quote! {
+            mod bindgen { pub mod root {
+                extern "C" {
+                    pub fn f(a: __bindgen_marker_Reference<*const __bindgen_marker_Const<
+                        __bindgen_marker_FunctionSignature<
+                            root::std::function, "std::function", "", unsafe extern "C" fn()
+                        >
+                    >>);
+                }
+            } }
+        });
+        assert_eq!(
+            found[0].position,
+            SignaturePosition::Parameter {
+                function: "f".into(),
+                index: 0,
+                passing: Passing::ConstReference
+            }
+        );
+    }
+
+    #[test]
+    fn nested_marker_is_written_back_too() {
+        let (module, found) = read(parse_quote! {
+            mod bindgen { pub mod root {
+                extern "C" {
+                    pub fn f(a: __bindgen_marker_FunctionSignature<
+                        __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                        unsafe extern "C" fn(a: __bindgen_marker_FunctionSignature<
+                            __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", unsafe extern "C" fn()
+                        >)
+                    >);
+                }
+            } }
+        });
+        let text = module.to_token_stream().to_string();
+        assert!(!text.contains(MARKER), "{text}");
+        assert_eq!(found.len(), 1);
+        assert!(matches!(
+            found[0].signature.shape,
+            SignatureShape::Unsupported(UnsupportedSignature::NestedFunction)
+        ));
+    }
+}
