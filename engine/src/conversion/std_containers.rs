@@ -1137,7 +1137,7 @@ pub(crate) fn check_allocator(
 }
 
 /// Whether `ty` is the builtin `void`, not a class named `c_void`.
-fn is_void(ty: &Type) -> bool {
+pub(crate) fn is_void(ty: &Type) -> bool {
     matches!(ty, Type::Path(typ) if typ.qself.is_none()
         && typ.path.segments.iter().map(|s| s.ident.to_string()).eq(["std", "os", "raw", "c_void"]))
 }

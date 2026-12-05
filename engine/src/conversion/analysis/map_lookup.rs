@@ -29,7 +29,7 @@ use crate::conversion::{
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
-    std_containers::{is_std_string, std_arguments, template_arguments, C_INTEGERS},
+    std_containers::{is_std_string, is_void, std_arguments, template_arguments, C_INTEGERS},
     type_helpers::unwrap_const,
     ConvertErrorFromCpp,
 };
@@ -565,15 +565,7 @@ fn is_std_functor(functor: &Type, template: &str, key_cpp: &str) -> bool {
 /// Whether `functor` is the transparent `std::<template><void>`.
 fn is_transparent(functor: &Type, template: &str) -> bool {
     matches!(std_arguments(functor, template).as_deref(),
-            Some([argument]) if cpp_name_parts(argument).is_some_and(|(argument, spelling)| is_void(argument, &spelling)))
-}
-
-/// Whether a completed argument `ty`, spelled `spelling`, is the builtin
-/// `void`, not a class named `c_void`.
-fn is_void(ty: &Type, spelling: &str) -> bool {
-    spelling == "void"
-        && matches!(ty, Type::Path(TypePath { qself: None, path, .. })
-            if path.segments.iter().map(|s| s.ident.to_string()).eq(["std", "os", "raw", "c_void"]))
+            Some([argument]) if cpp_name_parts(argument).is_some_and(|(argument, spelling)| spelling == "void" && is_void(argument)))
 }
 
 /// What autocxx knows of a class a map's `new` waits on.
