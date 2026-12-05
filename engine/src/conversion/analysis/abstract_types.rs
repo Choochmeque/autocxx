@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::vendored_bindgen::callbacks::Virtualness;
+use crate::vendored_bindgen::callbacks::{Virtualness, Visibility as CppVisibility};
 use indexmap::map::IndexMap as HashMap;
 use syn::{punctuated::Punctuated, token::Comma};
 
@@ -440,6 +440,16 @@ pub(crate) fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase
         apis,
         &mut apis_new,
         |name, fun, mut analysis| {
+            // A conversion or call operator which is not public is a method
+            // only so that it counts toward the class being abstract. It gets
+            // no note, nothing generated outside the class being able to name
+            // it.
+            if (fun.conversion_target.is_some() || fun.is_call_operator)
+                && !matches!(fun.cpp_vis, CppVisibility::Public)
+                && analysis.ignore_reason.is_err()
+            {
+                return Ok(Box::new(std::iter::empty()));
+            }
             // A conversion operator's note says what it converts to, which
             // nothing else in it does: bindgen names every one alike.
             if let (Some(target), Err(ConvertErrorWithContext(err, _))) =
