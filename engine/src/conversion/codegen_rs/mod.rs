@@ -1075,6 +1075,32 @@ impl<'a> RsCodeGenerator<'a> {
                     None,
                     format!(" Removes and destroys every element: one `{container}::clear`."),
                 ),
+                Mutator::PushBack | Mutator::PushFront => {
+                    let (end, emplace) = match mutator {
+                        Mutator::PushBack => ("back", "emplace_back"),
+                        _ => ("front", "emplace_front"),
+                    };
+                    (
+                        None,
+                        None,
+                        format!(" Adds `value` at the {end}: one `{container}::{emplace}`."),
+                    )
+                }
+                Mutator::PopBack | Mutator::PopFront => {
+                    let (end, pop) = match mutator {
+                        Mutator::PopBack => ("back", "pop_back"),
+                        _ => ("front", "pop_front"),
+                    };
+                    (
+                        Some(parse_quote! { ::core::primitive::bool }),
+                        Some(parse_quote! { bool }),
+                        format!(
+                            " Removes and destroys the element at the {end}, and answers \
+                             whether there was one: one `{container}::{pop}` where `empty()` \
+                             says there is an element. The element is not handed back."
+                        ),
+                    )
+                }
             };
             let returns = returns.map(|returns| quote! { -> #returns });
             let bridge_returns = bridge_returns.map(|returns| quote! { -> #returns });
