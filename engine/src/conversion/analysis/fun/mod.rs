@@ -5270,6 +5270,18 @@ impl<'a> FnAnalyzer<'a> {
         let mut spellings = Vec::new();
         let mut converted_params = Vec::new();
         for (index, param) in params.iter().enumerate() {
+            // Its markers are resolved only where the bindgen mod uses them.
+            if param
+                .ty
+                .to_token_stream()
+                .to_string()
+                .contains("__bindgen_marker_Specialization")
+            {
+                return Err(ConvertErrorFromCpp::UnsupportedClosureSignature(format!(
+                    "parameter {} names a class template specialization",
+                    index + 1
+                )));
+            }
             if param.kind == SignatureTypeKind::ConstReference {
                 self.check_closure_referent(&param.ty, index)?;
             }
