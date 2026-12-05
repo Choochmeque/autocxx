@@ -8,7 +8,6 @@
 
 use crate::conversion::generated_names;
 use crate::types::Namespace;
-use itertools::Itertools;
 use std::collections::HashMap;
 
 /// Type to generate unique names for entries in the [cxx::bridge]
@@ -92,11 +91,11 @@ impl BridgeNameTracker {
             return found_name.to_string();
         }
         let type_name = type_name.map(|s| s.to_string());
-        let prefix = ns
-            .iter()
-            .chain(type_name.iter().map(|s| s.as_str()))
-            .chain(std::iter::once(found_name))
-            .join("_");
+        let prefix = generated_names::join_without_double_underscores(
+            ns.iter()
+                .chain(type_name.iter().map(|s| s.as_str()))
+                .chain(std::iter::once(found_name)),
+        );
         let count = self
             .next_cxx_bridge_name_for_prefix
             .entry(prefix.clone())
@@ -154,6 +153,38 @@ mod tests {
         assert_eq!(
             bnt.get_unique_cxx_bridge_name(Some("ty"), "do", &ns_ab),
             "A_B_ty_do"
+        );
+    }
+
+    #[test]
+    fn test_names_ending_or_starting_in_underscore() {
+        let mut bnt = BridgeNameTracker::new();
+        let ns_root = Namespace::new();
+        let ns_underscored = Namespace::from_user_input("ns_");
+        let ns = Namespace::from_user_input("ns");
+        for _ in 0..2 {
+            bnt.get_unique_cxx_bridge_name(None, "y_", &ns_root);
+            bnt.get_unique_cxx_bridge_name(None, "new", &ns_root);
+        }
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Range_"), "y_", &ns_root),
+            "Range_y_"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Range_"), "y_", &ns_root),
+            "Range_y_autocxx_underscored1"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Inner"), "new", &ns_underscored),
+            "ns_Inner_new_autocxx"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("_Lead"), "new", &ns),
+            "ns_Lead_new_autocxx"
+        );
+        assert_eq!(
+            bnt.get_unique_cxx_bridge_name(Some("Lead"), "new", &ns),
+            "ns_Lead_new_autocxx_autocxx1"
         );
     }
 }

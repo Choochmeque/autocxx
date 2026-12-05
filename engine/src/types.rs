@@ -67,6 +67,65 @@ impl Display for Namespace {
     }
 }
 
+/// How C++ spells the namespaces bindgen renamed.
+///
+/// A [`Namespace`] holds bindgen's module names, which are Rust identifiers: a
+/// C++ `namespace loop` is the module `loop_`, as is a C++ `namespace loop_`.
+/// That is the spelling autocxx names a namespace by everywhere else - in the
+/// `ffi` mod, and in the directives - so only C++ text is written from this.
+///
+/// bindgen gives one module to a C++ `namespace loop` and a `namespace loop_`
+/// declared beside it, and autocxx one [`Namespace`]; which of the two an item
+/// in it came from is not kept. Such a namespace is [`Self::ambiguous`].
+#[derive(Default, Clone, Debug)]
+pub(crate) struct NamespaceSpellings(
+    /// Every namespace bindgen reported, by its bindgen path, and each
+    /// distinct way C++ writes that whole path.
+    indexmap::map::IndexMap<Namespace, Vec<String>>,
+);
+
+impl NamespaceSpellings {
+    /// Records that C++ writes a namespace bindgen calls `ns` as `cpp_path`.
+    pub(crate) fn insert(&mut self, ns: Namespace, cpp_path: String) {
+        let spellings = self.0.entry(ns).or_default();
+        if !spellings.contains(&cpp_path) {
+            spellings.push(cpp_path);
+            spellings.sort();
+        }
+    }
+
+    /// The C++ spellings of `ns`, where C++ has more than one for it.
+    pub(crate) fn ambiguous(&self, ns: &Namespace) -> Option<&[String]> {
+        self.0
+            .get(ns)
+            .filter(|spellings| spellings.len() > 1)
+            .map(Vec::as_slice)
+    }
+
+    /// `ns` as C++ writes it: `a::loop` for bindgen's `a::loop_`. An
+    /// [`Self::ambiguous`] one keeps bindgen's spelling; nothing is generated
+    /// in it.
+    pub(crate) fn cpp_path(&self, ns: &Namespace) -> String {
+        match self.0.get(ns).map(Vec::as_slice) {
+            Some([only]) => only.clone(),
+            _ => ns.to_cpp_path(),
+        }
+    }
+
+    /// `name` as C++ writes it, given the C++ spelling of its final segment.
+    pub(crate) fn cpp_name_with_final_item(
+        &self,
+        name: &QualifiedName,
+        final_item: &str,
+    ) -> String {
+        if name.get_namespace().is_empty() {
+            final_item.to_string()
+        } else {
+            format!("{}::{final_item}", self.cpp_path(name.get_namespace()))
+        }
+    }
+}
+
 impl<'a> IntoIterator for &'a Namespace {
     type Item = &'a String;
 
@@ -323,6 +382,11 @@ pub enum InvalidIdentError {
     ReservedName(String),
     #[error("The name '{0}' is reserved: autocxx names what it generates beside a type it manufactures '<type>_autocxx_<role>', where '<type>' contains 'AutocxxConcrete'")]
     ReservedForGeneratedName(String),
+    #[error("This item is in the namespace autocxx calls '{namespace}', which is one Rust module for the C++ namespaces {}: Rust names a namespace after a keyword with a trailing underscore, so the two cannot be told apart. Rename one of the namespaces, or generate nothing from either.", .cpp_spellings.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(" and "))]
+    AmbiguousNamespace {
+        namespace: String,
+        cpp_spellings: Vec<String>,
+    },
 }
 
 /// cxx doesn't allow identifiers containing __. These are OK elsewhere
@@ -397,7 +461,8 @@ pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String 
         .unwrap_or_else(|| effective_fun_name.to_string())
 }
 
-/// If this is an internal dedup name (`{stem}_autocxx_dedup_{N}`),
+/// If this is an internal dedup name (`{stem}_autocxx_dedup_{N}`, or
+/// `{stem}autocxx_underscored_dedup_{N}` for a stem ending in `_`),
 /// return `{stem}`: the name shared by every overload which bindgen had
 /// to disambiguate. Anything else returns `None`.
 ///
@@ -407,8 +472,11 @@ pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String 
 /// overload tracker, which numbers within a scope and skips names
 /// belonging to real functions. The two agree only by coincidence.
 pub(crate) fn dedup_name_stem(name: &str) -> Option<&str> {
-    let dedup_re = regex_static::static_regex!(r"^(.*)_autocxx_dedup_\d+$");
-    dedup_re.captures(name).map(|m| m.get(1).unwrap().as_str())
+    let dedup_re =
+        regex_static::static_regex!(r"^(?:(.*[^_])_autocxx|(.*_)autocxx_underscored)_dedup_\d+$");
+    dedup_re
+        .captures(name)
+        .map(|m| m.get(1).or_else(|| m.get(2)).unwrap().as_str())
 }
 
 /// When we're given a name like `some_function_bindgen_original1` returns
@@ -425,7 +493,8 @@ pub(crate) fn strip_bindgen_original_suffix_from_ident(
 #[cfg(test)]
 mod tests {
     use crate::types::{
-        dedup_name_stem, is_std_function, is_va_list, strip_bindgen_original_suffix,
+        dedup_name_stem, is_std_function, is_va_list, strip_bindgen_original_suffix, Namespace,
+        NamespaceSpellings,
     };
 
     use super::QualifiedName;
@@ -549,5 +618,49 @@ mod tests {
         // Only a trailing marker counts, so a name which merely mentions
         // one isn't mistaken for an overload.
         assert_eq!(dedup_name_stem("foo_autocxx_dedup_1_bar"), None);
+    }
+
+    #[test]
+    fn test_namespace_spellings() {
+        let mut spellings = NamespaceSpellings::default();
+        let ns = Namespace::from_user_input;
+        spellings.insert(ns("a"), "a".to_string());
+        spellings.insert(ns("a::type_"), "a::type".to_string());
+        spellings.insert(ns("a::type_::mod_"), "a::type::mod".to_string());
+        spellings.insert(ns("loop_"), "loop".to_string());
+        spellings.insert(ns("loop_"), "loop_".to_string());
+        spellings.insert(ns("loop_::inner"), "loop::inner".to_string());
+        assert_eq!(spellings.cpp_path(&ns("a::type_::mod_")), "a::type::mod");
+        assert_eq!(spellings.cpp_path(&ns("a")), "a");
+        assert_eq!(spellings.cpp_path(&ns("b::loop_")), "b::loop_");
+        assert_eq!(spellings.cpp_path(&ns("loop_::inner")), "loop::inner");
+        assert_eq!(
+            spellings.ambiguous(&ns("loop_")),
+            Some(&["loop".to_string(), "loop_".to_string()][..])
+        );
+        assert_eq!(spellings.cpp_path(&ns("loop_")), "loop_");
+        assert_eq!(spellings.ambiguous(&ns("a::type_")), None);
+        assert_eq!(
+            spellings.cpp_name_with_final_item(
+                &QualifiedName::new_from_cpp_name("a::type_::Plain"),
+                "Plain"
+            ),
+            "a::type::Plain"
+        );
+        assert_eq!(
+            spellings.cpp_name_with_final_item(&QualifiedName::new_from_cpp_name("Plain"), "Plain"),
+            "Plain"
+        );
+    }
+
+    #[test]
+    fn test_dedup_name_stem_ending_in_underscore() {
+        let deduped = strip_bindgen_original_suffix("Range__Range__bindgen_original1");
+        assert!(!deduped.ends_with("__autocxx_dedup_1"));
+        assert_eq!(dedup_name_stem(&deduped), Some("Range__Range_"));
+        assert_ne!(
+            deduped,
+            strip_bindgen_original_suffix("Range__Range_bindgen_original1")
+        );
     }
 }

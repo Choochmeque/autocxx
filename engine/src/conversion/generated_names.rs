@@ -17,9 +17,40 @@ use itertools::Itertools;
 /// `<base>_autocxx_<role>`: a companion of `base`, such as a holder's shims
 /// and cursor, an allocator, an accessor or a stub filed aside. A user name
 /// may equal one; the families which can meet one retry or refuse where they
-/// are made.
+/// are made. After a base ending in `_` it is `<base>autocxx_underscored_<role>`:
+/// cxx refuses `__`, and `<base>autocxx_<role>` would be the companion of the
+/// base without the `_`.
 pub(crate) fn companion(base: &str, role: &str) -> String {
-    format!("{base}_autocxx_{role}")
+    if base.ends_with('_') {
+        format!("{base}{UNDERSCORED}_{role}")
+    } else {
+        format!("{base}_autocxx_{role}")
+    }
+}
+
+/// What follows a generated name's base ending in `_` in place of the `_`
+/// which would make a `__`.
+const UNDERSCORED: &str = "autocxx_underscored";
+
+/// `segments` joined by `_` without making a `__` where one segment ends in
+/// `_` or the next starts with one. Empty segments are left out. Two lists may join to the same name; the
+/// callers number whatever they have already handed out.
+pub(crate) fn join_without_double_underscores<'a>(
+    segments: impl IntoIterator<Item = &'a str>,
+) -> String {
+    let mut out = String::new();
+    for segment in segments.into_iter().filter(|segment| !segment.is_empty()) {
+        let segment = if out.is_empty() {
+            segment
+        } else {
+            if !out.ends_with('_') {
+                out.push('_');
+            }
+            segment.trim_start_matches('_')
+        };
+        out.push_str(segment);
+    }
+    out
 }
 
 /// `<holder>_autocxx_<role>`: every companion autocxx generates beside a
@@ -34,18 +65,6 @@ pub(crate) fn companion(base: &str, role: &str) -> String {
 pub(crate) fn holder_companion(holder: &str, role: &str) -> String {
     debug_assert!(!role.contains("_autocxx_"));
     companion(holder, role)
-}
-
-/// A companion of an `iterable!` range, `<range>_autocxx_<role>`, or
-/// `<range>autocxx_underscored_<role>` after a name ending in `_`: cxx refuses
-/// `__`, and `<range>autocxx_<role>` would be the companion of the range
-/// without the `_`.
-pub(crate) fn iterable_companion(range: &str, role: &str) -> String {
-    if range.ends_with('_') {
-        format!("{range}autocxx_underscored_{role}")
-    } else {
-        companion(range, role)
-    }
 }
 
 /// Whether `name`, from C++, lies where [`holder_companion`] names things:
@@ -134,9 +153,14 @@ pub(crate) fn numbered(stem: &str, n: usize) -> String {
     format!("{stem}{n}")
 }
 
-/// `<stem>_autocxx<n>`: the `n`th retry of a bridge name which was taken.
+/// `<stem>_autocxx<n>`, or `<stem>autocxx_underscored<n>` after a stem ending
+/// in `_`: the `n`th retry of a bridge name which was taken.
 pub(crate) fn numbered_bridge_name(stem: &str, n: usize) -> String {
-    format!("{stem}_autocxx{n}")
+    if stem.ends_with('_') {
+        format!("{stem}{UNDERSCORED}{n}")
+    } else {
+        format!("{stem}_autocxx{n}")
+    }
 }
 
 /// `<owner>_<member>`: a member filed as an item of its own, such as a
@@ -201,22 +225,30 @@ pub(crate) fn size_helpers(config: &IncludeCppConfig) -> String {
     per_bridge(config, "autocxx_size")
 }
 
-/// The C++ wrapper around `cxxbridge_name`,
-/// `<name>[_]autocxx_wrapper_0x<hash>`: no second underscore after a name
-/// ending in one, which cxx would refuse.
+/// The C++ wrapper around `cxxbridge_name`, `<name>_autocxx_wrapper_0x<hash>`,
+/// or `<name>autocxx_underscored_wrapper_0x<hash>` after a name ending in `_`:
+/// cxx refuses `__`, and `<name>autocxx_wrapper` would be the wrapper of the
+/// name without the `_`.
 pub(crate) fn function_wrapper(config: &IncludeCppConfig, cxxbridge_name: &str) -> String {
-    let joiner = if cxxbridge_name.ends_with('_') {
-        ""
+    let name = if cxxbridge_name.ends_with('_') {
+        format!("{cxxbridge_name}{UNDERSCORED}_wrapper")
     } else {
-        "_"
+        format!("{cxxbridge_name}_autocxx_wrapper")
     };
-    per_bridge(config, &format!("{cxxbridge_name}{joiner}autocxx_wrapper"))
+    per_bridge(config, &name)
 }
 
 /// A special member autocxx synthesizes for `ty`,
-/// `<ty>_synthetic_<label>_0x<hash>`.
+/// `<ty>_synthetic_<label>_0x<hash>`, or
+/// `<ty>autocxx_underscored_synthetic_<label>_0x<hash>` after a `ty` ending in
+/// `_`.
 pub(crate) fn synthetic_special_member(config: &IncludeCppConfig, ty: &str, label: &str) -> String {
-    per_bridge(config, &format!("{ty}_synthetic_{label}"))
+    let name = if ty.ends_with('_') {
+        format!("{ty}{UNDERSCORED}_synthetic_{label}")
+    } else {
+        format!("{ty}_synthetic_{label}")
+    };
+    per_bridge(config, &name)
 }
 
 /// `cast_<from>_to_<to><suffix>`: an upcast.
@@ -237,31 +269,81 @@ pub(crate) fn subclass_trait_item(superclass: &str, method: &str) -> String {
 }
 
 /// `<method><marks>_super`: the means of calling the superclass's own
-/// `method`, where `marks` is empty or repeated `_autocxx` until free.
+/// `method`, where `marks` is empty or repeated `_autocxx` until free. After a
+/// method ending in `_` it is `<method>autocxx_underscored<marks>_super`: cxx
+/// refuses `__`, and dropping the `_` would meet the method without it.
 pub(crate) fn super_fn(method: &str, marks: &str) -> String {
-    format!("{method}{marks}_super")
+    if method.ends_with('_') {
+        format!("{method}{UNDERSCORED}{marks}_super")
+    } else {
+        format!("{method}{marks}_super")
+    }
 }
 
-/// The peer's upcast to `superclass`, `As_<superclass>[_mut]`.
+/// The peer's upcast to `superclass`, `As_<superclass>[_mut]`, joined
+/// without a `__`. A peer has one superclass, so the joins cannot meet.
 pub(crate) fn subclass_as(superclass: &str, suffix: &str) -> String {
-    format!("As_{superclass}{suffix}")
+    join_without_double_underscores(["As", superclass, suffix])
 }
 
 /// The peer's `UniquePtr` upcast, `<peer>_As_<superclass>_UniquePtr`, and its
-/// Rust method `as_<superclass>_unique_ptr`.
+/// Rust method `as_<superclass>_unique_ptr`, joined without a `__`.
 pub(crate) fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, String) {
     (
-        format!("{peer}_As_{superclass}_UniquePtr"),
-        format!("as_{superclass}_unique_ptr"),
+        join_without_double_underscores([peer, "As", superclass, "UniquePtr"]),
+        join_without_double_underscores(["as", superclass, "unique_ptr"]),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        concrete_type, concrete_type_hashed, concrete_type_is_hashed_for_length, holder_companion,
-        is_reserved_for_holder_companions, CONCRETE_TYPE_NAME_CAP,
+        companion, concrete_type, concrete_type_hashed, concrete_type_is_hashed_for_length,
+        holder_companion, is_reserved_for_holder_companions, join_without_double_underscores,
+        numbered_bridge_name, subclass_as, subclass_as_unique_ptr, super_fn,
+        CONCRETE_TYPE_NAME_CAP,
     };
+
+    #[test]
+    fn subclass_names_after_a_trailing_underscore_have_no_double_underscore() {
+        assert_eq!(subclass_as("Base", "_mut"), "As_Base_mut");
+        assert_eq!(subclass_as("Base_", ""), "As_Base_");
+        assert_eq!(subclass_as("Base_", "_mut"), "As_Base_mut");
+        assert_eq!(
+            subclass_as_unique_ptr("MySubCpp", "Base_"),
+            (
+                "MySubCpp_As_Base_UniquePtr".to_string(),
+                "as_Base_unique_ptr".to_string()
+            )
+        );
+        assert_eq!(super_fn("value", ""), "value_super");
+        assert_eq!(super_fn("value_", ""), "value_autocxx_underscored_super");
+        assert_eq!(
+            super_fn("value_", "_autocxx"),
+            "value_autocxx_underscored_autocxx_super"
+        );
+    }
+
+    #[test]
+    fn names_after_a_trailing_underscore_have_no_double_underscore() {
+        assert_eq!(companion("Range", "alloc"), "Range_autocxx_alloc");
+        assert_eq!(
+            companion("Range_", "alloc"),
+            "Range_autocxx_underscored_alloc"
+        );
+        assert_ne!(companion("Range_", "alloc"), companion("Range", "alloc"));
+        assert_eq!(numbered_bridge_name("y", 1), "y_autocxx1");
+        assert_eq!(numbered_bridge_name("y_", 1), "y_autocxx_underscored1");
+        assert_eq!(join_without_double_underscores(["a", "b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["a_", "b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["a", "_b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["a_", "__b"]), "a_b");
+        assert_eq!(join_without_double_underscores(["_a", "b_"]), "_a_b_");
+        assert_eq!(
+            join_without_double_underscores(["As", "Base", ""]),
+            "As_Base"
+        );
+    }
 
     /// A definition whose flattened name is `len` characters long.
     fn definition_named_at(len: usize) -> String {

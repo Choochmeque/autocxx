@@ -15,13 +15,12 @@ use crate::{
         AnalysisPhase, ConvertErrorFromCpp,
     },
     parse_callbacks::CppOriginalName,
-    types::QualifiedName,
+    types::{Namespace, NamespaceSpellings, QualifiedName},
 };
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use itertools::Itertools;
 use quote::ToTokens;
-use std::iter::once;
 use syn::Type;
 
 /// The role of the alias, a companion of the type's name, which lets us refer
@@ -85,8 +84,8 @@ pub(crate) struct UnshadowingAlias {
 }
 
 /// Map from QualifiedName to original C++ name. Original C++ name does not
-/// include the namespace; this can be assumed to be the same as the namespace
-/// in the QualifiedName.
+/// include the namespace, which is the namespace in the QualifiedName, spelled
+/// as C++ does by the [`NamespaceSpellings`] given.
 /// The "original C++ name" is mostly relevant in the case of nested types,
 /// where the typename might be A::B within a namespace C::D.
 pub(crate) struct CppNameMap {
@@ -94,6 +93,7 @@ pub(crate) struct CppNameMap {
     /// Types whose plain C++ name is hidden by a variable or function, and the
     /// typedef we generate to get at them anyway.
     unshadowing_aliases: HashMap<QualifiedName, UnshadowingAlias>,
+    namespace_spellings: NamespaceSpellings,
 }
 
 impl CppNameMap {
@@ -138,7 +138,11 @@ impl CppNameMap {
                     name.clone(),
                     UnshadowingAlias {
                         tag,
-                        original_cpp_name: unaliased_cpp_name(&original_names, name),
+                        original_cpp_name: unaliased_cpp_name(
+                            &original_names,
+                            &NamespaceSpellings::default(),
+                            name,
+                        ),
                         alias: generated_names::companion(name.get_final_item(), UNSHADOWING_ROLE),
                     },
                 ))
@@ -147,7 +151,36 @@ impl CppNameMap {
         Self {
             original_names,
             unshadowing_aliases,
+            namespace_spellings: NamespaceSpellings::default(),
         }
+    }
+
+    /// Spell namespaces bindgen renamed as C++ does.
+    pub(crate) fn with_namespace_spellings(mut self, spellings: NamespaceSpellings) -> Self {
+        for (name, alias) in self.unshadowing_aliases.iter_mut() {
+            alias.original_cpp_name = unaliased_cpp_name(&self.original_names, &spellings, name);
+        }
+        self.namespace_spellings = spellings;
+        self
+    }
+
+    /// `ns` as C++ writes it.
+    pub(crate) fn namespace(&self, ns: &Namespace) -> String {
+        self.namespace_spellings.cpp_path(ns)
+    }
+
+    /// `rest`, already spelled as C++ does, inside `ns`.
+    pub(crate) fn in_namespace(&self, ns: &Namespace, rest: &str) -> String {
+        if ns.is_empty() {
+            rest.to_string()
+        } else {
+            format!("{}::{rest}", self.namespace(ns))
+        }
+    }
+
+    /// [`QualifiedName::to_cpp_name`] with the namespace spelled as C++ does.
+    pub(crate) fn respell_namespace(&self, name: &QualifiedName) -> String {
+        respell_namespace(&self.namespace_spellings, name)
     }
 
     /// Build a name map for use during the analysis phases, which spell C++
@@ -179,11 +212,9 @@ impl CppNameMap {
     /// to namespace::outer::inner.
     pub(crate) fn map(&self, qual_name: &QualifiedName) -> String {
         if let Some(alias) = self.unshadowing_aliases.get(qual_name) {
-            return qual_name
-                .get_namespace()
-                .iter()
-                .chain(once(alias.alias.as_str()))
-                .join("::");
+            return self
+                .namespace_spellings
+                .cpp_name_with_final_item(qual_name, &alias.alias);
         }
         self.unaliased_cpp_name(qual_name)
     }
@@ -191,7 +222,7 @@ impl CppNameMap {
     /// The C++ name this type would have if we weren't renaming it to dodge a
     /// variable of the same name.
     fn unaliased_cpp_name(&self, qual_name: &QualifiedName) -> String {
-        unaliased_cpp_name(&self.original_names, qual_name)
+        unaliased_cpp_name(&self.original_names, &self.namespace_spellings, qual_name)
     }
 
     /// Convert a type to its C++ spelling.
@@ -385,16 +416,27 @@ fn is_union(item: &syn::ItemStruct) -> bool {
 /// [`CppNameMap`] is still being assembled.
 fn unaliased_cpp_name(
     original_names: &HashMap<QualifiedName, CppOriginalName>,
+    namespace_spellings: &NamespaceSpellings,
     qual_name: &QualifiedName,
 ) -> String {
     if let Some(cpp_name) = original_names.get(qual_name) {
-        qual_name
-            .get_namespace()
-            .iter()
-            .chain(once(cpp_name.for_original_name_map()))
-            .join("::")
+        namespace_spellings.cpp_name_with_final_item(qual_name, cpp_name.for_original_name_map())
     } else {
-        qual_name.to_cpp_name()
+        respell_namespace(namespace_spellings, qual_name)
+    }
+}
+
+fn respell_namespace(
+    namespace_spellings: &NamespaceSpellings,
+    qual_name: &QualifiedName,
+) -> String {
+    let cpp_name = qual_name.to_cpp_name();
+    // A known type's own spelling, such as `std::string`, is no namespace
+    // bindgen renamed.
+    if qual_name.get_namespace().is_empty() || cpp_name != qual_name.segment_iter().join("::") {
+        cpp_name
+    } else {
+        namespace_spellings.cpp_name_with_final_item(qual_name, qual_name.get_final_item())
     }
 }
 
@@ -420,6 +462,7 @@ fn cpp_name_of(typ: &syn::TypePath) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::CppNameMap;
+    use crate::types::NamespaceSpellings;
     use indexmap::map::IndexMap as HashMap;
     use syn::{parse_quote, Type};
 
@@ -427,6 +470,7 @@ mod tests {
         let map = CppNameMap {
             original_names: HashMap::new(),
             unshadowing_aliases: HashMap::new(),
+            namespace_spellings: NamespaceSpellings::default(),
         };
         map.type_to_cpp(&ty).unwrap()
     }

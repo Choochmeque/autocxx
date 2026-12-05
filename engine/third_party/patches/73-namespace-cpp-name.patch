@@ -1,0 +1,25 @@
+Subject: Report the C++ name of every named namespace
+
+`DiscoveredItem::Mod` carries a module's final name, which is the name after
+keyword mangling: a C++ `namespace loop` arrives as `loop_`, exactly as a
+C++ `namespace loop_` does. A consumer which spells C++ from what bindgen
+reported, or which has to tell those two apart, has nothing to do it with.
+
+Report a named namespace's own spelling and enclosing module through
+`ParseCallbacks::denote_cpp_name`, as is already done for types, functions and
+variables, at the point its `DiscoveredItem::Mod` is announced. The root
+module and anonymous namespaces have no name to report. The generated code is
+unchanged.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -727,6 +727,9 @@
+             final_name: name.clone(),
+             parent_id,
+         });
++        if parent_id.is_some() {
++            utils::callback_with_cpp_name(ctx, item, self.name());
++        }
+ 
+         let ident = ctx.rust_ident(name);
+         result.push(if item.id() == ctx.root_module() {

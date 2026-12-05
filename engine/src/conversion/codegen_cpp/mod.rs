@@ -349,7 +349,8 @@ impl<'a> CppCodeGenerator<'a> {
                 apis,
                 inputs.shadowed_types,
                 inputs.shadowed_classes,
-            ),
+            )
+            .with_namespace_spellings(inputs.namespace_spellings.clone()),
             config,
             cpp_codegen_options,
             cxxgen_header_name,
@@ -395,7 +396,8 @@ impl<'a> CppCodeGenerator<'a> {
                 // the final segment of its C++ name changes. Wrap innermost
                 // segment first, or a::b would come out as
                 // `namespace b { namespace a { ... } }`.
-                let segments: Vec<_> = name.ns_segment_iter().collect();
+                let ns = self.original_name_map.namespace(name.get_namespace());
+                let segments: Vec<_> = ns.split("::").filter(|s| !s.is_empty()).collect();
                 segments.into_iter().rev().fold(typedef, |inner, segment| {
                     format!("namespace {segment} {{ {inner} }}")
                 })
@@ -1059,11 +1061,7 @@ impl<'a> CppCodeGenerator<'a> {
         let expected = self.declared_type_to_cpp(&position.declared)?;
         let (function, address) = match &check.target {
             SignatureCheckTarget::Function { ns, name } => {
-                let function = ns
-                    .iter()
-                    .chain(std::iter::once(name.as_str()))
-                    .map(|segment| format!("::{segment}"))
-                    .join("");
+                let function = format!("::{}", self.original_name_map.in_namespace(ns, name));
                 let address = format!("&{function}");
                 (function, address)
             }
@@ -1318,7 +1316,10 @@ impl<'a> CppCodeGenerator<'a> {
             "{ret_type} {name}({args}){constness}{ref_qualifier}{exception_specification}{override_keyword}"
         );
         let qualification = if let Some(qualification) = &details.qualification {
-            format!("{}::", qualification.to_cpp_name())
+            format!(
+                "{}::",
+                self.original_name_map.respell_namespace(qualification)
+            )
         } else {
             "".to_string()
         };
@@ -1426,13 +1427,9 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 ),
                 None => {
-                    let underlying_function_call = ns
-                        .into_iter()
-                        .cloned()
-                        .chain(std::iter::once(
-                            id.to_string_for_cpp_generation().to_string(),
-                        ))
-                        .join("::");
+                    let underlying_function_call = self
+                        .original_name_map
+                        .in_namespace(ns, id.to_string_for_cpp_generation());
                     (
                         format!("{underlying_function_call}({arg_list})"),
                         "".to_string(),
@@ -1442,14 +1439,11 @@ impl<'a> CppCodeGenerator<'a> {
             },
             CppFunctionBody::FunctionPointerCall(ns, id) => {
                 let (ret, params) = callee_type()?;
-                let target = ns
-                    .into_iter()
-                    .cloned()
-                    .chain(std::iter::once(
-                        id.to_string_for_cpp_generation().to_string(),
-                    ))
-                    .map(|segment| format!("::{segment}"))
-                    .join("");
+                let target = format!(
+                    "::{}",
+                    self.original_name_map
+                        .in_namespace(ns, id.to_string_for_cpp_generation())
+                );
                 callee_declaration = format!("{ret} (*{TYPED_CALLEE})({params}) = {target}; ");
                 (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
             }
@@ -1476,11 +1470,16 @@ impl<'a> CppCodeGenerator<'a> {
                 )
             }
             CppFunctionBody::BaseClassMethodCall {
-                base_cpp_spelling: base,
+                base: base_name,
+                base_cpp_spelling,
                 method: id,
                 receiver_mutability,
-                ..
             } => {
+                let ns = base_name.get_namespace();
+                let base = match base_cpp_spelling.strip_prefix(&format!("{ns}::")) {
+                    Some(class) if !ns.is_empty() => self.original_name_map.in_namespace(ns, class),
+                    _ => base_cpp_spelling.clone(),
+                };
                 // On the receiver cast to the base, rather than on the
                 // receiver itself. `self.foo(args)` would let anything the
                 // receiver's own class declares under that name decide what is
@@ -1644,7 +1643,10 @@ impl<'a> CppCodeGenerator<'a> {
                 let superclass_assignments = if field_assignments.is_empty() {
                     "".to_string()
                 } else {
-                    format!("{superclass_name}({field_assignments}), ")
+                    format!(
+                        "{}({field_assignments}), ",
+                        self.original_name_map.respell_namespace(superclass_name)
+                    )
                 };
                 format!(": {superclass_assignments}obs(std::move(arg0))")
             } else {
@@ -2411,11 +2413,13 @@ impl<'a> CppCodeGenerator<'a> {
         }
         // In future, for each superclass..
         let super_name = superclass.get_final_item();
+        let as_super = generated_names::subclass_as(super_name, "");
+        let as_super_mut = generated_names::subclass_as(super_name, "_mut");
         method_decls.push(format!(
-            "const {super_name}& As_{super_name}() const {{ return *this; }}",
+            "const {super_name}& {as_super}() const {{ return *this; }}",
         ));
         method_decls.push(format!(
-            "{super_name}& As_{super_name}_mut() {{ return *this; }}"
+            "{super_name}& {as_super_mut}() {{ return *this; }}"
         ));
         // `std::unique_ptr<Superclass>` requires the superclass to be
         // destructible from wherever the deleter is instantiated, so only offer
@@ -2432,8 +2436,8 @@ impl<'a> CppCodeGenerator<'a> {
         {
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!(
-                    "inline std::unique_ptr<{}> {}_As_{}_UniquePtr(std::unique_ptr<{}> u) {{ return std::unique_ptr<{}>(u.release()); }}",
-                    superclass.to_cpp_name(), subclass.cpp(), super_name, subclass.cpp(), superclass.to_cpp_name(),
+                    "inline std::unique_ptr<{}> {}(std::unique_ptr<{}> u) {{ return std::unique_ptr<{}>(u.release()); }}",
+                    self.original_name_map.respell_namespace(superclass), generated_names::subclass_as_unique_ptr(&subclass.cpp().to_string(), super_name).0, subclass.cpp(), self.original_name_map.respell_namespace(superclass),
                     )),
                     ..Default::default()
             });
@@ -2475,7 +2479,7 @@ impl<'a> CppCodeGenerator<'a> {
                 "class {}{} : public {}\n{{\npublic:\n{}\n{}\nvoid {}() const;\nprivate:rust::Box<{}> obs;\nvoid really_remove_ownership();\n\n}};",
                 subclass.cpp(),
                 final_kw,
-                superclass.to_cpp_name(),
+                self.original_name_map.respell_namespace(superclass),
                 constructor_decls.join("\n"),
                 method_decls.join("\n"),
                 subclass.cpp_remove_ownership(),

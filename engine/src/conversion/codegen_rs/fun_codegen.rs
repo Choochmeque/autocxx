@@ -26,6 +26,7 @@ use super::{
     utils::generate_cxx_use_stmt,
     ImplBlockDetails, MaybeUnsafeStmt, RsCodegenResult, TraitImplBlockDetails,
 };
+use crate::conversion::codegen_cpp::type_to_cpp::CppNameMap;
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -87,18 +88,29 @@ impl UnsafetyNeeded {
     }
 }
 
+/// The names a function's bridge declaration is written with: the bridge's
+/// own for types, and C++'s for the namespace cxx calls the function in.
+pub(super) struct FunctionNaming<'a> {
+    pub(super) bridge_type_names: &'a BridgeTypeNames,
+    pub(super) cpp_names: &'a CppNameMap,
+}
+
 pub(super) fn gen_function(
     name: &QualifiedName,
     fun: FuncToConvert,
     analysis: FnAnalysis,
     non_pod_types: &HashSet<QualifiedName>,
     types_with_no_rust_storage: &HashSet<QualifiedName>,
-    bridge_type_names: &BridgeTypeNames,
+    naming: FunctionNaming<'_>,
     exception_copies: Option<&Ident>,
 ) -> RsCodegenResult {
     if analysis.ignore_reason.is_err() || !analysis.externally_callable {
         return RsCodegenResult::default();
     }
+    let FunctionNaming {
+        bridge_type_names,
+        cpp_names,
+    } = naming;
     let cxxbridge_name = analysis.cxxbridge_name;
     let rust_name = &analysis.rust_name;
     let cpp_call_name = &analysis.cpp_call_name;
@@ -240,7 +252,7 @@ pub(super) fn gen_function(
     let namespace_attr = if name.get_namespace().is_empty() || wrapper_function_needed {
         Vec::new()
     } else {
-        let namespace_string = name.get_namespace().to_string();
+        let namespace_string = cpp_names.namespace(name.get_namespace());
         Attribute::parse_outer
             .parse2(quote!(
                 #[namespace = #namespace_string]

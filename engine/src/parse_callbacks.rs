@@ -8,7 +8,7 @@
 
 use std::{cell::RefCell, fmt::Display, panic::UnwindSafe, rc::Rc};
 
-use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace};
+use crate::types::{make_ident, strip_bindgen_original_suffix, Namespace, NamespaceSpellings};
 use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
@@ -469,6 +469,8 @@ pub(crate) struct UnindexedParseCallbackResults {
     /// enumeration.
     unruled_out_functor_specializations: Vec<StandardFunctor>,
     names: HashMap<DiscoveredItemId, String>,
+    /// Every module bindgen reported, the root included.
+    namespace_mods: HashSet<DiscoveredItemId>,
     mods_for_items: HashMap<DiscoveredItemId, DiscoveredItemId>,
     bases: HashMap<DiscoveredItemId, Vec<ReportedBase>>,
     data_members: HashMap<DiscoveredItemId, Vec<DataMember>>,
@@ -751,6 +753,47 @@ impl ParseCallbackResults {
         self.results
             .root_mod
             .expect("Root mod not yet reported by bindgen")
+    }
+
+    /// How C++ spells each namespace bindgen gave a module name of its own,
+    /// which it does to one named after a Rust keyword.
+    pub(crate) fn namespace_spellings(&self) -> NamespaceSpellings {
+        let mut spellings = NamespaceSpellings::default();
+        let root = self.get_root_mod();
+        for id in &self.results.namespace_mods {
+            let mut rust_path = Vec::new();
+            let mut cpp_path = Vec::new();
+            let mut current = *id;
+            while current != root {
+                let Some(name) = self.results.names.get(&current) else {
+                    break;
+                };
+                rust_path.push(name.clone());
+                cpp_path.push(
+                    self.results
+                        .original_names
+                        .get(&current)
+                        .map(|cpp| cpp.for_validation().to_string())
+                        .unwrap_or_else(|| name.clone()),
+                );
+                match self.results.mods_for_items.get(&current) {
+                    Some(parent) => current = *parent,
+                    None => break,
+                }
+            }
+            if current != root || rust_path.is_empty() {
+                continue;
+            }
+            rust_path.reverse();
+            cpp_path.reverse();
+            spellings.insert(
+                rust_path
+                    .into_iter()
+                    .fold(Namespace::new(), |ns, segment| ns.push(segment)),
+                cpp_path.join("::"),
+            );
+        }
+        spellings
     }
 
     fn mod_id_by_namespace(&self, namespace: &Namespace) -> Option<DiscoveredItemId> {
@@ -1132,7 +1175,14 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         namespace_mod: Option<DiscoveredItemId>,
     ) {
         let mut results = self.results.borrow_mut();
-        if let Some(original_name) = original_name {
+        if let Some(original_name) = original_name.filter(|_| results.namespace_mods.contains(&id))
+        {
+            // A namespace is reported after its `DiscoveredItem::Mod`, by its
+            // own spelling, which no rename below applies to.
+            results
+                .original_names
+                .insert(id, CppOriginalName(original_name.to_string()));
+        } else if let Some(original_name) = original_name {
             // bindgen reports a function under the name
             // `generated_name_override` gave it, so the rename has to come off
             // again here. It comes off type names too, which is wrong for a
@@ -1197,6 +1247,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             } => {
                 let mut results = self.results.borrow_mut();
                 results.names.insert(id, final_name);
+                results.namespace_mods.insert(id);
                 if let Some(parent_id) = parent_id {
                     results.mods_for_items.insert(id, parent_id);
                 } else {

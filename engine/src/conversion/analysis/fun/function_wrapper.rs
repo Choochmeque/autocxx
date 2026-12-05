@@ -759,7 +759,7 @@ pub(crate) enum CppFunctionBody {
     VariableRead(QualifiedName),
     StaticMethodCall(Namespace, Ident, CppEffectiveName),
     PlacementNew(Namespace, Ident),
-    ConstructSuperclass(String),
+    ConstructSuperclass(QualifiedName),
     Cast,
     Destructor,
     AllocUninitialized(QualifiedName),

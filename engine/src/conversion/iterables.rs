@@ -260,7 +260,7 @@ pub(crate) fn withhold_automatic_iteration(
 fn iterator_name(range: &QualifiedName) -> QualifiedName {
     QualifiedName::new(
         range.get_namespace(),
-        crate::types::make_ident(generated_names::iterable_companion(
+        crate::types::make_ident(generated_names::companion(
             range.get_final_item(),
             "iterator",
         )),
@@ -358,7 +358,7 @@ pub(crate) fn settle(
 ) -> Result<Iterables, ConvertErrorFromCpp> {
     let shim = |range: &QualifiedName, role: &str| {
         let bridge = bridge_type_names.get(range).to_string();
-        generated_names::per_bridge(config, &generated_names::iterable_companion(&bridge, role))
+        generated_names::per_bridge(config, &generated_names::companion(&bridge, role))
     };
     let shims = |range: &QualifiedName| {
         (

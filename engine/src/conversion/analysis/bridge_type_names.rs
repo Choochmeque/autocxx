@@ -301,7 +301,10 @@ mod tests {
         );
         // Numbering appends to the stem, so it can produce a run of its own.
         assert_eq!(allocate_all(&["a_", "b::a_"], &[]), vec!["a_", "b_a_"]);
-        assert_eq!(allocate_all(&["a_", "a_"], &[]), vec!["a_", "a_autocxx1"]);
+        assert_eq!(
+            allocate_all(&["a_", "a_"], &[]),
+            vec!["a_", "a_autocxx_underscored1"]
+        );
     }
 
     /// Whoever holds a name first keeps it, whether that is another type or

@@ -46,7 +46,7 @@ use itertools::Itertools;
 use syn::{Item, ItemMod};
 
 use crate::{
-    types::{is_std_function, is_va_list, QualifiedName},
+    types::{is_std_function, is_va_list, NamespaceSpellings, QualifiedName},
     CodegenOptions, CppFilePair, ParseCallbackResults, UnsafePolicy,
 };
 
@@ -66,6 +66,7 @@ use self::{
         },
         gc::filter_apis_by_following_edges_from_allowlist,
         pod::analyze_pod_apis,
+        refuse_items_in_ambiguous_namespaces,
         remove_ignored::filter_apis_by_ignored_dependents,
         replace_hopeless_typedef_targets,
         statics::expose_statics,
@@ -243,7 +244,12 @@ impl<'a> BridgeConverter<'a> {
                     shadowed_types,
                     shadowed_classes,
                     names_duplicated_by_bindgen,
+                    namespace_spellings: parse_callback_results.namespace_spellings(),
                 };
+                let apis = refuse_items_in_ambiguous_namespaces(
+                    apis,
+                    &parse_observations.namespace_spellings,
+                );
                 // We now enter various analysis phases.
                 // First, convert any typedefs.
                 // "Convert" means replacing bindgen-style type targets
@@ -263,7 +269,8 @@ impl<'a> BridgeConverter<'a> {
                 // we expose exactly as bindgen declared it, which we only know
                 // once POD analysis is complete; anything else gets a getter
                 // instead, and the holder its getter hands back.
-                let analyzed_apis = expose_statics(analyzed_apis);
+                let analyzed_apis =
+                    expose_statics(analyzed_apis, &parse_observations.namespace_spellings);
                 Self::dump_apis("static data", &analyzed_apis);
                 let analyzed_apis = replace_hopeless_typedef_targets(self.config, analyzed_apis);
                 // What `iterable!` asked about, read now that the probe's
@@ -419,6 +426,7 @@ impl<'a> BridgeConverter<'a> {
                         parse_cplusplus: self.parse_cplusplus,
                         exception_classes: &exception_classes,
                         iterables: &iterables,
+                        namespace_spellings: &parse_observations.namespace_spellings,
                     },
                 )
                 .map_err(ConvertError::Cpp)?;
@@ -461,6 +469,8 @@ pub(crate) struct ParseObservations {
     /// The names bindgen defined more than once, per
     /// [`find_names_duplicated_by_bindgen`].
     pub(crate) names_duplicated_by_bindgen: HashSet<QualifiedName>,
+    /// See [`NamespaceSpellings`].
+    pub(crate) namespace_spellings: NamespaceSpellings,
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
@@ -477,6 +487,8 @@ pub(crate) struct CppCodegenInputs<'a> {
     pub(crate) exception_classes: &'a ExceptionClasses,
     /// See [`iterables::Iterables`].
     pub(crate) iterables: &'a iterables::Iterables,
+    /// See [`NamespaceSpellings`].
+    pub(crate) namespace_spellings: &'a NamespaceSpellings,
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
