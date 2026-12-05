@@ -540,6 +540,10 @@ and `WeakPtr` support and of a holder's helpers, so the crate links. Each block
 also declares a Rust type of its own:
 `ffi::IntRange` and `ffi2::IntRange` are distinct types for one C++ type.
 
+A class is different: generate it in one block and import it into the others
+with `extern_cpp_type!`. [Maps](maps.md#two-include_cpp-blocks) says what a map
+over an imported class keeps.
+
 A [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
 type is the exception. Its bridge names it by the name the directive gives it,
 so a `#[cxx::bridge]` of your own can declare `type Boba = crate::ffi::Boba;`.
