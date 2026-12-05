@@ -35365,6 +35365,110 @@ fn test_substitute_of_unworkable_layout_does_not_shrink_its_class() {
     );
 }
 
+/// A class holding an instantiation whose argument is substituted is sized in
+/// Rust the way C++ sizes it, where the arithmetic cannot lay the template out.
+///
+/// The instantiation is written as the template's struct given the substitute,
+/// which is narrower than the argument clang measured it with. A base class
+/// stops the arithmetic, and the field was then measured as clang measured the
+/// instantiation: the class came out short by the difference. A
+/// `std::pair<std::string, T>` member is this shape on libstdc++, whose pair
+/// has a base. The field is now a blob of the measured layout.
+///
+/// One row each for an empty and a non-empty base, then one whose argument is
+/// written as itself, which stays a typed field.
+#[test]
+fn test_instantiation_of_substituted_argument_does_not_shrink_its_class() {
+    struct PlainArgumentStaysTyped;
+    impl CodeCheckerFns for PlainArgumentStaysTyped {
+        fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+            let text = quote::quote!(#rs).to_string();
+            if !text.contains("m : root :: fx_EmptyBased < u64 >") {
+                return Err(TestError::RsCodeExaminationFail(
+                    "an instantiation over an unsubstituted argument was not written as its own type"
+                        .into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_Real { uint64_t a; uint64_t b; uint64_t c; };
+        /** <div rustbindgen replaces=\"fx_Real\"></div> */
+        struct fx_Stand { void* p; };
+        template <typename T> struct fx_NoMembers {};
+        template <typename T> struct fx_EmptyBased : fx_NoMembers<T> { T v; };
+        template <typename T> struct fx_SomeMembers { uint32_t k; };
+        template <typename T> struct fx_Based : fx_SomeMembers<T> { T v; };
+        // The member first, so the bytes to account for are in front of
+        // another member rather than at the end.
+        struct fx_HoldsEmptyBased { fx_EmptyBased<fx_Real> m; uint32_t n; };
+        struct fx_HoldsBased { uint32_t n; fx_Based<fx_Real> m; };
+        struct fx_HoldsPlain { uint32_t n; fx_EmptyBased<uint64_t> m; };
+        inline size_t fx_size(size_t which) {
+            switch (which) {
+                case 0: return sizeof(fx_HoldsEmptyBased);
+                case 1: return sizeof(fx_HoldsBased);
+                default: return sizeof(fx_HoldsPlain);
+            }
+        }
+        inline size_t fx_align(size_t which) {
+            switch (which) {
+                case 0: return alignof(fx_HoldsEmptyBased);
+                case 1: return alignof(fx_HoldsBased);
+                default: return alignof(fx_HoldsPlain);
+            }
+        }
+    "};
+    let rs = quote! {
+        let mut report = String::new();
+        macro_rules! check {
+            ($which:expr, $class:ty, $name:literal) => {
+                let (rust_size, cpp_size) =
+                    (std::mem::size_of::<$class>(), ffi::fx_size($which));
+                let (rust_align, cpp_align) =
+                    (std::mem::align_of::<$class>(), ffi::fx_align($which));
+                if rust_size != cpp_size || rust_align != cpp_align {
+                    report.push_str(&format!(
+                        "\n{}: Rust {}/{}, C++ {}/{} (size/align)",
+                        $name, rust_size, rust_align, cpp_size, cpp_align
+                    ));
+                }
+            };
+        }
+        check!(0, ffi::fx_HoldsEmptyBased, "a template with an empty base");
+        check!(1, ffi::fx_HoldsBased, "a template with a base holding a member");
+        check!(2, ffi::fx_HoldsPlain, "an unsubstituted argument");
+        assert!(
+            report.is_empty(),
+            "Rust's idea of a class holding an instantiation over a substituted argument disagrees with C++:{report}"
+        );
+        // Placement construction into Rust-provided storage of that size.
+        let _ = ffi::fx_HoldsEmptyBased::new().within_box();
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "fx_HoldsEmptyBased",
+                "fx_HoldsBased",
+                "fx_HoldsPlain",
+                "fx_size",
+                "fx_align",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(PlainArgumentStaysTyped)),
+        None,
+    );
+}
+
 /// A class holding a type bindgen could not render is sized in Rust the way C++
 /// sizes it.
 ///
