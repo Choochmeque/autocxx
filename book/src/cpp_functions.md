@@ -411,6 +411,71 @@ A private or protected conversion operator, a conversion operator template and
 a conversion operator of a class template are neither bound nor noted. A Rust
 subclass cannot override a virtual conversion operator.
 
+## Call operators
+
+A public call operator is bound as a method called `call`:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+class Adder {
+public:
+    Adder() : total(0) {}
+    uint32_t operator()(uint32_t a, uint32_t b) const { return a + b; }
+    uint32_t operator()(uint32_t a) { total += a; return total; }
+private:
+    uint32_t total;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Adder")
+}
+
+fn main() {
+    let mut adder = ffi::Adder::new().within_unique_ptr();
+    assert_eq!(adder.call(2, 3), 5);
+    assert_eq!(adder.pin_mut().call1(4), 4);
+}
+}
+)
+```
+
+Several call operators of one class are numbered as
+[overloads](#overloads---and-identifiers-ending-in-digits) are: `call`, `call1`
+and so on, each binding's doc comment saying which one it calls, such as
+``C++: overload `operator()(uint32_t, uint32_t) const`.`` A method the class
+declares under the name `call` keeps it, and the call operators take the
+numbered names after it.
+
+The binding takes the receiver as any method does: by `&self` for a `const`
+call operator and by `Pin<&mut Self>` otherwise. Parameters and the result are
+converted as any method's are, and a default argument has to be passed
+explicitly. A C++23 static call operator is bound as an associated function. A
+virtual call operator dispatches to the override, and a pure virtual one makes
+its class abstract. A class deriving from one which declares a call operator
+gets it too, unless it declares one of its own, and `using Base::operator();`
+brings the base's in beside the deriving class's own. `throws!` names a call
+operator by its C++ name: `throws!("Adder::operator()")`.
+
+The generated code carries a note where a call operator is not bound:
+
+* under the name its binding would have had, for one autocxx cannot bind - one
+  declared `volatile` or `&&`, one taking a C++23 explicit object parameter or
+  a variadic one - saying why;
+* under `call_operator`, for a deleted one.
+
+A private or protected call operator, a call operator template (which is what a
+generic lambda has) and a call operator of a class template are neither bound
+nor noted, nor is the call operator of a lambda. A Rust subclass cannot
+override a virtual call operator.
+
 ## Member function templates
 
 ```cpp
