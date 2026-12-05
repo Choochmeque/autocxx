@@ -78,7 +78,12 @@ A map binds when every one of its template arguments is one of these:
 * as the mapped type, a `std::map` or `std::unordered_map` which binds by
   these same rules, at any depth (see [Maps of maps](#maps-of-maps));
 * the standard library's comparator, hasher, key equality and allocator, or a
-  comparator or hasher class of your own.
+  comparator or hasher class of your own;
+* as a `std::map`'s comparator, `std::greater`, `std::less_equal` or
+  `std::greater_equal`, of the key type or transparent. C++ requires a map's
+  comparator to be a strict weak ordering, which `std::less_equal` and
+  `std::greater_equal` are not: a map ordered by one binds, but filling it is
+  undefined behaviour.
 
 Anything else - `wchar_t`, `char16_t`, `char32_t`, `long double`, `__int128`,
 `std::nullptr_t`, `void*`, a function pointer, a pointer to a member, a smart
@@ -647,7 +652,7 @@ These are the reasons you will meet for the methods other than `new`:
 
 | Reason | What it withholds |
 | ------ | ----------------- |
-| A comparator other than `std::less<Key>`, or the transparent `std::less<>` | the methods taking a key |
+| A comparator other than `std::less<Key>`, such as `std::greater<Key>`, or the transparent `std::less<>` | the methods taking a key |
 | A hasher other than `std::hash<Key>`, including `std::hash` of another type | the methods taking a key |
 | A key equality other than `std::equal_to<Key>`, or the transparent `std::equal_to<>` | the methods taking a key |
 | An enum key of a `std::map` with an `operator<` or `operator<=>` of its own, or a `std::less` specialization the program declares for it | the methods taking a key |
@@ -689,6 +694,9 @@ A comparator or hasher of your own may throw, which a method taking a key
 cannot allow, so those methods are left out while `iter` stays. `new` is left
 out because autocxx cannot tell whether your comparator or hasher can be
 default-constructed.
+A map ordered by `std::greater`, `std::less_equal` or `std::greater_equal`
+has the same methods and the same stubs. Over `std::greater`, `iter` walks the
+entries in descending order.
 
 A `std::map` orders an enum key with the built-in `<`. A `std::unordered_map`
 hashes it with the standard library's `std::hash` and compares it with the
