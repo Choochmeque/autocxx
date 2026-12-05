@@ -111,6 +111,21 @@ pub(crate) struct ContainerLookup {
     pub(crate) string: bool,
     pub(crate) contains: Option<KeyedShim>,
     pub(crate) count: Option<KeyedShim>,
+    pub(crate) get_all: Option<GetAll>,
+}
+
+/// `get_all` of a keyed container which may hold a key more than once.
+#[derive(Debug)]
+pub(crate) struct GetAll {
+    /// Starting a walk over the elements with the key, with the cursor and
+    /// `next` of the container's iteration.
+    pub(crate) shim: KeyedShim,
+    /// The Rust iterator type, beside the container in its namespace's mod.
+    pub(crate) iterator: String,
+    /// The container's iteration's cursor and `next`, and the element.
+    pub(crate) cursor: String,
+    pub(crate) next: String,
+    pub(crate) item: Type,
 }
 
 /// The C++ functions behind one method taking a key: C++ names, and the
@@ -215,6 +230,9 @@ pub(crate) struct AutomaticOperations {
     /// `count`, over `count`, with the key it takes; `None` but for a keyed
     /// container which may hold a key more than once.
     pub(crate) count: Option<Result<LookupKey, Withheld>>,
+    /// `get_all`, over `equal_range`, with the key it takes; `None` as for
+    /// `count`.
+    pub(crate) get_all: Option<Result<LookupKey, Withheld>>,
 }
 
 /// The C++ functions behind a standard container's `len` and `is_empty`,
@@ -308,6 +326,25 @@ pub(crate) fn automatic_operations(
             Ok(key.clone())
         })())
     };
+    // Hands out what iteration does, through its cursor: withheld with it,
+    // saying so.
+    let get_all = if facts.container.is_multi() {
+        keyed("get_all").map(|outcome| {
+            let key = outcome?;
+            if let Err(why) = &iteration {
+                return Err(Withheld::NeedsIter(Box::new(why.clone())));
+            }
+            let iterator = get_all_iterator_name(range);
+            if apis.iter().any(|api| api.name() == &iterator) {
+                return Err(Withheld::IteratorNameClash(
+                    iterator.get_final_item().to_string(),
+                ));
+            }
+            Ok(key)
+        })
+    } else {
+        None
+    };
     Some(AutomaticOperations {
         container: facts.container,
         iteration,
@@ -323,6 +360,7 @@ pub(crate) fn automatic_operations(
         } else {
             None
         },
+        get_all,
     })
 }
 
@@ -477,6 +515,17 @@ fn iterator_name(range: &QualifiedName) -> QualifiedName {
         crate::types::make_ident(generated_names::companion(
             range.get_final_item(),
             "iterator",
+        )),
+    )
+}
+
+/// The Rust iterator type `get_all` returns, generated beside `range`.
+fn get_all_iterator_name(range: &QualifiedName) -> QualifiedName {
+    QualifiedName::new(
+        range.get_namespace(),
+        crate::types::make_ident(generated_names::companion(
+            range.get_final_item(),
+            "get_all_iterator",
         )),
     )
 }
@@ -643,6 +692,24 @@ pub(crate) fn settle(
             };
         let contains = keyed("contains", operations.contains);
         let count = keyed("count", operations.count);
+        let mut get_all_item = None;
+        let get_all = operations.get_all.map(|outcome| {
+            let key = outcome?;
+            get_all_item = Some(operations.iteration.as_ref().map_err(Clone::clone)?.clone());
+            Ok(key)
+        });
+        let get_all = keyed("get_all", get_all)
+            .zip(get_all_item)
+            .map(|(shim, item)| {
+                let (cursor, _, next) = shims(&range);
+                GetAll {
+                    shim,
+                    iterator: get_all_iterator_name(&range).get_final_item().to_string(),
+                    cursor,
+                    next,
+                    item,
+                }
+            });
         if let Some((key, string)) = lookup {
             iterables.lookups.insert(
                 range.clone(),
@@ -652,6 +719,7 @@ pub(crate) fn settle(
                     string,
                     contains,
                     count,
+                    get_all,
                 },
             );
         }
@@ -1259,6 +1327,7 @@ mod tests {
                 automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
             assert!(operations.contains.unwrap().is_ok());
             assert_eq!(operations.count.is_some(), has_count);
+            assert_eq!(operations.get_all.is_some(), has_count);
         }
         let mut apis = ApiVec::new();
         apis.push(list(None));
@@ -1333,5 +1402,45 @@ mod tests {
         );
         assert!(matches!(operations.contains, Some(Ok(_))));
         assert!(matches!(operations.count, Some(Ok(_))));
+        assert_eq!(
+            operations.get_all.map(|outcome| outcome.map(|_| ())),
+            Some(Err(Withheld::NeedsIter(Box::new(
+                Withheld::WrappedReferences
+            ))))
+        );
+    }
+
+    #[test]
+    fn get_all_needs_iteration_and_its_own_names() {
+        let mut apis = ApiVec::new();
+        let mut multiset = keyed(StdContainer::Multiset, int_key());
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut multiset
+        {
+            let ty: syn::Type = parse_quote! { i32 };
+            facts.element = Ok(ContainerElement {
+                ty: Box::new(ty.into()),
+                cpp: "int".into(),
+                deps: Default::default(),
+            });
+        }
+        apis.push(multiset);
+        apis.push(Api::IgnoredItem {
+            name: name("ItemList_autocxx_get_all_iterator"),
+            err: ConvertErrorFromCpp::UnusedTemplateParam,
+            ctx: None,
+        });
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(operations.iteration.is_ok());
+        assert_eq!(
+            operations.get_all.map(|outcome| outcome.map(|_| ())),
+            Some(Err(Withheld::IteratorNameClash(
+                "ItemList_autocxx_get_all_iterator".into()
+            )))
+        );
     }
 }

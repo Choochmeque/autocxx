@@ -171,6 +171,9 @@ pub(crate) enum Withheld {
         functor: String,
         default: &'static str,
     },
+    /// `iter`, which this walks the container through, is withheld, for this
+    /// reason.
+    NeedsIter(Box<Withheld>),
     /// The comparator or key equality, by its role, is the transparent
     /// `std::<default><void>`.
     TransparentFunctor {
@@ -255,6 +258,7 @@ impl Withheld {
             | Self::KeyNotGenerated(..)
             | Self::UserFunctor { .. }
             | Self::UnreadableFunctor { .. }
+            | Self::NeedsIter(_)
             | Self::TransparentFunctor { .. } => std::fmt::Display::fmt(self, f),
         }
     }
@@ -349,6 +353,10 @@ impl std::fmt::Display for Withheld {
             } => write!(
                 f,
                 "autocxx cannot tell whether its {role} {functor} is std::{default} of the key type, the only one autocxx knows cannot throw"
+            ),
+            Self::NeedsIter(why) => write!(
+                f,
+                "it needs iter, which autocxx has not generated, because {why}"
             ),
             Self::TransparentFunctor { role, default } => write!(
                 f,
