@@ -702,10 +702,10 @@ impl IncludeCppEngine {
             // generate.
             .generate_conversion_functions(true)
             .report_conversion_functions(true)
-            // The call operators, for which bindgen generates nothing. autocxx
-            // does not bind one, so what this buys is the note which says the
-            // member is there, in place of a class which reads as having no
-            // such thing.
+            // The call operators. The public ones become methods autocxx
+            // binds as `call`; the report says which methods those are, and is
+            // what a note stands on for one bindgen did not generate.
+            .generate_call_operators(true)
             .report_call_operators(true)
             // A comparison operator declared over an enum replaces the
             // built-in one std::less and std::equal_to would call, so a map

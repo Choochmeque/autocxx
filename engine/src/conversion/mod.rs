@@ -631,6 +631,14 @@ impl CppEffectiveName {
         Self(name.to_string())
     }
 
+    /// `operator()`, which names a call operator in a call written
+    /// `receiver.operator()(args)` or `Class::operator()(args)`: a call
+    /// written `receiver(args)` would let a conversion to a pointer to
+    /// function take part as a surrogate call function.
+    pub(crate) fn of_call_operator() -> CppEffectiveName {
+        Self(crate::parse_callbacks::CALL_OPERATOR.to_string())
+    }
+
     fn from_fully_qualified_name_for_subclass(to_cpp_name: &str) -> CppEffectiveName {
         Self(to_cpp_name.to_string())
     }

@@ -60,7 +60,13 @@ impl Signature {
                 .conversion_target
                 .as_ref()
                 .map(|target| target.canonical.clone()),
-            name: name.cpp_name(),
+            // bindgen names a call operator `operator_call`, which a member
+            // may be called too.
+            name: if fun.is_call_operator {
+                CppEffectiveName::of_call_operator()
+            } else {
+                name.cpp_name()
+            },
             args: params
                 .iter()
                 .skip(1) // skip `this` implicit argument
@@ -443,6 +449,13 @@ pub(crate) fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase
                     target: target.written.clone(),
                     reason: Box::new(err.clone()),
                 };
+            }
+            // A call operator's note says it is one: bindgen names it
+            // `operator_call`.
+            if let (true, Err(ConvertErrorWithContext(err, _))) =
+                (fun.is_call_operator, &mut analysis.ignore_reason)
+            {
+                *err = ConvertErrorFromCpp::CallOperatorNotBound(Box::new(err.clone()));
             }
             // A refused free function keeps the C++ name it shares with its
             // overloads, so that the directive naming that keeps its stub.
