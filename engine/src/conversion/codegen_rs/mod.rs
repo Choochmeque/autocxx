@@ -20,9 +20,9 @@ use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerSize, IterableEntry, IterableOrigin, Iterables,
-    KeyedShim, PairAccessors,
+    KeyedShim, MutatorShims, PairAccessors,
 };
-use crate::conversion::std_containers::{Mutator, Operand};
+use crate::conversion::std_containers::{Mutator, Operand, StdContainer};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -1033,6 +1033,19 @@ impl<'a> RsCodeGenerator<'a> {
         let string = mutation.operand.as_ref().is_some_and(|(_, string)| *string);
         let mut methods: Vec<ImplItem> = Vec::new();
         for (mutator, shim) in &mutation.mutators {
+            if let (Mutator::Insert, Some(mapped), Some(key)) =
+                (mutator, &mutation.mapped, &mutation.operand)
+            {
+                methods.push(self.generate_multimap_insert(
+                    mutation.container,
+                    &bridge_range,
+                    shim,
+                    key,
+                    mapped,
+                    result,
+                ));
+                continue;
+            }
             let multi = mutation.container.is_multi();
             let (returns, bridge_returns, doc): (Option<Type>, Option<Type>, String) = match mutator
             {
@@ -1123,7 +1136,7 @@ impl<'a> RsCodeGenerator<'a> {
                                 quote! { value },
                                 parse_quote! { impl autocxx::StringParam },
                                 quote! { value: &#bridge_ty },
-                                container_string_value_doc(),
+                                container_string_doc("value", "element"),
                             ),
                             Operand::Inserted => (
                                 quote! { value },
@@ -1197,6 +1210,96 @@ impl<'a> RsCodeGenerator<'a> {
                 #(#methods)*
             }
         });
+    }
+
+    /// A multimap's `insert`, taking the key and the mapped value each by
+    /// value, a `std::string` as any `autocxx::StringParam`, and its shims.
+    fn generate_multimap_insert(
+        &self,
+        container: StdContainer,
+        bridge_range: &crate::minisyn::Ident,
+        shims: &MutatorShims,
+        (key, string_key): &(Type, bool),
+        (value, string_value): &(Type, bool),
+        result: &mut RsCodegenResult,
+    ) -> ImplItem {
+        let (string_key, string_value) = (*string_key, *string_value);
+        let part = |ty: &Type, string: bool| -> (Type, TokenStream) {
+            let bridge_ty = unqualify_type(ty.clone(), self.bridge_type_names);
+            if string {
+                (
+                    parse_quote! { impl autocxx::StringParam },
+                    quote! { &#bridge_ty },
+                )
+            } else {
+                (ty.clone(), quote! { #bridge_ty })
+            }
+        };
+        let (key_param, bridge_key) = part(key, string_key);
+        let (value_param, bridge_value) = part(value, string_value);
+        let str_ty = quote! { &str };
+        let mut declare = |shim: &str, key: &TokenStream, value: &TokenStream| {
+            let id = make_ident(shim);
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #id(container: Pin<&mut #bridge_range>, key: #key, value: #value);
+            });
+            quote! { cxxbridge::#id(self, key, value) }
+        };
+        let cxx_cxx = declare(&shims.shim, &bridge_key, &bridge_value);
+        let str_cxx = shims
+            .str_shim
+            .as_ref()
+            .map(|shim| declare(shim, &str_ty, &bridge_value));
+        let cxx_str = shims
+            .str_value_shim
+            .as_ref()
+            .map(|shim| declare(shim, &bridge_key, &str_ty));
+        let str_str = shims
+            .str_str_value_shim
+            .as_ref()
+            .map(|shim| declare(shim, &str_ty, &str_ty));
+        // The key is converted, then the value, then C++ is called.
+        let by_value = |cxx: TokenStream, str: Option<TokenStream>| match str {
+            Some(str) => quote! {
+                match autocxx::StringParam::string_form(&value) {
+                    autocxx::StringForm::Cxx(value) => #cxx,
+                    autocxx::StringForm::Str(value) => #str,
+                }
+            },
+            None => cxx,
+        };
+        let call = match str_cxx {
+            Some(str_cxx) => {
+                let cxx = by_value(cxx_cxx, cxx_str);
+                let str = by_value(str_cxx, str_str);
+                quote! {
+                    match autocxx::StringParam::string_form(&key) {
+                        autocxx::StringForm::Cxx(key) => #cxx,
+                        autocxx::StringForm::Str(key) => #str,
+                    }
+                }
+            }
+            None => by_value(cxx_cxx, cxx_str),
+        };
+        let mut doc = format!(
+            " Inserts an entry of `key` and `value`, beside any entry with that key: \
+             one `{}::emplace`, constructing both in the new entry.",
+            container.cpp_name()
+        );
+        if string_key {
+            doc = format!("{doc}\n\n{}", container_string_doc("key", "key"));
+        }
+        if string_value {
+            doc = format!("{doc}\n\n{}", container_string_doc("value", "mapped value"));
+        }
+        let doc = format!("{doc}\n\n{}", container_mutation_doc("insert"));
+        parse_quote! {
+            #[doc = #doc]
+            pub fn insert(self: ::core::pin::Pin<&mut Self>, key: #key_param, value: #value_param) {
+                #call
+            }
+        }
     }
 
     /// `first` and `second` of a pair, beside it in its namespace's mod.
@@ -4591,12 +4694,17 @@ fn string_param_call(
     }
 }
 
-fn container_string_value_doc() -> String {
-    "`value` is an [`autocxx::StringParam`]. A C++ string (`&CxxString`, or \
-     `&v` for `v` from `cxx::let_cxx_string!`) is copied into the container \
-     and left as it was. From a Rust string (`&str`, `&String`) the element \
-     is built from its bytes, NUL bytes included."
-        .to_string()
+/// What a method changing a standard container says of `param`, a
+/// `std::string` it takes as any `autocxx::StringParam` and which becomes the
+/// `built`.
+fn container_string_doc(param: &str, built: &str) -> String {
+    let cxx = &param[..1];
+    format!(
+        "`{param}` is an [`autocxx::StringParam`]. A C++ string (`&CxxString`, or \
+         `&{cxx}` for `{cxx}` from `cxx::let_cxx_string!`) is copied into the container \
+         and left as it was. From a Rust string (`&str`, `&String`) the {built} \
+         is built from its bytes, NUL bytes included."
+    )
 }
 
 /// What every method changing a standard container says of borrows and
