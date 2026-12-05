@@ -78913,7 +78913,7 @@ fn test_std_sequences_string_elements() {
             std::list<std::string>& list() { return list_; }
             std::deque<std::string>& deque() { return deque_; }
             std::forward_list<std::string>& stack() { return stack_; }
-            std::size_t front_size() const { return list_.front().size(); }
+            int front_size() const { return static_cast<int>(list_.front().size()); }
         private:
             std::list<std::string> list_;
             std::deque<std::string> deque_;
@@ -78928,11 +78928,11 @@ fn test_std_sequences_string_elements() {
         lines.pin_mut().list().push_back(&c);
         lines.pin_mut().list().push_back(&String::from("d"));
         assert_eq!(c.to_str().unwrap(), "c");
-        assert_eq!(lines.front_size(), 3);
+        assert_eq!(lines.front_size().0, 3);
         let items: Vec<Vec<u8>> = lines.pin_mut().list().iter().map(|s| s.as_bytes().to_vec()).collect();
         assert_eq!(items, [b"a\0z".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec()]);
         assert!(lines.pin_mut().list().pop_front());
-        assert_eq!(lines.front_size(), 1);
+        assert_eq!(lines.front_size().0, 1);
         lines.pin_mut().deque().push_front(&c);
         lines.pin_mut().deque().push_back("e");
         let items: Vec<String> = lines.pin_mut().deque().iter().map(|s| s.to_string()).collect();
