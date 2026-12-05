@@ -78439,7 +78439,8 @@ fn test_std_multimaps_erase_and_clear() {
         Some(make_checks(vec![
             Box::new(RustTextCount("pub fn erase", 2)),
             Box::new(RustTextCount("pub fn clear", 2)),
-            Box::new(RustTextCount("pub fn insert", 0)),
+            // On the names alone: the shelves map a class.
+            Box::new(RustTextCount("pub fn insert", 1)),
             Box::new(RustTextCount("pub fn try_insert", 0)),
         ])),
         None,
@@ -78700,21 +78701,23 @@ fn test_std_container_mutation_in_two_blocks() {
     .unwrap();
 }
 
-/// Runs `rust` against a `std::multiset<int>` from `make_numbers` and a
-/// `std::list<int>` from `make_queue`, and wants rustc to refuse it with
-/// `code`.
+/// Runs `rust` against a `std::multiset<int>` from `make_numbers`, a
+/// `std::list<int>` from `make_queue` and a `std::multimap<int, int>` from
+/// `make_shelves`, and wants rustc to refuse it with `code`.
 fn assert_std_container_borrow_refused(rust: TokenStream, code: &str) {
     let hdr = indoc! {"
         #include <list>
+        #include <map>
         #include <set>
         inline std::multiset<int> make_numbers() { return std::multiset<int>{1, 1, 2}; }
         inline std::list<int> make_queue() { return std::list<int>{1, 2}; }
+        inline std::multimap<int, int> make_shelves() { return std::multimap<int, int>{{1, 2}}; }
     "};
     let err = do_run_test(
         "",
         hdr,
         rust,
-        directives_from_lists(&["make_numbers", "make_queue"], &[], None),
+        directives_from_lists(&["make_numbers", "make_queue", "make_shelves"], &[], None),
         None,
         None,
         None,
@@ -79058,6 +79061,271 @@ fn test_std_sequence_pop_blocked_while_item_live() {
             let first = queue.iter().next().unwrap();
             queue.pin_mut().pop_front();
             let _ = *first;
+        },
+        "E0502",
+    );
+}
+
+/// A multimap adds an entry beside any with its key, the key and the mapped
+/// value each a scalar or a `std::string`. C++ sees what was added.
+#[test]
+fn test_std_multimaps_insert() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <map>
+        #include <string>
+        #include <unordered_map>
+        class Shelves {
+        public:
+            Shelves() {}
+            std::multimap<int, double>& weights() { return weights_; }
+            std::unordered_multimap<unsigned int, bool>& flags() { return flags_; }
+            std::multimap<std::string, int>& by_name() { return by_name_; }
+            std::unordered_multimap<long, std::string>& labels() { return labels_; }
+            double weight_total() const {
+                double total = 0;
+                for (const auto& entry : weights_) { total += entry.second; }
+                return total;
+            }
+        private:
+            std::multimap<int, double> weights_;
+            std::unordered_multimap<unsigned int, bool> flags_;
+            std::multimap<std::string, int> by_name_;
+            std::unordered_multimap<long, std::string> labels_;
+        };
+        inline std::size_t label_bytes(const std::unordered_multimap<long, std::string>& m, long key) {
+            std::size_t total = 0;
+            auto range = m.equal_range(key);
+            for (auto it = range.first; it != range.second; ++it) { total += it->second.size(); }
+            return total;
+        }
+    "};
+    let rs = quote! {
+        use autocxx::{c_int, c_long, c_uint};
+        let mut shelves = ffi::Shelves::new().within_unique_ptr();
+        shelves.pin_mut().weights().insert(c_int(1), 0.5);
+        shelves.pin_mut().weights().insert(c_int(1), 1.5);
+        shelves.pin_mut().weights().insert(c_int(2), 4.0);
+        assert_eq!(shelves.pin_mut().weights().count(&c_int(1)), 2);
+        assert_eq!(shelves.weight_total(), 6.0);
+        let ones: Vec<f64> = shelves.pin_mut().weights().get_all(&c_int(1)).map(|e| *e.second()).collect();
+        assert_eq!(ones, [0.5, 1.5]);
+        shelves.pin_mut().flags().insert(c_uint(7), true);
+        shelves.pin_mut().flags().insert(c_uint(7), false);
+        let mut flags: Vec<bool> = shelves.pin_mut().flags().get_all(&c_uint(7)).map(|e| *e.second()).collect();
+        flags.sort_unstable();
+        assert_eq!(flags, [false, true]);
+        shelves.pin_mut().by_name().insert("b", c_int(2));
+        cxx::let_cxx_string!(a = "a");
+        shelves.pin_mut().by_name().insert(&a, c_int(1));
+        shelves.pin_mut().by_name().insert(&String::from("b"), c_int(3));
+        let entries: Vec<(String, i32)> = shelves
+            .pin_mut()
+            .by_name()
+            .iter()
+            .map(|e| (e.first().to_string(), e.second().0))
+            .collect();
+        assert_eq!(entries, [("a".to_string(), 1), ("b".to_string(), 2), ("b".to_string(), 3)]);
+        assert_eq!(a.to_str().unwrap(), "a");
+        shelves.pin_mut().labels().insert(c_long(1), "x\0y");
+        shelves.pin_mut().labels().insert(c_long(1), &a);
+        assert_eq!(ffi::label_bytes(shelves.pin_mut().labels().as_ref().get_ref(), c_long(1)), 4);
+        let mut labels: Vec<Vec<u8>> = shelves
+            .pin_mut()
+            .labels()
+            .get_all(&c_long(1))
+            .map(|e| e.second().as_bytes().to_vec())
+            .collect();
+        labels.sort();
+        assert_eq!(labels, [b"a".to_vec(), b"x\0y".to_vec()]);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Shelves", "label_bytes"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn insert", 4)),
+            Box::new(RustTextCount("key : impl autocxx :: StringParam , value", 1)),
+            Box::new(RustTextCount("value : impl autocxx :: StringParam", 1)),
+            Box::new(CppLineCount(
+                &["inline void ", "noexcept { static_cast<void>(container.emplace(::std::piecewise_construct, ::std::forward_as_tuple("],
+                6,
+            )),
+        ])),
+        None,
+    );
+}
+
+/// A `std::string` key and a `std::string` mapped value go in in every pair
+/// of forms, C++ strings copied and left as they were, Rust strings' bytes
+/// becoming the string, NUL bytes included.
+#[test]
+fn test_std_multimaps_insert_string_pairs() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <map>
+        #include <string>
+        #include <unordered_map>
+        class Names {
+        public:
+            Names() {}
+            std::multimap<std::string, std::string>& sorted() { return sorted_; }
+            std::unordered_multimap<std::string, std::string>& hashed() { return hashed_; }
+            std::size_t sorted_bytes() const {
+                std::size_t total = 0;
+                for (const auto& entry : sorted_) { total += entry.first.size() + entry.second.size(); }
+                return total;
+            }
+        private:
+            std::multimap<std::string, std::string> sorted_;
+            std::unordered_multimap<std::string, std::string> hashed_;
+        };
+    "};
+    let rs = quote! {
+        let mut names = ffi::Names::new().within_unique_ptr();
+        cxx::let_cxx_string!(key = "k\0");
+        cxx::let_cxx_string!(value = "v\0w");
+        names.pin_mut().sorted().insert("k\0", "1\0");
+        names.pin_mut().sorted().insert("k\0", &value);
+        names.pin_mut().sorted().insert(&key, &String::from("3"));
+        names.pin_mut().sorted().insert(&key, &value);
+        assert_eq!(key.as_bytes(), b"k\0");
+        assert_eq!(value.as_bytes(), b"v\0w");
+        assert_eq!(names.pin_mut().sorted().count("k\0"), 4);
+        assert_eq!(names.pin_mut().sorted().count("k"), 0);
+        assert_eq!(names.sorted_bytes(), 2 * 4 + 2 + 3 + 1 + 3);
+        let mut values: Vec<Vec<u8>> = names
+            .pin_mut()
+            .sorted()
+            .get_all(&key)
+            .map(|e| e.second().as_bytes().to_vec())
+            .collect();
+        values.sort();
+        assert_eq!(values, [b"1\0".to_vec(), b"3".to_vec(), b"v\0w".to_vec(), b"v\0w".to_vec()]);
+        names.pin_mut().hashed().insert("a\0b", "c\0d");
+        names.pin_mut().hashed().insert(&key, "e");
+        names.pin_mut().hashed().insert("a\0b", &value);
+        names.pin_mut().hashed().insert(&key, &value);
+        assert_eq!(names.pin_mut().hashed().len(), 4);
+        let mut values: Vec<Vec<u8>> = names
+            .pin_mut()
+            .hashed()
+            .get_all("a\0b")
+            .map(|e| e.second().as_bytes().to_vec())
+            .collect();
+        values.sort();
+        assert_eq!(values, [b"c\0d".to_vec(), b"v\0w".to_vec()]);
+        assert_eq!(names.pin_mut().hashed().erase(&key), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Names"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount(
+                "key : impl autocxx :: StringParam , value : impl autocxx :: StringParam",
+                2,
+            )),
+            Box::new(CppLineCount(&["inline void ", "_autocxx_insert_0x"], 2)),
+            Box::new(CppLineCount(&["inline void ", "_autocxx_insert_str_0x"], 2)),
+            Box::new(CppLineCount(
+                &["inline void ", "_autocxx_insert_str_value_0x"],
+                2,
+            )),
+            Box::new(CppLineCount(
+                &["inline void ", "_autocxx_insert_str_str_value_0x"],
+                2,
+            )),
+        ])),
+        None,
+    );
+}
+
+/// A mapped type `insert` does not take withholds it alone, saying why, and
+/// an allocator other than `std::allocator` withholds it with the rest.
+#[test]
+fn test_std_multimap_insert_withheld() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <map>
+        #include <utility>
+        enum class Colour { Red, Green };
+        template <typename T> struct PlainAllocator {
+            using value_type = T;
+            PlainAllocator() {}
+            template <typename U> PlainAllocator(const PlainAllocator<U>&) {}
+            T* allocate(std::size_t n) { return static_cast<T*>(::operator new(n * sizeof(T))); }
+            void deallocate(T* p, std::size_t) { ::operator delete(p); }
+        };
+        template <typename T, typename U>
+        bool operator==(const PlainAllocator<T>&, const PlainAllocator<U>&) { return true; }
+        template <typename T, typename U>
+        bool operator!=(const PlainAllocator<T>&, const PlainAllocator<U>&) { return false; }
+        class Odd {
+        public:
+            Odd() {}
+            std::multimap<int, Colour>& colours() { return colours_; }
+            std::multimap<int, char>& chars() { return chars_; }
+            std::multimap<int, int, std::less<int>, PlainAllocator<std::pair<const int, int>>>& allocated() { return allocated_; }
+        private:
+            std::multimap<int, Colour> colours_;
+            std::multimap<int, char> chars_;
+            std::multimap<int, int, std::less<int>, PlainAllocator<std::pair<const int, int>>> allocated_;
+        };
+    "};
+    let rs = quote! {
+        let mut odd = ffi::Odd::new().within_unique_ptr();
+        assert_eq!(odd.pin_mut().colours().erase(&autocxx::c_int(1)), 0);
+        odd.pin_mut().chars().clear();
+        assert!(odd.pin_mut().allocated().is_empty());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Odd"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `insert` for this type, because its mapped type Colour is none of bool, float, double, std::string and the integer types other than char.".to_string(),
+                "autocxx has not generated `insert` for this type, because its mapped type char is none of".to_string(),
+                "autocxx has not generated `insert` for this type, because its allocator PlainAllocator".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn insert", 0)),
+            Box::new(RustTextCount("pub fn erase", 2)),
+            Box::new(RustTextCount("pub fn clear", 2)),
+        ])),
+        None,
+    );
+}
+
+/// A multimap cannot grow while what `get_all` returned is live.
+#[test]
+fn test_std_multimap_insert_blocked_while_get_all_live() {
+    assert_std_container_borrow_refused(
+        quote! {
+            let mut shelves = ffi::make_shelves();
+            let mut ones = shelves.get_all(&autocxx::c_int(1));
+            shelves.pin_mut().insert(autocxx::c_int(1), autocxx::c_int(3));
+            let _ = ones.next();
+        },
+        "E0502",
+    );
+}
+
+/// A multimap cannot grow while an entry iteration handed out is live.
+#[test]
+fn test_std_multimap_insert_blocked_while_entry_live() {
+    assert_std_container_borrow_refused(
+        quote! {
+            let mut shelves = ffi::make_shelves();
+            let entry = shelves.iter().next().unwrap();
+            shelves.pin_mut().insert(autocxx::c_int(2), autocxx::c_int(3));
+            let _ = entry.second();
         },
         "E0502",
     );
