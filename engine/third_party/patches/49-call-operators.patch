@@ -17,16 +17,18 @@ reported, only the count of parameters, which is what tells one overload of
 `operator()` from another; the count is of what C++ declared rather than of
 what a call must pass, a parameter being free to have a default argument.
 
-`--generate-call-operators` makes a method of each one which can be called from
-outside the class: public, not deleted, in a class which is not a template. The
-cursor goes through `Function::parse` as a member function does, so the method
-carries what any method carries - the receiver and its constness, the
+`--generate-call-operators` makes a method of each one which is not deleted, in
+a class which is not a template. The cursor goes through `Function::parse` as a
+member function does, so a private one is made only with
+`--generate-private-functions`, and the method carries what any method carries - the receiver and its constness, the
 ref-qualifier, virtualness or staticness, the access and the exception
 specification - and it joins the class's methods. `operator()` is no
 identifier, so the method is called `operator_call` and numbered as overloads
 are. The name is fixed rather than chosen here: a name a consumer shows its
 users is the consumer's to choose, and the report says which methods are call
-operators.
+operators. A protected or private one is made a method of as well: a pure
+virtual one still leaves the class abstract, and a consumer which counts the
+class's methods to tell has to see it.
 
 Which cursor is a call operator has to be read from the cursor itself rather
 than from the name `Function::parse` works with.
@@ -275,7 +277,7 @@ With both options off nothing changes at all.
      /// Construct a new compound type from a Clang type.
      pub(crate) fn from_ty(
          potential_id: ItemId,
-@@ -1916,6 +1990,36 @@ impl CompInfo {
+@@ -1916,6 +1990,35 @@ impl CompInfo {
                          return CXChildVisit_Continue;
                      }
  
@@ -297,12 +299,11 @@ With both options off nothing changes at all.
 +                        };
 +
 +                    // `--generate-call-operators` makes a method of a call
-+                    // operator which can be called from outside the class;
-+                    // `Function::parse` declines any other.
++                    // operator which is not deleted, parsed as any member
++                    // function is; `Function::parse` declines any other.
 +                    if CallOperator::is_call_operator(&cur) &&
 +                        !(ctx.options().generate_call_operators &&
 +                            ci.template_params.is_empty() &&
-+                            cur.access_specifier() == CX_CXXPublic &&
 +                            !cur.is_deleted_function_in_any_context())
 +                    {
 +                        report_call_operator(&mut ci, ctx, None);
@@ -312,7 +313,7 @@ With both options off nothing changes at all.
                      // NB: This gets us an owned `Function`, not a
                      // `FunctionSig`.
                      let signature =
-@@ -1928,10 +2032,15 @@ impl CompInfo {
+@@ -1928,10 +2031,15 @@ impl CompInfo {
                              {
                                  item
                              }
@@ -388,7 +389,7 @@ With both options off nothing changes at all.
      /// Report the conversion functions of a class through `ParseCallbacks`.
      #[arg(long)]
      report_conversion_functions: bool,
-+    /// Generate a method for each public call operator of a class.
++    /// Generate a method for each call operator of a class.
 +    #[arg(long)]
 +    generate_call_operators: bool,
 +    /// Report the call operators of a class through `ParseCallbacks`.
@@ -423,11 +424,11 @@ With both options off nothing changes at all.
              use_distinct_wchar_t,
 --- a/options/mod.rs
 +++ b/options/mod.rs
-@@ -309,6 +309,55 @@ options! {
+@@ -309,6 +309,57 @@ options! {
          as_args: "--report-conversion-functions",
      },
  
-+    /// Generate a method for each public call operator of a class, which
++    /// Generate a method for each call operator of a class, which
 +    /// `Function::parse` otherwise declines for want of a name to generate it
 +    /// under.
 +    ///
@@ -436,13 +437,15 @@ With both options off nothing changes at all.
 +    /// the receiver and its constness, the ref-qualifier, virtualness or
 +    /// staticness, the access and the exception specification.
 +    ///
-+    /// Only a call operator which can be called from outside the class: a
-+    /// public one, not deleted, of a class which is not a template. A call
-+    /// operator template is not one either way.
++    /// Only a call operator which is not deleted, of a class which is not a
++    /// template; a private one only with `--generate-private-functions`, as
++    /// for any member function. A protected or private one is generated
++    /// because it still counts toward the class being abstract or overriding
++    /// a base's. A call operator template is not one either way.
 +    generate_call_operators: bool {
 +        methods: {
-+            /// If this is true, generate a method for each public call
-+            /// operator of a class.
++            /// If this is true, generate a method for each call operator of a
++            /// class.
 +            pub fn generate_call_operators(mut self, doit: bool) -> Builder {
 +                self.options.generate_call_operators = doit;
 +                self
