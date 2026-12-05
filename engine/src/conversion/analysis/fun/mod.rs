@@ -7,7 +7,7 @@
 // except according to those terms.
 
 mod bridge_name_tracker;
-mod conversion_names;
+pub(crate) mod conversion_names;
 pub(crate) mod function_wrapper;
 mod implicit_constructors;
 mod overload_ambiguity;
@@ -67,8 +67,8 @@ use autocxx_parser::{
     UnsafePolicy,
 };
 use function_wrapper::{
-    CppExceptionSpecification, CppFunction, CppFunctionBody, TypeConversionPolicy,
-    RECEIVER_ARG_NAME,
+    CppExceptionSpecification, CppFunction, CppFunctionBody, DeclaredCppType, InexactSignature,
+    MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -240,6 +240,9 @@ pub(crate) struct FnAnalysis {
     /// The compile-time check of this function's map-typed positions, where
     /// one is made. See [`signature_check`].
     pub(crate) signature_check: Option<SignatureCheck>,
+    /// This member function's type as C++ declares it, or why it has no
+    /// exact spelling. See [`member_signature`].
+    pub(crate) member_signature: Result<MemberSignature, InexactSignature>,
 }
 
 #[derive(Clone, Debug)]
@@ -268,6 +271,9 @@ pub(crate) struct ArgumentAnalysis {
     /// This parameter's type as C++ spells it, for documentation. See
     /// [`TypeConverter::parameter_spelling`].
     cpp_spelling: Option<String>,
+    /// This parameter's type as C++ declared it, where conversion kept enough
+    /// to say. See [`TypeConverter::declared_cpp_type`].
+    declared_cpp: Option<DeclaredCppType>,
     /// The type a signature check holds this parameter to, where it names a
     /// completed specialization.
     declared: Option<DeclaredType>,
@@ -301,6 +307,9 @@ pub(crate) struct ReturnTypeAnalysis {
     declared: Option<DeclaredType>,
     /// See [`CppFunction::returned_instantiation`].
     returned_instantiation: Option<DeclaredType>,
+    /// The return type as C++ declared it, where conversion kept enough to
+    /// say; `None` for `void` too.
+    declared_cpp: Option<DeclaredCppType>,
 }
 
 impl Default for ReturnTypeAnalysis {
@@ -317,6 +326,7 @@ impl Default for ReturnTypeAnalysis {
             placement_param_needed: None,
             declared: None,
             returned_instantiation: None,
+            declared_cpp: None,
         }
     }
 }
@@ -638,6 +648,19 @@ enum Inheritance {
 struct BesideOwnMembers {
     imports: Vec<(ApiName, Box<FuncToConvert>)>,
     notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
+}
+
+/// The members of one name a base declares several member functions of, as
+/// far as importing them onto a deriving class goes.
+#[derive(Default)]
+struct OverloadFamily {
+    /// The members imported, by their API names on the base.
+    imported: HashSet<QualifiedName>,
+    /// Each member left out, and why.
+    left_out: Vec<String>,
+    /// The bindgen identifier and C++ name of a member of the family, which
+    /// the note for it is named from.
+    note_name: Option<(String, CppOriginalName)>,
 }
 
 /// One `using Base::foo;`: the class which wrote it and the name it imported.
@@ -1988,7 +2011,7 @@ impl<'a> FnAnalyzer<'a> {
                             imported.visibility,
                             name,
                             fun,
-                            Some((base, spelling, &receiver_mutability)),
+                            Some((base, spelling, &receiver_mutability, BaseCall::ByName)),
                         ));
                         continue;
                     }
@@ -2099,17 +2122,44 @@ impl<'a> FnAnalyzer<'a> {
     ///   C++ hid - a private nested class, say - whose public members remain
     ///   callable on a derived object which nothing outside may cast.
     /// - the base writes no `using Other::foo;` of its own. Such a declaration
-    ///   merges another class's members of that name into the base's, and the
-    ///   merged set is not something the shim can select from either. One
-    ///   written further down the ancestry needs no rule of its own: where the
+    ///   merges another class's members of that name into the base's, and
+    ///   bindgen reports it without saying which members it brings in, so
+    ///   nothing here could say what of the set was left out. One written
+    ///   further down the ancestry needs no rule of its own: where the
     ///   preceding pass could bind it, it is a member function of the class
     ///   which wrote it and the lookup above stops there.
-    /// - the base declares that name once. An overload set is not something
-    ///   the shim can select from either: bindgen reports neither default
-    ///   arguments nor enough of the types to say which member `d.foo(args)`
-    ///   would pick.
     ///
-    /// The last two leave a note behind rather than nothing: the name would
+    /// A name the base declares one member function of, and no member function
+    /// template, is called by name on the cast. A name it declares several
+    /// member functions of, static ones and templates counted, is an overload
+    /// set, and a call by name would leave the choice to C++'s overload
+    /// resolution, which bindgen reports too little for: neither default
+    /// arguments nor enough of the types. So
+    /// each member of a set is called through a pointer to member typed with
+    /// that member's own signature, see
+    /// [`CppFunctionBody::InheritedOverloadCall`], and only a member whose
+    /// signature can be written exactly is imported. The family of the name
+    /// is every declaration of it in the base:
+    ///
+    /// - counted out, and not mentioned in the note: members which are not
+    ///   public, deleted members and methods autocxx synthesized, none of
+    ///   which a caller of the deriving class could reach;
+    /// - imported: each public instance member function with an exact
+    ///   signature (see [`member_signature`]) which autocxx did not refuse on
+    ///   the base, unless another member's signature is written the same way;
+    /// - left out, and listed with why: static members, member function
+    ///   templates, `volatile`, `&&`-qualified and variadic members, members
+    ///   with an explicit object parameter, members autocxx refused on the
+    ///   base, members whose signature has no exact spelling and members
+    ///   spelled alike.
+    ///
+    /// The imports are numbered on the deriving class like its own overloads,
+    /// in the base's declaration order, and a numbered import never takes a
+    /// name any member of the deriving class or of a base it imports from
+    /// already has in C++. Each one's doc comment gives the signature it binds.
+    ///
+    /// A merged name, and a set with anything left out, leave one note on the
+    /// deriving class rather than nothing, a set left wholly out too: the name, or part of it, would
     /// otherwise vanish from the deriving class with no sign that C++ declares
     /// it, where the other rules each leave something the reader can see - a
     /// member which hides it, a second subobject, a base they cannot name.
@@ -2167,6 +2217,8 @@ impl<'a> FnAnalyzer<'a> {
         let mut declared_names: HashMap<QualifiedName, HashSet<String>> = HashMap::new();
         let mut member_functions: HashMap<(QualifiedName, String), usize> = HashMap::new();
         let mut merged_names: HashSet<(QualifiedName, String)> = HashSet::new();
+        // The Rust name each method of each class asks for.
+        let mut base_method_names: HashMap<QualifiedName, Vec<String>> = HashMap::new();
         // Each class by the C++ scope its nested items are reported under.
         // Keyed by namespace too: a C++ name reported for an item carries the
         // enclosing types but not the enclosing namespaces, so `n::D` and
@@ -2188,18 +2240,22 @@ impl<'a> FnAnalyzer<'a> {
             match api {
                 Api::Function {
                     name,
+                    fun,
                     analysis:
                         FnAnalysis {
                             kind: FnKind::Method { impl_for, .. },
                             ..
                         },
-                    ..
                 } => {
                     let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
                     declared_names
                         .entry(impl_for.clone())
                         .or_default()
                         .insert(cpp_name.clone());
+                    base_method_names
+                        .entry(impl_for.clone())
+                        .or_default()
+                        .push(self.ideal_rust_name_of(name, fun));
                     *member_functions
                         .entry((impl_for.clone(), cpp_name))
                         .or_default() += 1;
@@ -2288,6 +2344,7 @@ impl<'a> FnAnalyzer<'a> {
             .collect();
 
         let nameable_classes = cpp_spellings_of_classes(&apis);
+        let families = self.overload_families(&apis, &member_functions, &nameable_classes);
         let mut imports = Vec::new();
         // The deriving class, the base member's bindgen identifier, its C++
         // name and why the family was declined - one entry per family which
@@ -2297,6 +2354,25 @@ impl<'a> FnAnalyzer<'a> {
         let mut declined_notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> =
             Vec::new();
         let mut noted: HashSet<(QualifiedName, CppOriginalName)> = HashSet::new();
+        // Each deriving class and a base it imports something from.
+        let mut sources: HashSet<(QualifiedName, QualifiedName)> = HashSet::new();
+        // Whether `derived` reaches `base` once, publicly, and the name
+        // resolves there.
+        let inherits_name = |derived: &QualifiedName, base: &QualifiedName, cpp_name: &str| {
+            derived != base
+                && reached_exactly_once(&self.ancestry, derived, base, Inheritance::Any)
+                && reached_exactly_once(&self.ancestry, derived, base, Inheritance::Public)
+                && matches!(
+                    look_up_member(
+                        &self.ancestry,
+                        &declared_names,
+                        &flat_scope,
+                        derived,
+                        cpp_name
+                    ),
+                    MemberLookup::Found(found) if found == *base
+                )
+        };
         // The deriving class, the name the conversion operator has on the base
         // and why it is not imported.
         let mut conversion_notes: Vec<(QualifiedName, String, ConvertErrorFromCpp)> = Vec::new();
@@ -2359,41 +2435,24 @@ impl<'a> FnAnalyzer<'a> {
                 continue;
             };
             let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
-            // How many functions of this name the base declares. One is
-            // importable; a set is not, and leaves a note instead of a binding
-            // so that the deriving class says what became of the name. The
-            // count was taken over these same APIs, so it is always there.
-            let Some(&declared) = member_functions.get(&(base.clone(), cpp_name.clone())) else {
+            // A name the base declares one member of is called by name; each
+            // member of a family through a pointer of its own type.
+            if !member_functions.contains_key(&(base.clone(), cpp_name.clone())) {
                 continue;
-            };
+            }
             // A using-declaration in the base merges members its own base
-            // declares under this name into the base's set, which is as
-            // unimportable as an overload set and for the same reason - and
-            // counting will not find it, bindgen reporting the declaration
-            // without saying what it names. Also a note rather than a silence.
+            // declares under this name into the base's set, which counting
+            // will not find, bindgen reporting the declaration without saying
+            // what it names. A note rather than a silence.
             let merged = merged_names.contains(&(base.clone(), cpp_name.clone()));
+            let family = families.get(&(base.clone(), cpp_name.clone()));
             for derived in &importers {
                 // One base subobject, publicly reached: neither question
                 // answers the other. Two paths make two subobjects whatever
                 // their access, and one public path may still leave a second
-                // subobject sitting behind a private one.
-                if derived == base
-                    || !reached_exactly_once(&self.ancestry, derived, base, Inheritance::Any)
-                    || !reached_exactly_once(&self.ancestry, derived, base, Inheritance::Public)
-                {
-                    continue;
-                }
-                let resolves_here = matches!(
-                    look_up_member(
-                        &self.ancestry,
-                        &declared_names,
-                        &flat_scope,
-                        derived,
-                        &cpp_name
-                    ),
-                    MemberLookup::Found(found) if found == *base
-                );
-                if !resolves_here {
+                // subobject sitting behind a private one. And the name has to
+                // resolve to the base.
+                if !inherits_name(derived, base, &cpp_name) {
                     continue;
                 }
                 // Not imported: bindgen names every conversion function alike,
@@ -2410,29 +2469,38 @@ impl<'a> FnAnalyzer<'a> {
                     ));
                     continue;
                 }
-                if merged || declared != 1 {
-                    // One note for the family, not one per member: the outer
-                    // loop reaches this once for each member of the set, and
-                    // they all say the same thing about the same name.
+                if merged {
+                    // One note for the name, not one per member: the outer
+                    // loop reaches this once for each member of the set.
                     if let Some(cpp_name) = name.cpp_name_if_present() {
                         if noted.insert((derived.clone(), cpp_name.clone())) {
-                            let err = if merged {
-                                ConvertErrorFromCpp::InheritedMergedName {
-                                    base: base_cpp_spelling.clone(),
-                                }
-                            } else {
-                                ConvertErrorFromCpp::InheritedOverloadSet {
-                                    base: base_cpp_spelling.clone(),
-                                    count: declared,
-                                }
-                            };
                             declined_notes.push((
                                 derived.clone(),
                                 name.name.get_final_item().to_string(),
                                 cpp_name.clone(),
-                                err,
+                                ConvertErrorFromCpp::InheritedMergedName {
+                                    base: base_cpp_spelling.clone(),
+                                },
                             ));
                         }
+                    }
+                    continue;
+                }
+                sources.insert((derived.clone(), base.clone()));
+                if let Some(family) = family {
+                    if family.imported.contains(&name.name) {
+                        imports.push(import_member_into(
+                            derived,
+                            CppVisibility::Public,
+                            name,
+                            fun,
+                            Some((
+                                base,
+                                base_cpp_spelling,
+                                receiver_mutability,
+                                BaseCall::ThroughTypedPointer,
+                            )),
+                        ));
                     }
                     continue;
                 }
@@ -2441,8 +2509,69 @@ impl<'a> FnAnalyzer<'a> {
                     CppVisibility::Public,
                     name,
                     fun,
-                    Some((base, base_cpp_spelling, receiver_mutability)),
+                    Some((
+                        base,
+                        base_cpp_spelling,
+                        receiver_mutability,
+                        BaseCall::ByName,
+                    )),
                 ));
+            }
+        }
+
+        // The note for each family with anything left out, on each class
+        // which inherits the name from the base: made from the family rather
+        // than from what was imported, so a family nothing of which was
+        // imported has one too.
+        for ((base, cpp_name), family) in families.iter() {
+            let (Some((ident, original)), Some(base_cpp_spelling)) =
+                (&family.note_name, nameable_classes.get(base))
+            else {
+                continue;
+            };
+            if family.left_out.is_empty()
+                || merged_names.contains(&(base.clone(), cpp_name.clone()))
+            {
+                continue;
+            }
+            for derived in importers
+                .iter()
+                .filter(|derived| inherits_name(derived, base, cpp_name))
+            {
+                if noted.insert((derived.clone(), original.clone())) {
+                    declined_notes.push((
+                        derived.clone(),
+                        ident.clone(),
+                        original.clone(),
+                        ConvertErrorFromCpp::InheritedOverloadsLeftOut {
+                            base: base_cpp_spelling.clone(),
+                            left_out: family.left_out.join("; "),
+                        },
+                    ));
+                }
+            }
+        }
+
+        // Before any import is numbered, every name its class will hold from
+        // C++ is reserved there: each import's own, and each member and data
+        // member of the bases imported from. A numbered import then takes
+        // only a name nothing from C++ asked for.
+        for (name, fun) in imports.iter() {
+            if let Some(derived) = &fun.self_ty {
+                let ideal = self.ideal_rust_name_of(name, fun);
+                self.reserve_on(derived, &ideal);
+            }
+        }
+        for (derived, base) in sources.iter() {
+            let names: Vec<String> = declared_names
+                .get(base)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .chain(base_method_names.get(base).into_iter().flatten().cloned())
+                .collect();
+            for name in names {
+                self.reserve_on(derived, &name);
             }
         }
 
@@ -2459,6 +2588,182 @@ impl<'a> FnAnalyzer<'a> {
         self.add_declined_notes(&mut results, declined_notes);
         self.add_inherited_conversion_notes(&mut results, conversion_notes);
         results
+    }
+
+    /// Reserve `name` among the methods of `class`, so that no overload
+    /// numbered there takes it.
+    fn reserve_on(&mut self, class: &QualifiedName, name: &str) {
+        self.overload_trackers_by_mod
+            .entry(class.get_namespace().clone())
+            .or_default()
+            .reserve(Some(class.get_final_item()), name);
+    }
+
+    /// What [`Self::add_inherited_member_imports`] does with each name a base
+    /// declares several member functions of: which of them it imports and
+    /// what of the name it leaves out. See there for the rules.
+    fn overload_families(
+        &self,
+        apis: &ApiVec<FnPrePhase1>,
+        member_functions: &HashMap<(QualifiedName, String), usize>,
+        nameable_classes: &HashMap<&QualifiedName, String>,
+    ) -> HashMap<(QualifiedName, String), OverloadFamily> {
+        let mut families: HashMap<(QualifiedName, String), OverloadFamily> = HashMap::new();
+        // Member function templates of each name, which arrive apart from the
+        // functions and make a family with one of them.
+        let mut templates: HashMap<(QualifiedName, String), usize> = HashMap::new();
+        for (base, members) in self.member_function_templates.iter() {
+            for member in members
+                .iter()
+                .filter(|member| !matches!(member.kind, CppMethodKind::Constructor))
+            {
+                *templates
+                    .entry((base.clone(), member.name.clone()))
+                    .or_default() += 1;
+            }
+        }
+        // Each member's type as spelled, and the members spelled that way.
+        let mut spellings: HashMap<(QualifiedName, String), HashMap<String, Vec<QualifiedName>>> =
+            HashMap::new();
+        for api in apis.iter() {
+            let Api::Function {
+                name,
+                fun,
+                analysis:
+                    analysis @ FnAnalysis {
+                        kind:
+                            FnKind::Method {
+                                impl_for: base,
+                                method_kind,
+                            },
+                        ..
+                    },
+            } = api
+            else {
+                continue;
+            };
+            let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
+            let key = (base.clone(), cpp_name.clone());
+            let declarations = member_functions.get(&key).copied().unwrap_or_default()
+                + templates.get(&key).copied().unwrap_or_default();
+            if declarations < 2 {
+                continue;
+            }
+            let family = families.entry(key.clone()).or_default();
+            if family.note_name.is_none() {
+                family.note_name = name
+                    .cpp_name_if_present()
+                    .map(|original| (name.name.get_final_item().to_string(), original.clone()));
+            }
+            // Nothing outside the class may call a member which is not
+            // public, nor anything a deleted one, and a method autocxx
+            // synthesized is no member at all.
+            if !matches!(fun.cpp_vis, CppVisibility::Public)
+                || matches!(fun.is_deleted, Some(Explicitness::Deleted))
+                || !matches!(fun.provenance, Provenance::Bindgen)
+                || fun.conversion_target.is_some()
+            {
+                continue;
+            }
+            let receiver = analysis
+                .param_details
+                .iter()
+                .find_map(|param| param.self_type.as_ref().map(|(_, mutability)| *mutability));
+            let converted = analysis
+                .param_details
+                .iter()
+                .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+                .count()
+                + usize::from(receiver.is_some())
+                == fun.inputs.len();
+            let described = converted
+                .then(|| {
+                    cpp_signature(
+                        &cpp_name,
+                        &analysis.param_details,
+                        receiver,
+                        fun.ref_qualifier,
+                    )
+                })
+                .flatten()
+                .unwrap_or_else(|| format!("{cpp_name}(...)"));
+            let refusal = match &analysis.ignore_reason {
+                Ok(())
+                | Err(ConvertErrorWithContext(
+                    ConvertErrorFromCpp::MethodOfNonAllowlistedType,
+                    _,
+                )) => None,
+                Err(ConvertErrorWithContext(err, _)) => Some(err),
+            };
+            let why = match (method_kind, &analysis.member_signature, refusal) {
+                (MethodKind::Static, _, _) => Some("a static member function".to_string()),
+                (
+                    _,
+                    Err(
+                        inexact @ (InexactSignature::VolatileMember
+                        | InexactSignature::RValueQualified
+                        | InexactSignature::Variadic
+                        | InexactSignature::ExplicitObject),
+                    ),
+                    _,
+                ) => Some(inexact.to_string()),
+                (_, _, Some(err)) => Some(format!(
+                    "autocxx does not bind it on {}: {err}",
+                    nameable_classes
+                        .get(base)
+                        .cloned()
+                        .unwrap_or_else(|| base.to_cpp_name())
+                )),
+                (_, Err(inexact), None) => Some(inexact.to_string()),
+                (_, Ok(signature), None) => {
+                    spellings
+                        .entry(key)
+                        .or_default()
+                        .entry(signature.spelled.clone())
+                        .or_default()
+                        .push(name.name.clone());
+                    None
+                }
+            };
+            if let Some(why) = why {
+                family.left_out.push(format!("`{described}`: {why}"));
+            }
+        }
+        // A pointer typed with one spelling selects one member, so two members
+        // spelled alike cannot both be the one it selects.
+        for (key, by_spelling) in spellings {
+            let family = families.entry(key).or_default();
+            for (spelled, members) in by_spelling {
+                if members.len() == 1 {
+                    family.imported.extend(members);
+                } else {
+                    family.left_out.push(format!(
+                        "{} members whose type autocxx can only write as `{spelled}`",
+                        members.len()
+                    ));
+                }
+            }
+        }
+        // Member function templates arrive apart from the functions.
+        for ((base, cpp_name), family) in families.iter_mut() {
+            for member in self
+                .member_function_templates
+                .get(base)
+                .into_iter()
+                .flatten()
+                .filter(|member| {
+                    member.name == *cpp_name
+                        && matches!(member.visibility, CppVisibility::Public)
+                        && !matches!(member.kind, CppMethodKind::Constructor)
+                })
+            {
+                family.left_out.push(format!(
+                    "a member function template `{cpp_name}` with {} template parameters of its own",
+                    member.template_parameters
+                ));
+            }
+        }
+        families
     }
 
     /// One note on each deriving class for each conversion operator of a base
@@ -3367,9 +3672,24 @@ impl<'a> FnAnalyzer<'a> {
                     fun.ref_qualifier,
                 )
             });
-        let rename_doc = match &fun.conversion_target {
-            Some(target) => conversion_doc(&target.written, receiver_mutability, fun),
-            None => rename_doc(
+        let rename_doc = match (&fun.conversion_target, &fun.synthetic_cpp) {
+            (Some(target), _) => conversion_doc(&target.written, receiver_mutability, fun),
+            (
+                None,
+                Some((
+                    CppFunctionBody::InheritedOverloadCall {
+                        base_cpp_spelling, ..
+                    },
+                    _,
+                )),
+            ) => inherited_overload_doc(
+                cpp_original_name,
+                &param_details,
+                receiver_mutability,
+                fun.ref_qualifier,
+                base_cpp_spelling,
+            ),
+            (None, _) => rename_doc(
                 &rust_name,
                 cpp_original_name,
                 &fun.provenance,
@@ -3703,12 +4023,25 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut cxxbridge_name = make_ident(&cxxbridge_name);
 
+        let mut return_converted = true;
         let mut return_analysis = self
             .convert_return_type(&fun.output, ns, &diagnostic_name, sophistication)
             .unwrap_or_else(|err| {
+                return_converted = false;
                 set_ignore_reason(err);
                 ReturnTypeAnalysis::default()
             });
+        let member_signature = if return_converted {
+            member_signature(
+                fun,
+                &param_details,
+                receiver_mutability,
+                &return_analysis,
+                |ty| self.type_converter.declared_type_spelling(ty),
+            )
+        } else {
+            Err(InexactSignature::Unspellable("return type".to_string()))
+        };
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
         let declared_return = return_analysis.declared.take();
@@ -3968,9 +4301,11 @@ impl<'a> FnAnalyzer<'a> {
             designated
         };
         let designated_by_base = match &fun.synthetic_cpp {
-            Some((CppFunctionBody::BaseClassMethodCall { base, method, .. }, _)) => {
-                designated_on_base(base, method)
-            }
+            Some((
+                CppFunctionBody::BaseClassMethodCall { base, method, .. }
+                | CppFunctionBody::InheritedOverloadCall { base, method, .. },
+                _,
+            )) => designated_on_base(base, method),
             // A `using Base::foo;` import whose shim calls the member on the
             // receiver and so does not name the base.
             Some((CppFunctionBody::FunctionCall(_, method), CppFunctionKind::Method)) => self
@@ -4132,7 +4467,23 @@ impl<'a> FnAnalyzer<'a> {
                     CppFunctionKind::Method,
                 ))
             });
-            let synthetic_cpp = fun.synthetic_cpp.as_ref().cloned().or(conversion_call);
+            let mut synthetic_cpp = fun.synthetic_cpp.as_ref().cloned().or(conversion_call);
+            // The pointer's type is this function's own, as converted here.
+            if let Some((
+                CppFunctionBody::InheritedOverloadCall {
+                    signature: signature @ None,
+                    ..
+                },
+                _,
+            )) = &mut synthetic_cpp
+            {
+                match &member_signature {
+                    Ok(exact) => *signature = Some(Box::new(exact.clone())),
+                    Err(inexact) => set_ignore_reason(
+                        ConvertErrorFromCpp::InheritedOverloadInexact(inexact.to_string()),
+                    ),
+                }
+            }
             let (payload, cpp_function_kind) = match synthetic_cpp {
                 Some((payload, cpp_function_kind)) => (payload, cpp_function_kind),
                 None => match kind {
@@ -4341,6 +4692,7 @@ impl<'a> FnAnalyzer<'a> {
             named_throws_request,
             rename_doc,
             signature_check,
+            member_signature,
         };
         // For everything other than functions, the API name is immutable.
         // It would be nice to get to that point with functions, but at present
@@ -4783,6 +5135,7 @@ impl<'a> FnAnalyzer<'a> {
                 )?;
                 let passing = ParamPassing::new(&annotated_type);
                 let cpp_spelling = self.type_converter.parameter_spelling(&annotated_type);
+                let declared_cpp = TypeConverter::declared_cpp_type(&annotated_type);
                 let declared = signature_check::declared_type(&annotated_type, |name| {
                     self.type_converter.is_canonical_specialization(name)
                 });
@@ -4823,6 +5176,7 @@ impl<'a> FnAnalyzer<'a> {
                         has_buried_volatile,
                         passing,
                         cpp_spelling,
+                        declared_cpp,
                         declared,
                     },
                 )
@@ -5260,6 +5614,7 @@ impl<'a> FnAnalyzer<'a> {
                 let pointee_was_volatile_rvalue_reference =
                     pointee_was_volatile && returns_rvalue_reference;
                 let was_const = annotated_type.is_const;
+                let declared_cpp = TypeConverter::declared_cpp_type(&annotated_type);
                 let declared = signature_check::declared_type(&annotated_type, |name| {
                     self.type_converter.is_canonical_specialization(name)
                 });
@@ -5348,9 +5703,10 @@ impl<'a> FnAnalyzer<'a> {
                         placement_param_needed: None,
                         declared,
                         returned_instantiation: None,
+                        declared_cpp: None,
                     });
                 }
-                match ty {
+                let mut analysis = match ty {
                     Type::Path(p)
                         if !self
                             .pod_safe_types
@@ -5462,9 +5818,12 @@ impl<'a> FnAnalyzer<'a> {
                             placement_param_needed: None,
                             declared,
                             returned_instantiation,
+                            declared_cpp: None,
                         }
                     }
-                }
+                };
+                analysis.declared_cpp = declared_cpp;
+                analysis
             }
         })
     }
@@ -6122,6 +6481,14 @@ impl HidingKey {
     }
 }
 
+/// How an import's shim calls the base member: by name, or through a pointer
+/// to member of the member's own type, which an overload set needs.
+#[derive(Clone, Copy)]
+enum BaseCall {
+    ByName,
+    ThroughTypedPointer,
+}
+
 /// The base class member `fun`, as a function reached through a derived class
 /// which inherits it, or which named it in a `using Base::foo;`.
 ///
@@ -6134,9 +6501,10 @@ impl HidingKey {
 /// which does not sit at offset zero within the derived class.
 ///
 /// `through_base` names the base to make the call through - its name, the C++
-/// spelling the cast writes and the receiver's constness - for a caller which
-/// wants the member settled rather than looked up on the receiver: see
-/// [`CppFunctionBody::BaseClassMethodCall`]. A `using Base::foo;` passes
+/// spelling the cast writes, the receiver's constness and how the call names
+/// the member - for a caller which wants the member settled rather than looked
+/// up on the receiver: see [`CppFunctionBody::BaseClassMethodCall`] and
+/// [`CppFunctionBody::InheritedOverloadCall`]. A `using Base::foo;` passes
 /// `None` unless the importer declares the name too, since the point of one
 /// may be a base, or a member, which the shim is not allowed to name.
 fn import_member_into(
@@ -6144,7 +6512,7 @@ fn import_member_into(
     visibility: CppVisibility,
     base_method: &ApiName,
     fun: &FuncToConvert,
-    through_base: Option<(&QualifiedName, &str, &ReceiverMutability)>,
+    through_base: Option<(&QualifiedName, &str, &ReceiverMutability, BaseCall)>,
 ) -> (ApiName, Box<FuncToConvert>) {
     // The importer's name in front of the base method's whole bindgen name,
     // which already names the base: this only has to be unique and to be an
@@ -6171,12 +6539,21 @@ fn import_member_into(
     fun.special_member = None;
     fun.synthetic_cpp = Some((
         match through_base {
-            Some((base, base_cpp_spelling, receiver_mutability)) => {
+            Some((base, base_cpp_spelling, receiver_mutability, BaseCall::ByName)) => {
                 CppFunctionBody::BaseClassMethodCall {
                     base: base.clone(),
                     base_cpp_spelling: base_cpp_spelling.to_string(),
                     method: base_method.cpp_name(),
                     receiver_mutability: *receiver_mutability,
+                }
+            }
+            Some((base, base_cpp_spelling, receiver_mutability, BaseCall::ThroughTypedPointer)) => {
+                CppFunctionBody::InheritedOverloadCall {
+                    base: base.clone(),
+                    base_cpp_spelling: base_cpp_spelling.to_string(),
+                    method: base_method.cpp_name(),
+                    receiver_mutability: *receiver_mutability,
+                    signature: None,
                 }
             }
             None => CppFunctionBody::FunctionCall(Namespace::new(), base_method.cpp_name()),
@@ -6388,6 +6765,108 @@ fn cpp_signature(
         CppRefQualifier::RValue => " &&",
     };
     Some(format!("{cpp_name}({params}){constness}{reference}"))
+}
+
+/// The doc comment on a member of a base's overload set imported onto a
+/// deriving class: which declaration it binds, and where that is.
+fn inherited_overload_doc(
+    cpp_original_name: Option<&CppOriginalName>,
+    params: &[ArgumentAnalysis],
+    receiver: Option<ReceiverMutability>,
+    ref_qualifier: CppRefQualifier,
+    base: &str,
+) -> Vec<Attribute> {
+    let Some(cpp_name) = cpp_original_name.map(CppOriginalName::for_validation) else {
+        return Vec::new();
+    };
+    let declaration = cpp_signature(cpp_name, params, receiver, ref_qualifier)
+        .unwrap_or_else(|| cpp_name.to_string());
+    make_doc_attrs(format!(
+        " C++: overload `{declaration}`, inherited from `{base}`."
+    ))
+}
+
+/// The type of member function `fun` as C++ declares it, for a pointer to
+/// member of exactly that type: each part spelled from what conversion kept of
+/// the declaration, every name qualified from the global namespace.
+///
+/// Refused wherever conversion did not keep all of it: a top-level `const` or
+/// `volatile` on the return type, a `volatile` the converted type drops, a
+/// parameter which was not converted. Also for what such a pointer cannot
+/// reach or carry: a `volatile` or `&&`-qualified member, a variadic one, one
+/// with an explicit object parameter.
+fn member_signature(
+    fun: &FuncToConvert,
+    param_details: &[ArgumentAnalysis],
+    receiver_mutability: Option<ReceiverMutability>,
+    ret: &ReturnTypeAnalysis,
+    spell: impl Fn(&DeclaredCppType) -> Option<String>,
+) -> Result<MemberSignature, InexactSignature> {
+    if fun.explicit_object {
+        return Err(InexactSignature::ExplicitObject);
+    }
+    let receiver = receiver_mutability.ok_or(InexactSignature::NoReceiver)?;
+    if fun.is_volatile {
+        return Err(InexactSignature::VolatileMember);
+    }
+    if matches!(fun.ref_qualifier, CppRefQualifier::RValue) {
+        return Err(InexactSignature::RValueQualified);
+    }
+    if fun.variadic {
+        return Err(InexactSignature::Variadic);
+    }
+    if ret.was_const || ret.was_volatile {
+        return Err(InexactSignature::QualifiedReturn);
+    }
+    let params: Vec<&ArgumentAnalysis> = param_details
+        .iter()
+        .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+        .collect();
+    // `this` is the one input which is not a parameter.
+    if params.len() + 1 != fun.inputs.len() {
+        return Err(InexactSignature::UnconvertedParameter);
+    }
+    let exact = |ty: Option<&DeclaredCppType>, what: String| {
+        ty.and_then(|ty| {
+            let spelled = conversion_names::globally_qualified(&spell(ty)?)?;
+            Some((ty.clone(), spelled))
+        })
+        .ok_or(InexactSignature::Unspellable(what))
+    };
+    // No conversion is `void`.
+    let (ret, spelled_ret) = match ret.conversion {
+        None => (None, "void".to_string()),
+        Some(_) => {
+            let (ty, spelled) = exact(ret.declared_cpp.as_ref(), "return type".to_string())?;
+            (Some(ty), spelled)
+        }
+    };
+    let (params, spelled_params): (Vec<_>, Vec<_>) = params
+        .iter()
+        .enumerate()
+        .map(|(index, param)| {
+            exact(
+                param.declared_cpp.as_ref(),
+                format!("parameter {}", index + 1),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .unzip();
+    let is_const = matches!(receiver, ReceiverMutability::Const);
+    let lvalue_ref_qualified = matches!(fun.ref_qualifier, CppRefQualifier::LValue);
+    Ok(MemberSignature {
+        ret,
+        params,
+        is_const,
+        lvalue_ref_qualified,
+        spelled: format!(
+            "{spelled_ret} ({}){}{}",
+            spelled_params.join(", "),
+            if is_const { " const" } else { "" },
+            if lvalue_ref_qualified { " &" } else { "" },
+        ),
+    })
 }
 
 /// The Rust name a note left in place of a C++ member would take, or `None`

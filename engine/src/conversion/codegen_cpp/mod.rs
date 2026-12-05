@@ -33,6 +33,7 @@ use itertools::Itertools;
 use std::borrow::Cow;
 use type_to_cpp::CppNameMap;
 
+use crate::conversion::analysis::fun::conversion_names::globally_qualified;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
@@ -1894,6 +1895,70 @@ impl<'a> CppCodeGenerator<'a> {
                     format!(
                         "static_cast<{constness}{base}&>({receiver}).{}({arg_list})",
                         id.to_string_for_cpp_generation()
+                    ),
+                    "".to_string(),
+                    false,
+                )
+            }
+            // The pointer's type is the member's own as C++ declares it, so
+            // taking the address selects exactly that member or fails to
+            // compile, whatever else of its name the base declares. Every name
+            // is qualified from the global namespace, so neither class's scope
+            // decides what one means.
+            CppFunctionBody::InheritedOverloadCall {
+                base: base_name,
+                base_cpp_spelling,
+                method,
+                receiver_mutability,
+                signature,
+            } => {
+                let signature =
+                    signature
+                        .as_ref()
+                        .ok_or(ConvertErrorFromCpp::InheritedOverloadInexact(
+                            "its signature was not analyzed".to_string(),
+                        ))?;
+                let spell = |ty| {
+                    let spelled = self.original_name_map.declared_type_to_cpp(ty)?;
+                    globally_qualified(&spelled).ok_or_else(|| {
+                        ConvertErrorFromCpp::InheritedOverloadInexact(format!(
+                            "autocxx cannot write `{spelled}` exactly"
+                        ))
+                    })
+                };
+                let ret = match &signature.ret {
+                    Some(ty) => spell(ty)?,
+                    None => "void".to_string(),
+                };
+                let params = signature
+                    .params
+                    .iter()
+                    .map(spell)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join(", ");
+                let ns = base_name.get_namespace();
+                let base = match base_cpp_spelling.strip_prefix(&format!("{ns}::")) {
+                    Some(class) if !ns.is_empty() => self.original_name_map.in_namespace(ns, class),
+                    _ => base_cpp_spelling.clone(),
+                };
+                let constness = if signature.is_const { " const" } else { "" };
+                let ref_qualifier = if signature.lvalue_ref_qualified {
+                    " &"
+                } else {
+                    ""
+                };
+                callee_declaration = format!(
+                    "{ret} (::{base}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{base}::{}; ",
+                    method.to_string_for_cpp_generation()
+                );
+                let receiver = receiver.expect("an inherited overload call with no receiver");
+                let cast_constness = match receiver_mutability {
+                    ReceiverMutability::Const => "const ",
+                    ReceiverMutability::Mutable => "",
+                };
+                (
+                    format!(
+                        "(static_cast<{cast_constness}::{base}&>({receiver}).*{TYPED_CALLEE})({arg_list})"
                     ),
                     "".to_string(),
                     false,
