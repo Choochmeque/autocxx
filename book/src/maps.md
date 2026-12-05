@@ -658,7 +658,6 @@ These are the reasons you will meet for the methods other than `new`:
 | A class mapped type no `movable!` names | `try_insert` and `insert_or_assign` |
 | An abstract mapped class, or one with no destructor autocxx may call | `try_insert`, `insert_or_assign` and `erase` |
 | A mapped class taken from another block with `extern_cpp_type!` | `try_insert`, `insert_or_assign` and `erase` |
-| An enum key or mapped type taken from another block with `extern_cpp_type!` | the methods taking a key and `iter` |
 | A map as the mapped type | `try_insert` and `insert_or_assign` |
 | An inner map C++ cannot destroy | `erase` |
 | A `char`, pointer, `std::vector`, `std::pair` or `const` mapped type | the methods taking a key and `iter` |
@@ -869,9 +868,13 @@ function of the first block takes. `get`, `index_mut`, `iter` and
 how C++ moves or destroys the class, which the importing block does not. Insert
 into maps in the block which generates the class, with its `movable!`.
 
-An enum imported this way, as the key or the mapped type, leaves the map
-neither the methods taking a key nor `iter`. Copying an enum out and checking
-it needs the enum generated in the map's block, as does comparing enum keys.
+An enum imported this way, as the key or the mapped type, works as one the
+block generates, `new` included: the map copies it out and checks it, as
+[Enum keys and values](#enum-keys-and-values) describes. The variants
+and the underlying type autocxx checks against come from the map's block's
+headers, while the Rust type is the other block's. Both blocks must therefore
+see the same definition of the enum, as `extern_cpp_type!` always requires of
+the type it imports.
 
 `exclude_impls!()` in the second block, with no import, also links. That block
 then generates no `UniquePtr` or `CxxVector` support for any type. Its map
