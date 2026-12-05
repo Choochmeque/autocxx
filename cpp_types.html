@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-ae08a89f.js";
+            window.path_to_searchindex_js = "searchindex-98ae8630.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -557,6 +557,36 @@ fn main() {
     ffi::drink(&amp;nicer_than_it_sounds);
 }
 </code></pre>
+<h3 id="in-several-include_cpp-blocks"><a class="header" href="#in-several-include_cpp-blocks">In several <code>include_cpp!</code> blocks</a></h3>
+<p>Several <code>include_cpp!</code> blocks may each bind the same instantiation, by value,
+by reference or in a <code>UniquePtr</code>. So may they each bind the same holder: a
+<code>std::unique_ptr</code>, <code>std::shared_ptr</code> or <code>std::weak_ptr</code> of a <code>const</code> type, a
+<code>std::vector</code> of pointers or a <a href="#your-own-smart-pointers"><code>smart_pointer!</code></a>
+template. Each block names its own copy of the type’s <code>UniquePtr</code>, <code>SharedPtr</code>
+and <code>WeakPtr</code> support and of a holder’s helpers, so the crate links. Each block
+also declares a Rust type of its own:
+<code>ffi::IntRange</code> and <code>ffi2::IntRange</code> are distinct types for one C++ type.</p>
+<p>A <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a>
+type is the exception. Its bridge names it by the name the directive gives it,
+so a <code>#[cxx::bridge]</code> of your own can declare <code>type Boba = crate::ffi::Boba;</code>.
+Write the directive in one block only: the same <code>concrete!</code> in two blocks
+defines the type’s support twice, which GNU ld, lld and the MSVC linker reject.
+Another block which reaches that instantiation without the directive binds a
+copy of its own under autocxx’s name.</p>
+<p>To name an instantiation from a bridge of your own, give it a name with
+<code>concrete!</code>. The name autocxx generates for one, such as
+<code>Interval_int_AutocxxConcrete</code>, is not the name its bridge declares it by,
+so <code>type Interval_int_AutocxxConcrete = crate::ffi::Interval_int_AutocxxConcrete;</code>
+in your own <code>#[cxx::bridge]</code> fails to compile with a type mismatch on
+<code>ExternType::Id</code>.</p>
+<p>Blocks with identical contents, <code>name!</code> included, still name their copies alike
+and collide; that can only happen in two modules or two crates.</p>
+<p><code>extern_cpp_type!</code> cannot take a typedef of an instantiation from another
+block: <code>using IntRange = Range&lt;int&gt;;</code> is a Rust alias of the instantiation’s
+type, whose bridge names it after the instantiation, so the second block’s
+declaration fails to compile with a type mismatch on <code>ExternType::Id</code>. Bind
+the instantiation in each block instead. A typedef named in
+<a href="iteration.html"><code>iterable!</code></a> is a type of its own and may be taken this way.</p>
 <h3 id="templates-bindgen-writes-without-some-of-their-parameters"><a class="header" href="#templates-bindgen-writes-without-some-of-their-parameters">Templates bindgen writes without some of their parameters</a></h3>
 <p>bindgen writes a class template instantiation with only the template
 parameters it found used. For a template where it drops some, autocxx names a
