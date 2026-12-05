@@ -68372,8 +68372,8 @@ fn test_block_functions_leaves_no_subclass_items() {
 /// autocxx numbers overloads `get`, `get1`, `get2`, and the generated code
 /// says nothing about which C++ declaration each one came from - the book's
 /// own verdict is that this is "essentially awful without rust-analyzer IDE
-/// support", and an IDE shows doc comments. So each renamed function carries
-/// one naming the C++ declaration behind it.
+/// support", and an IDE shows doc comments. So each overload carries one
+/// giving the C++ signature behind it, and a numbered one its position too.
 #[test]
 fn test_numbered_overloads_say_which_cpp_declaration_they_are() {
     let hdr = indoc! {"
@@ -68398,23 +68398,23 @@ fn test_numbered_overloads_say_which_cpp_declaration_they_are() {
         None,
         Some(make_checks(vec![
             make_string_finder(vec![
-                "\" C++: `get`, declaration 2 of that name, counting in the order autocxx met them.\""
+                "\" C++: overload `get() const`.\"".to_string(),
+                "\" C++: overload `get(uint32_t) const`, declaration 2 of that name, counting in the order autocxx met them.\""
                     .to_string(),
-                "\" C++: `get`, declaration 3 of that name, counting in the order autocxx met them.\""
+                "\" C++: overload `get(uint32_t, uint32_t) const`, declaration 3 of that name, counting in the order autocxx met them.\""
                     .to_string(),
             ]),
-            // The first `get` keeps its C++ name, so there is nothing to say
-            // about it and nothing is said.
-            make_string_absence_finder(vec![
-                "\" C++: `get`, declaration 1 of that name".to_string()
-            ]),
+            // The first `get` keeps its C++ name, so it has no number to
+            // explain.
+            make_string_absence_finder(vec!["declaration 1 of that name".to_string()]),
         ])),
         None,
     );
 }
 
 /// Constructors are numbered in the same way and lose even the C++ name doing
-/// it: nothing in `new1` says which `Thing(..)` it calls.
+/// it: nothing in `new1` says which `Thing(..)` it calls. Each carries its
+/// signature.
 #[test]
 fn test_numbered_constructors_say_which_cpp_declaration_they_are() {
     let hdr = indoc! {"
@@ -68441,10 +68441,11 @@ fn test_numbered_constructors_say_which_cpp_declaration_they_are() {
         None,
         Some(make_checks(vec![
             make_string_finder(vec![
-                "\" C++: constructor 2 of `Thing`, counting in the order autocxx met them.\""
+                "\" C++: constructor `Thing()`.\"".to_string(),
+                "\" C++: constructor `Thing(uint32_t)`, constructor 2 of `Thing`, counting in the order autocxx met them.\""
                     .to_string(),
             ]),
-            // A lone `new` would be the only constructor there is, and the
+            // `new` keeps its name and has no number to explain, and the
             // implicit copy and move constructors autocxx synthesizes have no
             // C++ declaration to point at.
             make_string_absence_finder(vec!["\" C++: constructor 1 of".to_string()]),
@@ -68515,6 +68516,87 @@ fn test_keyword_rename_colliding_with_a_genuine_name_is_not_called_an_overload()
                 "of that name".to_string(),
                 "\" C++: constructor".to_string(),
             ]),
+        ])),
+        None,
+    );
+}
+
+/// Every member of an overload set says which C++ signature it binds, the one
+/// which kept its name included: free functions, methods, static methods and
+/// constructors, through a const and a mutable reference, a pointer and an
+/// rvalue reference.
+#[test]
+fn test_overloads_say_which_cpp_signature_they_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Key { uint32_t k; };
+        class Finder {
+        public:
+            Finder() : a(0) {}
+            Finder(uint32_t x) : a(x) {}
+            uint32_t find(const Key& key) const { return key.k + a; }
+            uint32_t find(const Key& key, uint32_t extra) const { return key.k + extra; }
+            uint32_t find(Key* key) { return key->k; }
+            uint32_t find(Key&& key) { return key.k; }
+            static uint32_t make(uint32_t x) { return x; }
+            static uint32_t make(uint32_t x, int32_t y) { return x + static_cast<uint32_t>(y); }
+            uint32_t single() const { return a; }
+        private:
+            uint32_t a;
+        };
+        namespace ns {
+        inline uint32_t combine(uint32_t x) { return x; }
+        inline uint32_t combine(const Key& key, double scale) {
+            return static_cast<uint32_t>(key.k * scale);
+        }
+        }
+    "};
+    let doc = |text: &str| format!("\" C++: {text}\"");
+    let numbered = |text: &str, position: &str| {
+        format!("\" C++: {text}, {position}, counting in the order autocxx met them.\"")
+    };
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let f = ffi::Finder::new1(1).within_unique_ptr();
+            assert_eq!(f.single(), 1);
+            assert_eq!(ffi::Finder::make1(2, 3), 5);
+            assert_eq!(ffi::ns::combine(4), 4);
+        },
+        quote! {
+            generate!("Finder")
+            generate!("Key")
+            generate!("ns::combine")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                doc("constructor `Finder()`."),
+                numbered(
+                    "constructor `Finder(uint32_t)`",
+                    "constructor 2 of `Finder`",
+                ),
+                doc("overload `find(const Key&) const`."),
+                numbered(
+                    "overload `find(const Key&, uint32_t) const`",
+                    "declaration 2 of that name",
+                ),
+                numbered("overload `find(Key*)`", "declaration 3 of that name"),
+                numbered("overload `find(Key&&)`", "declaration 4 of that name"),
+                doc("overload `make(uint32_t)`."),
+                numbered(
+                    "overload `make(uint32_t, int32_t)`",
+                    "declaration 2 of that name",
+                ),
+                doc("overload `combine(uint32_t)`."),
+                numbered(
+                    "overload `combine(const Key&, double)`",
+                    "declaration 2 of that name",
+                ),
+            ]),
+            // A function C++ declares once has nothing to tell apart.
+            make_string_absence_finder(vec!["`single".to_string()]),
         ])),
         None,
     );
