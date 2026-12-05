@@ -408,7 +408,8 @@ The generated code carries a note where a conversion operator is not bound:
   base.
 
 A private or protected conversion operator, a conversion operator template and
-a conversion operator of a class template are neither bound nor noted. A Rust
+a conversion operator of a class template are neither bound nor noted; a pure
+virtual private or protected one still makes its class abstract. A Rust
 subclass cannot override a virtual conversion operator.
 
 ## Call operators
@@ -473,7 +474,8 @@ The generated code carries a note where a call operator is not bound:
 
 A private or protected call operator, a call operator template (which is what a
 generic lambda has) and a call operator of a class template are neither bound
-nor noted, nor is the call operator of a lambda. A Rust subclass cannot
+nor noted, nor is the call operator of a lambda; a pure virtual private or
+protected one still makes its class abstract. A Rust subclass cannot
 override a virtual call operator.
 
 ## Member function templates
