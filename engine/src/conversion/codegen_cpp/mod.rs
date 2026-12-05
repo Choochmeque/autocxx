@@ -17,7 +17,7 @@ pub(crate) mod type_to_cpp;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
-use crate::conversion::iterables::{IterableOrigin, Iterables};
+use crate::conversion::iterables::{IterableOrigin, Iterables, MutatorShims};
 use crate::conversion::std_containers::Mutator;
 use crate::{
     conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
@@ -709,7 +709,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// The methods changing a container take it as `Pin<&mut>` in Rust and
     /// as a non-const reference here: `try_insert` is `insert` answering
     /// `.second`, so a present key adds no node; a multi container's
-    /// `insert` is `emplace`, its iterator discarded; `erase` answers its
+    /// `insert` is `emplace`, its iterator discarded, a multimap's piecewise,
+    /// a `_str`, `_str_value` or `_str_str_value` twin building the key, the
+    /// mapped value or both in the node from bytes; `erase` answers its
     /// count, or for a unique container whether it was not zero; `clear` is
     /// `clear`. A sequence's `push_back` and `push_front` emplace at that
     /// end. Its `pop_back` and `pop_front` pop there only where `empty()`
@@ -794,6 +796,11 @@ impl<'a> CppCodeGenerator<'a> {
             for (mutator, shim) in &mutation.mutators {
                 let name = &shim.shim;
                 let multi = mutation.container.is_multi();
+                if let (Mutator::Insert, Some((_, string_value))) = (mutator, &mutation.mapped) {
+                    string_keys |= string || *string_value;
+                    lines.extend(multimap_insert_shims(&range, shim, string, *string_value));
+                    continue;
+                }
                 // (returns, parameter, body, str twin's body)
                 let (returns, parameter, body, str_body) = match mutator {
                     Mutator::TryInsert => (
@@ -875,6 +882,13 @@ impl<'a> CppCodeGenerator<'a> {
         ];
         if string_keys {
             headers.extend([Header::System("string"), Header::CxxH]);
+        }
+        if self
+            .iterables
+            .mutations()
+            .any(|(_, mutation)| mutation.mapped.is_some())
+        {
+            headers.extend([Header::System("tuple"), Header::System("utility")]);
         }
         if self
             .iterables
@@ -2851,6 +2865,51 @@ impl<'a> CppCodeGenerator<'a> {
         });
         Ok(())
     }
+}
+
+/// `insert` on the multimap `range`, and its twins taking a Rust string for a
+/// `std::string` key (`string_key`) or mapped value (`string_value`): one
+/// piecewise `emplace`, the key and the mapped value each constructed in the
+/// node from what the shim takes, its iterator discarded.
+fn multimap_insert_shims(
+    range: &str,
+    shims: &MutatorShims,
+    string_key: bool,
+    string_value: bool,
+) -> Vec<String> {
+    let key = if string_key {
+        format!("const {range}::key_type& key")
+    } else {
+        format!("{range}::key_type key")
+    };
+    let value = if string_value {
+        format!("const {range}::mapped_type& value")
+    } else {
+        format!("{range}::mapped_type value")
+    };
+    let str_key = (
+        "::rust::Str autocxx_str".to_string(),
+        "autocxx_str.data(), autocxx_str.size()",
+    );
+    let str_value = (
+        "::rust::Str autocxx_value".to_string(),
+        "autocxx_value.data(), autocxx_value.size()",
+    );
+    let (key, value) = ((key, "key"), (value, "value"));
+    [
+        (Some(&shims.shim), &key, &value),
+        (shims.str_shim.as_ref(), &str_key, &value),
+        (shims.str_value_shim.as_ref(), &key, &str_value),
+        (shims.str_str_value_shim.as_ref(), &str_key, &str_value),
+    ]
+    .into_iter()
+    .filter_map(|(name, (key, key_args), (value, value_args))| {
+        Some(format!(
+            "inline void {}({range}& container, {key}, {value}) noexcept {{ static_cast<void>(container.emplace(::std::piecewise_construct, ::std::forward_as_tuple({key_args}), ::std::forward_as_tuple({value_args}))); }}",
+            name?
+        ))
+    })
+    .collect()
 }
 
 #[cfg(test)]
