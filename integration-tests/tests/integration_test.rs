@@ -33555,6 +33555,327 @@ fn test_keyword_class_in_keyword_namespace() {
     );
 }
 
+/// Builds `hdr` with `generate!` of `classes`, which must fail in C++ with
+/// each of `expected` and none of `absent`. The first error the compiler
+/// reports in autocxx's own header has to be one of autocxx's assertions, so
+/// that it is what the user reads first; some compilers go on to report the
+/// deleted constructor beside it.
+fn assert_copy_or_move_assertion(hdr: &str, classes: &[&str], expected: &[&str], absent: &[&str]) {
+    let err = do_run_test(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(classes, &[], None),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("the C++ build should have failed");
+    let TestError::CppBuild(report) = err else {
+        panic!("expected a C++ build failure");
+    };
+    for text in expected {
+        assert!(report.contains(text), "expected {text:?} in: {report}");
+    }
+    for text in absent {
+        assert!(
+            !report.contains(text),
+            "did not expect {text:?} in: {report}"
+        );
+    }
+    let our_errors: Vec<_> = report
+        .lines()
+        .filter(|line| line.contains("autocxxgen_ffi.h") && line.contains("error"))
+        .collect();
+    assert!(
+        !our_errors.is_empty(),
+        "no error in autocxx's header: {report}"
+    );
+    assert!(
+        our_errors[0].contains("autocxx assumed"),
+        "the first error in autocxx's header is not autocxx's assertion: {}",
+        our_errors[0]
+    );
+}
+
+/// Members of types of the fixtures' own which bindgen writes as a blob of
+/// bytes, whatever the compiler and standard library: a class template with a
+/// non-type parameter is beyond it. `Wide<N>` arrives as an array of bytes,
+/// which autocxx refuses as a field type, and `Narrow<N>` as a single byte,
+/// which it takes for an integer; neither can be copied, and `Narrow<N>` cannot
+/// be moved either.
+const OPAQUE_MEMBERS: &str = indoc! {"
+    struct NoCopy {
+        NoCopy() {}
+        NoCopy(const NoCopy&) = delete;
+        NoCopy(NoCopy&&) {}
+    };
+    struct NoCopyOrMove {
+        NoCopyOrMove() {}
+        NoCopyOrMove(const NoCopyOrMove&) = delete;
+        NoCopyOrMove(NoCopyOrMove&&) = delete;
+    };
+    template <int N> struct Wide { NoCopy held; long long data[N]; };
+    template <int N> struct Narrow { NoCopyOrMove held; };
+"};
+
+fn with_opaque_members(hdr: &str) -> String {
+    format!("{OPAQUE_MEMBERS}{hdr}")
+}
+
+/// A member whose type bindgen could not represent is taken to be copyable
+/// and movable; C++ is asked, and its answer names the class and the
+/// directive which withdraws the copy.
+#[test]
+fn test_member_held_opaquely_without_copy_is_reported() {
+    let hdr = with_opaque_members("class Stream { public: Stream() {} private: Wide<3> held_; };");
+    assert_copy_or_move_assertion(
+        &hdr,
+        &["Stream"],
+        &[
+            "autocxx assumed Stream is copyable, as it does when it cannot see inside one of its members",
+            "block_constructors!",
+            "to stop autocxx generating the copy and move constructors and destructor C++ declares implicitly for Stream",
+            "never destroyed",
+        ],
+        &["autocxx assumed Stream is movable"],
+    );
+}
+
+/// A destructor the header declares stays, so nothing goes undestroyed; and
+/// the implicit default constructor, where autocxx makes one, is withdrawn
+/// with the rest.
+#[test]
+fn test_block_constructors_remedy_says_what_it_withdraws() {
+    let declared_destructor = with_opaque_members(
+        "class Stream { public: Stream() {} ~Stream() {} private: Wide<3> held_; };",
+    );
+    assert_copy_or_move_assertion(
+        &declared_destructor,
+        &["Stream"],
+        &["to stop autocxx generating the copy and move constructors C++ declares implicitly for Stream; what the header declares stays."],
+        &["never destroyed", "default, copy"],
+    );
+    let nothing_declared = with_opaque_members("class Stream { Wide<3> held_; };");
+    assert_copy_or_move_assertion(
+        &nothing_declared,
+        &["Stream"],
+        &[
+            "to stop autocxx generating the default, copy and move constructors and destructor C++ declares implicitly for Stream",
+            "never destroyed",
+        ],
+        &[],
+    );
+}
+
+/// The same for a member which can be neither copied nor moved, and which
+/// bindgen writes as a single byte autocxx takes for an integer.
+#[test]
+fn test_member_held_opaquely_without_move_is_reported() {
+    let hdr =
+        with_opaque_members("class Counter { public: Counter() {} private: Narrow<3> held_; };");
+    assert_copy_or_move_assertion(
+        &hdr,
+        &["Counter"],
+        &[
+            "autocxx assumed Counter is copyable",
+            "autocxx assumed Counter is movable",
+        ],
+        &[],
+    );
+}
+
+/// A copy constructor the header declares `= default`, which C++ deletes for
+/// such a member: no directive removes it, and the message says so.
+#[test]
+fn test_defaulted_copy_over_member_held_opaquely_is_reported() {
+    let hdr = with_opaque_members(indoc! {"
+        class Stream {
+        public:
+            Stream() {}
+            Stream(const Stream&) = default;
+            Stream(Stream&&) = default;
+        private:
+            Wide<3> held_;
+        };
+    "});
+    assert_copy_or_move_assertion(
+        &hdr,
+        &["Stream"],
+        &[
+            "autocxx assumed Stream is copyable",
+            "The header declares this copy constructor of Stream",
+        ],
+        &["block_constructors!"],
+    );
+}
+
+/// A base class holding such a member deletes the derived class's copy too.
+#[test]
+fn test_base_with_member_held_opaquely_is_reported() {
+    let hdr = with_opaque_members(indoc! {"
+        class Base { public: Base() {} private: Narrow<3> held_; };
+        class Derived : public Base { public: Derived() {} };
+    "});
+    assert_copy_or_move_assertion(
+        &hdr,
+        &["Derived"],
+        &["autocxx assumed Derived is copyable"],
+        &[],
+    );
+}
+
+/// A move constructor taking `const T&&` beside a deleted `T(T&&)`: the
+/// wrapper moves from a `const T`, so that is the constructor asked about.
+#[test]
+fn test_const_rvalue_move_constructor_beside_deleted_move() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct T {
+            T() : v(1) {}
+            T(const T& o) : v(o.v + 10) {}
+            T(T&&) = delete;
+            T(const T&& o) : v(o.v + 100) {}
+            ~T() {}
+            uint32_t v;
+        };
+        inline uint32_t get(const T& t) { return t.v; }
+    "};
+    let rs = quote! {
+        let t = ffi::T::new().within_unique_ptr();
+        moveit! { let copied = autocxx::moveit::new::copy(&*t); }
+        assert_eq!(ffi::get(&copied), 11);
+        moveit! { let moved = autocxx::moveit::new::mov(t); }
+        assert_eq!(ffi::get(&moved), 101);
+    };
+    run_test("", hdr, rs, &["T", "get"], &[]);
+}
+
+/// A `[[deprecated]]` copy constructor, which the wrapper calls through the
+/// helper that names it only where C++ can call it, binds without warning.
+#[test]
+fn test_deprecated_copy_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct D {
+            D() : v(1) {}
+            [[deprecated(\"x\")]] D(const D& o) : v(o.v + 1) {}
+            ~D() {}
+            uint32_t v;
+        };
+        inline uint32_t get(const D& d) { return d.v; }
+    "};
+    let rs = quote! {
+        let d = ffi::D::new().within_unique_ptr();
+        moveit! { let copied = autocxx::moveit::new::copy(&*d); }
+        assert_eq!(ffi::get(&copied), 2);
+    };
+    run_test("", hdr, rs, &["D", "get"], &[]);
+}
+
+/// The directive the message names: the class binds, keeping the constructor
+/// the header declares and its methods.
+#[test]
+fn test_member_held_opaquely_without_copy_with_block_constructors() {
+    let hdr = with_opaque_members(indoc! {"
+        #include <cstdint>
+        class Stream {
+        public:
+            Stream() : v_(12) {}
+            explicit Stream(uint32_t v) : v_(v) {}
+            uint32_t next() { return v_++; }
+        private:
+            Wide<3> held_;
+            uint32_t v_;
+        };
+    "});
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let mut s = ffi::Stream::new().within_unique_ptr();
+            assert_eq!(s.pin_mut().next(), 12);
+            assert_eq!(s.pin_mut().next(), 13);
+            let mut t = ffi::Stream::new1(7).within_unique_ptr();
+            assert_eq!(t.pin_mut().next(), 7);
+        },
+        quote! {
+            generate!("Stream")
+            block_constructors!("Stream")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Members bindgen cannot represent but C++ can copy leave the class
+/// copyable, and its copies are copies.
+#[test]
+fn test_members_held_opaquely_with_copy_stay_copyable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <map>
+        #include <memory>
+        #include <set>
+        #include <string>
+        class Held {
+        public:
+            Held() : name_(\"n\"), shared_(std::make_shared<uint32_t>(4)) {
+                set_.insert(1);
+                map_[2] = 3;
+                fn_ = [] { return 5u; };
+            }
+            uint32_t total() const {
+                return static_cast<uint32_t>(set_.size()) + map_.at(2) + *shared_ + fn_()
+                    + static_cast<uint32_t>(name_.size());
+            }
+            void clear() { set_.clear(); }
+        private:
+            std::set<uint32_t> set_;
+            std::map<uint32_t, uint32_t> map_;
+            std::string name_;
+            std::shared_ptr<uint32_t> shared_;
+            std::function<uint32_t()> fn_;
+        };
+    "};
+    let rs = quote! {
+        let mut h = ffi::Held::new().within_unique_ptr();
+        moveit! { let copied = autocxx::moveit::new::copy(&*h); }
+        h.pin_mut().clear();
+        assert_eq!(h.total(), 13);
+        assert_eq!(copied.total(), 14);
+        moveit! { let moved = autocxx::moveit::new::mov(copied); }
+        assert_eq!(moved.total(), 14);
+    };
+    run_test("", hdr, rs, &["Held"], &[]);
+}
+
+/// A move-only member keeps the class movable and not copyable, as before.
+#[test]
+fn test_move_only_member_stays_movable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        class Owner {
+        public:
+            Owner() : p_(new uint32_t(9)) {}
+            uint32_t get() const { return p_ ? *p_ : 0; }
+        private:
+            std::unique_ptr<uint32_t> p_;
+        };
+    "};
+    let rs = quote! {
+        let o = ffi::Owner::new().within_unique_ptr();
+        moveit! { let moved = autocxx::moveit::new::mov(o); }
+        assert_eq!(moved.get(), 9);
+    };
+    run_test("", hdr, rs, &["Owner"], &[]);
+}
+
 #[test]
 fn test_doc_passthru() {
     let hdr = indoc! {"

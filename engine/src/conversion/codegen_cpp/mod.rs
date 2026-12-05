@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+mod construct_if_prelude;
 mod destroy_prelude;
 mod function_wrapper_cpp;
 mod move_or_copy_prelude;
@@ -43,8 +44,8 @@ use super::{
             function_wrapper::{
                 CppExceptionSpecification, CppFunction, CppFunctionBody, RECEIVER_ARG_NAME,
             },
-            CheckedPosition, DeclaredType, FnPhase, PodAndDepAnalysis, Position, SignatureCheck,
-            SignatureCheckTarget, SubclassAnalysis,
+            CheckedPosition, DeclaredType, FnKind, FnPhase, PodAndDepAnalysis, Position,
+            SignatureCheck, SignatureCheckTarget, SubclassAnalysis, TraitMethodKind,
         },
         pod::PodAnalysis,
     },
@@ -58,7 +59,7 @@ use super::{
     parse::CppRefQualifier,
     ConvertErrorFromCpp, CppCodegenInputs, CppEffectiveName,
 };
-use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
+use crate::vendored_bindgen::callbacks::{SpecialMemberKind, Visibility as CppVisibility};
 
 static GENERATED_FILE_HEADER: &str =
     "// Generated using autocxx - do not edit directly.\n// @generated.\n\n";
@@ -93,6 +94,32 @@ static LAYOUT_REMEDY: &str = "Both read the same declarations, so they were told
 ///
 /// clang defines `__GNUC__` and honours `#pragma GCC diagnostic`, so the two
 /// arms between them cover every compiler autocxx generates for.
+/// The implicitly declared default constructors and destructors autocxx
+/// synthesizes, by class.
+fn synthesized_members(apis: &ApiVec<FnPhase>) -> HashMap<QualifiedName, SynthesizedMembers> {
+    let mut members: HashMap<QualifiedName, SynthesizedMembers> = HashMap::new();
+    for api in apis.iter() {
+        let Api::Function { fun, analysis, .. } = api else {
+            continue;
+        };
+        if !matches!(fun.provenance, Provenance::SynthesizedOther) {
+            continue;
+        }
+        let (FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. }) =
+            &analysis.kind
+        else {
+            continue;
+        };
+        let entry = members.entry(impl_for.clone()).or_default();
+        match fun.special_member {
+            Some(SpecialMemberKind::DefaultConstructor) => entry.default_constructor = true,
+            Some(SpecialMemberKind::Destructor) => entry.destructor = true,
+            _ => {}
+        }
+    }
+    members
+}
+
 fn silence_deprecation(code: String) -> String {
     format!(
         "{}\n{code}\n{}",
@@ -201,6 +228,7 @@ enum Header {
     CxxgenH,
     NewDeletePrelude,
     MoveOrCopyPrelude,
+    ConstructIfPrelude,
     DestroyPrelude,
     StringViewPrelude,
 }
@@ -227,6 +255,7 @@ impl Header {
             }
             Header::NewDeletePrelude => new_and_delete_prelude::NEW_AND_DELETE_PRELUDE.to_string(),
             Header::MoveOrCopyPrelude => move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string(),
+            Header::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
             Header::DestroyPrelude => destroy_prelude::destroy_prelude(),
             Header::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
         }
@@ -278,6 +307,16 @@ pub(crate) struct CppCodeGenerator<'a> {
     iterables: &'a Iterables,
     /// See [`holders_named_per_bridge`].
     holders_named_per_bridge: HashSet<QualifiedName>,
+    /// Each class's implicitly declared special members which autocxx
+    /// synthesizes, and which `block_constructors!` would withdraw.
+    synthesized_members: HashMap<QualifiedName, SynthesizedMembers>,
+}
+
+/// Which of a class's implicitly declared special members autocxx synthesizes.
+#[derive(Default)]
+struct SynthesizedMembers {
+    default_constructor: bool,
+    destructor: bool,
 }
 
 struct SubclassFunction<'a> {
@@ -359,6 +398,7 @@ impl<'a> CppCodeGenerator<'a> {
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
             holders_named_per_bridge: holders_named_per_bridge(apis),
+            synthesized_members: synthesized_members(apis),
         };
         // These have to come first: everything else may refer to them, and the
         // type definitions are emitted in the order they're pushed.
@@ -704,6 +744,7 @@ impl<'a> CppCodeGenerator<'a> {
                             cpp_wrapper: Some(cpp_wrapper),
                             ignore_reason: Ok(_),
                             externally_callable: true,
+                            kind,
                             ..
                         },
                     fun,
@@ -715,7 +756,11 @@ impl<'a> CppCodeGenerator<'a> {
                             .or_default()
                             .push(&details.cpp_impl);
                     }
-                    self.generate_cpp_function(cpp_wrapper)?
+                    match self.assert_copy_or_move_constructible(kind, &fun.provenance, cpp_wrapper)
+                    {
+                        Some(guarded) => self.generate_cpp_function(&guarded)?,
+                        None => self.generate_cpp_function(cpp_wrapper)?,
+                    }
                 }
                 Api::ConcreteType {
                     rs_definition,
@@ -1160,6 +1205,77 @@ impl<'a> CppCodeGenerator<'a> {
         })
     }
 
+    /// Ask C++ whether the class a copy or move constructor wrapper builds can
+    /// be built that way, and say why autocxx thought so where it cannot.
+    ///
+    /// autocxx decides which special members a class has from its members,
+    /// and a member whose type bindgen could not represent arrives as a blob
+    /// of bytes, which it takes to be copyable and movable. Where the member
+    /// is neither, C++ deletes the class's copy or move constructor, and the
+    /// wrapper would fail to compile with nothing to say what to do. Returns
+    /// the wrapper rewritten to assert that C++ can build the class from the
+    /// very argument it passes, and to name the constructor only where it can,
+    /// so that the assertion is the one error.
+    fn assert_copy_or_move_constructible(
+        &self,
+        kind: &FnKind,
+        provenance: &Provenance,
+        cpp_wrapper: &CppFunction,
+    ) -> Option<CppFunction> {
+        let FnKind::TraitMethod {
+            kind: method_kind,
+            impl_for,
+            ..
+        } = kind
+        else {
+            return None;
+        };
+        let (member, able, verb) = match method_kind {
+            TraitMethodKind::CopyConstructor => ("copy", "copyable", "copied"),
+            TraitMethodKind::MoveConstructor => ("move", "movable", "moved"),
+            _ => return None,
+        };
+        let CppFunctionBody::PlacementNew(ns, id) = &cpp_wrapper.payload else {
+            return None;
+        };
+        let cpp_name = self.original_name_map.map(impl_for);
+        let remedy = if matches!(provenance, Provenance::Bindgen) {
+            format!(
+                "The header declares this {member} constructor of {cpp_name}, and C++ cannot call it here: one declared `= default` is deleted where a member cannot be {verb}. No directive removes a constructor the header declares: the declaration has to go, or {cpp_name} has to be left out of the bindings."
+            )
+        } else {
+            let synthesized = self.synthesized_members.get(impl_for);
+            let default_constructor = synthesized.is_some_and(|s| s.default_constructor);
+            let destructor = synthesized.is_some_and(|s| s.destructor);
+            let withdrawn = match (default_constructor, destructor) {
+                (false, false) => "copy and move constructors",
+                (true, false) => "default, copy and move constructors",
+                (false, true) => "copy and move constructors and destructor",
+                (true, true) => "default, copy and move constructors and destructor",
+            };
+            let not_destroyed = if destructor {
+                format!(" A {cpp_name} Rust owns outside a UniquePtr is then never destroyed.")
+            } else {
+                String::new()
+            };
+            format!(
+                "Write block_constructors!(\\\"{}\\\") to stop autocxx generating the {withdrawn} C++ declares implicitly for {cpp_name}; what the header declares stays.{not_destroyed}",
+                impl_for.to_cpp_name()
+            )
+        };
+        let also = if member == "move" {
+            " A class C++ cannot move also fails in the std::vector support cxx generates for it, which no directive turns off."
+        } else {
+            ""
+        };
+        let message = format!(
+            "autocxx assumed {cpp_name} is {able}, as it does when it cannot see inside one of its members, and C++ says it is not. {remedy}{also}"
+        );
+        let mut guarded = cpp_wrapper.clone();
+        guarded.payload = CppFunctionBody::PlacementNewIf(ns.clone(), id.clone(), message);
+        Some(guarded)
+    }
+
     fn generate_string_constructor(&mut self) {
         let makestring_name = generated_names::make_string_function(self.config);
         let declaration = Some(format!("inline std::unique_ptr<std::string> {makestring_name}(::rust::Str str) {{ return std::make_unique<std::string>(std::string(str)); }}"));
@@ -1372,6 +1488,7 @@ impl<'a> CppCodeGenerator<'a> {
         // Whether we emit a global placement new, and therefore need <new> for
         // its declaration.
         let mut need_placement_new = false;
+        let mut need_construct_if = false;
         // Whether we call `autocxx_destroyer`, and therefore need its definition.
         let mut need_destroy = false;
         // The declaration of the typed pointer a call goes through, for the
@@ -1405,6 +1522,23 @@ impl<'a> CppCodeGenerator<'a> {
                 need_placement_new = true;
                 (
                     format!("::new ({}) {}({})", receiver.unwrap(), ty_id, arg_list),
+                    "".to_string(),
+                    false,
+                )
+            }
+            CppFunctionBody::PlacementNewIf(ns, id, message) => {
+                let ty_id = self.namespaced_name(&QualifiedName::new(ns, id.clone()));
+                need_placement_new = true;
+                need_construct_if = true;
+                // The argument exactly as the constructor is given it, so that
+                // its constness and value category pick the same constructor.
+                let constructible =
+                    format!("::std::is_constructible<{ty_id}, decltype(({arg_list}))>::value");
+                (
+                    format!(
+                        "static_assert({constructible}, \"{message}\"); ::autocxx_construct_if<{constructible}>::construct<{ty_id}>({}, {arg_list})",
+                        receiver.unwrap()
+                    ),
                     "".to_string(),
                     false,
                 )
@@ -1675,6 +1809,11 @@ impl<'a> CppCodeGenerator<'a> {
         let mut headers = vec![Header::System("memory")];
         if need_placement_new {
             headers.push(Header::System("new"));
+        }
+        if need_construct_if {
+            headers.push(Header::System("type_traits"));
+            headers.push(Header::System("utility"));
+            headers.push(Header::ConstructIfPrelude);
         }
         if need_destroy {
             headers.push(Header::DestroyPrelude);

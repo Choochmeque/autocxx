@@ -759,6 +759,10 @@ pub(crate) enum CppFunctionBody {
     VariableRead(QualifiedName),
     StaticMethodCall(Namespace, Ident, CppEffectiveName),
     PlacementNew(Namespace, Ident),
+    /// [`Self::PlacementNew`], asserting with the message that C++ can build
+    /// the type from the argument, and naming the constructor only where it
+    /// can: see `construct_if_prelude`.
+    PlacementNewIf(Namespace, Ident, String),
     ConstructSuperclass(QualifiedName),
     Cast,
     Destructor,
