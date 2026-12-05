@@ -1627,3 +1627,185 @@ mod alias_written_arguments_naming_the_specialization_tests {
         assert!(rs.contains("pubtypetagged=root::W<root::Count>;"), "{rs}");
     }
 }
+
+#[cfg(test)]
+mod function_signature_marker_tests {
+    //! bindgen's marker on an instantiation whose only template argument is a
+    //! function type, on both of the paths bindgen takes for one: where the
+    //! instantiation is opaque, as `std::function` is on libc++ and libstdc++,
+    //! and where it is named, as on MSVC's library. Fixture templates stand in
+    //! for each library's, so this runs the same everywhere.
+
+    use super::bindgen;
+
+    const HDR: &str = "
+        namespace std {
+        inline namespace __lib {
+        template <class F> class function;
+        template <class R, class... A> class function<R(A...)> { void* p[4]; };
+        }
+        }
+        namespace msvc { namespace std {
+        template <class F> struct impl { struct type { void* p[8]; }; };
+        template <class F> class function : public impl<F>::type {};
+        } }
+        namespace fk {
+        template <class F> struct Plain { int x; };
+        template <class F, class G> struct Two { int x; };
+        struct Outer { template <class F> struct Inner { int x; }; };
+        template <class T> using Alias = ::std::function<T>;
+        using Handler = ::std::function<void(int)>;
+        struct Item { int v; };
+        // A definition taking it by value has C++ instantiate the partial
+        // specialization, which bindgen cannot represent; a declaration alone
+        // leaves the specialization uninstantiated and named.
+        inline void by_value(::std::function<double(int, const Item&, Item*)> f) { (void)f; }
+        void declared_only(::std::function<float(int)>);
+        void by_cref(const ::std::function<void()>&);
+        void via_typedef(Handler);
+        void via_alias_template(Alias<void(int)>);
+        void msvc_shape(msvc::std::function<void(int)>);
+        void plain(Plain<void(int)>);
+        void two(Two<void(int), void(int)>);
+        void inner(Outer::Inner<void(int)>);
+        void not_a_function(Plain<int>);
+        void q_noexcept(Plain<void() noexcept>);
+        void q_variadic(Plain<void(int, ...)>);
+        void q_const(Plain<void() const>);
+        void q_rvalue(Plain<void() &&>);
+        ::std::function<int(int)> returned();
+        struct Holder { ::std::function<void()> f; };
+        }
+    ";
+
+    fn generate(marker: bool) -> String {
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++17"])
+            .enable_cxx_namespaces()
+            .formatter(bindgen::Formatter::None)
+            .generate_inline_functions(true)
+            .use_opaque_newtype_wrapper(true)
+            .use_reference_newtype_wrapper(true)
+            .use_function_signature_marker(marker)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+            .replace(' ', "")
+    }
+
+    /// The declaration of `function`, up to the `;` ending it.
+    fn declaration<'a>(rs: &'a str, function: &str) -> &'a str {
+        let start = rs
+            .find(&format!("pubfn{function}("))
+            .unwrap_or_else(|| panic!("no {function}: {rs}"));
+        let mut depth = 0i32;
+        let end = rs[start..]
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '[' | '(' => depth += 1,
+                    ']' | ')' => depth -= 1,
+                    _ => {}
+                }
+                c == ';' && depth == 0
+            })
+            .map(|(i, _)| i)
+            .unwrap();
+        &rs[start..start + end]
+    }
+
+    const MARKER: &str = "__bindgen_marker_FunctionSignature<";
+
+    #[test]
+    fn opaque_instantiation_is_marked_with_its_signature() {
+        let rs = generate(true);
+        let signature = "\"std::function\",\"\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int,arg2:__bindgen_marker_Reference<*constroot::fk::Item>,arg3:*mutroot::fk::Item)->f64>";
+        let by_value = declaration(&rs, "by_value");
+        assert!(
+            by_value.contains(&format!("{MARKER}__bindgen_marker_Opaque<"))
+                && by_value.contains(signature),
+            "{by_value}"
+        );
+        let declared_only = declaration(&rs, "declared_only");
+        assert!(
+            declared_only.contains(&format!(
+                "{MARKER}root::std::function,\"std::function\",\"\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int)->f32>"
+            )),
+            "{declared_only}"
+        );
+        assert!(
+            declaration(&rs, "by_cref").contains(&format!(
+                "__bindgen_marker_Reference<*const{MARKER}__bindgen_marker_Opaque<"
+            )),
+            "{rs}"
+        );
+        assert!(
+            declaration(&rs, "returned").contains(&format!("->{MARKER}")),
+            "{rs}"
+        );
+        assert!(rs.contains(&format!("pubf:{MARKER}")), "{rs}");
+    }
+
+    #[test]
+    fn named_instantiation_is_marked_the_same_way() {
+        let rs = generate(true);
+        let msvc = declaration(&rs, "msvc_shape");
+        assert!(
+            msvc.contains(&format!("{MARKER}root::msvc::std::function")),
+            "{msvc}"
+        );
+        assert!(msvc.contains("\"msvc::std::function\""), "{msvc}");
+        let plain = declaration(&rs, "plain");
+        assert!(
+            plain.contains(&format!(
+                "{MARKER}root::fk::Plain,\"fk::Plain\",\"\",unsafeextern\"C\"fn("
+            )),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn template_is_named_through_aliases() {
+        let rs = generate(true);
+        assert!(rs.contains(&format!("pubtypeHandler={MARKER}")), "{rs}");
+        let decl = declaration(&rs, "via_alias_template");
+        assert!(decl.contains("\"std::function\""), "{decl}");
+    }
+
+    #[test]
+    fn qualifiers_are_listed() {
+        let rs = generate(true);
+        for (function, qualifiers) in [
+            ("q_noexcept", "noexcept"),
+            ("q_variadic", "variadic"),
+            ("q_const", "const"),
+            ("q_rvalue", "&&"),
+        ] {
+            let decl = declaration(&rs, function);
+            assert!(
+                decl.contains(&format!("\"fk::Plain\",\"{qualifiers}\"")),
+                "{decl}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_single_function_type_argument_is_marked() {
+        let rs = generate(true);
+        for function in ["two", "not_a_function"] {
+            assert!(!declaration(&rs, function).contains(MARKER), "{rs}");
+        }
+        // A member template has no namespace-scope name to give.
+        assert!(
+            declaration(&rs, "inner").contains(",\"\",\"\",unsafeextern"),
+            "{rs}"
+        );
+    }
+
+    #[test]
+    fn off_by_default() {
+        let rs = generate(false);
+        assert!(!rs.contains("__bindgen_marker_FunctionSignature"), "{rs}");
+    }
+}
