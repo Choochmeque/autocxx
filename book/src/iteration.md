@@ -154,8 +154,9 @@ for entry in inventory.by_shelf() {
 ```
 
 A multimap is not a map here: it has `contains`, `count` and `get_all` but no
-`get`, no insertion and no erasure. Its items are pairs rather than
-`(&K, &V)`. Iteration does not depend on the value class being bound in the
+`get`. It has `erase` and `clear`, as
+[Changing a container](#changing-a-container) describes, but no insertion. Its
+items are pairs rather than `(&K, &V)`. Iteration does not depend on the value class being bound in the
 block. Where it is not, the items have
 `first()` alone and the pair's documentation says how to get `second()`.
 
@@ -326,6 +327,110 @@ These are not in the list, each for its reason:
 
 Any of these, or a container of your own, can still be walked through
 `iterable!` where it qualifies, as the rest of this chapter describes.
+
+### Changing a container
+
+These containers also change through `Pin<&mut Self>`. `K` is the key
+[Looking up a key](#looking-up-a-key) takes:
+
+| Container | Methods |
+|---|---|
+| `std::set`, `std::unordered_set` | `try_insert(K) -> bool`, `erase(&K) -> bool`, `clear()` |
+| `std::multiset`, `std::unordered_multiset` | `insert(K)`, `erase(&K) -> usize`, `clear()` |
+| `std::multimap`, `std::unordered_multimap` | `erase(&K) -> usize`, `clear()` |
+| `std::list`, `std::deque`, `std::forward_list` | `clear()` |
+
+`try_insert` adds the key unless an element equal to it is there and says
+whether it added it. An element already there is left as it is. `insert` adds
+the key beside any equal ones. `erase` removes and destroys every element with
+the key. It says how many there were, clamped as `len` is, or for a set
+whether there was one. `clear` removes and destroys every element. Methods
+taking a key take a `std::string` key as any `autocxx::StringParam`: a
+`&CxxString` is copied into the container and left as it was, while a `&str`
+or `&String` becomes a `std::string` built from its bytes, NUL bytes included.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <list>
+#include <set>
+#include <string>
+class Inventory {
+public:
+    Inventory() : tags_{\"red\"}, sizes_{3}, history_{1, 2} {}
+    std::set<std::string>& tags() { return tags_; }
+    std::multiset<int>& sizes() { return sizes_; }
+    std::list<int>& history() { return history_; }
+private:
+    std::set<std::string> tags_;
+    std::multiset<int> sizes_;
+    std::list<int> history_;
+};",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Inventory")
+}
+
+fn main() {
+    let mut inventory = ffi::Inventory::new().within_unique_ptr();
+    assert!(inventory.pin_mut().tags().try_insert("blue"));
+    assert!(!inventory.pin_mut().tags().try_insert("red"));
+    assert!(inventory.pin_mut().tags().erase("red"));
+    inventory.pin_mut().sizes().insert(c_int(3));
+    assert_eq!(inventory.pin_mut().sizes().erase(&c_int(3)), 2);
+    inventory.pin_mut().history().clear();
+    assert!(inventory.pin_mut().history().is_empty());
+}
+}
+)
+```
+
+These containers have no `new`. One to change comes from C++: from a method
+answering a non-`const` reference, called through `Pin<&mut>` of its owner as
+above, or by value from a function, in the `cxx::UniquePtr` it arrives in,
+through `pin_mut()`.
+
+Each method is left out, never refused, with a note in the container's
+documentation saying why, where:
+
+* the policy is `safety!(unsafe_references_wrapped)`, under which a map's
+  methods changing it are withheld too;
+* the allocator is not `std::allocator` of the element, or autocxx cannot tell
+  whether it is. Changing the container runs the allocator's code;
+* for `try_insert`, `insert` and `erase`, the key or a functor withholds
+  `contains`;
+* for `erase` and `clear`, removing an element destroys something autocxx does
+  not know C++ may destroy. Numbers, pointers, enums and `std::string` are
+  fine. So is a class the headers define with a destructor anyone may call,
+  whether the block binds it or not. A class taken from another block through
+  `extern_cpp_type!`, one only declared, one autocxx could not generate
+  bindings for or one with no destructor anyone may call is not. A `std::pair`
+  of fine types is fine. So is a container in the list holding them, unless
+  its allocator is not `std::allocator` or it finds elements by a key which is
+  not one `contains` takes: `std::list<std::set<Item>>` has no `clear`. A
+  multimap asks this of its key and its mapped type;
+* a template argument is only declared or the container cannot hold its
+  element, as for size;
+* the container's binding already has a method of that name.
+
+No promise is asked of you. Each method takes `Pin<&mut Self>`, so no item of
+`iter` or `get_all`, no member a pair's accessor handed out and no iterator
+over the container can be live across it: Rust refuses the program. C++ references and
+raw pointers into the container are outside the borrow checker. Using one
+after the container changed is yours to rule out, as for every reference
+autocxx hands out.
+
+These methods are generated only where the key, its functors and the
+allocator are the standard library's types autocxx checks. Those can still
+throw where allocating fails: `std::allocator` making a node, or copying a
+`std::string` or building one from a Rust string. A destructor may throw too. Any exception which escapes terminates the process,
+as the C++ behind each method is `noexcept`. `try_insert` adds no node for a
+key already there, but a Rust string key longer than the small-string buffer
+is built into a temporary `std::string` first, which allocates.
 
 ## Naming the range
 

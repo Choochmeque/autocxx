@@ -598,9 +598,11 @@ directive.
 
 `std::multimap` and `std::unordered_multimap` are among those containers, not
 maps in the sense of this chapter. They have `contains`, `count` and `get_all`, as
-[Looking up a key](iteration.md#looking-up-a-key) describes, but no `get`,
-insertion or erasure. Their items are the pairs they hold rather than
-`(&K, &V)`: see [Multimaps](iteration.md#multimaps).
+[Looking up a key](iteration.md#looking-up-a-key) describes, but no `get`.
+They have `erase` and `clear`, as
+[Changing a container](iteration.md#changing-a-container) describes, but no
+insertion. Their items are the pairs they hold rather than `(&K, &V)`: see
+[Multimaps](iteration.md#multimaps).
 
 `iter` is withheld for the same key and mapped types as the methods taking a
 key. It stays where only the comparator, hasher or key equality withholds those
