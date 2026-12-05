@@ -19,7 +19,8 @@ mod utils;
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
 use crate::conversion::iterables::{
-    ContainerSize, IterableEntry, IterableOrigin, Iterables, PairAccessors,
+    ContainerLookup, ContainerSize, IterableEntry, IterableOrigin, Iterables, KeyedShim,
+    PairAccessors,
 };
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
@@ -373,6 +374,9 @@ impl<'a> RsCodeGenerator<'a> {
                 }
                 if let Some(accessors) = self.iterables.accessors_of(&name) {
                     self.generate_pair_accessors(&name, accessors, &mut gen);
+                }
+                if let Some(lookup) = self.iterables.lookup_of(&name) {
+                    self.generate_container_lookup(&name, lookup, &mut gen);
                 }
                 ((name, gen), more_cpp_needed)
             })
@@ -823,6 +827,87 @@ impl<'a> RsCodeGenerator<'a> {
                     cxxbridge::#is_empty(self)
                 }
             });
+        }
+        result.output_mod_items.push(parse_quote! {
+            impl #id {
+                #(#methods)*
+            }
+        });
+    }
+
+    /// The methods of a keyed container taking a key, beside it in its
+    /// namespace's mod. A `std::string` key is any `autocxx::StringParam`,
+    /// as a map's is.
+    fn generate_container_lookup(
+        &self,
+        range: &QualifiedName,
+        lookup: &ContainerLookup,
+        result: &mut RsCodegenResult,
+    ) {
+        let id = range.get_final_ident();
+        let bridge_range = self.bridge_type_names.get(range);
+        let key = &lookup.key;
+        let bridge_key = unqualify_type(key.clone(), self.bridge_type_names);
+        let key_param: Type = if lookup.string {
+            parse_quote! { impl autocxx::StringParam }
+        } else {
+            parse_quote! { &#key }
+        };
+        let container = lookup.container.cpp_name();
+        let doc = |doc: String| {
+            if lookup.string {
+                format!("{doc}\n\n{}", map_string_key_doc())
+            } else {
+                doc
+            }
+        };
+        let mut methods: Vec<ImplItem> = Vec::new();
+        let mut method = |shim: &KeyedShim, name: &str, returns: Type, doc: String| {
+            let id = make_ident(&shim.shim);
+            result.extern_c_mod_items.push(parse_quote! {
+                #[doc(hidden)]
+                fn #id(container: &#bridge_range, key: &#bridge_key) -> #returns;
+            });
+            let call = match &shim.str_shim {
+                Some(str_shim) => {
+                    let str_id = make_ident(str_shim);
+                    result.extern_c_mod_items.push(parse_quote! {
+                        #[doc(hidden)]
+                        fn #str_id(container: &#bridge_range, key: &str) -> #returns;
+                    });
+                    string_param_call(&id, &str_id, quote! {})
+                }
+                None => quote! { cxxbridge::#id(self, key) },
+            };
+            let name = make_ident(name);
+            methods.push(parse_quote! {
+                #[doc = #doc]
+                pub fn #name(&self, key: #key_param) -> #returns {
+                    #call
+                }
+            });
+        };
+        if let Some(contains) = &lookup.contains {
+            method(
+                contains,
+                "contains",
+                parse_quote! { bool },
+                doc(format!(
+                    " Whether the container holds an element whose key is `key`: one \
+                     `{container}::find`."
+                )),
+            );
+        }
+        if let Some(count) = &lookup.count {
+            method(
+                count,
+                "count",
+                parse_quote! { usize },
+                doc(format!(
+                    " How many elements have the key `key`: one `{container}::count`, which \
+                     walks every one of them, clamped to `usize::MAX` as `len` is."
+                )),
+            );
         }
         result.output_mod_items.push(parse_quote! {
             impl #id {
@@ -2324,12 +2409,7 @@ impl<'a> RsCodeGenerator<'a> {
             let id = make_ident(shim.cpp_name(name, self.config));
             if string_key {
                 let str_id = make_ident(str_shim.cpp_name(name, self.config));
-                quote! {
-                    match autocxx::StringParam::string_form(&key) {
-                        autocxx::StringForm::Cxx(key) => cxxbridge::#id(self, key #rest),
-                        autocxx::StringForm::Str(key) => cxxbridge::#str_id(self, key #rest),
-                    }
-                }
+                string_param_call(&id, &str_id, rest)
             } else {
                 quote! { cxxbridge::#id(self, key #rest) }
             }
@@ -4209,6 +4289,22 @@ fn map_get_str_doc() -> String {
     "`get` with a `&str` key, which `get` also takes directly: kept so code \
      written against it compiles."
         .to_string()
+}
+
+/// A call passing `key`, an `autocxx::StringParam`, and `rest`: a C++ string
+/// to the shim `id` taking `key_type`, a Rust string to its `_str` twin
+/// `str_id`.
+fn string_param_call(
+    id: &crate::minisyn::Ident,
+    str_id: &crate::minisyn::Ident,
+    rest: TokenStream,
+) -> TokenStream {
+    quote! {
+        match autocxx::StringParam::string_form(&key) {
+            autocxx::StringForm::Cxx(key) => cxxbridge::#id(self, key #rest),
+            autocxx::StringForm::Str(key) => cxxbridge::#str_id(self, key #rest),
+        }
+    }
 }
 
 fn map_string_key_doc() -> String {
