@@ -78246,8 +78246,8 @@ fn test_std_sets_insert_erase_and_clear() {
             std::set<bool> flags_;
         };
         inline std::multiset<long> make_longs() { return std::multiset<long>{5L, 5L, 6L}; }
-        inline std::size_t count_of(const std::unordered_multiset<int>& s, int v) { return s.count(v); }
-        inline std::size_t size_of(const std::multiset<long>& s) { return s.size(); }
+        inline int count_of(const std::unordered_multiset<int>& s, int v) { return static_cast<int>(s.count(v)); }
+        inline int size_of(const std::multiset<long>& s) { return static_cast<int>(s.size()); }
     "};
     let rs = quote! {
         use autocxx::{c_int, c_long};
@@ -78273,7 +78273,7 @@ fn test_std_sets_insert_erase_and_clear() {
         assert_eq!(sets.pin_mut().multiset().erase(&c_int(3)), 0);
         assert_eq!(sets.pin_mut().multiset().len(), 1);
         sets.pin_mut().umultiset().insert(c_int(4));
-        assert_eq!(ffi::count_of(sets.pin_mut().umultiset().as_ref().get_ref(), c_int(4)), 2);
+        assert_eq!(ffi::count_of(sets.pin_mut().umultiset().as_ref().get_ref(), c_int(4)).0, 2);
         assert_eq!(sets.pin_mut().umultiset().erase(&c_int(4)), 2);
         assert!(sets.pin_mut().flags().try_insert(true));
         assert!(!sets.pin_mut().flags().try_insert(false));
@@ -78286,13 +78286,13 @@ fn test_std_sets_insert_erase_and_clear() {
         assert!(sets.pin_mut().flags().is_empty());
         let mut longs = ffi::make_longs();
         longs.pin_mut().insert(c_long(6));
-        assert_eq!(ffi::size_of(&longs), 4);
+        assert_eq!(ffi::size_of(&longs).0, 4);
         assert_eq!(longs.pin_mut().erase(&c_long(5)), 2);
         assert_eq!(longs.pin_mut().erase(&c_long(6)), 2);
         assert!(longs.is_empty());
         longs.pin_mut().insert(c_long(1));
         longs.pin_mut().clear();
-        assert_eq!(ffi::size_of(&longs), 0);
+        assert_eq!(ffi::size_of(&longs).0, 0);
     };
     run_test_ex(
         "",
@@ -78405,7 +78405,7 @@ fn test_std_multimaps_erase_and_clear() {
                 std::multimap<int, Item> by_shelf_;
                 std::unordered_multimap<std::string, std::string> names_;
             };
-            inline std::size_t entries(const std::multimap<int, Item>& m) { return m.size(); }
+            inline int entries(const std::multimap<int, Item>& m) { return static_cast<int>(m.size()); }
         "}
     );
     let rs = quote! {
@@ -78413,7 +78413,7 @@ fn test_std_multimaps_erase_and_clear() {
         let mut shelves = ffi::Shelves::new().within_unique_ptr();
         assert_eq!(shelves.pin_mut().by_shelf().erase(&c_int(1)), 2);
         assert_eq!(shelves.pin_mut().by_shelf().erase(&c_int(1)), 0);
-        assert_eq!(ffi::entries(shelves.pin_mut().by_shelf().as_ref().get_ref()), 1);
+        assert_eq!(ffi::entries(shelves.pin_mut().by_shelf().as_ref().get_ref()).0, 1);
         let left: Vec<i32> = shelves
             .pin_mut()
             .by_shelf()
@@ -78422,7 +78422,7 @@ fn test_std_multimaps_erase_and_clear() {
             .collect();
         assert_eq!(left, [12]);
         shelves.pin_mut().by_shelf().clear();
-        assert_eq!(ffi::entries(shelves.pin_mut().by_shelf().as_ref().get_ref()), 0);
+        assert_eq!(ffi::entries(shelves.pin_mut().by_shelf().as_ref().get_ref()).0, 0);
         assert_eq!(shelves.pin_mut().names().erase("k"), 2);
         cxx::let_cxx_string!(j = "j");
         assert_eq!(shelves.pin_mut().names().erase(&j), 1);
