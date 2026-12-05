@@ -1356,31 +1356,148 @@ macro_rules! ctype_newtype {
     };
 }
 
+/// A binary operator of an integer newtype, and its assigning form where one
+/// is named, each applying the wrapped integer's own operator.
+macro_rules! ctype_operator {
+    ($r:ident, $trait:ident, $method:ident, $op:tt) => {
+        impl ::std::ops::$trait for $r {
+            type Output = Self;
+            #[inline]
+            fn $method(self, rhs: Self) -> Self {
+                Self(self.0 $op rhs.0)
+            }
+        }
+    };
+    ($r:ident, $trait:ident, $method:ident, $op:tt, $assign:ident, $assign_method:ident, $assign_op:tt) => {
+        ctype_operator!($r, $trait, $method, $op);
+        impl ::std::ops::$assign for $r {
+            #[inline]
+            fn $assign_method(&mut self, rhs: Self) {
+                self.0 $assign_op rhs.0;
+            }
+        }
+    };
+}
+
+/// [`ctype_newtype`] for an integer, with the ordering, arithmetic and bitwise
+/// operators of the integer it wraps. Each applies the wrapped integer's own
+/// operator, so overflow and division by zero behave as they do for it.
+/// `signed` adds negation.
+macro_rules! ctype_integer {
+    ($r:ident, $c:expr, $p:ty, $d:expr, signed) => {
+        ctype_integer!($r, $c, $p, $d, unsigned);
+        impl ::std::ops::Neg for $r {
+            type Output = Self;
+            #[inline]
+            fn neg(self) -> Self {
+                Self(-self.0)
+            }
+        }
+    };
+    ($r:ident, $c:expr, $p:ty, $d:expr, unsigned) => {
+        ctype_newtype!($r, $c, $p, $d);
+
+        impl Default for $r {
+            fn default() -> Self {
+                Self(0)
+            }
+        }
+
+        impl PartialOrd for $r {
+            fn partial_cmp(&self, other: &Self) -> Option<::std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl Ord for $r {
+            fn cmp(&self, other: &Self) -> ::std::cmp::Ordering {
+                self.0.cmp(&other.0)
+            }
+        }
+
+        ctype_operator!($r, Add, add, +, AddAssign, add_assign, +=);
+        ctype_operator!($r, Sub, sub, -, SubAssign, sub_assign, -=);
+        ctype_operator!($r, Mul, mul, *, MulAssign, mul_assign, *=);
+        ctype_operator!($r, Div, div, /, DivAssign, div_assign, /=);
+        ctype_operator!($r, Rem, rem, %, RemAssign, rem_assign, %=);
+        ctype_operator!($r, BitAnd, bitand, &);
+        ctype_operator!($r, BitOr, bitor, |);
+        ctype_operator!($r, BitXor, bitxor, ^);
+
+        impl ::std::ops::Not for $r {
+            type Output = Self;
+            #[inline]
+            fn not(self) -> Self {
+                Self(!self.0)
+            }
+        }
+
+        impl ::std::ops::Shl<u32> for $r {
+            type Output = Self;
+            #[inline]
+            fn shl(self, rhs: u32) -> Self {
+                Self(self.0 << rhs)
+            }
+        }
+
+        impl ::std::ops::Shr<u32> for $r {
+            type Output = Self;
+            #[inline]
+            fn shr(self, rhs: u32) -> Self {
+                Self(self.0 >> rhs)
+            }
+        }
+    };
+}
+
 /// One of the variable-length C integers, whose Rust width is whatever
 /// `std::os::raw` says it is on this target.
 macro_rules! ctype_wrapper {
-    ($r:ident, $c:expr, $d:expr) => {
-        ctype_newtype!($r, $c, ::std::os::raw::$r, $d);
+    ($r:ident, $c:expr, $d:expr, $sign:ident) => {
+        ctype_integer!($r, $c, ::std::os::raw::$r, $d, $sign);
     };
 }
 
 ctype_wrapper!(
     c_ulonglong,
     "c_ulonglong",
-    "Newtype wrapper for an unsigned long long"
+    "Newtype wrapper for an unsigned long long",
+    unsigned
 );
-ctype_wrapper!(c_longlong, "c_longlong", "Newtype wrapper for a long long");
-ctype_wrapper!(c_ulong, "c_ulong", "Newtype wrapper for an unsigned long");
-ctype_wrapper!(c_long, "c_long", "Newtype wrapper for a long");
+ctype_wrapper!(
+    c_longlong,
+    "c_longlong",
+    "Newtype wrapper for a long long",
+    signed
+);
+ctype_wrapper!(
+    c_ulong,
+    "c_ulong",
+    "Newtype wrapper for an unsigned long",
+    unsigned
+);
+ctype_wrapper!(c_long, "c_long", "Newtype wrapper for a long", signed);
 ctype_wrapper!(
     c_ushort,
     "c_ushort",
-    "Newtype wrapper for an unsigned short"
+    "Newtype wrapper for an unsigned short",
+    unsigned
 );
-ctype_wrapper!(c_short, "c_short", "Newtype wrapper for an short");
-ctype_wrapper!(c_uint, "c_uint", "Newtype wrapper for an unsigned int");
-ctype_wrapper!(c_int, "c_int", "Newtype wrapper for an int");
-ctype_wrapper!(c_uchar, "c_uchar", "Newtype wrapper for an unsigned char");
+ctype_wrapper!(c_short, "c_short", "Newtype wrapper for an short", signed);
+ctype_wrapper!(
+    c_uint,
+    "c_uint",
+    "Newtype wrapper for an unsigned int",
+    unsigned
+);
+ctype_wrapper!(c_int, "c_int", "Newtype wrapper for an int", signed);
+// A character type, given only what the character newtypes below have.
+ctype_newtype!(
+    c_uchar,
+    "c_uchar",
+    ::std::os::raw::c_uchar,
+    "Newtype wrapper for an unsigned char"
+);
 
 // The fixed-width C integers, under names cxx has no atom for.
 //
@@ -1394,26 +1511,69 @@ ctype_wrapper!(c_uchar, "c_uchar", "Newtype wrapper for an unsigned char");
 // These are not substituted anywhere else: a `uint32_t` by value, in a
 // `std::vector` or in a `std::shared_ptr` is a plain `u32`, which is what cxx
 // wants there and what callers have always seen.
-ctype_newtype!(c_u8, "c_u8", u8, "Newtype wrapper for a uint8_t");
-ctype_newtype!(c_i8, "c_i8", i8, "Newtype wrapper for an int8_t");
-ctype_newtype!(c_u16, "c_u16", u16, "Newtype wrapper for a uint16_t");
-ctype_newtype!(c_i16, "c_i16", i16, "Newtype wrapper for an int16_t");
-ctype_newtype!(c_u32, "c_u32", u32, "Newtype wrapper for a uint32_t");
-ctype_newtype!(c_i32, "c_i32", i32, "Newtype wrapper for an int32_t");
-ctype_newtype!(c_u64, "c_u64", u64, "Newtype wrapper for a uint64_t");
-ctype_newtype!(c_i64, "c_i64", i64, "Newtype wrapper for an int64_t");
+ctype_integer!(c_u8, "c_u8", u8, "Newtype wrapper for a uint8_t", unsigned);
+ctype_integer!(c_i8, "c_i8", i8, "Newtype wrapper for an int8_t", signed);
+ctype_integer!(
+    c_u16,
+    "c_u16",
+    u16,
+    "Newtype wrapper for a uint16_t",
+    unsigned
+);
+ctype_integer!(
+    c_i16,
+    "c_i16",
+    i16,
+    "Newtype wrapper for an int16_t",
+    signed
+);
+ctype_integer!(
+    c_u32,
+    "c_u32",
+    u32,
+    "Newtype wrapper for a uint32_t",
+    unsigned
+);
+ctype_integer!(
+    c_i32,
+    "c_i32",
+    i32,
+    "Newtype wrapper for an int32_t",
+    signed
+);
+ctype_integer!(
+    c_u64,
+    "c_u64",
+    u64,
+    "Newtype wrapper for a uint64_t",
+    unsigned
+);
+ctype_integer!(
+    c_i64,
+    "c_i64",
+    i64,
+    "Newtype wrapper for an int64_t",
+    signed
+);
 
 // The two 128-bit C++ integers, which cxx has no atom for at all - so unlike
 // the eight above, these wrappers are how the types cross in every position,
 // not only inside a `unique_ptr`. `autocxx::c_type_vectors` has no entry for
 // either, because MSVC has neither type and that file compiles everywhere; the
 // engine refuses a container of one and says so.
-ctype_newtype!(c_i128, "c_i128", i128, "Newtype wrapper for a C++ __int128");
-ctype_newtype!(
+ctype_integer!(
+    c_i128,
+    "c_i128",
+    i128,
+    "Newtype wrapper for a C++ __int128",
+    signed
+);
+ctype_integer!(
     c_u128,
     "c_u128",
     u128,
-    "Newtype wrapper for a C++ unsigned __int128"
+    "Newtype wrapper for a C++ unsigned __int128",
+    unsigned
 );
 
 // A newtype rather than a re-export of `std::ffi::c_void`: the generated bridge
@@ -1667,7 +1827,10 @@ impl ::std::fmt::Display for c_char8_t {
 
 #[cfg(test)]
 mod ctype_tests {
-    use super::{c_char16_t, c_char32_t, c_char8_t, c_i64, c_int, c_uchar, c_uint, c_wchar_t};
+    use super::{
+        c_char16_t, c_char32_t, c_char8_t, c_i128, c_i64, c_int, c_long, c_short, c_u8, c_uchar,
+        c_uint, c_ulonglong, c_ushort, c_wchar_t,
+    };
 
     #[test]
     fn display_forwards_to_the_wrapped_integer() {
@@ -1682,6 +1845,96 @@ mod ctype_tests {
         assert_eq!(c_char32_t(0x1F600).to_string(), "128512");
         assert_eq!(c_wchar_t(65).to_string(), "65");
         assert_eq!(format!("{:04}", c_wchar_t(7)), "0007");
+    }
+
+    #[test]
+    fn arithmetic_is_the_wrapped_integers() {
+        assert_eq!(c_int(7) + c_int(5), c_int(12));
+        assert_eq!(c_int(7) - c_int(5), c_int(2));
+        assert_eq!(c_long(7) * c_long(5), c_long(35));
+        assert_eq!(c_uint(7) / c_uint(2), c_uint(3));
+        assert_eq!(c_int(-7) % c_int(2), c_int(-1));
+        assert_eq!(-c_short(4), c_short(-4));
+        assert_eq!(c_i128(1) << 100, c_i128(1i128 << 100));
+        let mut n = c_ulonglong(10);
+        n += c_ulonglong(5);
+        n -= c_ulonglong(3);
+        n *= c_ulonglong(4);
+        n /= c_ulonglong(6);
+        n %= c_ulonglong(5);
+        assert_eq!(n, c_ulonglong(3));
+    }
+
+    #[test]
+    fn bit_operators_are_the_wrapped_integers() {
+        assert_eq!(c_uint(0b1100) & c_uint(0b1010), c_uint(0b1000));
+        assert_eq!(c_uint(0b1100) | c_uint(0b1010), c_uint(0b1110));
+        assert_eq!(c_uint(0b1100) ^ c_uint(0b1010), c_uint(0b0110));
+        assert_eq!(!c_u8(0b1111_0000), c_u8(0b0000_1111));
+        assert_eq!(c_ushort(1) << 3, c_ushort(8));
+        assert_eq!(c_int(-16) >> 2, c_int(-4));
+    }
+
+    #[test]
+    fn compares_with_itself() {
+        assert!(c_int(3) < c_int(4));
+        assert_eq!(c_long(-1).max(c_long(2)), c_long(2));
+        assert!(c_ulonglong(3) <= c_ulonglong(3));
+        assert_eq!(c_int::default(), c_int(0));
+        let mut sorted = [c_uint(3), c_uint(1), c_uint(2)];
+        sorted.sort();
+        assert_eq!(sorted, [c_uint(1), c_uint(2), c_uint(3)]);
+    }
+
+    /// A comparison with a converted integer picks its type from the one
+    /// `PartialEq` the newtype has, so it stays unambiguous.
+    #[test]
+    fn compares_with_a_converted_integer() {
+        let x = c_int(5);
+        let y: i32 = 5;
+        assert!(x == y.into());
+        assert_eq!(x, y.into());
+        assert!(x == 5.into());
+        assert!(c_long(6) > 5.into());
+        let shift: u8 = 1;
+        assert_eq!(c_uint(1) << shift.into(), c_uint(2));
+        assert_eq!(c_uint(4) >> 1, c_uint(2));
+    }
+
+    /// Overflow does whatever the wrapped integer's operator does in this
+    /// build: both panic or both wrap.
+    #[test]
+    fn overflow_behaves_as_the_wrapped_integer() {
+        use std::hint::black_box;
+        use std::panic::catch_unwind;
+        let primitive = catch_unwind(|| black_box(i32::MAX) + black_box(1));
+        let wrapped = catch_unwind(|| black_box(c_int(i32::MAX)) + black_box(c_int(1)));
+        match (primitive, wrapped) {
+            (Ok(primitive), Ok(wrapped)) => assert_eq!(wrapped, c_int(primitive)),
+            (Err(_), Err(_)) => {}
+            (primitive, wrapped) => panic!(
+                "the primitive {} where the newtype {}",
+                if primitive.is_ok() {
+                    "wrapped"
+                } else {
+                    "panicked"
+                },
+                if wrapped.is_ok() {
+                    "wrapped"
+                } else {
+                    "panicked"
+                }
+            ),
+        }
+        let primitive = catch_unwind(|| -black_box(i64::MIN));
+        let wrapped = catch_unwind(|| -black_box(c_i64(i64::MIN)));
+        assert_eq!(primitive.ok().map(c_i64), wrapped.ok());
+    }
+
+    #[test]
+    #[should_panic(expected = "divide by zero")]
+    fn division_by_zero_panics() {
+        let _ = c_uint(1) / c_uint(0);
     }
 }
 
