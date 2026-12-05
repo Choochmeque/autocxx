@@ -21641,6 +21641,101 @@ fn test_methods_named_like_operators_do_not_override_them() {
     );
 }
 
+/// A private or protected pure virtual conversion operator or call operator
+/// still makes its class abstract, and a class overriding it is concrete. The
+/// test is that the bindings compile: autocxx generates no constructor for an
+/// abstract class, and C++ refuses one. Nothing is bound or noted for the
+/// operators which are not public.
+#[test]
+fn test_nonpublic_pure_virtual_operators_make_a_class_abstract() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class PrivateConversion {
+        public:
+            PrivateConversion() {}
+            virtual ~PrivateConversion() {}
+            uint32_t plain() const { return 12; }
+        private:
+            virtual operator uint32_t() const = 0;
+        };
+        class ProtectedConversion {
+        public:
+            ProtectedConversion() {}
+            virtual ~ProtectedConversion() {}
+        protected:
+            virtual operator double() const = 0;
+        };
+        class PrivateCall {
+        public:
+            PrivateCall() {}
+            virtual ~PrivateCall() {}
+        private:
+            virtual uint32_t operator()(uint32_t a) const = 0;
+        };
+        class ProtectedCall {
+        public:
+            ProtectedCall() {}
+            virtual ~ProtectedCall() {}
+        protected:
+            virtual uint32_t operator()(uint32_t a) const = 0;
+        };
+        class ImplementsPrivateConversion : public PrivateConversion {
+        public:
+            ImplementsPrivateConversion() {}
+            operator uint32_t() const override { return 3; }
+        };
+        class ImplementsProtectedConversion : public ProtectedConversion {
+        public:
+            ImplementsProtectedConversion() {}
+            operator double() const override { return 4.5; }
+        };
+        class ImplementsPrivateCall : public PrivateCall {
+        public:
+            ImplementsPrivateCall() {}
+            uint32_t operator()(uint32_t a) const override { return a + 5; }
+        };
+        class ImplementsProtectedCall : public ProtectedCall {
+        private:
+            uint32_t operator()(uint32_t a) const override { return a + 6; }
+        public:
+            ImplementsProtectedCall() {}
+            uint32_t plain() const { return 13; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::ImplementsPrivateConversion::new().within_unique_ptr();
+            assert_eq!(a.to_uint32_t(), 3);
+            let b = ffi::ImplementsProtectedConversion::new().within_unique_ptr();
+            assert_eq!(b.to_double(), 4.5);
+            let c = ffi::ImplementsPrivateCall::new().within_unique_ptr();
+            assert_eq!(c.call(1), 6);
+            let d = ffi::ImplementsProtectedCall::new().within_unique_ptr();
+            assert_eq!(d.plain(), 13);
+        },
+        quote! {
+            generate!("PrivateConversion")
+            generate!("ProtectedConversion")
+            generate!("PrivateCall")
+            generate!("ProtectedCall")
+            generate!("ImplementsPrivateConversion")
+            generate!("ImplementsProtectedConversion")
+            generate!("ImplementsPrivateCall")
+            generate!("ImplementsProtectedCall")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "C++ declares a conversion operator".to_string(),
+            "C++ declares a call operator".to_string(),
+            "This method is private".to_string(),
+            "to_double1".to_string(),
+        ])),
+        None,
+    );
+}
+
 /// The opaque holders autocxx lowers a `std::shared_ptr<const T>` and friends
 /// to are concrete types too, and must *not* pick up the constructor above
 /// even where the user declares their alias `instantiable!`: what such a
