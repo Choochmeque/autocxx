@@ -816,6 +816,9 @@ the generated C++.
 Two `include_cpp!` blocks may bind the same map specialization, each owning
 it in a `UniquePtr` if it likes. Each block declares its own Rust type for it,
 so `ffi::Map` and `ffi2::Map` are distinct types, each with methods of its own.
+The same holds for any other instantiation and for a holder of one, as
+[Generic types](cpp_types.md#in-several-include_cpp-blocks) describes, along
+with what two blocks still cannot share.
 
 A class generated in two blocks is another matter. Its `UniquePtr` support is
 then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject

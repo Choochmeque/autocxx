@@ -39140,10 +39140,13 @@ fn test_vector_of_pointers_unchecked_shim_is_not_reachable() {
     run_test_expect_fail_with_errors(
         "",
         hdr,
-        // Named rather than called, so that if this ever does compile the
+        // Imported rather than called, so that if this ever does compile the
         // test fails by succeeding rather than by indexing an empty vector.
+        // Every item of the mod, because the shim's name carries the block's
+        // configuration hash.
         quote! {
-            let _ = ffi::cxxbridge::std_vector_fx_Goat_AutocxxConcrete_autocxx_get_unchecked;
+            #[allow(unused_imports)]
+            use ffi::cxxbridge::*;
         },
         &["fx_herd"],
         &["fx_Goat"],
@@ -74912,6 +74915,336 @@ fn test_instantiation_holders_in_two_bridges_link() {
             assert!(ffi2::weak_two().expired());
             assert!(!ffi::map_one().payload_is_null());
             assert!(!ffi2::map_two().payload_is_null());
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// One instantiation bindgen writes out in full, reached by value, by
+/// reference, in a `UniquePtr` and through an `instantiable!` typedef, in two
+/// `include_cpp!` blocks each generating functions of its own: each bridge
+/// names the instantiation and its smart-pointer support itself, so nothing is
+/// defined twice and the crate links.
+#[test]
+fn test_written_instantiation_in_two_bridges_links() {
+    let hdr = indoc! {"
+        #include <memory>
+        #include <utility>
+        template <typename T> struct Interval {
+            T first;
+            T last;
+        };
+        using IntInterval = Interval<int>;
+        inline Interval<int> interval_one() { return Interval<int>{1, 4}; }
+        inline Interval<int> interval_two() { return Interval<int>{2, 7}; }
+        inline int width_one(const Interval<int>& s) { return s.last - s.first; }
+        inline int width_two(const Interval<int>& s) { return s.last - s.first; }
+        inline std::unique_ptr<Interval<int>> boxed_one() { return std::unique_ptr<Interval<int>>(new Interval<int>{0, 3}); }
+        inline std::unique_ptr<Interval<int>> boxed_two() { return std::unique_ptr<Interval<int>>(new Interval<int>{0, 5}); }
+        inline std::pair<int, int> pair_one() { return std::pair<int, int>(1, 2); }
+        inline std::pair<int, int> pair_two() { return std::pair<int, int>(3, 4); }
+        inline int pair_sum_one(const std::pair<int, int>& p) { return p.first + p.second; }
+        inline int pair_sum_two(const std::pair<int, int>& p) { return p.first + p.second; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("interval_one")
+            generate!("width_one")
+            generate!("boxed_one")
+            generate!("pair_one")
+            generate!("pair_sum_one")
+            generate!("IntInterval")
+            instantiable!("IntInterval")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("interval_two")
+            generate!("width_two")
+            generate!("boxed_two")
+            generate!("pair_two")
+            generate!("pair_sum_two")
+            generate!("IntInterval")
+            instantiable!("IntInterval")
+        }
+        fn main() {
+            assert_eq!(ffi::width_one(&ffi::interval_one()), c_int(3));
+            assert_eq!(ffi2::width_two(&ffi2::interval_two()), c_int(5));
+            assert_eq!(ffi::width_one(&ffi::boxed_one()), c_int(3));
+            assert_eq!(ffi2::width_two(&ffi2::boxed_two()), c_int(5));
+            assert_eq!(ffi::pair_sum_one(&ffi::pair_one()), c_int(3));
+            assert_eq!(ffi2::pair_sum_two(&ffi2::pair_two()), c_int(7));
+            assert!(!ffi::IntInterval::new().is_null());
+            assert!(!ffi2::IntInterval::new().is_null());
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// Every kind of holder - a `std::shared_ptr`, `std::unique_ptr` and
+/// `std::weak_ptr` of a `const` payload, a `std::vector` of pointers and a
+/// `smart_pointer!` template - over an instantiation bindgen writes out in
+/// full or a built-in type, in two
+/// `include_cpp!` blocks each generating functions of its own: each bridge
+/// names its holders and their helpers itself, so nothing is defined twice and
+/// the crate links.
+#[test]
+fn test_holders_over_written_and_built_in_payloads_in_two_bridges_link() {
+    let hdr = indoc! {"
+        #include <memory>
+        #include <vector>
+        template <typename T> struct Interval {
+            T first;
+            T last;
+        };
+        template <typename T> class MyPtr {
+        public:
+            explicit MyPtr(T* p) : p_(p) {}
+            MyPtr(MyPtr&& other) : p_(other.p_) { other.p_ = nullptr; }
+            ~MyPtr() { delete p_; }
+            T* get() const { return p_; }
+        private:
+            T* p_;
+        };
+        inline std::shared_ptr<const Interval<int>> shared_one() { return std::make_shared<const Interval<int>>(Interval<int>{1, 2}); }
+        inline std::shared_ptr<const Interval<int>> shared_two() { return std::make_shared<const Interval<int>>(Interval<int>{1, 3}); }
+        inline std::unique_ptr<const Interval<int>> unique_one() { return std::unique_ptr<const Interval<int>>(new Interval<int>{1, 2}); }
+        inline std::unique_ptr<const Interval<int>> unique_two() { return std::unique_ptr<const Interval<int>>(new Interval<int>{1, 3}); }
+        inline std::weak_ptr<const Interval<int>> weak_one() { return {}; }
+        inline std::weak_ptr<const Interval<int>> weak_two() { return {}; }
+        inline std::shared_ptr<const int> shared_int_one() { return std::make_shared<const int>(1); }
+        inline std::shared_ptr<const int> shared_int_two() { return std::make_shared<const int>(2); }
+        inline const std::vector<int*>* pointers_one() { static const std::vector<int*> v(1, nullptr); return &v; }
+        inline const std::vector<int*>* pointers_two() { static const std::vector<int*> v(2, nullptr); return &v; }
+        inline MyPtr<int> my_one() { return MyPtr<int>(new int(1)); }
+        inline MyPtr<int> my_two() { return MyPtr<int>(new int(2)); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            smart_pointer!("MyPtr")
+            generate!("shared_one")
+            generate!("unique_one")
+            generate!("weak_one")
+            generate!("shared_int_one")
+            generate!("pointers_one")
+            generate!("my_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            smart_pointer!("MyPtr")
+            generate!("shared_two")
+            generate!("unique_two")
+            generate!("weak_two")
+            generate!("shared_int_two")
+            generate!("pointers_two")
+            generate!("my_two")
+        }
+        fn main() {
+            assert_eq!(ffi::shared_one().use_count(), 1);
+            assert_eq!(ffi2::shared_two().use_count(), 1);
+            assert!(!ffi::unique_one().payload_is_null());
+            assert!(!ffi2::unique_two().payload_is_null());
+            assert!(ffi::weak_one().expired());
+            assert!(ffi2::weak_two().expired());
+            assert_eq!(ffi::shared_int_one().use_count(), 1);
+            assert_eq!(ffi2::shared_int_two().use_count(), 1);
+            // SAFETY: each points at a static which is never mutated.
+            let (one, two) = unsafe { (&*ffi::pointers_one(), &*ffi2::pointers_two()) };
+            assert_eq!(one.len(), 1);
+            assert_eq!(two.len(), 2);
+            assert_eq!(unsafe { *ffi::my_one().get() }, c_int(1));
+            assert_eq!(unsafe { *ffi2::my_two().get() }, c_int(2));
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// An instantiation of a template whose name ends in `_`, and a holder over
+/// it, in two `include_cpp!` blocks: each bridge's names for them join
+/// without a `__`, which cxx refuses, and nothing is defined twice.
+#[test]
+fn test_trailing_underscore_instantiation_in_two_bridges_links() {
+    let hdr = indoc! {"
+        #include <memory>
+        template <typename T> struct Interval_ {
+            T first;
+            T last;
+        };
+        inline Interval_<int> interval_one() { return Interval_<int>{1, 4}; }
+        inline Interval_<int> interval_two() { return Interval_<int>{2, 7}; }
+        inline int width_one(const Interval_<int>& s) { return s.last - s.first; }
+        inline int width_two(const Interval_<int>& s) { return s.last - s.first; }
+        inline std::shared_ptr<const Interval_<int>> shared_one() {
+            return std::make_shared<const Interval_<int>>(Interval_<int>{1, 2});
+        }
+        inline std::shared_ptr<const Interval_<int>> shared_two() {
+            return std::make_shared<const Interval_<int>>(Interval_<int>{1, 3});
+        }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("interval_one")
+            generate!("width_one")
+            generate!("shared_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("interval_two")
+            generate!("width_two")
+            generate!("shared_two")
+        }
+        fn main() {
+            assert_eq!(ffi::width_one(&ffi::interval_one()), c_int(3));
+            assert_eq!(ffi2::width_two(&ffi2::interval_two()), c_int(5));
+            assert_eq!(ffi::shared_one().use_count(), 1);
+            assert_eq!(ffi2::shared_two().use_count(), 1);
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// An instantiation of a template in a namespace named by a Rust keyword,
+/// and a holder over it, in two `include_cpp!` blocks: each bridge's alias
+/// spells the type as C++ does, and nothing is defined twice.
+#[test]
+fn test_keyword_namespace_instantiation_in_two_bridges_links() {
+    let hdr = indoc! {"
+        #include <memory>
+        namespace loop {
+            template <typename T> struct Interval {
+                T first;
+                T last;
+            };
+            inline Interval<int> interval_one() { return Interval<int>{1, 4}; }
+            inline Interval<int> interval_two() { return Interval<int>{2, 7}; }
+            inline int width_one(const Interval<int>& s) { return s.last - s.first; }
+            inline int width_two(const Interval<int>& s) { return s.last - s.first; }
+            inline std::unique_ptr<const Interval<int>> unique_one() {
+                return std::unique_ptr<const Interval<int>>(new Interval<int>{1, 2});
+            }
+            inline std::unique_ptr<const Interval<int>> unique_two() {
+                return std::unique_ptr<const Interval<int>>(new Interval<int>{1, 3});
+            }
+        }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("loop_::interval_one")
+            generate!("loop_::width_one")
+            generate!("loop_::unique_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("loop_::interval_two")
+            generate!("loop_::width_two")
+            generate!("loop_::unique_two")
+        }
+        fn main() {
+            assert_eq!(ffi::loop_::width_one(&ffi::loop_::interval_one()), c_int(3));
+            assert_eq!(ffi2::loop_::width_two(&ffi2::loop_::interval_two()), c_int(5));
+            assert!(!ffi::loop_::unique_one().payload_is_null());
+            assert!(!ffi2::loop_::unique_two().payload_is_null());
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A standard container's element which nothing else in the block binds is
+/// not bound for the container's sake when it is an instantiation bindgen
+/// writes out in full: binding it would add its smart-pointer support, which
+/// instantiates a destructor the header never asks for.
+#[test]
+fn test_container_element_written_instantiation_is_not_bound() {
+    let hdr = indoc! {"
+        #include <list>
+        #include <type_traits>
+        template <class T> struct Guarded {
+            T value;
+            ~Guarded() {
+                static_assert(!std::is_same<T, int>::value, \"int specialization must not be destroyed\");
+            }
+        };
+        inline const Guarded<double>* other() { return nullptr; }
+        inline const std::list<Guarded<int>>* items() { return nullptr; }
+    "};
+    let rs = quote! {
+        assert!(ffi::other().is_null());
+        assert!(ffi::items().is_null());
+    };
+    run_test("", hdr, rs, &["other", "items"], &[]);
+}
+
+/// A `concrete!` type keeps the C++ name its directive gave it as the name
+/// its bridge declares it by, so a hand-written `cxx::bridge` can name it:
+/// that is how to name an instantiation from a bridge of your own. Another block which reaches the same instantiation without
+/// the directive binds a copy of its own, under autocxx's name, and the two
+/// define nothing twice.
+#[test]
+fn test_concrete_directive_type_keeps_its_name_beside_another_block() {
+    let hdr = indoc! {"
+        template <typename T> struct Interval {
+            T first;
+            T last;
+        };
+        inline Interval<int> interval_one() { return Interval<int>{1, 4}; }
+        inline Interval<int> interval_two() { return Interval<int>{2, 7}; }
+        inline int width_one(const Interval<int>& s) { return s.last - s.first; }
+        inline int width_two(const Interval<int>& s) { return s.last - s.first; }
+        inline int width_manual(const Interval<int>& s) { return s.last - s.first; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("Interval<int>", IntInterval)
+            generate!("interval_one")
+            generate!("width_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("interval_two")
+            generate!("width_two")
+        }
+        #[cxx::bridge]
+        mod manual {
+            unsafe extern "C++" {
+                include!("autocxxgen_ffi.h");
+                type IntInterval = crate::ffi::IntInterval;
+                fn width_manual(s: &IntInterval) -> i32;
+            }
+        }
+        fn main() {
+            let one = ffi::interval_one();
+            assert_eq!(ffi::width_one(&one), c_int(3));
+            assert_eq!(manual::width_manual(&one), 3);
+            assert_eq!(ffi2::width_two(&ffi2::interval_two()), c_int(5));
         }
     };
     do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();

@@ -58,8 +58,8 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        bridge_alias_name, holder_companion_base, holders_named_per_bridge, map_cursor_name,
-        map_iterator_name, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CopiedEnum,
+        bridge_alias_name, holder_companion_base, map_cursor_name, map_iterator_name,
+        named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CopiedEnum,
         CustomPtrShim, HolderSurface, InsertedValue, MapConstruction, MapContainer, MapLookup,
         MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
         WeakPtrShim,
@@ -294,8 +294,8 @@ pub(crate) struct RsCodeGenerator<'a> {
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
     iterables: &'a Iterables,
-    /// See [`holders_named_per_bridge`].
-    holders_named_per_bridge: HashSet<QualifiedName>,
+    /// See [`named_per_bridge`].
+    named_per_bridge: HashSet<QualifiedName>,
 }
 
 impl<'a> RsCodeGenerator<'a> {
@@ -309,7 +309,7 @@ impl<'a> RsCodeGenerator<'a> {
         header_name: Option<String>,
         inputs: &'a RsCodegenInputs<'a>,
     ) -> Vec<Item> {
-        let holders_named_per_bridge = holders_named_per_bridge(&all_apis);
+        let named_per_bridge = named_per_bridge(&all_apis);
         let c = Self {
             unsafe_policy,
             include_list,
@@ -327,7 +327,7 @@ impl<'a> RsCodeGenerator<'a> {
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
-            holders_named_per_bridge,
+            named_per_bridge,
         };
         c.rs_codegen(all_apis)
     }
@@ -1235,9 +1235,7 @@ impl<'a> RsCodeGenerator<'a> {
                     associated_methods,
                     0,
                 );
-                if provenance == ConcreteProvenance::CanonicalSpecialization
-                    || self.holders_named_per_bridge.contains(&name)
-                {
+                if self.named_per_bridge.contains(&name) {
                     // cxx defines `UniquePtr` support in every bridge that
                     // holds the type in one, named after the C++ name.
                     result.extern_c_mod_items = vec![self.generate_cxxbridge_type_as(
@@ -1748,7 +1746,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
-        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(name, &self.named_per_bridge, self.config);
         // The bridge mod has a flat namespace and spells cxx's own types
         // unqualified, so every type in a declaration there needs the same
         // treatment a function signature gets. The output mod, where the
@@ -1834,7 +1832,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
-        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(name, &self.named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1910,7 +1908,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload: &Type,
         result: &mut RsCodegenResult,
     ) {
-        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(name, &self.named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -1983,7 +1981,7 @@ impl<'a> RsCodeGenerator<'a> {
         payload_is_const: bool,
         result: &mut RsCodegenResult,
     ) {
-        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(name, &self.named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -2067,7 +2065,7 @@ impl<'a> RsCodeGenerator<'a> {
         shared_holder: &QualifiedName,
         result: &mut RsCodegenResult,
     ) {
-        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(name, &self.named_per_bridge, self.config);
         let holder = name.get_final_ident();
         // Both holders live in the root namespace, so within the output mod
         // the sibling is reached by its own name; the bridge mod, being flat,
@@ -2142,7 +2140,7 @@ impl<'a> RsCodeGenerator<'a> {
         element: &Type,
         result: &mut RsCodegenResult,
     ) {
-        let base = holder_companion_base(name, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(name, &self.named_per_bridge, self.config);
         // As in `generate_shared_ptr_surface`: the bridge mod has a flat
         // namespace, and the output mod, where the methods go, uses the
         // qualified spellings.
@@ -4655,7 +4653,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
             iterables: &Iterables::default(),
-            holders_named_per_bridge: HashSet::new(),
+            named_per_bridge: HashSet::new(),
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
         let mut result = RsCodegenResult::default();
@@ -4795,7 +4793,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes,
             iterables: &no_iterables,
-            holders_named_per_bridge: HashSet::new(),
+            named_per_bridge: HashSet::new(),
         };
         let none = ExceptionClasses::default();
         let (bridge, items) = generator(&none).generate_exception_classes();
@@ -4887,7 +4885,7 @@ mod map_surface_tests {
             derive_requests: &derive_requests,
             exception_classes: &entries,
             iterables: &Iterables::default(),
-            holders_named_per_bridge: HashSet::new(),
+            named_per_bridge: HashSet::new(),
         };
         let (_, items) = generator.generate_exception_classes();
         let items: Vec<String> = items

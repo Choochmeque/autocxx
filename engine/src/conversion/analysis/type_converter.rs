@@ -2683,6 +2683,9 @@ impl<'a> TypeConverter<'a> {
                         ConcreteProvenance::CanonicalSpecialization => {
                             generated_names::concrete_type_hashed(&cpp_definition)
                         }
+                        ConcreteProvenance::Directive => {
+                            unreachable!("a concrete! type is registered, never converted")
+                        }
                     },
                 };
                 // The arguments are read here, before anything converts them,
@@ -2691,7 +2694,7 @@ impl<'a> TypeConverter<'a> {
                 // `concrete_templates` and never sees what it was built from.
                 let incomplete_argument = self.incomplete_argument_of(rs_definition);
                 let holder_surface = match provenance {
-                    ConcreteProvenance::Written => None,
+                    ConcreteProvenance::Written | ConcreteProvenance::Directive => None,
                     ConcreteProvenance::CanonicalSpecialization => 'surface: {
                         let Some(container) =
                             canonical_template(rs_definition, &cpp_definition).map()

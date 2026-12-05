@@ -50,10 +50,9 @@ use super::{
         pod::PodAnalysis,
     },
     api::{
-        bridge_alias_name, holder_companion_base, holders_named_per_bridge, map_cursor_name, Api,
-        ConcreteProvenance, ConstRefShim, CustomPtrShim, EnumRepr, HolderSurface, InsertedValue,
-        MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim,
+        bridge_alias_name, holder_companion_base, map_cursor_name, named_per_bridge, Api,
+        ConstRefShim, CustomPtrShim, EnumRepr, HolderSurface, InsertedValue, MapContainer, MapShim,
+        Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -305,8 +304,8 @@ pub(crate) struct CppCodeGenerator<'a> {
     exception_classes: &'a ExceptionClasses,
     /// See [`Self::generate_iterables`].
     iterables: &'a Iterables,
-    /// See [`holders_named_per_bridge`].
-    holders_named_per_bridge: HashSet<QualifiedName>,
+    /// See [`named_per_bridge`].
+    named_per_bridge: HashSet<QualifiedName>,
     /// Each class's implicitly declared special members which autocxx
     /// synthesizes, and which `block_constructors!` would withdraw.
     synthesized_members: HashMap<QualifiedName, SynthesizedMembers>,
@@ -397,7 +396,7 @@ impl<'a> CppCodeGenerator<'a> {
             parse_cplusplus: inputs.parse_cplusplus,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
-            holders_named_per_bridge: holders_named_per_bridge(apis),
+            named_per_bridge: named_per_bridge(apis),
             synthesized_members: synthesized_members(apis),
         };
         // These have to come first: everything else may refer to them, and the
@@ -766,7 +765,6 @@ impl<'a> CppCodeGenerator<'a> {
                     rs_definition,
                     cpp_definition,
                     holder_surface,
-                    provenance,
                     ..
                 } => {
                     let effective_cpp_definition = match rs_definition {
@@ -777,7 +775,10 @@ impl<'a> CppCodeGenerator<'a> {
                     };
 
                     self.generate_typedef(api.name(), &effective_cpp_definition);
-                    if self.holders_named_per_bridge.contains(api.name()) {
+                    // A map's shims write its alias among their own lines.
+                    if self.named_per_bridge.contains(api.name())
+                        && !matches!(holder_surface, Some(HolderSurface::Map { .. }))
+                    {
                         self.generate_bridge_alias(api.name());
                     }
                     match holder_surface {
@@ -836,10 +837,6 @@ impl<'a> CppCodeGenerator<'a> {
                                 copied_value: copied_value.map(|copied| copied.repr),
                             };
                             self.generate_map_shims(api.name(), &shims)
-                        }
-                        // As a map's, which its shims name.
-                        None if *provenance == ConcreteProvenance::CanonicalSpecialization => {
-                            self.generate_bridge_alias(api.name())
                         }
                         None => {}
                     }
@@ -1914,7 +1911,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// says what a `const` payload is without the qualifier being written
     /// again. See google/autocxx#799.
     fn generate_shared_ptr_shims(&mut self, tn: &QualifiedName) {
-        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = SharedPtrShim::ALL
             .iter()
@@ -1957,7 +1954,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// refuses to bind it, exactly as it does for `std::vector`'s allocator.
     /// See google/autocxx#799.
     fn generate_unique_ptr_shims(&mut self, tn: &QualifiedName) {
-        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = UniquePtrShim::ALL
             .iter()
@@ -1996,7 +1993,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// nothing: it is the same object C++ would have got, and `get` on it is
     /// null. See google/autocxx#799.
     fn generate_weak_ptr_shims(&mut self, tn: &QualifiedName, shared_holder: &QualifiedName) {
-        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let shared = shared_holder.get_final_item();
         let declaration = WeakPtrShim::ALL
@@ -2031,7 +2028,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// copies it out - so the caller holds an address rather than a borrow of
     /// the slot a later mutation would move. See google/autocxx#330.
     fn generate_vector_shims(&mut self, tn: &QualifiedName) {
-        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = VectorShim::ALL
             .iter()
@@ -2057,6 +2054,13 @@ impl<'a> CppCodeGenerator<'a> {
             headers: vec![Header::System("vector"), Header::System("cstddef")],
             ..Default::default()
         })
+    }
+
+    /// The typedef the `cxx::bridge` names a concrete type other than a map's
+    /// by: see [`bridge_alias_name`].
+    fn generate_bridge_alias(&mut self, tn: &QualifiedName) {
+        let alias = QualifiedName::new_from_cpp_name(&bridge_alias_name(tn, self.config));
+        self.generate_typedef(&alias, tn.get_final_item());
     }
 
     /// The C++ helpers behind the methods of a bound `std::map` or
@@ -2121,13 +2125,6 @@ impl<'a> CppCodeGenerator<'a> {
     /// `new` value-initializes a map on the heap: its comparator, hasher,
     /// key equality and allocator are the standard library's, so that runs no
     /// code of the header's, and the allocation failing aborts.
-    /// The typedef the `cxx::bridge` names a completed specialization other
-    /// than a map's, or a holder over one, by: see [`bridge_alias_name`].
-    fn generate_bridge_alias(&mut self, tn: &QualifiedName) {
-        let alias = QualifiedName::new_from_cpp_name(&bridge_alias_name(tn, self.config));
-        self.generate_typedef(&alias, tn.get_final_item());
-    }
-
     fn generate_map_shims(&mut self, tn: &QualifiedName, which: &MapShims) {
         let holder = tn.get_final_item();
         let cursor = map_cursor_name(tn, self.config);
@@ -2418,7 +2415,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// `operator&` and one which does would hand back whatever it likes. See
     /// google/autocxx#94.
     fn generate_const_ref_shims(&mut self, tn: &QualifiedName) {
-        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = ConstRefShim::ALL
             .iter()
@@ -2462,7 +2459,7 @@ impl<'a> CppCodeGenerator<'a> {
     /// promises, autocxx being unable to inspect a specialization. See
     /// google/autocxx#670.
     fn generate_custom_ptr_shims(&mut self, tn: &QualifiedName, payload_cpp: &str) {
-        let base = holder_companion_base(tn, &self.holders_named_per_bridge, self.config);
+        let base = holder_companion_base(tn, &self.named_per_bridge, self.config);
         let holder = tn.get_final_item();
         let declaration = CustomPtrShim::ALL
             .iter()
