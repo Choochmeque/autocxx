@@ -24,7 +24,7 @@ use super::{
     convert_error::ErrorContextType,
     generated_names,
     iterable_probe::{Discovery, FoundRange},
-    std_containers::{ContainerElement, StdContainer, Withheld},
+    std_containers::{ContainerElement, LookupKey, StdContainer, Withheld},
     ConvertErrorFromCpp,
 };
 use crate::known_types::known_types;
@@ -96,6 +96,46 @@ pub(crate) struct Iterables {
     withheld: IndexMap<QualifiedName, Vec<WithheldOperation>>,
     sizes: IndexMap<QualifiedName, ContainerSize>,
     accessors: IndexMap<QualifiedName, PairAccessors>,
+    lookups: IndexMap<QualifiedName, ContainerLookup>,
+}
+
+/// The methods taking a key generated for a keyed container, each where it
+/// is.
+#[derive(Debug)]
+pub(crate) struct ContainerLookup {
+    pub(crate) container: StdContainer,
+    /// The key, converted.
+    pub(crate) key: Type,
+    /// Whether the key is `std::string`, so that each method has a shim
+    /// taking a Rust string beside it.
+    pub(crate) string: bool,
+    pub(crate) contains: Option<KeyedShim>,
+    pub(crate) count: Option<KeyedShim>,
+    pub(crate) get_all: Option<GetAll>,
+}
+
+/// `get_all` of a keyed container which may hold a key more than once.
+#[derive(Debug)]
+pub(crate) struct GetAll {
+    /// Starting a walk over the elements with the key, with the cursor and
+    /// `next` of the container's iteration.
+    pub(crate) shim: KeyedShim,
+    /// The Rust iterator type, beside the container in its namespace's mod.
+    pub(crate) iterator: String,
+    /// The container's iteration's cursor and `next`, and the element.
+    pub(crate) cursor: String,
+    pub(crate) next: String,
+    pub(crate) item: Type,
+}
+
+/// The C++ functions behind one method taking a key: C++ names, and the
+/// bridge's.
+#[derive(Debug)]
+pub(crate) struct KeyedShim {
+    /// Taking the key as `key_type`.
+    pub(crate) shim: String,
+    /// Taking a Rust string, for a `std::string` key.
+    pub(crate) str_shim: Option<String>,
 }
 
 /// The accessors generated for a pair, each where it is.
@@ -157,6 +197,16 @@ impl Iterables {
         self.accessors.get(pair)
     }
 
+    /// Each keyed container given a method taking a key, with their shims.
+    pub(crate) fn lookups(&self) -> impl Iterator<Item = (&QualifiedName, &ContainerLookup)> {
+        self.lookups.iter()
+    }
+
+    /// The methods taking a key generated for `range`, where it has any.
+    pub(crate) fn lookup_of(&self, range: &QualifiedName) -> Option<&ContainerLookup> {
+        self.lookups.get(range)
+    }
+
     /// What is withheld from the standard container or pair `range`.
     pub(crate) fn withheld(&self, range: &QualifiedName) -> &[WithheldOperation] {
         self.withheld.get(range).map_or(&[], Vec::as_slice)
@@ -174,6 +224,15 @@ pub(crate) struct AutomaticOperations {
     pub(crate) len: Result<(), Withheld>,
     /// `is_empty`, over `empty()`.
     pub(crate) is_empty: Result<(), Withheld>,
+    /// `contains`, over `find`, with the key it takes; `None` for a container
+    /// which finds nothing by key.
+    pub(crate) contains: Option<Result<LookupKey, Withheld>>,
+    /// `count`, over `count`, with the key it takes; `None` but for a keyed
+    /// container which may hold a key more than once.
+    pub(crate) count: Option<Result<LookupKey, Withheld>>,
+    /// `get_all`, over `equal_range`, with the key it takes; `None` as for
+    /// `count`.
+    pub(crate) get_all: Option<Result<LookupKey, Withheld>>,
 }
 
 /// The C++ functions behind a standard container's `len` and `is_empty`,
@@ -249,6 +308,43 @@ pub(crate) fn automatic_operations(
         }
         Ok(())
     };
+    // Neither depends on the element, nor on the references policy: they
+    // hand out no reference.
+    let keyed = |method: &'static str| {
+        let key = facts.key.as_ref()?;
+        Some((|| {
+            if let Some(argument) = incomplete_argument {
+                return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
+            }
+            let key = key.as_ref().map_err(Clone::clone)?;
+            if let Some(why) = &unstorable_element {
+                return Err(why.clone());
+            }
+            if has_method(range, method, apis) {
+                return Err(Withheld::MethodClash(method));
+            }
+            Ok(key.clone())
+        })())
+    };
+    // Hands out what iteration does, through its cursor: withheld with it,
+    // saying so.
+    let get_all = if facts.container.is_multi() {
+        keyed("get_all").map(|outcome| {
+            let key = outcome?;
+            if let Err(why) = &iteration {
+                return Err(Withheld::NeedsIter(Box::new(why.clone())));
+            }
+            let iterator = get_all_iterator_name(range);
+            if apis.iter().any(|api| api.name() == &iterator) {
+                return Err(Withheld::IteratorNameClash(
+                    iterator.get_final_item().to_string(),
+                ));
+            }
+            Ok(key)
+        })
+    } else {
+        None
+    };
     Some(AutomaticOperations {
         container: facts.container,
         iteration,
@@ -258,6 +354,13 @@ pub(crate) fn automatic_operations(
             Err(Withheld::NoSize(facts.container.cpp_name()))
         },
         is_empty: size("is_empty"),
+        contains: keyed("contains"),
+        count: if facts.container.is_multi() {
+            keyed("count")
+        } else {
+            None
+        },
+        get_all,
     })
 }
 
@@ -416,6 +519,17 @@ fn iterator_name(range: &QualifiedName) -> QualifiedName {
     )
 }
 
+/// The Rust iterator type `get_all` returns, generated beside `range`.
+fn get_all_iterator_name(range: &QualifiedName) -> QualifiedName {
+    QualifiedName::new(
+        range.get_namespace(),
+        crate::types::make_ident(generated_names::companion(
+            range.get_final_item(),
+            "get_all_iterator",
+        )),
+    )
+}
+
 /// A request whose iteration autocxx generates, between garbage collection
 /// and [`settle`].
 #[derive(Debug)]
@@ -560,6 +674,55 @@ pub(crate) fn settle(
         };
         let len = generated("len", operations.len);
         let is_empty = generated("is_empty", operations.is_empty);
+        let mut lookup = None;
+        let mut keyed =
+            |method: &'static str, outcome: Option<Result<LookupKey, Withheld>>| match outcome? {
+                Ok(key) => {
+                    let str_shim = key.string.then(|| shim(&range, &format!("{method}_str")));
+                    lookup.get_or_insert((key.ty, key.string));
+                    Some(KeyedShim {
+                        shim: shim(&range, method),
+                        str_shim,
+                    })
+                }
+                Err(why) => {
+                    withheld.push(WithheldOperation { method, why });
+                    None
+                }
+            };
+        let contains = keyed("contains", operations.contains);
+        let count = keyed("count", operations.count);
+        let mut get_all_item = None;
+        let get_all = operations.get_all.map(|outcome| {
+            let key = outcome?;
+            get_all_item = Some(operations.iteration.as_ref().map_err(Clone::clone)?.clone());
+            Ok(key)
+        });
+        let get_all = keyed("get_all", get_all)
+            .zip(get_all_item)
+            .map(|(shim, item)| {
+                let (cursor, _, next) = shims(&range);
+                GetAll {
+                    shim,
+                    iterator: get_all_iterator_name(&range).get_final_item().to_string(),
+                    cursor,
+                    next,
+                    item,
+                }
+            });
+        if let Some((key, string)) = lookup {
+            iterables.lookups.insert(
+                range.clone(),
+                ContainerLookup {
+                    container: operations.container,
+                    key: (*key).into(),
+                    string,
+                    contains,
+                    count,
+                    get_all,
+                },
+            );
+        }
         let sized = len.is_some();
         if len.is_some() || is_empty.is_some() {
             iterables
@@ -882,16 +1045,16 @@ fn unstorable(name: &QualifiedName, apis: &ApiVec<FnPhase>) -> Option<&'static s
         })
 }
 
-/// Every name the iteration of a standard container which still stands
-/// needs, for the C types the generated C++ has to declare: unlike an
-/// `iterable!` range's, nothing roots them.
+/// Every name the iteration or the methods taking a key of a standard
+/// container which still stands need, for the C types the generated C++ has
+/// to declare: unlike an `iterable!` range's, nothing roots them.
 pub(crate) fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
             Api::ConcreteType {
                 std_container: Some(facts),
                 ..
-            } => Some(facts.element_deps()),
+            } => Some(facts.element_deps().chain(facts.key_deps())),
             _ => None,
         })
         .flatten()
@@ -918,7 +1081,7 @@ mod tests {
         api::{Api, ApiName, ConcreteProvenance},
         apivec::ApiVec,
         convert_error::ErrorContext,
-        std_containers::{ContainerElement, StdContainer, StdContainerFacts, Withheld},
+        std_containers::{ContainerElement, LookupKey, StdContainer, StdContainerFacts, Withheld},
         ConvertErrorFromCpp,
     };
     use crate::types::QualifiedName;
@@ -947,6 +1110,7 @@ mod tests {
                     deps: std::iter::once(QualifiedName::new_from_cpp_name("Item")).collect(),
                 }),
                 second: None,
+                key: None,
             })),
         }
     }
@@ -1055,6 +1219,7 @@ mod tests {
                 container: StdContainer::Pair,
                 element: member(first, "int"),
                 second: Some(member(second, "int")),
+                key: None,
             })),
         }
     }
@@ -1120,5 +1285,162 @@ mod tests {
         });
         let api = apis.iter().next().unwrap();
         assert!(automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).is_none());
+    }
+
+    /// `list(None)` as the keyed `container`, with `key`.
+    fn keyed(container: StdContainer, key: Result<LookupKey, Withheld>) -> Api<FnPhase> {
+        let mut api = list(None);
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut api
+        {
+            facts.container = container;
+            facts.key = Some(key);
+        }
+        api
+    }
+
+    fn int_key() -> Result<LookupKey, Withheld> {
+        let ty: syn::Type = parse_quote! { autocxx::c_int };
+        Ok(LookupKey {
+            ty: Box::new(ty.into()),
+            string: false,
+            deps: Default::default(),
+        })
+    }
+
+    #[test]
+    fn count_only_where_a_key_may_repeat() {
+        for (container, has_count) in [
+            (StdContainer::Set, false),
+            (StdContainer::UnorderedSet, false),
+            (StdContainer::Multiset, true),
+            (StdContainer::UnorderedMultiset, true),
+            (StdContainer::Multimap, true),
+            (StdContainer::UnorderedMultimap, true),
+        ] {
+            let mut apis = ApiVec::new();
+            apis.push(keyed(container, int_key()));
+            let api = apis.iter().next().unwrap();
+            let operations =
+                automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+            assert!(operations.contains.unwrap().is_ok());
+            assert_eq!(operations.count.is_some(), has_count);
+            assert_eq!(operations.get_all.is_some(), has_count);
+        }
+        let mut apis = ApiVec::new();
+        apis.push(list(None));
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(operations.contains.is_none() && operations.count.is_none());
+    }
+
+    #[test]
+    fn a_method_of_the_same_name_withholds_that_lookup_alone() {
+        let mut apis = ApiVec::new();
+        apis.push(keyed(StdContainer::Multiset, int_key()));
+        apis.push(Api::IgnoredItem {
+            name: name("ItemList_contains"),
+            err: ConvertErrorFromCpp::UnusedTemplateParam,
+            ctx: Some(ErrorContext::new_for_method(
+                crate::types::make_ident("ItemList"),
+                crate::types::make_ident("contains"),
+            )),
+        });
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(matches!(
+            operations.contains,
+            Some(Err(Withheld::MethodClash("contains")))
+        ));
+        assert!(matches!(operations.count, Some(Ok(_))));
+        assert_eq!(operations.len, Ok(()));
+    }
+
+    #[test]
+    fn an_unusable_key_withholds_the_lookups_alone() {
+        let mut apis = ApiVec::new();
+        apis.push(keyed(
+            StdContainer::Multiset,
+            Err(Withheld::UnsupportedKey("Item".into())),
+        ));
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        let unsupported = Withheld::UnsupportedKey("Item".into());
+        assert!(matches!(&operations.contains, Some(Err(why)) if *why == unsupported));
+        assert!(matches!(&operations.count, Some(Err(why)) if *why == unsupported));
+        assert_eq!(operations.len, Ok(()));
+        let mut usable = ApiVec::new();
+        usable.push(keyed(StdContainer::Multiset, int_key()));
+        let usable = automatic_operations(
+            usable.iter().next().unwrap(),
+            &usable,
+            &UnsafePolicy::AllFunctionsUnsafe,
+        )
+        .unwrap();
+        assert_eq!(
+            operations.iteration.map(|_| ()),
+            usable.iteration.map(|_| ())
+        );
+    }
+
+    #[test]
+    fn wrapped_references_keep_the_lookups() {
+        let mut apis = ApiVec::new();
+        apis.push(keyed(StdContainer::Multiset, int_key()));
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe)
+                .unwrap();
+        assert_eq!(
+            operations.iteration.map(|_| ()),
+            Err(Withheld::WrappedReferences)
+        );
+        assert!(matches!(operations.contains, Some(Ok(_))));
+        assert!(matches!(operations.count, Some(Ok(_))));
+        assert_eq!(
+            operations.get_all.map(|outcome| outcome.map(|_| ())),
+            Some(Err(Withheld::NeedsIter(Box::new(
+                Withheld::WrappedReferences
+            ))))
+        );
+    }
+
+    #[test]
+    fn get_all_needs_iteration_and_its_own_names() {
+        let mut apis = ApiVec::new();
+        let mut multiset = keyed(StdContainer::Multiset, int_key());
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut multiset
+        {
+            let ty: syn::Type = parse_quote! { i32 };
+            facts.element = Ok(ContainerElement {
+                ty: Box::new(ty.into()),
+                cpp: "int".into(),
+                deps: Default::default(),
+            });
+        }
+        apis.push(multiset);
+        apis.push(Api::IgnoredItem {
+            name: name("ItemList_autocxx_get_all_iterator"),
+            err: ConvertErrorFromCpp::UnusedTemplateParam,
+            ctx: None,
+        });
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(operations.iteration.is_ok());
+        assert_eq!(
+            operations.get_all.map(|outcome| outcome.map(|_| ())),
+            Some(Err(Withheld::IteratorNameClash(
+                "ItemList_autocxx_get_all_iterator".into()
+            )))
+        );
     }
 }

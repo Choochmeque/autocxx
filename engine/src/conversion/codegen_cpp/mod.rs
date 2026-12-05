@@ -695,7 +695,15 @@ impl<'a> CppCodeGenerator<'a> {
     }
 
     /// `len` and `is_empty` of each standard container given them: `size()`,
-    /// converted to `std::size_t` by [`size_helpers`], and `empty()`.
+    /// converted to `std::size_t` by [`size_helpers`], and `empty()`. And the
+    /// methods of each keyed container taking a key, over `find`, `count`,
+    /// converted alike, and `equal_range`, whose ends start a walk with the
+    /// cursor and `next` of the container's iteration, allocating the cursor
+    /// as `iter` does: with the key types and functors autocxx accepts, none
+    /// runs code which throws. A `_str` twin builds the
+    /// `std::string` key from the Rust string's bytes, NUL bytes included;
+    /// that allocation failing terminates the process, as each shim is
+    /// `noexcept`.
     fn generate_container_sizes(&mut self) {
         let helpers = generated_names::size_helpers(self.config);
         let mut lines = Vec::new();
@@ -712,17 +720,70 @@ impl<'a> CppCodeGenerator<'a> {
                 ));
             }
         }
+        let mut string_keys = false;
+        for (range, lookup) in self.iterables.lookups() {
+            let range = format!("::{}", self.original_name_map.map(range));
+            let key = format!("const {range}::key_type& key");
+            let mut shims = Vec::new();
+            if let Some(contains) = &lookup.contains {
+                shims.push((
+                    contains,
+                    "bool".to_string(),
+                    "return container.find(key) != container.end();".to_string(),
+                ));
+            }
+            if let Some(count) = &lookup.count {
+                shims.push((
+                    count,
+                    "::std::size_t".to_string(),
+                    format!("return {helpers}::to_size_t(container.count(key));"),
+                ));
+            }
+            if let Some(get_all) = &lookup.get_all {
+                let cursor = &get_all.cursor;
+                shims.push((
+                    &get_all.shim,
+                    format!("::std::unique_ptr<{cursor}>"),
+                    format!(
+                        "const auto found = container.equal_range(key); return ::std::unique_ptr<{cursor}>(new {cursor}{{found.first, found.second}});"
+                    ),
+                ));
+            }
+            for (shim, returns, body) in shims {
+                let name = &shim.shim;
+                lines.push(format!(
+                    "inline {returns} {name}(const {range}& container, {key}) noexcept {{ {body} }}"
+                ));
+                if let Some(str_shim) = &shim.str_shim {
+                    string_keys = true;
+                    lines.push(format!(
+                        "inline {returns} {str_shim}(const {range}& container, ::rust::Str key) noexcept {{ return {name}(container, {range}::key_type(key.data(), key.size())); }}"
+                    ));
+                }
+            }
+        }
         if lines.is_empty() {
             return;
         }
         lines.insert(0, size_helpers(&helpers));
+        let mut headers = vec![
+            Header::System("cstddef"),
+            Header::System("limits"),
+            Header::System("type_traits"),
+        ];
+        if string_keys {
+            headers.extend([Header::System("string"), Header::CxxH]);
+        }
+        if self
+            .iterables
+            .lookups()
+            .any(|(_, lookup)| lookup.get_all.is_some())
+        {
+            headers.push(Header::System("memory"));
+        }
         self.additional_functions.push(ExtraCpp {
             declaration: Some(lines.join("\n")),
-            headers: vec![
-                Header::System("cstddef"),
-                Header::System("limits"),
-                Header::System("type_traits"),
-            ],
+            headers,
             ..Default::default()
         });
     }

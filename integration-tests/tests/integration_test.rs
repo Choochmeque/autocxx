@@ -76418,6 +76418,23 @@ impl CodeCheckerFns for RustTextCount {
     }
 }
 
+/// At least one of these is in the Rust generated.
+struct RustTextAnyOf(&'static [&'static str]);
+
+impl CodeCheckerFns for RustTextAnyOf {
+    fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+        let rs = rs.to_token_stream().to_string();
+        if self.0.iter().any(|text| rs.contains(text)) {
+            Ok(())
+        } else {
+            Err(TestError::RsCodeExaminationFail(format!(
+                "found none of {:?}",
+                self.0
+            )))
+        }
+    }
+}
+
 /// Each standard container in the table has `is_empty`, and each but
 /// `std::forward_list` `len`, on full and empty containers, by reference and
 /// through a `UniquePtr`. The iterator of one with `len` is exact and counts
@@ -77649,5 +77666,554 @@ fn test_std_multimaps_over_awkward_names() {
         None,
         None,
         None,
+    );
+}
+
+/// Each keyed container has `contains`, and each that may hold a key more
+/// than once `count`, over `bool` and integer keys.
+#[test]
+fn test_std_containers_contains_and_count() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <map>
+            #include <set>
+            #include <unordered_map>
+            #include <unordered_set>
+            class Keys {
+            public:
+                Keys()
+                    : set_{1, 3}, multiset_{2, 2, 5}, uset_{4}, umultiset_{6, 6, 6},
+                      multimap_{{1, Item(10)}, {1, Item(11)}, {2, Item(12)}}, umultimap_{{7, Item(13)}},
+                      flags_{true}, longs_{-5L, 5L, 5L} {}
+                const std::set<int>& set() const { return set_; }
+                const std::multiset<int>& multiset() const { return multiset_; }
+                const std::unordered_set<int>& uset() const { return uset_; }
+                const std::unordered_multiset<int>& umultiset() const { return umultiset_; }
+                const std::multimap<int, Item>& multimap() const { return multimap_; }
+                const std::unordered_multimap<int, Item>& umultimap() const { return umultimap_; }
+                const std::set<bool>& flags() const { return flags_; }
+                const std::multiset<long>& longs() const { return longs_; }
+            private:
+                std::set<int> set_;
+                std::multiset<int> multiset_;
+                std::unordered_set<int> uset_;
+                std::unordered_multiset<int> umultiset_;
+                std::multimap<int, Item> multimap_;
+                std::unordered_multimap<int, Item> umultimap_;
+                std::set<bool> flags_;
+                std::multiset<long> longs_;
+            };
+        "}
+    );
+    let rs = quote! {
+        use autocxx::{c_int, c_long};
+        let keys = ffi::Keys::new().within_unique_ptr();
+        assert!(keys.set().contains(&c_int(3)));
+        assert!(!keys.set().contains(&c_int(2)));
+        assert!(keys.multiset().contains(&c_int(2)));
+        assert_eq!(keys.multiset().count(&c_int(2)), 2);
+        assert_eq!(keys.multiset().count(&c_int(9)), 0);
+        assert!(keys.uset().contains(&c_int(4)));
+        assert!(!keys.uset().contains(&c_int(5)));
+        assert_eq!(keys.umultiset().count(&c_int(6)), 3);
+        assert!(!keys.umultiset().contains(&c_int(1)));
+        assert!(keys.multimap().contains(&c_int(1)));
+        assert!(!keys.multimap().contains(&c_int(3)));
+        assert_eq!(keys.multimap().count(&c_int(1)), 2);
+        assert_eq!(keys.umultimap().count(&c_int(7)), 1);
+        assert_eq!(keys.umultimap().count(&c_int(1)), 0);
+        assert!(keys.flags().contains(&true));
+        assert!(!keys.flags().contains(&false));
+        assert_eq!(keys.longs().count(&c_long(5)), 2);
+        assert_eq!(keys.longs().count(&c_long(-5)), 1);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Keys", "value_of"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn contains", 8)),
+            Box::new(RustTextCount("pub fn count", 5)),
+            Box::new(CppLineCount(&["inline bool ", "_autocxx_contains_0x"], 8)),
+            Box::new(CppLineCount(
+                &["inline ::std::size_t ", "_autocxx_count_0x"],
+                5,
+            )),
+        ])),
+        None,
+    );
+}
+
+/// The key the methods taking one take is the type iteration hands the key
+/// out as, whatever the key is spelled as or through: a key read from `iter`
+/// looks itself up. Nothing here names the Rust integer type, which a
+/// fixed-width integer's spelling decides.
+#[test]
+fn test_std_container_lookup_takes_keys_from_iteration() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <set>
+        #include <unordered_set>
+        struct Item { int v; };
+        using Key = int;
+        using KeyKey = Key;
+        class Keys {
+        public:
+            Keys()
+                : ints_{1, 2}, u32s_{3u, 4u}, i64s_{5, 6}, typed_{7, 7},
+                  by_u32_{{8u, Item{9}}, {8u, Item{10}}} {}
+            const std::set<int>& ints() const { return ints_; }
+            const std::set<uint32_t>& u32s() const { return u32s_; }
+            const std::unordered_set<int64_t>& i64s() const { return i64s_; }
+            const std::multiset<KeyKey>& typed() const { return typed_; }
+            const std::multimap<uint32_t, Item>& by_u32() const { return by_u32_; }
+        private:
+            std::set<int> ints_;
+            std::set<uint32_t> u32s_;
+            std::unordered_set<int64_t> i64s_;
+            std::multiset<KeyKey> typed_;
+            std::multimap<uint32_t, Item> by_u32_;
+        };
+    "};
+    let rs = quote! {
+        let keys = ffi::Keys::new().within_unique_ptr();
+        let mut looked_up = 0;
+        for key in keys.ints().iter() {
+            assert!(keys.ints().contains(key));
+            looked_up += 1;
+        }
+        for key in keys.u32s().iter() {
+            assert!(keys.u32s().contains(key));
+            looked_up += 1;
+        }
+        for key in keys.i64s().iter() {
+            assert!(keys.i64s().contains(key));
+            looked_up += 1;
+        }
+        for key in keys.typed().iter() {
+            assert_eq!(keys.typed().count(key), 2);
+            assert_eq!(keys.typed().get_all(key).count(), 2);
+            looked_up += 1;
+        }
+        for entry in keys.by_u32().iter() {
+            assert_eq!(keys.by_u32().count(entry.first()), 2);
+            assert_eq!(keys.by_u32().get_all(entry.first()).count(), 2);
+            looked_up += 1;
+        }
+        assert_eq!(looked_up, 10);
+    };
+    run_test("", hdr, rs, &["Keys", "Item"], &[]);
+}
+
+/// A `std::string` key is a C++ string, looked up as it is, or a Rust
+/// string, whose bytes become the key, NUL bytes included.
+#[test]
+fn test_std_containers_contains_string_keys() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <set>
+        #include <string>
+        #include <unordered_set>
+        class Tags {
+        public:
+            Tags()
+                : set_{\"red\", std::string(\"a\\0b\", 3)}, umultiset_{\"x\", \"x\", \"y\"},
+                  multimap_{{\"k\", 1}, {\"k\", 2}} {}
+            const std::set<std::string>& set() const { return set_; }
+            const std::unordered_multiset<std::string>& umultiset() const { return umultiset_; }
+            const std::multimap<std::string, int>& multimap() const { return multimap_; }
+        private:
+            std::set<std::string> set_;
+            std::unordered_multiset<std::string> umultiset_;
+            std::multimap<std::string, int> multimap_;
+        };
+    "};
+    let rs = quote! {
+        let tags = ffi::Tags::new().within_unique_ptr();
+        assert!(tags.set().contains("red"));
+        assert!(!tags.set().contains("blue"));
+        assert!(tags.set().contains(&String::from("red")));
+        assert!(tags.set().contains("a\0b"));
+        assert!(!tags.set().contains("a"));
+        cxx::let_cxx_string!(red = "red");
+        assert!(tags.set().contains(&red));
+        cxx::let_cxx_string!(nul = b"a\0b");
+        assert!(tags.set().contains(&nul));
+        cxx::let_cxx_string!(short = "a");
+        assert!(!tags.set().contains(&short));
+        assert_eq!(tags.umultiset().count("x"), 2);
+        cxx::let_cxx_string!(y = "y");
+        assert_eq!(tags.umultiset().count(&y), 1);
+        assert!(tags.multimap().contains("k"));
+        assert!(!tags.multimap().contains("j"));
+        assert_eq!(tags.multimap().count("k"), 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Tags"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn contains", 3)),
+            Box::new(RustTextCount("pub fn count", 2)),
+            Box::new(CppLineCount(
+                &["inline bool ", "_autocxx_contains_str_0x"],
+                3,
+            )),
+        ])),
+        None,
+    );
+}
+
+/// A key other than `bool`, an integer or `std::string`, and a comparator,
+/// hasher or key equality other than the standard library's own for the key,
+/// withhold the methods taking a key, saying why; the container keeps the
+/// rest.
+#[test]
+fn test_std_containers_lookup_withheld() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <functional>
+            #include <set>
+            #include <unordered_set>
+            enum class Colour { Red, Green };
+            using Shade = Colour;
+            struct Descending {
+                bool operator()(int a, int b) const { return b < a; }
+            };
+            struct IntHash {
+                std::size_t operator()(int v) const { return static_cast<std::size_t>(v); }
+            };
+            struct SameParity {
+                bool operator()(int a, int b) const { return (a % 2) == (b % 2); }
+            };
+            class Odd {
+            public:
+                Odd() : items_{Item(1)} {}
+                const std::set<Item>& items() const { return items_; }
+                const std::set<Colour>& colours() const { return colours_; }
+                const std::multiset<Shade>& shades() const { return shades_; }
+                const std::multiset<double>& doubles() const { return doubles_; }
+                const std::set<int, Descending>& descending() const { return descending_; }
+                const std::unordered_set<int, IntHash>& hashed() const { return hashed_; }
+                const std::unordered_multiset<int, std::hash<int>, SameParity>& parity() const { return parity_; }
+                const std::multiset<int, std::less<>>& transparent() const { return transparent_; }
+                const std::unordered_set<int, std::hash<int>, std::equal_to<>>& transparent_equality() const { return transparent_equality_; }
+            private:
+                std::set<Item> items_;
+                std::set<Colour> colours_;
+                std::multiset<Shade> shades_;
+                std::multiset<double> doubles_;
+                std::set<int, Descending> descending_;
+                std::unordered_set<int, IntHash> hashed_;
+                std::unordered_multiset<int, std::hash<int>, SameParity> parity_;
+                std::multiset<int, std::less<>> transparent_;
+                std::unordered_set<int, std::hash<int>, std::equal_to<>> transparent_equality_;
+            };
+        "}
+    );
+    let rs = quote! {
+        let odd = ffi::Odd::new().within_unique_ptr();
+        assert_eq!(odd.items().len(), 1);
+        assert!(odd.colours().is_empty());
+        assert!(odd.shades().is_empty());
+        assert!(odd.doubles().is_empty());
+        assert!(odd.descending().is_empty());
+        assert!(odd.hashed().is_empty());
+        assert!(odd.parity().is_empty());
+        assert!(odd.transparent().is_empty());
+        assert!(odd.transparent_equality().is_empty());
+        assert_eq!(odd.items().iter().count(), 1);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Odd", "Item"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `contains` for this type, because its key Item is none of bool, std::string and the integer types other than char.".to_string(),
+                "autocxx has not generated `contains` for this type, because its key Colour is none of bool, std::string and the integer types other than char.".to_string(),
+                "autocxx has not generated `count` for this type, because its key ".to_string(),
+                "autocxx has not generated `contains` for this type, because its comparator Descending is not std::less of the key type, the only one autocxx knows cannot throw.".to_string(),
+                "autocxx has not generated `contains` for this type, because its hasher IntHash is not std::hash of the key type, the only one autocxx knows cannot throw.".to_string(),
+                "autocxx has not generated `count` for this type, because its key equality SameParity is not std::equal_to of the key type, the only one autocxx knows cannot throw.".to_string(),
+            ]),
+            // Read as `void` where the instantiation was completed; bindgen
+            // may drop the argument of one written in full.
+            Box::new(RustTextAnyOf(&[
+                "autocxx has not generated `count` for this type, because its comparator is the transparent std::less<void>, and keys are looked up only through std::less of the key type.",
+                "autocxx has not generated `count` for this type, because autocxx cannot tell whether its comparator std::less",
+            ])),
+            Box::new(RustTextAnyOf(&[
+                "autocxx has not generated `contains` for this type, because its key equality is the transparent std::equal_to<void>, and keys are looked up only through std::equal_to of the key type.",
+                "autocxx has not generated `contains` for this type, because autocxx cannot tell whether its key equality std::equal_to",
+            ])),
+            Box::new(RustTextCount("pub fn contains", 0)),
+            Box::new(RustTextCount("pub fn count", 0)),
+        ])),
+        None,
+    );
+}
+
+/// A multimap whose mapped class nothing else binds still has `contains`
+/// and `count`: neither touches a mapped value.
+#[test]
+fn test_std_multimap_contains_with_an_unbound_mapped_class() {
+    let hdr = indoc! {"
+        #include <map>
+        #include <unordered_map>
+        struct Other { int v; };
+        inline const std::multimap<int, Other>* others() {
+            static const std::multimap<int, Other> m{{1, Other{2}}, {1, Other{3}}};
+            return &m;
+        }
+        inline const std::unordered_multimap<int, Other>* hashed_others() {
+            static const std::unordered_multimap<int, Other> m{{4, Other{5}}};
+            return &m;
+        }
+    "};
+    let rs = quote! {
+        // SAFETY: each points at a static which is never mutated.
+        let (others, hashed) = unsafe { (&*ffi::others(), &*ffi::hashed_others()) };
+        assert!(others.contains(&autocxx::c_int(1)));
+        assert_eq!(others.count(&autocxx::c_int(1)), 2);
+        assert!(!others.contains(&autocxx::c_int(2)));
+        assert!(hashed.contains(&autocxx::c_int(4)));
+        assert_eq!(hashed.count(&autocxx::c_int(5)), 0);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["others", "hashed_others"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn contains", 2)),
+            Box::new(RustTextCount("pub fn count", 2)),
+        ])),
+        None,
+    );
+}
+
+/// Two blocks binding one container each look keys up through their own
+/// shims, and nothing is defined twice.
+#[test]
+fn test_std_container_lookup_in_two_blocks() {
+    let hdr = indoc! {"
+        #include <set>
+        #include <string>
+        inline const std::multiset<int>* the_set() { static const std::multiset<int> s{1, 1, 2}; return &s; }
+        inline const std::multiset<int>* set_one() { return the_set(); }
+        inline const std::multiset<int>* set_two() { return the_set(); }
+        inline const std::set<std::string>* the_names() { static const std::set<std::string> s{\"a\"}; return &s; }
+        inline const std::set<std::string>* names_one() { return the_names(); }
+        inline const std::set<std::string>* names_two() { return the_names(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("set_one")
+            generate!("names_one")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("set_two")
+            generate!("names_two")
+        }
+        fn main() {
+            // SAFETY: each points at a static which is never mutated.
+            let (one, two) = unsafe { (&*ffi::set_one(), &*ffi2::set_two()) };
+            assert_eq!((one.count(&c_int(1)), two.count(&c_int(1))), (2, 2));
+            assert!(one.contains(&c_int(2)) && two.contains(&c_int(2)));
+            assert_eq!(one.get_all(&c_int(1)).count() + two.get_all(&c_int(1)).count(), 4);
+            let (one, two) = unsafe { (&*ffi::names_one(), &*ffi2::names_two()) };
+            assert!(one.contains("a") && two.contains("a"));
+            assert!(!one.contains("b") && !two.contains("b"));
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// `contains` hands out no reference, so the `unsafe_references_wrapped`
+/// policy keeps it, as it keeps `len`; `get_all`, which hands out what `iter`
+/// does, goes with `iter`. autocxx accepts the policy only on nightly Rust.
+#[test]
+fn test_std_container_contains_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    let hdr = indoc! {"
+        #include <set>
+        inline const std::multiset<int>* numbers() { static const std::multiset<int> s{1, 2, 2}; return &s; }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: points at a static which is never mutated.
+            let numbers = unsafe { &*ffi::numbers() };
+            assert!(numbers.contains(&autocxx::c_int(1)));
+            assert_eq!(numbers.count(&autocxx::c_int(2)), 2);
+        },
+        directives_from_lists(&["numbers"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn contains", 1)),
+            Box::new(RustTextCount("pub fn get_all", 0)),
+            make_string_finder(vec![
+                "autocxx has not generated `get_all` for this type, because it needs iter, which autocxx has not generated, because the unsafe_references_wrapped safety policy".to_string(),
+            ]),
+        ])),
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+/// `get_all` walks the elements with one key of each container which may
+/// hold a key more than once, through an iterator which is not exact.
+#[test]
+fn test_std_containers_get_all() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <map>
+            #include <set>
+            #include <string>
+            #include <unordered_map>
+            #include <unordered_set>
+            class Shelves {
+            public:
+                Shelves()
+                    : multiset_{2, 2, 5}, tags_{\"x\", \"x\", \"y\"},
+                      multimap_{{1, Item(10)}, {2, Item(12)}, {1, Item(11)}},
+                      umultimap_{{7, Item(13)}, {7, Item(14)}} {}
+                const std::multiset<int>& multiset() const { return multiset_; }
+                const std::unordered_multiset<std::string>& tags() const { return tags_; }
+                const std::multimap<int, Item>& multimap() const { return multimap_; }
+                const std::unordered_multimap<int, Item>& umultimap() const { return umultimap_; }
+            private:
+                std::multiset<int> multiset_;
+                std::unordered_multiset<std::string> tags_;
+                std::multimap<int, Item> multimap_;
+                std::unordered_multimap<int, Item> umultimap_;
+            };
+        "}
+    );
+    let rs = quote! {
+        use autocxx::c_int;
+        let shelves = ffi::Shelves::new().within_unique_ptr();
+        let twos: Vec<i32> = shelves.multiset().get_all(&c_int(2)).map(|v| v.0).collect();
+        assert_eq!(twos, [2, 2]);
+        assert_eq!(shelves.multiset().get_all(&c_int(3)).next().map(|_| ()), None);
+        let xs: Vec<String> = shelves.tags().get_all("x").map(|s| s.to_string()).collect();
+        assert_eq!(xs, ["x", "x"]);
+        cxx::let_cxx_string!(y = "y");
+        assert_eq!(shelves.tags().get_all(&y).count(), 1);
+        let ones: Vec<(i32, i32)> = shelves
+            .multimap()
+            .get_all(&c_int(1))
+            .map(|entry| (entry.first().0, ffi::value_of(entry.second()).0))
+            .collect();
+        assert_eq!(ones, [(1, 10), (1, 11)]);
+        let mut sevens: Vec<i32> = shelves
+            .umultimap()
+            .get_all(&c_int(7))
+            .map(|entry| ffi::value_of(entry.second()).0)
+            .collect();
+        sevens.sort();
+        assert_eq!(sevens, [13, 14]);
+        let mut walk = shelves.umultimap().get_all(&c_int(8));
+        assert_eq!(walk.next().map(|_| ()), None);
+        assert_eq!(walk.next().map(|_| ()), None);
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Shelves", "value_of"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("pub fn get_all", 4)),
+            Box::new(RustTextCount("ExactSizeIterator for", 4)),
+            Box::new(CppLineCount(&["_autocxx_get_all_0x", "equal_range"], 4)),
+        ])),
+        None,
+    );
+}
+
+/// What `get_all` returns borrows the container alone: the key, and the
+/// `std::string` a Rust string key becomes, may go at once.
+#[test]
+fn test_std_container_get_all_borrows_the_container_not_the_key() {
+    let hdr = indoc! {"
+        #include <set>
+        #include <string>
+        inline const std::multiset<int>* numbers() { static const std::multiset<int> s{1, 1, 2}; return &s; }
+        inline const std::multiset<std::string>* words() { static const std::multiset<std::string> s{\"a\", \"a\"}; return &s; }
+    "};
+    let rs = quote! {
+        // SAFETY: each points at a static which is never mutated.
+        let (numbers, words) = unsafe { (&*ffi::numbers(), &*ffi::words()) };
+        let ones = {
+            let key = autocxx::c_int(1);
+            numbers.get_all(&key)
+        };
+        assert_eq!(ones.count(), 2);
+        let found = {
+            let key = String::from("a");
+            words.get_all(key.as_str())
+        };
+        let first = {
+            let mut found = found;
+            found.next().unwrap()
+        };
+        assert_eq!(first.to_str().unwrap(), "a");
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["numbers", "words"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// What `get_all` returns cannot outlive the container.
+#[test]
+fn test_std_container_get_all_cannot_outlive_the_container() {
+    let hdr = indoc! {"
+        #include <set>
+        inline std::multiset<int> make() { return {1, 1}; }
+    "};
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {
+            let found = ffi::make().get_all(&autocxx::c_int(1));
+            assert_eq!(found.count(), 2);
+        },
+        quote! {
+            generate!("make")
+        },
+        "temporary value dropped while borrowed",
     );
 }
