@@ -1,0 +1,226 @@
+Subject: Write an instantiation as a blob where a member is written at another width
+
+Where the layout tracker cannot lay a class template's definition out from its
+members - a base class is enough to stop it - a field holding an instantiation
+of it takes the layout clang measured for the instantiation, provided each
+argument the definition takes is written as wide as clang measured it. The
+arguments are not the only thing the written struct can disagree with C++
+about, though: a member the definition declares with a concrete type is
+written as whatever a `replaces=` annotation stands in for that type too, and
+so is an argument the definition gives another template.
+
+    struct Real { void* a; void* b; void* c; };
+    /** <div rustbindgen replaces="Real"></div> */
+    struct Stand { void* p; };
+    template <typename T> struct Base {};
+    template <typename A, typename B> struct Two { A a; B b; };
+    template <typename T> struct Wrap : Base<T> { Real v; T t; };
+    template <typename T> struct Nest : Base<T> { Two<T, Real> v; };
+    struct A { Wrap<void*> w; int tail; };
+
+clang measures `Wrap<void*>` at thirty-two bytes and the struct written for
+`Wrap` holds a `Stand`, so it is sixteen. The tracker is told the field
+covered thirty-two, puts `tail` straight after the sixteen and closes `A` at
+twenty-four bytes for the forty C++ gives it. A member of the base, an array of
+the narrower type and `Nest`, whose `Two<T, Real>` clang never measured, do
+the same. A stand-in wider than the type it replaces makes the struct wider
+instead.
+
+So keep the measured layout only where every member the definition holds by
+value, its bases' included, is written as wide as clang measured it as well,
+and otherwise write the field as a blob of the measured layout. A member of an
+instantiation clang measured nothing for is laid out from that template's
+definition: each argument the definition takes is checked where it is given,
+a concrete one against its measured width and one built from the outer
+parameters by the same walk, at every depth, before that definition's members
+are. A substitute for that template is not the definition clang laid out, so
+it makes a blob too. A member declared with a parameter is checked through its
+argument, and a type clang measured nothing for has no width to disagree with
+and is left as it was.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -1937,7 +1937,8 @@ fn array_width(
+ /// measured only where each argument the definition takes is written as wide as
+ /// clang measured it: one a `replaces=` annotation stands a narrower type in for
+ /// makes the written struct narrower too, by however much the definition holds
+-/// of it, so that instantiation is written as a blob as well.
++/// of it, so that instantiation is written as a blob as well. So is one whose
++/// definition, or a base of it, holds a member of its own written narrower.
+ ///
+ /// The substitution is read off the definition's own annotation rather than off
+ /// the type ref which reaches it, because a type ref is resolved for other
+@@ -2002,6 +2003,8 @@ fn instantiation_width(
+                 written.id(),
+                 &arguments,
+                 measuring,
++            ) || !members_written_as_measured(
++                ctx, written, &arguments, measuring,
+             ) =>
+         {
+             WrittenWidth::Unestablished
+@@ -2024,23 +2027,147 @@ fn arguments_written_as_measured(
+     arguments
+         .iter()
+         .filter(|(param, _)| ctx.uses_template_parameter(written, *param))
+-        .all(|(_, argument)| {
+-            let Some(measured) = ctx.resolve_type(*argument).layout(ctx)
+-            else {
+-                return true;
+-            };
+-            let representation = field_representation(ctx, *argument);
+-            let width = match written_width(ctx, representation, measuring) {
+-                WrittenWidth::OfItsOwn(layout) => Some(layout),
+-                WrittenWidth::AsMeasured => {
+-                    representation.as_type().and_then(|ty| ty.layout(ctx))
+-                }
+-                WrittenWidth::Unestablished => None,
+-            };
+-            width.is_some_and(|width| {
+-                width.size == measured.size && width.align == measured.align
+-            })
+-        })
++        .all(|(_, argument)| written_as_measured(ctx, *argument, measuring))
++}
++
++/// Whether the type written for `ty` is as wide as clang measured `ty`.
++///
++/// A type clang measured nothing for has no width to disagree with, and is
++/// left as it was.
++fn written_as_measured(
++    ctx: &BindgenContext,
++    ty: TypeId,
++    measuring: &mut HashSet<ItemId>,
++) -> bool {
++    let Some(measured) = ctx.resolve_type(ty).layout(ctx) else {
++        return true;
++    };
++    let representation = field_representation(ctx, ty);
++    let width = match written_width(ctx, representation, measuring) {
++        WrittenWidth::OfItsOwn(layout) => Some(layout),
++        WrittenWidth::AsMeasured => {
++            representation.as_type().and_then(|ty| ty.layout(ctx))
++        }
++        WrittenWidth::Unestablished => None,
++    };
++    width.is_some_and(|width| {
++        width.size == measured.size && width.align == measured.align
++    })
++}
++
++/// Whether each member the definition `written` holds by value, its bases'
++/// included, is written as wide as C++ declares it given `arguments`.
++///
++/// The measured layout of an instantiation is the width of the struct written
++/// for its definition only where the members of that struct are as wide as
++/// the members C++ laid out. A member of a concrete type written narrower -
++/// one a `replaces=` annotation stands a narrower type in for - leaves the
++/// struct narrower whatever the arguments are.
++///
++/// A member declared with one of the parameters is the argument's question,
++/// answered where the argument is given: by `arguments_written_as_measured`
++/// for the instantiation's own arguments, and for each argument an
++/// instantiation of another template clang measured nothing for is given,
++/// before this question is asked of that template's definition. An array is
++/// its element's. A substitute for that template is not the definition C++
++/// laid out, so nothing establishes its width.
++fn members_written_as_measured(
++    ctx: &BindgenContext,
++    written: &Item,
++    arguments: &[(TypeId, TypeId)],
++    measuring: &mut HashSet<ItemId>,
++) -> bool {
++    let Some(TypeKind::Comp(ref comp)) = written.as_type().map(Type::kind)
++    else {
++        return true;
++    };
++    // A definition already on the way down is answered where it was first
++    // reached.
++    if !measuring.insert(written.id()) {
++        return true;
++    }
++    let bases = comp.base_members().iter().map(|base| base.ty);
++    let fields = comp.fields().iter().filter_map(|field| match field {
++        Field::DataMember(field) => Some(field.ty()),
++        Field::Bitfields(..) => None,
++    });
++    let all = bases.chain(fields).all(|ty| {
++        member_written_as_measured(ctx, ty, arguments, measuring)
++    });
++    measuring.remove(&written.id());
++    all
++}
++
++/// Whether the member `ty` of a class template's definition is written as wide
++/// as C++ declares it given `arguments`. See `members_written_as_measured`.
++fn member_written_as_measured(
++    ctx: &BindgenContext,
++    ty: TypeId,
++    arguments: &[(TypeId, TypeId)],
++    measuring: &mut HashSet<ItemId>,
++) -> bool {
++    if substituted_argument(ctx, ty, arguments).is_some() {
++        return true;
++    }
++    let item = ty.into_resolver().through_type_refs().resolve(ctx);
++    let Some(member) = item.as_type() else {
++        return true;
++    };
++    match *member.kind() {
++        TypeKind::Array(element, _) => {
++            member_written_as_measured(ctx, element, arguments, measuring)
++        }
++        // Clang measured nothing for an instantiation given the parameters, so
++        // it is laid out here from its definition and its arguments.
++        TypeKind::TemplateInstantiation(ref inst)
++            if member.layout(ctx).is_none() =>
++        {
++            let declared = ctx.resolve_item(inst.template_definition());
++            let definition = inst
++                .template_definition()
++                .into_resolver()
++                .through_type_refs()
++                .resolve(ctx);
++            if definition.id() != declared.id() &&
++                definition.annotations().use_instead_of().is_some()
++            {
++                return false;
++            }
++            let mut inner: Vec<(TypeId, TypeId)> = Vec::new();
++            for (param, argument) in definition
++                .self_template_params(ctx)
++                .iter()
++                .copied()
++                .zip(inst.template_arguments().iter().copied())
++            {
++                let argument = match substituted_argument(
++                    ctx, argument, arguments,
++                ) {
++                    Some(substituted) => {
++                        if ctx.uses_template_parameter(definition.id(), param) &&
++                            !written_as_measured(ctx, substituted, measuring)
++                        {
++                            return false;
++                        }
++                        substituted
++                    }
++                    None => {
++                        if ctx.uses_template_parameter(definition.id(), param) &&
++                            !member_written_as_measured(
++                                ctx, argument, arguments, measuring,
++                            )
++                        {
++                            return false;
++                        }
++                        argument
++                    }
++                };
++                inner.push((param, argument));
++            }
++            members_written_as_measured(ctx, definition, &inner, measuring)
++        }
++        _ => written_as_measured(ctx, ty, measuring),
++    }
+ }
+ 
+ /// `written`, held to what a packed class gives a member of it.
