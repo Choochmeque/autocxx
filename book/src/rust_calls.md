@@ -296,12 +296,16 @@ Not supported yet, and refused with a note saying which part is the problem:
   of its enumerators, which the Rust enum cannot represent;
 * `char16_t`, `char32_t` and `wchar_t`, by value or by reference;
 * signatures taking a class by value, a non-`const` reference, an rvalue
-  reference or another `std::function`; returning a class, a reference or
+  reference, another `std::function` or a class template specialization such
+  as a `std::set` (even one named with `concrete!`); returning a class, a reference or
   anything but a scalar; C-variadic, `noexcept` and qualified function types;
 * a `std::function` taken by non-`const` reference, by rvalue reference or
   through a pointer, returned or read as a field;
 * other templates over a function type, such as `std::packaged_task` or a
   `Callback<void(int)>` of your own;
+* a member of an overload set reached through a derived class, which is
+  reached through the base instead, and a Rust subclass's override of a
+  virtual method taking a `std::function`;
 * the `unsafe_references_wrapped` safety policy, under which a reference
   handed to a closure would arrive as a `CppRef` the closure could keep.
 

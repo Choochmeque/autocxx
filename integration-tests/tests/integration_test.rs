@@ -57234,6 +57234,7 @@ fn test_closure_not_for_other_templates_over_a_function_type() {
 fn test_closure_unsupported_shapes_are_refused() {
     let hdr = indoc! {"
         #include <functional>
+        #include <set>
         struct Item { int v; };
         inline void class_by_value(std::function<void(Item)> f) { (void)f; }
         inline void returns_class(std::function<Item()> f) { (void)f; }
@@ -57241,6 +57242,7 @@ fn test_closure_unsupported_shapes_are_refused() {
         inline void mutable_reference(std::function<void(Item&)> f) { (void)f; }
         inline void rvalue_reference(std::function<void(Item&&)> f) { (void)f; }
         inline void nested(std::function<void(std::function<void()>)> f) { (void)f; }
+        inline void specialization(std::function<void(const std::set<int>&)> f) { (void)f; }
         void variadic(std::function<void(int, ...)> f);
         void noexcept_function(std::function<void() noexcept> f);
         inline void by_rvalue(std::function<void()>&& f) { (void)f; }
@@ -57261,6 +57263,10 @@ fn test_closure_unsupported_shapes_are_refused() {
             "takes or returns another instantiation over a function type",
         ),
         ("variadic", "the function type is C-variadic"),
+        (
+            "specialization",
+            "parameter 1 names a class template specialization",
+        ),
         ("noexcept_function", "the function type is noexcept"),
         (
             "by_rvalue",
@@ -57465,6 +57471,71 @@ fn test_closure_panics_abort() {
         None,
         None,
         Some(closure_test_helpers()),
+    );
+}
+
+/// A class inheriting an overload set one of whose members takes a
+/// `std::function` binds the others; that one is reached through the base,
+/// since autocxx cannot spell its parameter for a typed member pointer. Its
+/// doc comment on the base spells the parameter as C++ declares it. A
+/// conversion operator to a `std::function` stays refused.
+#[test]
+fn test_closure_inherited_overloads_docs_and_conversion_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace pr {
+        struct Base {
+            virtual ~Base() {}
+            int32_t on(int32_t v) const { return v; }
+            int32_t on(std::function<int32_t()> f) const { return f() + 100; }
+            operator std::function<void()>() const { return {}; }
+        };
+        struct Derived : Base {
+            int32_t d() const { return 1; }
+        };
+        }
+    "};
+    let rs = quote! {
+        let derived = ffi::pr::Derived::new().within_unique_ptr();
+        assert_eq!(derived.on(3), 3);
+        let derived: &ffi::pr::Derived = &derived;
+        let base: &ffi::pr::Base = derived.as_ref();
+        assert_eq!(base.on1(|| 2), 102);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["pr::Base", "pr::Derived"], &[], None),
+        None,
+        Some(make_string_finder(
+            [
+                "C++: overload `on(std::function<int32_t()>) const`",
+                "`on(std::function<int32_t()>) const`: autocxx cannot write the C++ type of its parameter 1 exactly",
+                "C++ declares a conversion operator to std::function",
+            ]
+            .map(|s| s.to_string())
+            .to_vec(),
+        )),
+        None,
+    );
+}
+
+/// The names of the glue for closures are reserved: a C++ item named like
+/// one is refused.
+#[test]
+fn test_closure_glue_names_are_reserved() {
+    let hdr = indoc! {"
+        struct AutocxxClosure0_0x1 { int x; };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("AutocxxClosure0_0x1") },
+        None,
+        &["is reserved: autocxx names the glue it generates for a closure"],
     );
 }
 
