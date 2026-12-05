@@ -762,7 +762,7 @@ fn class_facts(
 const IMPORTED: &str = "this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one";
 
 /// Whether C++ lets anyone destroy the class `analysis` is of, or why not.
-fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
+pub(crate) fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
     let constructors = &analysis.constructors;
     if analysis.pod.kind == TypeKind::Abstract {
         Err("it is abstract".to_string())

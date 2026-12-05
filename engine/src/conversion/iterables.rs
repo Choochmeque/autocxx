@@ -18,13 +18,17 @@ use indexmap::set::IndexSet as HashSet;
 use syn::Type;
 
 use super::{
-    analysis::{bridge_type_names::BridgeTypeNames, fun::FnKind, fun::FnPhase},
+    analysis::{
+        bridge_type_names::BridgeTypeNames, fun::FnKind, fun::FnPhase, map_lookup::destructible,
+    },
     api::{Api, HolderSurface, TypeKind},
     apivec::ApiVec,
     convert_error::ErrorContextType,
     generated_names,
     iterable_probe::{Discovery, FoundRange},
-    std_containers::{ContainerElement, LookupKey, StdContainer, Withheld},
+    std_containers::{
+        ContainerElement, LookupKey, Mutator, StdContainer, StdContainerFacts, Withheld,
+    },
     ConvertErrorFromCpp,
 };
 use crate::known_types::known_types;
@@ -97,6 +101,19 @@ pub(crate) struct Iterables {
     sizes: IndexMap<QualifiedName, ContainerSize>,
     accessors: IndexMap<QualifiedName, PairAccessors>,
     lookups: IndexMap<QualifiedName, ContainerLookup>,
+    mutations: IndexMap<QualifiedName, ContainerMutation>,
+}
+
+/// The methods changing a standard container generated for it, each with
+/// its shims.
+#[derive(Debug)]
+pub(crate) struct ContainerMutation {
+    pub(crate) container: StdContainer,
+    /// The key the methods taking one take, converted, and whether it is
+    /// `std::string`, so that each such method has a shim taking a Rust
+    /// string beside it.
+    pub(crate) operand: Option<(Type, bool)>,
+    pub(crate) mutators: Vec<(Mutator, KeyedShim)>,
 }
 
 /// The methods taking a key generated for a keyed container, each where it
@@ -207,6 +224,17 @@ impl Iterables {
         self.lookups.get(range)
     }
 
+    /// Each standard container given a method changing it, with their
+    /// shims.
+    pub(crate) fn mutations(&self) -> impl Iterator<Item = (&QualifiedName, &ContainerMutation)> {
+        self.mutations.iter()
+    }
+
+    /// The methods changing `range` generated for it, where it has any.
+    pub(crate) fn mutation_of(&self, range: &QualifiedName) -> Option<&ContainerMutation> {
+        self.mutations.get(range)
+    }
+
     /// What is withheld from the standard container or pair `range`.
     pub(crate) fn withheld(&self, range: &QualifiedName) -> &[WithheldOperation] {
         self.withheld.get(range).map_or(&[], Vec::as_slice)
@@ -233,6 +261,9 @@ pub(crate) struct AutomaticOperations {
     /// `get_all`, over `equal_range`, with the key it takes; `None` as for
     /// `count`.
     pub(crate) get_all: Option<Result<LookupKey, Withheld>>,
+    /// Each method changing the container, with the key it takes if it takes
+    /// one.
+    pub(crate) mutators: Vec<(Mutator, Result<Option<LookupKey>, Withheld>)>,
 }
 
 /// The C++ functions behind a standard container's `len` and `is_empty`,
@@ -345,8 +376,50 @@ pub(crate) fn automatic_operations(
     } else {
         None
     };
+    let destruction = destruction(facts, apis);
+    // The map path's mutators need an exclusive `Pin<&mut Self>` and are
+    // withheld under the wrapped-references policy (`MapLookup::keyed`), and
+    // these are alike.
+    let wrapped = matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe);
+    let mutators = facts
+        .container
+        .mutators()
+        .iter()
+        .map(|&mutator| {
+            let outcome = (|| {
+                if let Some(argument) = incomplete_argument {
+                    return Err(Withheld::IncompleteArgument(argument.to_cpp_name()));
+                }
+                if let Some(why) = &unstorable_element {
+                    return Err(why.clone());
+                }
+                if wrapped {
+                    return Err(Withheld::WrappedMutation);
+                }
+                facts.allocator.clone()?;
+                let operand = match mutator.operand() {
+                    Some(_) => Some(
+                        facts
+                            .key
+                            .clone()
+                            .expect("only a keyed container takes a key")?,
+                    ),
+                    None => None,
+                };
+                if mutator.destroys() {
+                    destruction.clone()?;
+                }
+                if has_method(range, mutator.method(), apis) {
+                    return Err(Withheld::MethodClash(mutator.method()));
+                }
+                Ok(operand)
+            })();
+            (mutator, outcome)
+        })
+        .collect();
     Some(AutomaticOperations {
         container: facts.container,
+        mutators,
         iteration,
         len: if facts.container.has_size() {
             size("len")
@@ -363,6 +436,88 @@ pub(crate) fn automatic_operations(
         get_all,
     })
 }
+
+/// Whether C++ may destroy every part of the container or pair `facts`, as
+/// settled before garbage collection, or as `apis` say where that has not
+/// happened yet.
+fn destruction(facts: &StdContainerFacts, apis: &ApiVec<FnPhase>) -> Result<(), Withheld> {
+    match &facts.destruction {
+        Some(settled) => settled.clone(),
+        None => facts
+            .parts
+            .iter()
+            .try_for_each(|part| part_destruction(part, apis)),
+    }
+}
+
+/// Whether C++ may destroy `part`, as far as this block knows, or why
+/// autocxx does not know that it may: a type with no destructor to call, a
+/// string, an enum, a class the block analyses whose destructor anyone may
+/// call, as for a map's mapped class, or a pair or a container in the table
+/// whose own parts, allocator and functors are such.
+fn part_destruction(
+    part: &Result<ContainerElement, Withheld>,
+    apis: &ApiVec<FnPhase>,
+) -> Result<(), Withheld> {
+    let part = part.as_ref().map_err(Clone::clone)?;
+    let undestroyable = |why: &str| Withheld::Undestroyable(part.cpp.clone(), why.to_string());
+    let ty: Type = (*part.ty).clone().into();
+    let Some(name) = element_name(&ty) else {
+        return match ty {
+            Type::Ptr(_) => Ok(()),
+            _ => Err(undestroyable(UNKNOWN_DESTRUCTION)),
+        };
+    };
+    if let Some(api) = apis.iter().find(|api| api.name() == &name) {
+        return match api {
+            Api::Struct { analysis, .. } => destructible(analysis).map_err(|why| undestroyable(&why)),
+            Api::Enum { .. } => Ok(()),
+            Api::ConcreteType {
+                std_container: Some(facts),
+                incomplete_argument: None,
+                ..
+            } => {
+                if facts.container != StdContainer::Pair
+                    && (facts.allocator.is_err()
+                        || matches!(facts.key, Some(Err(_))))
+                {
+                    return Err(undestroyable(
+                        "autocxx cannot tell that its allocator, comparator, hasher and key equality are the standard library's",
+                    ));
+                }
+                destruction(facts, apis)
+            }
+            Api::ExternCppType { .. } => Err(undestroyable(
+                "it comes from another include_cpp! block, so this one does not know its destructor",
+            )),
+            Api::ForwardDeclaration { .. }
+            | Api::OpaqueTypedef {
+                forward_declaration: true,
+                ..
+            } => Err(undestroyable(
+                "it is only declared by the headers this block includes",
+            )),
+            Api::IgnoredItem { err, .. } => Err(undestroyable(&format!(
+                "autocxx could not generate bindings for it: {err}"
+            ))),
+            _ => Err(undestroyable(UNKNOWN_DESTRUCTION)),
+        };
+    }
+    let segments: Vec<&str> = name.segment_iter().collect();
+    match segments.as_slice() {
+        [primitive] if PRIMITIVES.contains(primitive) => Ok(()),
+        ["autocxx", newtype] if NEWTYPE_INTEGERS.contains(newtype) => Ok(()),
+        ["cxx", "CxxString"] => Ok(()),
+        [.., "c_char" | "c_char16_t" | "c_char32_t" | "c_char8_t" | "c_wchar_t"] => Ok(()),
+        _ if !known_types().is_known_type(&name) => Err(undestroyable(
+            "nothing the headers this block includes declares it",
+        )),
+        _ => Err(undestroyable(UNKNOWN_DESTRUCTION)),
+    }
+}
+
+/// Why [`part_destruction`] refuses a type it does not take apart.
+const UNKNOWN_DESTRUCTION: &str = "autocxx does not know what destroying one destroys";
 
 /// Whether the pair `api` gets `first` and `second`, each with the member it
 /// hands out or the reason it is withheld. `None` for anything but a pair.
@@ -462,11 +617,39 @@ fn whole_pair_problem(element: &ContainerElement, apis: &ApiVec<FnPhase>) -> Opt
 /// Settles, before garbage collection, which standard containers in the
 /// table do not iterate and which accessors of pairs are not generated, so
 /// that the collector keeps no element or member only something which is not
-/// generated would have named.
+/// generated would have named; and whether C++ may destroy what each holds,
+/// while every class the headers declare is still there to ask.
 pub(crate) fn withhold_automatic_iteration(
     apis: ApiVec<FnPhase>,
     policy: &UnsafePolicy,
 ) -> ApiVec<FnPhase> {
+    let destructions: IndexMap<QualifiedName, Result<(), Withheld>> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                std_container: Some(facts),
+                ..
+            } => Some((api.name().clone(), destruction(facts, &apis))),
+            _ => None,
+        })
+        .collect();
+    let apis: ApiVec<FnPhase> = apis
+        .into_iter()
+        .map(|mut api| {
+            let settled = destructions.get(api.name()).cloned();
+            if let (
+                Api::ConcreteType {
+                    std_container: Some(facts),
+                    ..
+                },
+                Some(settled),
+            ) = (&mut api, settled)
+            {
+                facts.destruction = Some(settled);
+            }
+            api
+        })
+        .collect();
     let withheld: IndexMap<QualifiedName, Vec<Option<Withheld>>> = apis
         .iter()
         .filter_map(|api| {
@@ -720,6 +903,39 @@ pub(crate) fn settle(
                     contains,
                     count,
                     get_all,
+                },
+            );
+        }
+        let mut operand = None;
+        let mut mutators = Vec::new();
+        for (mutator, outcome) in operations.mutators {
+            let method = mutator.method();
+            match outcome {
+                Ok(key) => {
+                    let str_shim = key
+                        .as_ref()
+                        .and_then(|key| key.string.then(|| shim(&range, &format!("{method}_str"))));
+                    if let Some(key) = key {
+                        operand.get_or_insert(((*key.ty).clone().into(), key.string));
+                    }
+                    mutators.push((
+                        mutator,
+                        KeyedShim {
+                            shim: shim(&range, method),
+                            str_shim,
+                        },
+                    ));
+                }
+                Err(why) => withheld.push(WithheldOperation { method, why }),
+            }
+        }
+        if !mutators.is_empty() {
+            iterables.mutations.insert(
+                range.clone(),
+                ContainerMutation {
+                    container: operations.container,
+                    operand,
+                    mutators,
                 },
             );
         }
@@ -1094,6 +1310,11 @@ mod tests {
 
     fn list(incomplete_argument: Option<&str>) -> Api<FnPhase> {
         let ty: syn::Type = parse_quote! { root::Item };
+        let element = ContainerElement {
+            ty: Box::new(ty.into()),
+            cpp: "Item".into(),
+            deps: std::iter::once(QualifiedName::new_from_cpp_name("Item")).collect(),
+        };
         Api::ConcreteType {
             name: name("ItemList"),
             rs_definition: None,
@@ -1104,13 +1325,12 @@ mod tests {
             provenance: ConcreteProvenance::Written,
             std_container: Some(Box::new(StdContainerFacts {
                 container: StdContainer::List,
-                element: Ok(ContainerElement {
-                    ty: Box::new(ty.into()),
-                    cpp: "Item".into(),
-                    deps: std::iter::once(QualifiedName::new_from_cpp_name("Item")).collect(),
-                }),
+                parts: vec![Ok(element.clone())],
+                element: Ok(element),
                 second: None,
                 key: None,
+                allocator: Ok(()),
+                destruction: None,
             })),
         }
     }
@@ -1217,9 +1437,12 @@ mod tests {
             provenance: ConcreteProvenance::Written,
             std_container: Some(Box::new(StdContainerFacts {
                 container: StdContainer::Pair,
+                parts: Vec::new(),
                 element: member(first, "int"),
                 second: Some(member(second, "int")),
                 key: None,
+                allocator: Ok(()),
+                destruction: None,
             })),
         }
     }
@@ -1441,6 +1664,266 @@ mod tests {
             Some(Err(Withheld::IteratorNameClash(
                 "ItemList_autocxx_get_all_iterator".into()
             )))
+        );
+    }
+
+    /// The mutators each container gets, keyed by method, with what each
+    /// decided.
+    fn mutators(
+        apis: &ApiVec<FnPhase>,
+        policy: UnsafePolicy,
+    ) -> Vec<(&'static str, Result<(), Withheld>)> {
+        let api = apis
+            .iter()
+            .find(|api| api.name().get_final_item() == "ItemList")
+            .unwrap();
+        automatic_operations(api, apis, &policy)
+            .unwrap()
+            .mutators
+            .into_iter()
+            .map(|(mutator, outcome)| (mutator.method(), outcome.map(|_| ())))
+            .collect()
+    }
+
+    /// `keyed` over `int`, holding `int`.
+    fn int_container(container: StdContainer) -> Api<FnPhase> {
+        let mut api = keyed(container, int_key());
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut api
+        {
+            let ty: syn::Type = parse_quote! { autocxx::c_int };
+            let element = ContainerElement {
+                ty: Box::new(ty.into()),
+                cpp: "int".into(),
+                deps: Default::default(),
+            };
+            facts.parts = vec![Ok(element.clone())];
+            facts.element = Ok(element);
+            if !container.is_keyed() {
+                facts.key = None;
+            }
+        }
+        api
+    }
+
+    #[test]
+    fn each_container_gets_its_own_mutators() {
+        for (container, methods) in [
+            (StdContainer::Set, &["try_insert", "erase", "clear"][..]),
+            (
+                StdContainer::UnorderedSet,
+                &["try_insert", "erase", "clear"],
+            ),
+            (StdContainer::Multiset, &["insert", "erase", "clear"]),
+            (
+                StdContainer::UnorderedMultiset,
+                &["insert", "erase", "clear"],
+            ),
+            (StdContainer::Multimap, &["erase", "clear"]),
+            (StdContainer::UnorderedMultimap, &["erase", "clear"]),
+            (StdContainer::List, &["clear"]),
+            (StdContainer::Deque, &["clear"]),
+            (StdContainer::ForwardList, &["clear"]),
+        ] {
+            let mut apis = ApiVec::new();
+            apis.push(int_container(container));
+            let decided = mutators(&apis, UnsafePolicy::AllFunctionsUnsafe);
+            assert_eq!(
+                decided,
+                methods
+                    .iter()
+                    .map(|method| (*method, Ok(())))
+                    .collect::<Vec<_>>(),
+                "{container:?}"
+            );
+        }
+        let mut apis = ApiVec::new();
+        apis.push(pair(parse_quote! { i32 }, parse_quote! { i32 }));
+        let api = apis.iter().next().unwrap();
+        assert!(automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).is_none());
+    }
+
+    #[test]
+    fn wrapped_references_withhold_every_mutator_and_keep_the_lookups() {
+        let mut apis = ApiVec::new();
+        apis.push(int_container(StdContainer::Multiset));
+        for (_, outcome) in mutators(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
+            assert_eq!(outcome, Err(Withheld::WrappedMutation));
+        }
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe)
+                .unwrap();
+        assert!(matches!(operations.contains, Some(Ok(_))));
+    }
+
+    #[test]
+    fn an_allocator_of_its_own_withholds_the_mutators_alone() {
+        let mut apis = ApiVec::new();
+        let mut set = int_container(StdContainer::Set);
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut set
+        {
+            facts.allocator = Err(Withheld::UserAllocator("Pool<int>".into()));
+        }
+        apis.push(set);
+        for (_, outcome) in mutators(&apis, UnsafePolicy::AllFunctionsUnsafe) {
+            assert_eq!(outcome, Err(Withheld::UserAllocator("Pool<int>".into())));
+        }
+        let api = apis.iter().next().unwrap();
+        let operations =
+            automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
+        assert!(matches!(operations.contains, Some(Ok(_))));
+        assert_eq!(operations.len, Ok(()));
+    }
+
+    #[test]
+    fn an_unusable_key_withholds_the_mutators_taking_one() {
+        let mut apis = ApiVec::new();
+        let mut set = int_container(StdContainer::Set);
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut set
+        {
+            facts.key = Some(Err(Withheld::UnsupportedKey("Colour".into())));
+        }
+        apis.push(set);
+        let unsupported = Err(Withheld::UnsupportedKey("Colour".into()));
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            [
+                ("try_insert", unsupported.clone()),
+                ("erase", unsupported),
+                ("clear", Ok(()))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_method_of_the_same_name_withholds_that_mutator_alone() {
+        let mut apis = ApiVec::new();
+        apis.push(int_container(StdContainer::Multiset));
+        apis.push(Api::IgnoredItem {
+            name: name("ItemList_clear"),
+            err: ConvertErrorFromCpp::UnusedTemplateParam,
+            ctx: Some(ErrorContext::new_for_method(
+                crate::types::make_ident("ItemList"),
+                crate::types::make_ident("clear"),
+            )),
+        });
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            [
+                ("insert", Ok(())),
+                ("erase", Ok(())),
+                ("clear", Err(Withheld::MethodClash("clear")))
+            ]
+        );
+    }
+
+    /// `ItemList`, a multimap from `int` to `Item`, its parts the key and
+    /// `Item`.
+    fn multimap_of_item() -> Api<FnPhase> {
+        let mut api = int_container(StdContainer::Multimap);
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut api
+        {
+            let ty: syn::Type = parse_quote! { root::Item };
+            facts.parts.push(Ok(ContainerElement {
+                ty: Box::new(ty.into()),
+                cpp: "Item".into(),
+                deps: Default::default(),
+            }));
+        }
+        api
+    }
+
+    #[test]
+    fn removal_needs_every_part_destroyable() {
+        let undestroyable = |why: &str| Err(Withheld::Undestroyable("Item".into(), why.into()));
+        // Taken from another block, only declared and declared by nothing.
+        let mut apis = ApiVec::new();
+        apis.push(Api::ExternCppType {
+            name: name("Item"),
+            details: autocxx_parser::ExternCppType {
+                rust_path: parse_quote! { crate::ffi::Item },
+                opaque: false,
+            },
+            pod: false,
+            definition: crate::conversion::api::ImportedDefinition::Class,
+        });
+        apis.push(multimap_of_item());
+        let imported = undestroyable(
+            "it comes from another include_cpp! block, so this one does not know its destructor",
+        );
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            [("erase", imported.clone()), ("clear", imported)]
+        );
+        let mut apis = ApiVec::new();
+        apis.push(Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        });
+        apis.push(multimap_of_item());
+        let declared = undestroyable("it is only declared by the headers this block includes");
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            [("erase", declared.clone()), ("clear", declared)]
+        );
+        let mut apis = ApiVec::new();
+        apis.push(multimap_of_item());
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[1],
+            (
+                "clear",
+                undestroyable("nothing the headers this block includes declares it")
+            )
+        );
+        // An enum C++ destroys trivially.
+        let mut apis = ApiVec::new();
+        let item: syn::ItemEnum = parse_quote! { pub enum Item { A } };
+        apis.push(Api::Enum {
+            name: name("Item"),
+            item: item.into(),
+        });
+        apis.push(multimap_of_item());
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            [("erase", Ok(())), ("clear", Ok(()))]
+        );
+    }
+
+    #[test]
+    fn removal_goes_by_destruction_settled_before_garbage_collection() {
+        let mut apis = ApiVec::new();
+        apis.push(Api::ForwardDeclaration {
+            name: name("Item"),
+            err: None,
+        });
+        apis.push(multimap_of_item());
+        let apis = super::withhold_automatic_iteration(apis, &UnsafePolicy::AllFunctionsUnsafe);
+        // As garbage collection would, the class no longer there.
+        let apis: ApiVec<FnPhase> = apis
+            .into_iter()
+            .filter(|api| api.name().get_final_item() != "Item")
+            .collect();
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[1],
+            (
+                "clear",
+                Err(Withheld::Undestroyable(
+                    "Item".into(),
+                    "it is only declared by the headers this block includes".into()
+                ))
+            )
         );
     }
 }

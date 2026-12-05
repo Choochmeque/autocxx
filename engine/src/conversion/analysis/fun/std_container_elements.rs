@@ -15,8 +15,8 @@ use crate::conversion::{
     api::Api,
     apivec::ApiVec,
     std_containers::{
-        argument_of, lookup_key, multimap_element, raw_argument, ContainerElement, LookupKey,
-        StdContainer, StdContainerFacts, Withheld,
+        argument_of, check_allocator, lookup_key, multimap_element, raw_argument, ContainerElement,
+        LookupKey, StdContainer, StdContainerFacts, Withheld,
     },
 };
 use crate::types::QualifiedName;
@@ -120,11 +120,39 @@ impl FnAnalyzer<'_> {
                                     self.convert_key(&rs_definition, container, &mut manufactured)
                                 }
                             });
+                            let parts = match (&incomplete_argument, container) {
+                                (
+                                    None,
+                                    StdContainer::Multimap | StdContainer::UnorderedMultimap,
+                                ) => (0..2)
+                                    .map(|index| {
+                                        self.convert_argument(
+                                            &rs_definition,
+                                            index,
+                                            &mut manufactured,
+                                        )
+                                    })
+                                    .collect(),
+                                _ => vec![element.clone()],
+                            };
+                            let allocator = match &incomplete_argument {
+                                Some(argument) => {
+                                    Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
+                                }
+                                None => self.check_allocator(
+                                    &rs_definition,
+                                    container,
+                                    &mut manufactured,
+                                ),
+                            };
                             Box::new(StdContainerFacts {
                                 container,
                                 element,
                                 second: None,
                                 key,
+                                parts,
+                                allocator,
+                                destruction: None,
                             })
                         });
                         Api::ConcreteType {
@@ -162,13 +190,36 @@ impl FnAnalyzer<'_> {
             None => self.convert_pair_member(rs_definition, index, manufactured),
         };
         let element = member(0);
-        let second = Some(member(1));
+        let second = member(1);
         StdContainerFacts {
             container: StdContainer::Pair,
+            parts: vec![element.clone(), second.clone()],
             element,
-            second,
+            second: Some(second),
             key: None,
+            allocator: Ok(()),
+            destruction: None,
         }
+    }
+
+    /// Whether the allocator of the `container` `rs_definition` is
+    /// `std::allocator` of its element, arguments converted as the key's
+    /// functors' are.
+    fn check_allocator(
+        &mut self,
+        rs_definition: &Type,
+        container: StdContainer,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<(), Withheld> {
+        let mut convert = |ty: &Type| -> Result<Type, String> {
+            let mut converted = self
+                .type_converter
+                .convert_container_element(ty.clone())
+                .map_err(|err| err.to_string())?;
+            manufactured.append(&mut converted.extra_apis);
+            Ok(converted.ty)
+        };
+        check_allocator(rs_definition, container, &mut convert)
     }
 
     /// The key of the keyed `container` `rs_definition`, as the methods

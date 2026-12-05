@@ -14,8 +14,10 @@
 //! namespaces already removed. The element is the first template argument,
 //! or for `std::multimap` and `std::unordered_multimap` the pair
 //! `std::pair<const arg0, arg1>`; the comparator, hash, key equality and
-//! allocator are never looked at and stay part of the instantiation's
-//! identity. A pair's members are its two arguments.
+//! allocator stay part of the instantiation's identity, and iteration never
+//! looks at them. The methods taking a key look at the functors, the methods
+//! changing the container at the allocator. A pair's members are its two
+//! arguments.
 //!
 //! Not in the table: `std::vector` (cxx's `CxxVector`), `std::array` (an
 //! array), `std::map` and `std::unordered_map` (their own surface),
@@ -45,6 +47,17 @@ pub(crate) struct StdContainerFacts {
     /// withheld; `None` otherwise. Not an element: nothing is kept or
     /// withheld for it but those methods.
     pub(crate) key: Option<Result<LookupKey, Withheld>>,
+    /// What removing an element destroys, converted: the element, a
+    /// multimap's key and mapped type or a pair's members. Kept whatever
+    /// becomes of iteration and accessors, and no dependency of anything.
+    pub(crate) parts: Vec<Result<ContainerElement, Withheld>>,
+    /// Whether the allocator is `std::allocator` of the element, or why
+    /// autocxx cannot tell; `Ok` for a pair.
+    pub(crate) allocator: Result<(), Withheld>,
+    /// Whether C++ may destroy every part, or why autocxx does not know that
+    /// it may: settled from [`Self::parts`] before garbage collection, as a
+    /// map's mapped class is, and `None` until then.
+    pub(crate) destruction: Option<Result<(), Withheld>>,
 }
 
 /// The key the methods of a keyed container take, converted.
@@ -180,6 +193,17 @@ pub(crate) enum Withheld {
         role: &'static str,
         default: &'static str,
     },
+    /// The allocator, spelled so, is not `std::allocator` of the element.
+    UserAllocator(String),
+    /// Whether the allocator, spelled so, is `std::allocator` of the element
+    /// cannot be read.
+    UnreadableAllocator(String),
+    /// Removing an element destroys this type, which autocxx does not know
+    /// C++ may destroy, for this reason.
+    Undestroyable(String, String),
+    /// The `unsafe_references_wrapped` safety policy, for a method changing
+    /// the container.
+    WrappedMutation,
 }
 
 impl Withheld {
@@ -259,7 +283,11 @@ impl Withheld {
             | Self::UserFunctor { .. }
             | Self::UnreadableFunctor { .. }
             | Self::NeedsIter(_)
-            | Self::TransparentFunctor { .. } => std::fmt::Display::fmt(self, f),
+            | Self::TransparentFunctor { .. }
+            | Self::UserAllocator(_)
+            | Self::UnreadableAllocator(_)
+            | Self::Undestroyable(..)
+            | Self::WrappedMutation => std::fmt::Display::fmt(self, f),
         }
     }
 }
@@ -361,6 +389,22 @@ impl std::fmt::Display for Withheld {
             Self::TransparentFunctor { role, default } => write!(
                 f,
                 "its {role} is the transparent std::{default}<void>, and keys are looked up only through std::{default} of the key type"
+            ),
+            Self::UserAllocator(allocator) => write!(
+                f,
+                "its allocator {allocator} is not std::allocator of its element type, and changing the container runs the allocator's code, which autocxx cannot see"
+            ),
+            Self::UnreadableAllocator(allocator) => write!(
+                f,
+                "autocxx cannot tell whether its allocator {allocator} is std::allocator of its element type"
+            ),
+            Self::Undestroyable(ty, why) => write!(
+                f,
+                "removing an element destroys a value of type {ty}, which autocxx does not know C++ may destroy: {why}"
+            ),
+            Self::WrappedMutation => write!(
+                f,
+                "the unsafe_references_wrapped safety policy can hand the container out as a CppMutRef, which does not borrow it exclusively, so the methods changing it are withheld, as a map's are"
             ),
         }
     }
@@ -482,6 +526,30 @@ impl StdContainer {
         }
     }
 
+    /// The template argument holding the allocator: after the element, or
+    /// the comparator, or the hasher and key equality.
+    fn allocator_index(self) -> usize {
+        match self {
+            Self::List | Self::Deque | Self::ForwardList => 1,
+            _ if self.is_hashed() => self.first_functor() + 2,
+            _ => self.first_functor() + 1,
+        }
+    }
+
+    /// The methods changing the container it gets, in the order its
+    /// documentation lists them.
+    pub(crate) fn mutators(self) -> &'static [Mutator] {
+        match self {
+            Self::Set | Self::UnorderedSet => &[Mutator::TryInsert, Mutator::Erase, Mutator::Clear],
+            Self::Multiset | Self::UnorderedMultiset => {
+                &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
+            }
+            Self::Multimap | Self::UnorderedMultimap => &[Mutator::Erase, Mutator::Clear],
+            Self::List | Self::Deque | Self::ForwardList => &[Mutator::Clear],
+            Self::Pair => &[],
+        }
+    }
+
     /// Why a shared borrow of the container keeps the references iteration
     /// hands out valid, beyond the borrow itself: what could otherwise move
     /// or free an element, and why it cannot run.
@@ -500,6 +568,53 @@ impl StdContainer {
             }
             Self::Pair => "Its members are subobjects of it.",
         }
+    }
+}
+
+/// A method changing a container in the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mutator {
+    /// A key no element has yet, into a set.
+    TryInsert,
+    /// A key, into a container which may hold it more than once.
+    Insert,
+    /// Every element with a key.
+    Erase,
+    Clear,
+}
+
+/// How a [`Mutator`] takes the key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Operand {
+    /// By value, a `std::string` as any `autocxx::StringParam`.
+    Inserted,
+    /// By reference, a `std::string` as any `autocxx::StringParam`.
+    Looked,
+}
+
+impl Mutator {
+    /// The Rust method.
+    pub(crate) fn method(self) -> &'static str {
+        match self {
+            Self::TryInsert => "try_insert",
+            Self::Insert => "insert",
+            Self::Erase => "erase",
+            Self::Clear => "clear",
+        }
+    }
+
+    /// How it takes the key, if it takes one.
+    pub(crate) fn operand(self) -> Option<Operand> {
+        match self {
+            Self::TryInsert | Self::Insert => Some(Operand::Inserted),
+            Self::Erase => Some(Operand::Looked),
+            Self::Clear => None,
+        }
+    }
+
+    /// Whether it destroys elements.
+    pub(crate) fn destroys(self) -> bool {
+        matches!(self, Self::Erase | Self::Clear)
     }
 }
 
@@ -665,18 +780,7 @@ fn check_functor(
     (key, kind): (&Type, KeyKind),
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
 ) -> Result<(), Withheld> {
-    let mut unmarked = functor;
-    let mut spelling = None;
-    while let Some((ty, written)) = cpp_name_parts(unmarked) {
-        spelling.get_or_insert(written);
-        unmarked = ty;
-    }
-    let spelling = spelling.unwrap_or_else(|| match unmarked {
-        Type::Path(path) if path.qself.is_none() => {
-            QualifiedName::from_type_path(path).to_cpp_name()
-        }
-        _ => quote::ToTokens::to_token_stream(unmarked).to_string(),
-    });
+    let (unmarked, spelling) = spelled(functor);
     let user = || Withheld::UserFunctor {
         role,
         functor: spelling.clone(),
@@ -687,29 +791,8 @@ fn check_functor(
         functor: spelling.clone(),
         default,
     };
-    let Type::Path(typ) = unmarked else {
+    let Some(arguments) = std_arguments(unmarked, default) else {
         return Err(user());
-    };
-    if typ.qself.is_some()
-        || !typ
-            .path
-            .segments
-            .iter()
-            .map(|s| s.ident.to_string())
-            .eq(["root", "std", default])
-    {
-        return Err(user());
-    }
-    let arguments: Vec<&Type> = match &typ.path.segments.last().map(|s| &s.arguments) {
-        Some(PathArguments::AngleBracketed(args)) => args
-            .args
-            .iter()
-            .filter_map(|arg| match arg {
-                GenericArgument::Type(ty) => Some(ty),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
     };
     // bindgen may drop an argument it found unused, so a missing one says
     // nothing.
@@ -727,15 +810,121 @@ fn check_functor(
         return Err(unreadable());
     }
     let argument = convert(&argument).map_err(|_| unreadable())?;
-    let tokens = |ty: &Type| quote::ToTokens::to_token_stream(ty).to_string();
-    if tokens(&argument) == tokens(key) {
-        return Ok(());
+    match same_type(&argument, key, Some(kind)) {
+        Some(true) => Ok(()),
+        Some(false) => Err(user()),
+        None => Err(unreadable()),
     }
-    // `u32` and `c_uint` may or may not be one C++ type.
-    match (kind, key_kind(&argument)) {
-        (KeyKind::FixedWidth, Some(KeyKind::CInteger))
-        | (KeyKind::CInteger, Some(KeyKind::FixedWidth)) => Err(unreadable()),
-        _ => Err(user()),
+}
+
+/// Whether `ty`, converted, is `other`, of kind `kind`: `None` where that
+/// cannot be told, as `u32` and `c_uint` may or may not be one C++ type.
+fn same_type(ty: &Type, other: &Type, kind: Option<KeyKind>) -> Option<bool> {
+    let tokens = |ty: &Type| quote::ToTokens::to_token_stream(ty).to_string();
+    if tokens(ty) == tokens(other) {
+        return Some(true);
+    }
+    match (kind, key_kind(ty)) {
+        (Some(KeyKind::FixedWidth), Some(KeyKind::CInteger))
+        | (Some(KeyKind::CInteger), Some(KeyKind::FixedWidth)) => None,
+        _ => Some(false),
+    }
+}
+
+/// `ty` without the markers naming it in C++, and its first C++ spelling, or
+/// its path's where it has none.
+fn spelled(ty: &Type) -> (&Type, String) {
+    let mut unmarked = ty;
+    let mut spelling = None;
+    while let Some((ty, written)) = cpp_name_parts(unmarked) {
+        spelling.get_or_insert(written);
+        unmarked = ty;
+    }
+    let spelling = spelling.unwrap_or_else(|| match unmarked {
+        Type::Path(path) if path.qself.is_none() => {
+            QualifiedName::from_type_path(path).to_cpp_name()
+        }
+        _ => quote::ToTokens::to_token_stream(unmarked).to_string(),
+    });
+    (unmarked, spelling)
+}
+
+/// The type arguments of `ty`, if it is `std::<template>` with or without
+/// any.
+fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
+    let Type::Path(typ) = ty else {
+        return None;
+    };
+    if typ.qself.is_some()
+        || !typ
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .eq(["root", "std", template])
+    {
+        return None;
+    }
+    Some(match &typ.path.segments.last().map(|s| &s.arguments) {
+        Some(PathArguments::AngleBracketed(args)) => args
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                GenericArgument::Type(ty) => Some(ty),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// Whether the allocator of `rs_definition`, an instantiation of
+/// `container` as autocxx named it, is `std::allocator` of the element:
+/// omitted, or spelled so over the element, `std::pair<const K, V>` for a
+/// multimap. Arguments are judged as `convert` converts them, typedefs
+/// followed, as for a key's functors.
+pub(crate) fn check_allocator(
+    rs_definition: &Type,
+    container: StdContainer,
+    convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
+) -> Result<(), Withheld> {
+    let Some(allocator) = raw_argument(rs_definition, container.allocator_index()) else {
+        return Ok(());
+    };
+    let (unmarked, spelling) = spelled(allocator);
+    let user = || Withheld::UserAllocator(spelling.clone());
+    let unreadable = || Withheld::UnreadableAllocator(spelling.clone());
+    let Some(arguments) = std_arguments(unmarked, "allocator") else {
+        return Err(user());
+    };
+    let [argument] = arguments.as_slice() else {
+        return Err(unreadable());
+    };
+    let mut same = |argument: &Type, index: usize| -> Result<(), Withheld> {
+        let element = raw_argument(rs_definition, index).ok_or_else(unreadable)?;
+        let (element, _) = normalized(element);
+        let (argument, _) = normalized(argument);
+        let element = convert(&element).map_err(|_| unreadable())?;
+        let argument = convert(&argument).map_err(|_| unreadable())?;
+        match same_type(&argument, &element, key_kind(&element)) {
+            Some(true) => Ok(()),
+            Some(false) => Err(user()),
+            None => Err(unreadable()),
+        }
+    };
+    match container {
+        StdContainer::Multimap | StdContainer::UnorderedMultimap => {
+            let (pair, _) = spelled(argument);
+            let Some(members) = std_arguments(pair, "pair") else {
+                return Err(user());
+            };
+            let [key, value] = members.as_slice() else {
+                return Err(unreadable());
+            };
+            same(key, 0)?;
+            same(value, 1)
+        }
+        _ => same(argument, 0),
     }
 }
 
@@ -802,7 +991,9 @@ pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> 
 
 #[cfg(test)]
 mod tests {
-    use super::{argument_of, lookup_key, multimap_element, StdContainer, Withheld};
+    use super::{
+        argument_of, check_allocator, lookup_key, multimap_element, Mutator, StdContainer, Withheld,
+    };
     use crate::types::QualifiedName;
     use quote::ToTokens;
     use syn::{parse_quote, Type};
@@ -1310,5 +1501,202 @@ mod tests {
             ),
             Err(Withheld::UnsupportedKey("bool".into()))
         );
+    }
+
+    fn allocator(ty: Type, container: StdContainer) -> Result<(), Withheld> {
+        check_allocator(&ty, container, &mut convert)
+    }
+
+    #[test]
+    fn std_allocator_of_the_element_in_either_spelling() {
+        assert_eq!(
+            allocator(
+                parse_quote! {
+                    root::std::set<
+                        __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                        __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
+                        __bindgen_marker_CppName<root::std::allocator<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::allocator<int>">
+                    >
+                },
+                StdContainer::Set
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::set<::std::os::raw::c_int> },
+                StdContainer::Set
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::list<root::Item, root::std::allocator<root::Item>> },
+                StdContainer::List
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::deque<root::Key, root::std::allocator<::std::os::raw::c_int>> },
+                StdContainer::Deque
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! {
+                    root::std::unordered_multiset<
+                        ::std::os::raw::c_int,
+                        root::std::hash<::std::os::raw::c_int>,
+                        root::std::equal_to<::std::os::raw::c_int>,
+                        root::std::allocator<::std::os::raw::c_int>
+                    >
+                },
+                StdContainer::UnorderedMultiset
+            ),
+            Ok(())
+        );
+        let string = quote::quote! {
+            __bindgen_marker_CppName<root::std::__cxx11::basic_string<
+                __bindgen_marker_CppName<::std::os::raw::c_char, "char">
+            >, "std::basic_string<char, std::char_traits<char>, std::allocator<char>>">
+        };
+        assert_eq!(
+            allocator(
+                parse_quote! {
+                    root::std::forward_list<
+                        #string,
+                        __bindgen_marker_CppName<root::std::allocator<#string>, "std::allocator<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>">
+                    >
+                },
+                StdContainer::ForwardList
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_multimaps_allocator_is_of_its_pair() {
+        assert_eq!(
+            allocator(
+                parse_quote! {
+                    root::std::multimap<
+                        __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                        __bindgen_marker_CppName<root::Item, "Item">,
+                        __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
+                        __bindgen_marker_CppName<root::std::allocator<
+                            __bindgen_marker_CppName<root::std::pair<
+                                __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">,
+                                __bindgen_marker_CppName<root::Item, "Item">
+                            >, "std::pair<const int, Item>">
+                        >, "std::allocator<std::pair<const int, Item>>">
+                    >
+                },
+                StdContainer::Multimap
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! {
+                    root::std::unordered_multimap<
+                        ::std::os::raw::c_int,
+                        root::Item,
+                        root::std::hash<::std::os::raw::c_int>,
+                        root::std::equal_to<::std::os::raw::c_int>,
+                        root::std::allocator<root::std::pair<__bindgen_marker_Const<::std::os::raw::c_int>, root::Item>>
+                    >
+                },
+                StdContainer::UnorderedMultimap
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! {
+                    root::std::multimap<
+                        ::std::os::raw::c_int,
+                        root::Item,
+                        root::std::less<::std::os::raw::c_int>,
+                        root::std::allocator<::std::os::raw::c_int>
+                    >
+                },
+                StdContainer::Multimap
+            ),
+            Err(Withheld::UserAllocator("std::allocator".into()))
+        );
+    }
+
+    #[test]
+    fn other_allocators_are_refused() {
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::list<::std::os::raw::c_int, root::Pool<::std::os::raw::c_int>> },
+                StdContainer::List
+            ),
+            Err(Withheld::UserAllocator("Pool".into()))
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! {
+                    root::std::set<
+                        __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                        __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
+                        __bindgen_marker_CppName<root::Pool<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "Pool<int>">
+                    >
+                },
+                StdContainer::Set
+            ),
+            Err(Withheld::UserAllocator("Pool<int>".into()))
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator<::std::os::raw::c_long>> },
+                StdContainer::Deque
+            ),
+            Err(Withheld::UserAllocator("std::allocator".into()))
+        );
+        // bindgen may drop an argument it found unused.
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator> },
+                StdContainer::Deque
+            ),
+            Err(Withheld::UnreadableAllocator("std::allocator".into()))
+        );
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::list<u32, root::std::allocator<::std::os::raw::c_uint>> },
+                StdContainer::List
+            ),
+            Err(Withheld::UnreadableAllocator("std::allocator".into()))
+        );
+        // The comparator is not taken for the allocator.
+        assert_eq!(
+            allocator(
+                parse_quote! { root::std::set<::std::os::raw::c_int, root::Descending> },
+                StdContainer::Set
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn mutators_by_container() {
+        assert_eq!(
+            StdContainer::Set.mutators(),
+            [Mutator::TryInsert, Mutator::Erase, Mutator::Clear]
+        );
+        assert_eq!(
+            StdContainer::UnorderedMultiset.mutators(),
+            [Mutator::Insert, Mutator::Erase, Mutator::Clear]
+        );
+        assert_eq!(
+            StdContainer::UnorderedMultimap.mutators(),
+            [Mutator::Erase, Mutator::Clear]
+        );
+        assert_eq!(StdContainer::ForwardList.mutators(), [Mutator::Clear]);
+        assert!(StdContainer::Pair.mutators().is_empty());
     }
 }
