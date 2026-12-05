@@ -711,14 +711,17 @@ impl<'a> CppCodeGenerator<'a> {
     /// `.second`, so a present key adds no node; a multi container's
     /// `insert` is `emplace`, its iterator discarded; `erase` answers its
     /// count, or for a unique container whether it was not zero; `clear` is
-    /// `clear`. A `_str` twin constructs the inserted `std::string` from the
-    /// bytes, or builds the key `erase` looks up: `try_insert`'s builds the
-    /// `std::string` before `insert`, so a key longer than the small-string
-    /// buffer allocates a temporary even where it is present. Only the key
-    /// types, functors and `std::allocator` autocxx checks are accepted, but
-    /// `std::allocator` and copying a `std::string` throw where allocating
-    /// fails and a destructor may throw: any exception which escapes
-    /// terminates the process, as the shim is `noexcept`.
+    /// `clear`. A sequence's `push_back` and `push_front` emplace at that
+    /// end. Its `pop_back` and `pop_front` pop there only where `empty()`
+    /// says there is an element, answering whether there was. A `_str` twin
+    /// constructs the inserted `std::string` from the bytes, or builds the
+    /// key `erase` looks up: `try_insert`'s builds the `std::string` before
+    /// `insert`, so a key longer than the small-string buffer allocates a
+    /// temporary even where it is present. Only the key types, functors and
+    /// `std::allocator` autocxx checks are accepted, but `std::allocator` and
+    /// copying a `std::string` throw where allocating fails and a destructor
+    /// may throw: any exception which escapes terminates the process, as the
+    /// shim is `noexcept`.
     fn generate_container_sizes(&mut self) {
         let helpers = generated_names::size_helpers(self.config);
         let mut lines = Vec::new();
@@ -819,6 +822,34 @@ impl<'a> CppCodeGenerator<'a> {
                         format!("return {name}(container, {});", from_bytes("key_type")),
                     ),
                     Mutator::Clear => ("void", None, "container.clear();".to_string(), String::new()),
+                    Mutator::PushBack | Mutator::PushFront => {
+                        let emplace = match mutator {
+                            Mutator::PushBack => "emplace_back",
+                            _ => "emplace_front",
+                        };
+                        (
+                            "void",
+                            Some(&inserted),
+                            format!("container.{emplace}(value);"),
+                            format!(
+                                "container.{emplace}(autocxx_str.data(), autocxx_str.size());"
+                            ),
+                        )
+                    }
+                    Mutator::PopBack | Mutator::PopFront => {
+                        let pop = match mutator {
+                            Mutator::PopBack => "pop_back",
+                            _ => "pop_front",
+                        };
+                        (
+                            "bool",
+                            None,
+                            format!(
+                                "if (container.empty()) {{ return false; }} container.{pop}(); return true;"
+                            ),
+                            String::new(),
+                        )
+                    }
                 };
                 let parameter =
                     parameter.map_or(String::new(), |parameter| format!(", {parameter}"));
