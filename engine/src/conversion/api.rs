@@ -542,8 +542,7 @@ impl MapLookup {
         match self {
             Self::Withheld(refusal) => Err(refusal.clone()),
             Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
-            // Every method taking a key, where the container table keeps
-            // `contains` and `count`, which take `&Key` too.
+            // Every method taking a key, as the container table's.
             Self::Typed { .. }
                 if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) =>
             {
@@ -885,6 +884,10 @@ pub(crate) enum WrappedMethods {
     Iter,
 }
 
+/// Why `unsafe_references_wrapped` withholds every method taking a key, of a
+/// map and of a container in the table alike.
+pub(crate) const WRAPPED_KEY: &str = "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and the methods taking a key take it as a plain Rust reference: `&K`, or for a std::string key an autocxx::StringParam, which only references implement";
+
 /// The keys both containers get `iter` and the methods taking a key for.
 const MAP_KEYS: &str = "iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys";
 
@@ -1038,10 +1041,7 @@ impl std::fmt::Display for MapLookupRefusal {
                 f,
                 "the mapped type `{v}` is not supported; iter and the methods taking a key are not generated for it"
             ),
-            Self::WrappedReferences(WrappedMethods::TakingAKey) => write!(
-                f,
-                "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and the methods taking a key take it as a plain Rust reference"
-            ),
+            Self::WrappedReferences(WrappedMethods::TakingAKey) => f.write_str(WRAPPED_KEY),
             Self::WrappedReferences(WrappedMethods::Iter) => write!(
                 f,
                 "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and iter hands out references into the map as plain Rust references"

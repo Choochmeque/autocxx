@@ -3308,7 +3308,7 @@ mod tests {
         let (get, iter) = ints.operations(&wrapped);
         assert_eq!(
             get.unwrap_err().to_string(),
-            format!("{prefix}the methods taking a key take it as a plain Rust reference")
+            format!("{prefix}the methods taking a key take it as a plain Rust reference: `&K`, or for a std::string key an autocxx::StringParam, which only references implement")
         );
         assert_eq!(
             iter.unwrap_err().to_string(),

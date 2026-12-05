@@ -356,8 +356,6 @@ pub(crate) fn automatic_operations(
         }
         Ok(())
     };
-    // Neither depends on the element, nor on the references policy: they
-    // hand out no reference.
     let keyed = |method: &'static str| {
         let key = facts.key.as_ref()?;
         Some((|| {
@@ -373,6 +371,16 @@ pub(crate) fn automatic_operations(
             }
             Ok(key.clone())
         })())
+    };
+    // Neither depends on the element. Each takes its key as `&K`, so the
+    // wrapped-references policy withholds both, as a map's methods taking a
+    // key (`MapLookup::keyed`).
+    let wrapped = matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe);
+    let lookup = |method: &'static str| {
+        keyed(method).map(|outcome| match outcome {
+            Ok(_) if wrapped => Err(Withheld::WrappedKey),
+            outcome => outcome,
+        })
     };
     // Hands out what iteration does, through its cursor: withheld with it,
     // saying so.
@@ -397,7 +405,6 @@ pub(crate) fn automatic_operations(
     // The map path's mutators need an exclusive `Pin<&mut Self>` and are
     // withheld under the wrapped-references policy (`MapLookup::keyed`), and
     // these are alike.
-    let wrapped = matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe);
     let mutators = facts
         .container
         .mutators()
@@ -460,9 +467,9 @@ pub(crate) fn automatic_operations(
             Err(Withheld::NoSize(facts.container.cpp_name()))
         },
         is_empty: size("is_empty"),
-        contains: keyed("contains"),
+        contains: lookup("contains"),
         count: if facts.container.is_multi() {
-            keyed("count")
+            lookup("count")
         } else {
             None
         },
@@ -1832,7 +1839,7 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_references_keep_the_lookups() {
+    fn wrapped_references_withhold_the_lookups_and_keep_the_size() {
         let mut apis = ApiVec::new();
         apis.push(keyed(StdContainer::Multiset, int_key()));
         let api = apis.iter().next().unwrap();
@@ -1843,8 +1850,16 @@ mod tests {
             operations.iteration.map(|_| ()),
             Err(Withheld::WrappedReferences)
         );
-        assert!(matches!(operations.contains, Some(Ok(_))));
-        assert!(matches!(operations.count, Some(Ok(_))));
+        assert_eq!(
+            operations.contains.map(|outcome| outcome.map(|_| ())),
+            Some(Err(Withheld::WrappedKey))
+        );
+        assert_eq!(
+            operations.count.map(|outcome| outcome.map(|_| ())),
+            Some(Err(Withheld::WrappedKey))
+        );
+        assert_eq!(operations.len, Ok(()));
+        assert_eq!(operations.is_empty, Ok(()));
         assert_eq!(
             operations.get_all.map(|outcome| outcome.map(|_| ())),
             Some(Err(Withheld::NeedsIter(Box::new(
@@ -1981,7 +1996,7 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_references_withhold_every_mutator_and_keep_the_lookups() {
+    fn wrapped_references_withhold_every_mutator_and_the_lookups() {
         let mut apis = ApiVec::new();
         apis.push(int_container(StdContainer::Multiset));
         for (_, outcome) in mutators(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
@@ -1991,7 +2006,10 @@ mod tests {
         let operations =
             automatic_operations(api, &apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe)
                 .unwrap();
-        assert!(matches!(operations.contains, Some(Ok(_))));
+        assert_eq!(
+            operations.contains.map(|outcome| outcome.map(|_| ())),
+            Some(Err(Withheld::WrappedKey))
+        );
     }
 
     #[test]
