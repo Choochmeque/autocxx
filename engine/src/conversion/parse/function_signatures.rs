@@ -24,7 +24,14 @@ use syn::{
     Expr, GenericArgument, ItemMod, Lit, PathArguments, ReturnType, Type, TypeFnPtr,
 };
 
-use crate::{conversion::type_helpers::ptr_is_mut, types::Namespace};
+use crate::{
+    conversion::{
+        api::{Api, NullPhase, Provenance},
+        apivec::ApiVec,
+        type_helpers::ptr_is_mut,
+    },
+    types::{strip_bindgen_original_suffix, Namespace},
+};
 
 /// The marker's name.
 const MARKER: &str = "__bindgen_marker_FunctionSignature";
@@ -217,8 +224,137 @@ impl Display for FoundSignature {
     }
 }
 
+/// A parameter whose type is an instantiation over a function type, and how
+/// it is passed.
+#[derive(Debug, Clone)]
+pub(crate) struct ParamSignature {
+    pub(crate) signature: FunctionSignature,
+    pub(crate) passing: Passing,
+}
+
+/// Every marker found in one bindgen mod.
+pub(crate) struct FunctionSignatures(Vec<FoundSignature>);
+
+impl FunctionSignatures {
+    /// Each function bindgen declared, with the signature each of its
+    /// parameters carries: one recorded at the parameter itself, or at the
+    /// target of the typedef the parameter names, by value or through a
+    /// reference.
+    pub(crate) fn annotate(&self, apis: ApiVec<NullPhase>) -> ApiVec<NullPhase> {
+        if self.0.is_empty() {
+            return apis;
+        }
+        apis.into_iter()
+            .map(|api| match api {
+                Api::Function {
+                    name,
+                    mut fun,
+                    analysis,
+                } if matches!(fun.provenance, Provenance::Bindgen) => {
+                    let ns = name.name.get_namespace();
+                    let ident = fun.ident.to_string();
+                    let params: Vec<_> = fun
+                        .inputs
+                        .iter()
+                        .enumerate()
+                        .map(|(index, input)| match &input.0 {
+                            syn::FnArg::Typed(pt) => self.for_parameter(ns, &ident, index, &pt.ty),
+                            syn::FnArg::Receiver(_) => None,
+                        })
+                        .collect();
+                    if params.iter().any(Option::is_some) {
+                        fun.function_type_params = params;
+                    }
+                    Api::Function {
+                        name,
+                        fun,
+                        analysis,
+                    }
+                }
+                other => other,
+            })
+            .collect()
+    }
+
+    fn for_parameter(
+        &self,
+        ns: &Namespace,
+        function: &str,
+        index: usize,
+        ty: &Type,
+    ) -> Option<ParamSignature> {
+        self.0
+            .iter()
+            .find_map(|found| match &found.position {
+                SignaturePosition::Parameter {
+                    function: f,
+                    index: i,
+                    passing,
+                } if &found.ns == ns
+                    && *i == index
+                    && strip_bindgen_original_suffix(f) == function =>
+                {
+                    Some(ParamSignature {
+                        signature: found.signature.clone(),
+                        passing: *passing,
+                    })
+                }
+                _ => None,
+            })
+            .or_else(|| self.through_typedef(ty))
+    }
+
+    /// The signature recorded at the typedef `ty` names, directly or through a
+    /// reference.
+    fn through_typedef(&self, ty: &Type) -> Option<ParamSignature> {
+        let (path, passing) = match generic_argument(ty, "__bindgen_marker_Reference") {
+            Some(Type::Ptr(ptr)) => (
+                generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem),
+                if ptr_is_mut(&ptr.mutability) {
+                    Passing::MutableReference
+                } else {
+                    Passing::ConstReference
+                },
+            ),
+            Some(_) => return None,
+            None => match generic_argument(ty, "__bindgen_marker_RValueReference") {
+                Some(Type::Ptr(ptr)) => (&*ptr.elem, Passing::RValueReference),
+                Some(_) => return None,
+                None => (ty, Passing::Value),
+            },
+        };
+        let Type::Path(path) = path else { return None };
+        if path.qself.is_some() {
+            return None;
+        }
+        let mut segments: Vec<String> = path
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .collect();
+        if segments.first().map(String::as_str) != Some("root") {
+            return None;
+        }
+        let name = segments.pop()?;
+        let ns = segments
+            .into_iter()
+            .skip(1)
+            .fold(Namespace::new(), |ns, segment| ns.push(segment));
+        self.0.iter().find_map(|found| match &found.position {
+            SignaturePosition::Typedef { name: n } if found.ns == ns && *n == name => {
+                Some(ParamSignature {
+                    signature: found.signature.clone(),
+                    passing,
+                })
+            }
+            _ => None,
+        })
+    }
+}
+
 /// Every marker in `module`, each replaced by what bindgen emits without it.
-pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Vec<FoundSignature> {
+pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> FunctionSignatures {
     let mut strip = Strip {
         mods: Vec::new(),
         position: Vec::new(),
@@ -228,7 +364,7 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Vec<Fo
     for found in &strip.found {
         log::info!("Function signature: {found}");
     }
-    strip.found
+    FunctionSignatures(strip.found)
 }
 
 /// The parts of a marker: the type it stands for, the template and
@@ -303,6 +439,16 @@ fn generic_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
     }
 }
 
+/// What the `const` lvalue reference `ty` refers to.
+pub(crate) fn closure_referent(ty: &Type) -> Option<&Type> {
+    match generic_argument(ty, "__bindgen_marker_Reference")? {
+        Type::Ptr(ptr) => {
+            Some(generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem))
+        }
+        _ => None,
+    }
+}
+
 /// How `ty`, a parameter or return type, holds a marker directly under it.
 fn passing_of(ty: &Type) -> Passing {
     if marker_parts(ty).is_some() {
@@ -342,7 +488,7 @@ fn contains_marker(ty: &Type) -> bool {
 /// by its full path from the root. A class or enum is a path from `root`
 /// whatever it is called, so a C++ type named `c_int` or `u32` is none of
 /// these.
-fn is_scalar(ty: &Type) -> bool {
+pub(crate) fn is_scalar(ty: &Type) -> bool {
     let Type::Path(typ) = ty else { return false };
     if typ.qself.is_some() || typ.path.segments.iter().any(|s| !s.arguments.is_empty()) {
         return false;
@@ -630,7 +776,7 @@ mod tests {
     fn read(module: ItemMod) -> (ItemMod, Vec<FoundSignature>) {
         let mut module = module;
         let found = read_and_strip_function_signatures(&mut module);
-        (module, found)
+        (module, found.0)
     }
 
     #[test]

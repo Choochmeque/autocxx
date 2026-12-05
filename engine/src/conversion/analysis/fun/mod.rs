@@ -42,7 +42,10 @@ use crate::{
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         error_reporter::{convert_apis, report_any_error},
-        parse::CppRefQualifier,
+        parse::{
+            closure_referent, is_signature_scalar, CppRefQualifier, ParamSignature, Passing,
+            SignatureShape, SignatureTypeKind,
+        },
         type_helpers::extract_pinned_mutable_reference_type,
         type_helpers::{
             cpp_array_element, denotes_cpp_array_behind_pointer, is_volatile_qualified, ptr_is_mut,
@@ -67,8 +70,8 @@ use autocxx_parser::{
     UnsafePolicy,
 };
 use function_wrapper::{
-    CppExceptionSpecification, CppFunction, CppFunctionBody, DeclaredCppType, InexactSignature,
-    MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
+    ClosureGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, DeclaredCppType,
+    InexactSignature, MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -82,7 +85,7 @@ use crate::{
         api::{AnalysisPhase, Api, TypeKind},
         ConvertErrorFromCpp,
     },
-    types::{make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
+    types::{is_std_function, make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
     ParseCallbackResults,
 };
 
@@ -557,6 +560,9 @@ pub(crate) struct FnAnalyzer<'a> {
     specialization_by_rvalue_reference: Option<CanonicalTemplate>,
     /// The `_super` helpers made for each virtual method.
     super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
+    /// The holder of each closure signature met so far, by the signature's
+    /// converted types. See [`ClosureGlue`].
+    closure_holders: HashMap<String, String>,
     /// For each subclass, the overrides it was given of pure virtual methods.
     pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
@@ -578,6 +584,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// Every enumeration, scoped or not. An enum is a scalar, which is what
     /// decides whether a `volatile` value of it can be copied out of C++.
     enums: HashSet<QualifiedName>,
+    /// The classes a closure may be handed a `const` reference to: see
+    /// [`Self::check_closure_referent`].
+    closure_referent_classes: HashSet<QualifiedName>,
     /// For each class template some concrete instantiation in these APIs
     /// instantiates, the member functions bindgen reported for it. Keyed on the
     /// template, because that is the only thing bindgen says anything about: it
@@ -720,12 +729,20 @@ impl<'a> FnAnalyzer<'a> {
             specialization_by_value: None,
             specialization_by_rvalue_reference: None,
             super_helpers: HashMap::new(),
+            closure_holders: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             using_declared_bases: HashMap::new(),
             ancestry,
             scoped_enums,
+            closure_referent_classes: apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::Struct { name, .. } => Some(name.name.clone()),
+                    _ => None,
+                })
+                .collect(),
             enums: apis
                 .iter()
                 .filter_map(|api| match api {
@@ -3362,7 +3379,8 @@ impl<'a> FnAnalyzer<'a> {
         let (param_details, bads): (Vec<_>, Vec<_>) = fun
             .inputs
             .iter()
-            .map(|i| {
+            .enumerate()
+            .map(|(index, i)| {
                 self.convert_fn_arg(
                     i,
                     ns,
@@ -3373,6 +3391,7 @@ impl<'a> FnAnalyzer<'a> {
                     None,
                     sophistication,
                     false,
+                    fun.function_type_params.get(index).and_then(Option::as_ref),
                 )
                 .map_err(|err| ConvertErrorFromCpp::Argument {
                     arg: describe_arg(i),
@@ -4741,6 +4760,9 @@ impl<'a> FnAnalyzer<'a> {
             force_rust_conversion,
             sophistication,
             construct_into_self,
+            fun.function_type_params
+                .get(param_idx)
+                .and_then(Option::as_ref),
         )
         .map(|(new_arg, new_analysis)| {
             param_details[param_idx] = new_analysis;
@@ -5030,7 +5052,32 @@ impl<'a> FnAnalyzer<'a> {
         force_rust_conversion: Option<ForcedRustConversion>,
         sophistication: TypeConversionSophistication,
         construct_into_self: bool,
+        function_type: Option<&ParamSignature>,
     ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        if let Some(function_type) = function_type.filter(|f| {
+            f.signature.is_closure_target()
+                && matches!(f.passing, Passing::Value | Passing::ConstReference)
+        }) {
+            // A parameter bound some other way before keeps that binding: a
+            // `const` reference to a typedef of a `std::function` is one,
+            // as a reference to an opaque type. One naming `std::function`
+            // itself is not, being refused with that type.
+            return match self.convert_fn_arg(
+                arg,
+                ns,
+                diagnostic_name,
+                virtual_this,
+                treat_this_as_reference,
+                is_move_constructor,
+                force_rust_conversion,
+                sophistication,
+                construct_into_self,
+                None,
+            ) {
+                Ok(converted) if !converted.1.deps.iter().any(is_std_function) => Ok(converted),
+                _ => self.convert_closure_arg(arg, ns, function_type),
+            };
+        }
         Ok(match &arg.0 {
             syn::FnArg::Typed(pt) => {
                 let mut pt = pt.clone();
@@ -5183,6 +5230,167 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => panic!("Did not expect FnArg::Receiver to be generated by bindgen"),
         })
+    }
+
+    /// A `std::function` parameter, by value or by `const` reference, which
+    /// Rust passes a closure: see [`ClosureGlue`]. Every other way of taking
+    /// one, and every other template over a function type, is converted as
+    /// it always was and refused there.
+    fn convert_closure_arg(
+        &mut self,
+        arg: &FnArg,
+        ns: &Namespace,
+        function_type: &ParamSignature,
+    ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        let syn::FnArg::Typed(pt) = &arg.0 else {
+            panic!("Did not expect FnArg::Receiver to be generated by bindgen")
+        };
+        let mut pt = pt.clone();
+        if let syn::Pat::Ident(pp) = &*pt.pat {
+            validate_ident_ok_for_cxx(&pp.ident.to_string())
+                .map_err(ConvertErrorFromCpp::InvalidIdent)?;
+        }
+        // References reach Rust under this policy as `CppRef`s, which carry no
+        // lifetime: one handed to a closure could be kept past the call.
+        if matches!(
+            self.unsafe_policy,
+            UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+        ) {
+            return Err(ConvertErrorFromCpp::ClosureUnderWrappedReferences);
+        }
+        let (params, ret) = match &function_type.signature.shape {
+            SignatureShape::Supported { params, ret } => (params, ret),
+            SignatureShape::Unsupported(reason) => {
+                return Err(ConvertErrorFromCpp::UnsupportedClosureSignature(
+                    reason.to_string(),
+                ))
+            }
+        };
+        let mut deps = HashSet::new();
+        let mut spellings = Vec::new();
+        let mut converted_params = Vec::new();
+        for (index, param) in params.iter().enumerate() {
+            if param.kind == SignatureTypeKind::ConstReference {
+                self.check_closure_referent(&param.ty, index)?;
+            }
+            let annotated = self.convert_boxed_type(Box::new(param.ty.clone()), ns)?;
+            let fits = match (param.kind, annotated.ty.as_ref()) {
+                (SignatureTypeKind::Scalar, Type::Path(_))
+                | (SignatureTypeKind::Pointer, Type::Ptr(_)) => true,
+                (SignatureTypeKind::ConstReference, Type::Reference(r)) => r.mutability.is_none(),
+                _ => false,
+            };
+            if !fits {
+                return Err(ConvertErrorFromCpp::UnsupportedClosureSignature(format!(
+                    "parameter {} has an unsupported type",
+                    index + 1
+                )));
+            }
+            spellings.push(self.type_converter.parameter_spelling(&annotated));
+            deps.extend(annotated.types_encountered.iter().cloned());
+            converted_params.push((*annotated.ty).clone().into());
+        }
+        let converted_ret = match ret {
+            None => None,
+            Some(ret) => {
+                let annotated = self.convert_boxed_type(Box::new(ret.ty.clone()), ns)?;
+                if !matches!(
+                    (ret.kind, annotated.ty.as_ref()),
+                    (SignatureTypeKind::Scalar, Type::Path(_))
+                ) {
+                    return Err(ConvertErrorFromCpp::UnsupportedClosureSignature(
+                        "it returns an unsupported type".to_string(),
+                    ));
+                }
+                spellings.push(self.type_converter.parameter_spelling(&annotated));
+                deps.extend(annotated.types_encountered.iter().cloned());
+                Some((*annotated.ty).clone().into())
+            }
+        };
+        let key = quote! { (#(#converted_params),*) -> #converted_ret }.to_string();
+        let next = self.closure_holders.len();
+        let holder = self
+            .closure_holders
+            .entry(key.clone())
+            .or_insert_with(|| {
+                generated_names::per_bridge(self.config, &format!("AutocxxClosure{next}"))
+            })
+            .clone();
+        let glue = ClosureGlue {
+            holder,
+            params: converted_params,
+            ret: converted_ret,
+        };
+        let conversion = TypeConversionPolicy::closure(glue);
+        let cpp_spelling =
+            spellings
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .map(|mut spellings| {
+                    let ret = if ret.is_some() {
+                        spellings.pop().unwrap_or_default()
+                    } else {
+                        "void".to_string()
+                    };
+                    let function = format!("std::function<{ret}({})>", spellings.join(", "));
+                    match function_type.passing {
+                        Passing::ConstReference => format!("const {function}&"),
+                        _ => function,
+                    }
+                });
+        let name: crate::minisyn::Pat = (*pt.pat).clone().into();
+        pt.ty = Box::new(conversion.cxxbridge_type());
+        Ok((
+            syn::FnArg::Typed(pt).into(),
+            ArgumentAnalysis {
+                self_type: None,
+                name,
+                conversion,
+                has_lifetime: false,
+                is_mutable_reference: false,
+                is_borrow_source: false,
+                deps,
+                requires_unsafe: UnsafetyNeeded::None,
+                is_placement_return_destination: false,
+                has_buried_volatile: false,
+                passing: ParamPassing::Other(format!("closure {key}")),
+                cpp_spelling,
+                declared: None,
+                // No type C++ declares names the bridge's `Box` of a closure.
+                declared_cpp: None,
+            },
+        ))
+    }
+
+    /// Refuses a `const` reference handed to a closure unless every object C++
+    /// may refer to is a valid value of the Rust type: a scalar, which
+    /// `function_signatures` recognises by its path, `std::string` and a class
+    /// these bindings declare. An enum is refused: C++ may hold any value of
+    /// its underlying type in one, and its Rust type allows only the
+    /// enumerators. So is anything else, a typedef among them.
+    fn check_closure_referent(&self, ty: &Type, index: usize) -> Result<(), ConvertErrorFromCpp> {
+        let refused = |what: &str| {
+            Err(ConvertErrorFromCpp::UnsupportedClosureSignature(format!(
+                "parameter {} refers to {what}",
+                index + 1
+            )))
+        };
+        let Some(Type::Path(referent)) = closure_referent(ty) else {
+            return refused("an unsupported type");
+        };
+        if is_signature_scalar(&Type::Path(referent.clone())) {
+            return Ok(());
+        }
+        let name = QualifiedName::from_type_path(referent);
+        if self.enums.contains(&name) {
+            refused("an enum, whose values C++ may pass outside its enumerators")
+        } else if self.closure_referent_classes.contains(&name)
+            || name == QualifiedName::new_from_cpp_name("std::string")
+        {
+            Ok(())
+        } else {
+            refused("an unsupported type")
+        }
     }
 
     /// Whether C++ can copy an object of this type out of `volatile` storage by
@@ -5736,6 +5944,7 @@ impl<'a> FnAnalyzer<'a> {
                                 )),
                                 TypeConversionSophistication::Regular,
                                 false,
+                                None,
                             )?;
                             ReturnTypeAnalysis {
                                 rt: ReturnType::Default,
@@ -6058,6 +6267,7 @@ impl<'a> FnAnalyzer<'a> {
                         explicit_object: false,
                         is_volatile: false,
                         conversion_target: None,
+                        function_type_params: Vec::new(),
                     }),
                 )
             })
@@ -6232,6 +6442,24 @@ fn look_up_member(
     )
 }
 
+/// The closure glue each bound function's parameters need, once per holder,
+/// in the order the functions come. See [`ClosureGlue`].
+pub(crate) fn closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ClosureGlue> {
+    let mut seen = HashSet::new();
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(analysis.param_details.iter())
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|param| param.conversion.closure_glue())
+        .filter(|glue| seen.insert(glue.holder.clone()))
+        .cloned()
+        .collect()
+}
+
 /// The class template a concrete type instantiates, where it instantiates one
 /// outright.
 ///
@@ -6373,6 +6601,7 @@ fn template_member_function(
         explicit_object: member.explicit_object,
         is_volatile: member.is_volatile,
         conversion_target: None,
+        function_type_params: Vec::new(),
         // A class may declare both qualifications of one name, and the shim
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),

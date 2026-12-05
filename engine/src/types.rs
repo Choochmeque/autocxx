@@ -298,7 +298,7 @@ impl std::fmt::Debug for QualifiedName {
 /// shared rather than written twice. See
 /// [`crate::conversion::ConvertErrorFromCpp::UnsupportedStdFunction`] and
 /// [`InvalidIdentError::BindgenOpaqueType`].
-pub(crate) const STD_FUNCTION_ADVICE: &str = "std::function is not supported by bindgen or cxx, so autocxx cannot bind it. For C++ to call back into Rust, subclass a C++ observer class from Rust or use extern_rust_function - a C++ shim taking a plain function pointer will not work either. See https://github.com/google/autocxx/issues/1279.";
+pub(crate) const STD_FUNCTION_ADVICE: &str = "A std::function parameter taken by value or by const reference is passed a Rust closure where its signature takes only bool, integers, floating-point numbers, raw pointers and const references to classes autocxx binds or to std::string, and returns void or one of those scalars. Beyond that, std::function is not supported by bindgen or cxx, so autocxx cannot bind it. For C++ to call back into Rust otherwise, subclass a C++ observer class from Rust or use extern_rust_function - a C++ shim taking a plain function pointer will not work either. See https://github.com/google/autocxx/issues/1279.";
 
 /// Whether this is `std::function`, by name.
 ///

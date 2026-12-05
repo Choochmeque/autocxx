@@ -15,7 +15,10 @@ mod ref_qualifier;
 mod shadowed_types;
 mod specializations;
 
-pub(crate) use function_signatures::read_and_strip_function_signatures;
+pub(crate) use function_signatures::{
+    closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
+    ParamSignature, Passing, SignatureShape, SignatureTypeKind,
+};
 pub(crate) use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
 pub(crate) use parse_bindgen::ParseBindgen;
 pub(crate) use ref_qualifier::CppRefQualifier;

@@ -57,7 +57,10 @@ use super::{
     analysis::{
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
-        fun::{FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis},
+        fun::{
+            closure_glue, function_wrapper::ClosureGlue, FnKind, FnPhase, PodAndDepAnalysis,
+            ReceiverMutability, SubclassAnalysis,
+        },
         pod::PodAnalysis,
         tdef::{resolve_typedefs, typedef_targets},
     },
@@ -347,6 +350,7 @@ impl<'a> RsCodeGenerator<'a> {
         let types_with_no_rust_storage = find_types_with_no_rust_storage(&all_apis);
         let array_element_witnesses = array_element_witnesses(&all_apis);
         let layout_assertions = layout_assertions(&all_apis);
+        let closures = closure_glue(&all_apis);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
             .into_iter()
@@ -417,7 +421,8 @@ impl<'a> RsCodeGenerator<'a> {
         let mut extern_c_mod_items: Vec<ForeignItem> =
             extern_c_mod_items.into_iter().flatten().collect();
         // The same for extern "Rust"
-        let mut extern_rust_mod_items = extern_rust_mod_items.into_iter().flatten().collect();
+        let mut extern_rust_mod_items: Vec<ForeignItem> =
+            extern_rust_mod_items.into_iter().flatten().collect();
         // And a list of global items to include at the top level.
         let mut all_items: Vec<Item> = all_items.into_iter().flatten().collect();
         // And finally any C++ we need to generate. And by "we" I mean autocxx not cxx.
@@ -451,6 +456,11 @@ impl<'a> RsCodeGenerator<'a> {
         let (exception_bridge_items, exception_items) = self.generate_exception_classes();
         extern_c_mod_items.extend(exception_bridge_items);
         all_items.extend(exception_items);
+        for glue in &closures {
+            let (bridge_items, items) = self.generate_closure(glue);
+            extern_rust_mod_items.extend(bridge_items);
+            all_items.extend(items);
+        }
         // We will always create an extern "C" mod even if bindgen
         // didn't generate one, e.g. because it only generated types.
         // We still want cxx to know about those types.
@@ -2298,6 +2308,74 @@ impl<'a> RsCodeGenerator<'a> {
             extern_rust_mod_items: vec![ForeignItem::Fn(cxxbridge_decl)],
             ..Default::default()
         }
+    }
+
+    /// The Rust half of one closure signature: the holder of a boxed closure,
+    /// which the C++ callable owns through a `rust::Box`, and the
+    /// `extern "Rust"` trampoline it calls the closure through. See
+    /// [`ClosureGlue`].
+    ///
+    /// The holder's closure is `Send + Sync + 'static`, which is what the C++
+    /// side may do with it: see [`function_wrapper_rs::closure_bound`]. cxx's
+    /// trampoline and its `rust::Box` destructor each abort the process if
+    /// the closure or its destructor panics, since neither may unwind into C++.
+    ///
+    /// SAFETY: each argument is a valid value of its Rust type whatever C++
+    /// passes, which the analysis ensures by accepting only these kinds:
+    /// - integers and `char` (a C integer type in Rust, never `char`): every
+    ///   bit pattern of the C++ type is a value of the Rust integer;
+    /// - floating point: every bit pattern is an `f32`/`f64`;
+    /// - `bool`: a C++ `bool` object holds only `false` or `true` in a program
+    ///   without undefined behaviour, by value and through `const bool&`,
+    ///   and the ABI passes it as 0 or 1;
+    /// - raw pointers: any address is a valid raw pointer, and only `unsafe`
+    ///   Rust reads through one;
+    /// - `const` references to `std::string` and to a bound class: the Rust
+    ///   type is opaque or a POD of the same layout, and the reference is
+    ///   valid for the call, which is C++'s promise for any reference it
+    ///   passes; the closure cannot keep it beyond that.
+    ///
+    /// Enums are refused, by value and by reference: C++ may hold any value
+    /// of the underlying type in one, and the Rust enum allows only its
+    /// enumerators. So are `char16_t`, `char32_t` and `wchar_t`.
+    fn generate_closure(&self, glue: &ClosureGlue) -> (Vec<ForeignItem>, Vec<Item>) {
+        let holder = make_ident(&glue.holder);
+        let trampoline = make_ident(glue.trampoline());
+        let params = &glue.params;
+        let ret = glue.ret.as_ref().map(|ret| quote! { -> #ret });
+        let args: Vec<_> = (0..params.len())
+            .map(|i| make_ident(format!("arg{i}")))
+            .collect();
+        let bridge_params = params
+            .iter()
+            .map(|ty| unqualify_type(ty.0.clone(), self.bridge_type_names));
+        let bridge_ret = glue.ret.as_ref().map(|ret| {
+            let ret = unqualify_type(ret.0.clone(), self.bridge_type_names);
+            quote! { -> #ret }
+        });
+        // cxx takes a raw pointer in an `extern "Rust"` function only if it
+        // is declared unsafe; the definition matches the declaration.
+        let unsafe_token = glue.takes_pointer().then(|| quote! { unsafe });
+        let bridge_items = vec![
+            parse_quote! {
+                pub type #holder;
+            },
+            parse_quote! {
+                #unsafe_token fn #trampoline(holder: &#holder, #(#args: #bridge_params),*) #bridge_ret;
+            },
+        ];
+        let items = vec![
+            parse_quote! {
+                #[doc(hidden)]
+                pub struct #holder(Box<dyn Fn(#(#params),*) #ret + Send + Sync>);
+            },
+            parse_quote! {
+                #unsafe_token fn #trampoline(holder: &#holder, #(#args: #params),*) #ret {
+                    (holder.0)(#(#args),*)
+                }
+            },
+        ];
+        (bridge_items, items)
     }
 
     fn args_from_sig(params: &Punctuated<FnArg, Comma>) -> impl Iterator<Item = Expr> + '_ {

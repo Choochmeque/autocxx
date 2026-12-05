@@ -183,7 +183,7 @@ impl<'a> BridgeConverter<'a> {
     ) -> Result<CodegenResults, ConvertError> {
         // Read off and stripped before anything else sees the bindgen mod:
         // see `parse::function_signatures`.
-        let _function_signatures = parse::read_and_strip_function_signatures(&mut bindgen_mod);
+        let function_signatures = parse::read_and_strip_function_signatures(&mut bindgen_mod);
         let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
         let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
         let raw_iterable_items =
@@ -240,6 +240,7 @@ impl<'a> BridgeConverter<'a> {
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
                 let (apis, blocked_enums) =
                     parser.parse_items(&analysis_items, source_file_contents, &text_directives)?;
+                let apis = function_signatures.annotate(apis);
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later

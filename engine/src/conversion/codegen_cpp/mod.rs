@@ -20,7 +20,7 @@ use crate::conversion::generated_names;
 use crate::conversion::iterables::{IterableOrigin, Iterables, MutatorShims};
 use crate::conversion::std_containers::Mutator;
 use crate::{
-    conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
+    conversion::analysis::fun::{closure_glue, function_wrapper::CppFunctionKind, FnAnalysis},
     types::QualifiedName,
     CppCodegenOptions, CppFilePair,
 };
@@ -406,6 +406,8 @@ impl<'a> CppCodeGenerator<'a> {
         gen.generate_unshadowing_aliases();
         // Before every wrapper, all of which may call it.
         gen.generate_exception_capture();
+        // Before the wrappers which build `std::function`s from them.
+        gen.generate_closures(apis)?;
         // The 'filter' on the following line is designed to ensure we don't accidentally
         // end up out of sync with needs_cpp_codegen
         gen.add_needs(apis.iter().filter(|api| api.needs_cpp_codegen()))?;
@@ -1256,6 +1258,54 @@ impl<'a> CppCodeGenerator<'a> {
     /// wherever that shim is compiled. See
     /// [`crate::conversion::array_witness::array_element_witnesses`] for why
     /// saying it at all is necessary.
+    /// For each closure signature, the copyable C++ callable which a
+    /// `std::function` parameter is built from: see
+    /// [`crate::conversion::analysis::fun::function_wrapper::ClosureGlue`].
+    ///
+    /// Every copy shares one `rust::Box` of the Rust closure through a
+    /// `shared_ptr`, so the closure is dropped once, with the last copy,
+    /// on whichever thread releases it. A call copies the `shared_ptr`
+    /// first and calls through the copy: the closure may release the last
+    /// `std::function` holding this callable, and its captures must outlive
+    /// the call.
+    fn generate_closures(&mut self, apis: &ApiVec<FnPhase>) -> Result<(), ConvertErrorFromCpp> {
+        for glue in closure_glue(apis) {
+            let (ret, params) =
+                function_wrapper_cpp::closure_signature(&glue, &self.original_name_map)?;
+            let holder = &glue.holder;
+            let callable = glue.callable();
+            let trampoline = glue.trampoline();
+            let declared_params = params
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| format!("{ty} arg{i}"))
+                .join(", ");
+            let args = std::iter::once("**owner".to_string())
+                .chain((0..params.len()).map(|i| format!("arg{i}")))
+                .join(", ");
+            self.additional_functions.push(ExtraCpp {
+                declaration: Some(format!(
+                    "struct {holder};\n\
+                     struct {callable} {{\n\
+                     ::std::shared_ptr<::rust::Box<::{holder}>> holder;\n\
+                     static {callable} from(::rust::Box<::{holder}> boxed) {{ return {callable}{{::std::make_shared<::rust::Box<::{holder}>>(::std::move(boxed))}}; }}\n\
+                     {ret} operator()({declared_params}) const;\n\
+                     }};"
+                )),
+                definition: Some(format!(
+                    "{ret} {callable}::operator()({declared_params}) const {{\n\
+                     ::std::shared_ptr<::rust::Box<::{holder}>> owner = holder;\n\
+                     return ::{trampoline}({args});\n\
+                     }}"
+                )),
+                headers: vec![Header::System("memory"), Header::System("functional"), Header::CxxH],
+                cpp_headers: vec![Header::CxxgenH],
+                ..Default::default()
+            });
+        }
+        Ok(())
+    }
+
     fn generate_array_element_witnesses(&mut self, apis: &ApiVec<FnPhase>) {
         for name in array_element_witnesses(apis) {
             let cpp_name = self.original_name_map.map(&name);

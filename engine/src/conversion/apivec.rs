@@ -382,6 +382,7 @@ mod tests {
                 explicit_object: false,
                 is_volatile: false,
                 conversion_target: None,
+                function_type_params: Vec::new(),
             }),
             analysis: (),
         }

@@ -142,6 +142,7 @@ pub(super) fn create_subclass_fn_wrapper(
         explicit_object: false,
         is_volatile: false,
         conversion_target: None,
+        function_type_params: Vec::new(),
     })
 }
 
@@ -419,6 +420,7 @@ pub(super) fn create_subclass_constructor(
         explicit_object: false,
         is_volatile: false,
         conversion_target: None,
+        function_type_params: Vec::new(),
     });
     let subclass_constructor_name = ApiName::new_with_cpp_name(
         &Namespace::new(),

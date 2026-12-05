@@ -39,7 +39,7 @@ use super::{
     },
     convert_error::{ConvertErrorWithContext, ErrorContext},
     generated_names,
-    parse::CppRefQualifier,
+    parse::{CppRefQualifier, ParamSignature},
     std_containers::StdContainerFacts,
     ConvertErrorFromCpp, CppEffectiveName,
 };
@@ -1733,6 +1733,11 @@ pub(crate) struct FuncToConvert {
     /// conversion function alike, so this is what tells one from another.
     /// `None` for every other function.
     pub(crate) conversion_target: Option<ConversionTarget>,
+    /// For each parameter, by position, the signature carried by its type if
+    /// that is an instantiation over a function type, such as `std::function`,
+    /// taken directly or through a typedef. Empty where there is none, and for
+    /// a function we synthesize ourselves.
+    pub(crate) function_type_params: Vec<Option<ParamSignature>>,
 }
 
 /// The type a conversion function converts to, as C++ spells it.
