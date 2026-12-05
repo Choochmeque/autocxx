@@ -162,6 +162,14 @@ pub enum Error {
     },
     #[error("autocxx declares {names} in the header it parses to find what iterable! iterates, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
     IterableProbeNameTaken { names: String, diagnostics: String },
+    #[error("concrete!(\"{text}\", {name}) is not a type C++ can name at global scope after the headers this include_cpp! block includes, which is where autocxx names it. Name the type as C++ spells it there, with its namespaces and any enclosing classes. clang reported:\n{diagnostics}")]
+    ConcreteProbe {
+        text: String,
+        name: String,
+        diagnostics: String,
+    },
+    #[error("autocxx declares {names} in the header it parses to find what each concrete! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
+    ConcreteProbeNameTaken { names: String, diagnostics: String },
 }
 
 /// The name bindgen is given for the header it parses, which clang reports
@@ -201,6 +209,35 @@ fn iterable_probe_failure(
         problem,
         diagnostics: diagnostics.clone(),
     })
+}
+
+/// The `concrete!` directive clang refused, where an error it reported sits on
+/// the probe autocxx appended for one, starting on line `probe_line`.
+fn concrete_probe_failure(
+    err: &BindgenError,
+    probe_line: usize,
+    probes: &conversion::concrete_probe::ConcreteProbes,
+) -> Option<Error> {
+    use conversion::concrete_probe::ConcreteProbeFailure;
+    let BindgenError::ClangDiagnostic(diagnostics) = err else {
+        return None;
+    };
+    Some(
+        match probes.failure(diagnostics, PARSED_HEADER, probe_line)? {
+            ConcreteProbeFailure::NameTaken => Error::ConcreteProbeNameTaken {
+                names: probes.describe(),
+                diagnostics: diagnostics.clone(),
+            },
+            ConcreteProbeFailure::Directive(index) => {
+                let (text, name) = probes.directive(index);
+                Error::ConcreteProbe {
+                    text: text.to_string(),
+                    name: name.to_string(),
+                    diagnostics: diagnostics.clone(),
+                }
+            }
+        },
+    )
 }
 
 /// Result type.
@@ -710,6 +747,10 @@ impl IncludeCppEngine {
             for alias in conversion::iterable_probe::ProbeNames::new(&self.config).all_aliases() {
                 builder = builder.allowlist_type(alias);
             }
+            for alias in conversion::concrete_probe::ConcreteProbes::new(&self.config).all_aliases()
+            {
+                builder = builder.allowlist_type(alias);
+            }
         }
 
         // Per-enum overrides of `default_enum_style` above, from `enum_style!`.
@@ -870,6 +911,9 @@ impl IncludeCppEngine {
             "{header_and_prelude}{}",
             iterable_probe_names.probe_text(&iterable_requests)
         );
+        let concrete_probes = conversion::concrete_probe::ConcreteProbes::new(&self.config);
+        let concrete_probe_line = header_and_prelude.lines().count() + 1;
+        let header_and_prelude = format!("{header_and_prelude}{}", concrete_probes.probe_text());
         log::info!("Header and prelude for bindgen:\n{}", header_and_prelude);
         builder = builder.header_contents(PARSED_HEADER, &header_and_prelude);
 
@@ -880,6 +924,7 @@ impl IncludeCppEngine {
                 &iterable_probe_names,
                 &iterable_requests,
             )
+            .or_else(|| concrete_probe_failure(&err, concrete_probe_line, &concrete_probes))
             .unwrap_or(Error::Bindgen(err))
         })?;
         let mut bindings = self.parse_bindings(bindings)?;

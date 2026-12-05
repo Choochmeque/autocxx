@@ -12,6 +12,7 @@ mod apivec;
 mod array_witness;
 mod codegen_cpp;
 mod codegen_rs;
+pub(crate) mod concrete_probe;
 #[cfg(test)]
 mod conversion_tests;
 mod convert_error;
@@ -75,6 +76,7 @@ use self::{
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
     apivec::ApiVec,
     codegen_rs::RsCodeGenerator,
+    concrete_probe::{ConcreteNames, ConcreteProbes},
     parse::{
         find_shadowed_types, items_for_analysis, strip_specialization_markers, ParseBindgen,
         TemplateFacts,
@@ -143,9 +145,8 @@ impl<'a> BridgeConverter<'a> {
         }
     }
 
-    /// Whether a `smart_pointer!` or `concrete!` directive names the class
-    /// template bindgen calls `template`, by its flattened or its reported
-    /// C++ name.
+    /// Whether a `smart_pointer!` directive names the class template bindgen
+    /// calls `template`, by its flattened or its reported C++ name.
     fn directed_template(
         &self,
         template: &QualifiedName,
@@ -161,13 +162,7 @@ impl<'a> BridgeConverter<'a> {
         [Some(flattened), spelled]
             .into_iter()
             .flatten()
-            .any(|name| {
-                self.config.is_smart_pointer_template(&name)
-                    || self
-                        .config
-                        .concrete_templates()
-                        .any(|(_, concrete)| concrete == name)
-            })
+            .any(|name| self.config.is_smart_pointer_template(&name))
     }
 
     /// Convert a TokenStream of bindgen-generated bindings to a form
@@ -189,7 +184,9 @@ impl<'a> BridgeConverter<'a> {
         let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
         let raw_iterable_items =
             iterable_probe::read_raw_items(&mut bindgen_mod, &iterable_probe_names);
-        let analysis_items = match &bindgen_mod.content {
+        let concrete_probes = ConcreteProbes::new(self.config);
+        let concrete_outcomes = concrete_probes.outcomes(&bindgen_mod, self.config);
+        let (mut analysis_items, written_identities) = match &bindgen_mod.content {
             None => return Err(ConvertError::NoContent),
             Some((_, items)) => {
                 let reported = |name: &QualifiedName| {
@@ -205,13 +202,25 @@ impl<'a> BridgeConverter<'a> {
                             parse_callback_results.discards_template_param(name)
                         },
                         directed: &|name| self.directed_template(name, &reported),
-                        generated_alias: &|name| iterable_probe_names.is_alias(name),
+                        generated_alias: &|name| {
+                            iterable_probe_names.is_alias(name) || concrete_probes.is_alias(name)
+                        },
                     },
                 )
             }
         };
         strip_specialization_markers(&mut bindgen_mod);
         iterable_probe::strip_from_bindgen_mod(&mut bindgen_mod, &iterable_probe_names);
+        concrete_probes.strip_from_bindgen_mod(&mut bindgen_mod);
+        let mut directive_names = concrete_probes
+            .names(&concrete_outcomes, &analysis_items, &written_identities)
+            .map_err(ConvertError::Cpp)?;
+        concrete_probes
+            .confirm_names_free(&mut directive_names, &analysis_items, &written_identities)
+            .map_err(ConvertError::Cpp)?;
+        concrete_probes.keep_resolved_aliases(&concrete_outcomes, &mut analysis_items);
+        let text_directives = concrete_probes.text_directives(&concrete_outcomes);
+        let concrete_names = ConcreteNames::new(written_identities, directive_names, self.config);
         match &bindgen_mod.content {
             None => Err(ConvertError::NoContent),
             Some((_, items)) => {
@@ -226,7 +235,7 @@ impl<'a> BridgeConverter<'a> {
                 // Parse the bindgen mod.
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
                 let (apis, blocked_enums) =
-                    parser.parse_items(&analysis_items, source_file_contents)?;
+                    parser.parse_items(&analysis_items, source_file_contents, &text_directives)?;
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
@@ -254,7 +263,15 @@ impl<'a> BridgeConverter<'a> {
                 // First, convert any typedefs.
                 // "Convert" means replacing bindgen-style type targets
                 // (e.g. root::std::unique_ptr) with cxx-style targets (e.g. UniquePtr).
-                let apis = convert_typedef_targets(self.config, apis, &parse_callback_results);
+                let apis = convert_typedef_targets(
+                    self.config,
+                    apis,
+                    &parse_callback_results,
+                    &concrete_names,
+                );
+                let apis = concrete_probes
+                    .settle(apis, &concrete_names)
+                    .map_err(ConvertError::Cpp)?;
                 Self::dump_apis("typedefs", &apis);
                 // Now analyze which of them can be POD (i.e. trivial, movable, pass-by-value
                 // versus which need to be opaque).
@@ -262,8 +279,9 @@ impl<'a> BridgeConverter<'a> {
                 // POD really are POD, and duly mark any dependent types.
                 // This returns a new list of `Api`s, which will be parameterized with
                 // the analysis results.
-                let analyzed_apis = analyze_pod_apis(apis, self.config, &parse_callback_results)
-                    .map_err(ConvertError::Cpp)?;
+                let analyzed_apis =
+                    analyze_pod_apis(apis, self.config, &parse_callback_results, &concrete_names)
+                        .map_err(ConvertError::Cpp)?;
                 Self::dump_apis("pod analysis", &analyzed_apis);
                 // A variable can only be re-exported if its type is one which
                 // we expose exactly as bindgen declared it, which we only know
@@ -296,6 +314,7 @@ impl<'a> BridgeConverter<'a> {
                     &unsafe_policy,
                     self.config,
                     &parse_callback_results,
+                    &concrete_names,
                     codegen_options.force_wrapper_gen,
                 );
                 // A pure virtual method a Rust subclass cannot be given an
@@ -366,6 +385,9 @@ impl<'a> BridgeConverter<'a> {
                 iterated_elements.extend(iterables::automatic_element_names(&analyzed_apis));
                 analysis::ctypes::append_ctype_information(&mut analyzed_apis, &iterated_elements);
                 Self::dump_apis("GC", &analyzed_apis);
+                concrete_probes
+                    .confirm_companions_free(&analyzed_apis, &pending_iterables.ranges())
+                    .map_err(ConvertError::Cpp)?;
                 // The parse phase confirmed that each explicitly requested item
                 // was present in the bindgen output, but the analysis phases above
                 // may since have discarded some of them (usually turning them into

@@ -877,20 +877,6 @@ impl IncludeCppConfig {
     /// inside `Outer` is `Outer_MyPtr`. A directive may be written either way -
     /// `smart_pointer!("Outer::MyPtr")` is what C++ calls it - and may leave the
     /// namespaces off, as `throws!` may for a function.
-    /// Each `concrete!` directive's C++ text, with the class template it
-    /// instantiates as written there before the arguments.
-    pub fn concrete_templates(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.concretes.0.keys().map(|definition| {
-            let template = definition
-                .split('<')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .trim_start_matches("::");
-            (definition.as_str(), template)
-        })
-    }
-
     pub fn is_smart_pointer_template(&self, cpp_name: &str) -> bool {
         // Deliberately not recorded: `confirm_smart_pointer_directives_obeyed`
         // already reports an unmatched `smart_pointer!`, and it asks a

@@ -397,7 +397,7 @@ impl<'a> CppCodeGenerator<'a> {
             parse_cplusplus: inputs.parse_cplusplus,
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
-            named_per_bridge: named_per_bridge(apis),
+            named_per_bridge: named_per_bridge(apis, config),
             synthesized_members: synthesized_members(apis),
         };
         // These have to come first: everything else may refer to them, and the

@@ -19,6 +19,7 @@ pub(crate) use signature_check::{
     CheckedPosition, DeclaredType, Position, SignatureCheck, SignatureCheckTarget,
 };
 
+use crate::conversion::concrete_probe::ConcreteNames;
 use crate::conversion::generated_names;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use crate::vendored_bindgen::callbacks::{
@@ -652,6 +653,7 @@ impl<'a> FnAnalyzer<'a> {
         unsafe_policy: &'a UnsafePolicy,
         config: &'a IncludeCppConfig,
         parse_callback_results: &'a ParseCallbackResults,
+        concrete_names: &'a ConcreteNames,
         force_wrapper_generation: bool,
     ) -> ApiVec<FnPrePhase3> {
         let ancestry = Self::build_ancestry(&apis);
@@ -667,7 +669,12 @@ impl<'a> FnAnalyzer<'a> {
         let mut me = Self {
             unsafe_policy,
             extra_apis: ApiVec::new(),
-            type_converter: TypeConverter::new(config, &apis, parse_callback_results),
+            type_converter: TypeConverter::new(
+                config,
+                &apis,
+                parse_callback_results,
+                concrete_names,
+            ),
             bridge_name_tracker: BridgeNameTracker::new(),
             config,
             overload_trackers_by_mod: HashMap::new(),

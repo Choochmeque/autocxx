@@ -612,7 +612,24 @@ impl Directive for Concrete {
         let definition: syn::LitStr = args.parse()?;
         args.parse::<syn::token::Comma>()?;
         let rust_id: syn::Ident = args.parse()?;
-        config.concretes.0.insert(definition.value(), rust_id);
+        let text = definition.value();
+        if let Some(earlier) = config.concretes.0.get(&text) {
+            return Err(syn::Error::new(
+                definition.span(),
+                format!(
+                    "concrete!(\"{text}\", {rust_id}) names the same C++ type as concrete!(\"{text}\", {earlier}): one type takes one name"
+                ),
+            ));
+        }
+        if let Some((earlier, _)) = config.concretes.0.iter().find(|(_, id)| **id == rust_id) {
+            return Err(syn::Error::new(
+                rust_id.span(),
+                format!(
+                    "concrete!(\"{text}\", {rust_id}) gives {rust_id} to a second type: concrete!(\"{earlier}\", {rust_id}) has it already"
+                ),
+            ));
+        }
+        config.concretes.0.insert(text, rust_id);
         Ok(())
     }
 
@@ -1063,6 +1080,31 @@ mod tests {
                 "extern_cpp_type!(\"Interval<int>\") names an instantiation of a class template"
             ),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn concrete_refuses_a_second_name_or_a_reused_one() {
+        use crate::IncludeCppConfig;
+        let same_text = syn::parse_str::<IncludeCppConfig>(
+            r#"concrete!("Interval<int>", A) concrete!("Interval<int>", B)"#,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert_eq!(
+            same_text,
+            "concrete!(\"Interval<int>\", B) names the same C++ type as concrete!(\"Interval<int>\", A): one type takes one name"
+        );
+        let same_name = syn::parse_str::<IncludeCppConfig>(
+            r#"concrete!("Interval<int>", A) concrete!("Interval<long>", A)"#,
+        )
+        .err()
+        .unwrap()
+        .to_string();
+        assert_eq!(
+            same_name,
+            "concrete!(\"Interval<long>\", A) gives A to a second type: concrete!(\"Interval<int>\", A) has it already"
         );
     }
 

@@ -533,6 +533,11 @@ after the headers you include: `iterable!("ns::Inventory")`,
 * an instantiation of a class template;
 * a typedef of a standard library container.
 
+It may also be the name a
+[`concrete!`](cpp_types.md#naming-an-instantiation-concrete) directive gives an
+instantiation: with `concrete!("Ring<int>", IntRing)`, `iterable!("IntRing")`
+is `iterable!("Ring<int>")`.
+
 `begin` and `end` are called on a `const` range. autocxx uses member functions
 where the class has them, else free functions found by argument-dependent
 lookup with `std::begin` and `std::end` in scope. `end` may return a sentinel

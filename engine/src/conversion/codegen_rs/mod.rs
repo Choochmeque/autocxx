@@ -62,11 +62,11 @@ use super::{
         tdef::{resolve_typedefs, typedef_targets},
     },
     api::{
-        bridge_alias_name, holder_companion_base, map_cursor_name, map_iterator_name,
-        named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim, CopiedEnum,
-        CustomPtrShim, HolderSurface, InsertedValue, MapConstruction, MapContainer, MapLookup,
-        MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
-        WeakPtrShim,
+        bridge_alias_name, holder_companion_base, is_named_by_directive, map_cursor_name,
+        map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
+        CopiedEnum, CustomPtrShim, HolderSurface, InsertedValue, MapConstruction, MapContainer,
+        MapLookup, MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
+        VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -313,7 +313,7 @@ impl<'a> RsCodeGenerator<'a> {
         header_name: Option<String>,
         inputs: &'a RsCodegenInputs<'a>,
     ) -> Vec<Item> {
-        let named_per_bridge = named_per_bridge(&all_apis);
+        let named_per_bridge = named_per_bridge(&all_apis, config);
         let c = Self {
             unsafe_policy,
             include_list,
@@ -1818,8 +1818,11 @@ impl<'a> RsCodeGenerator<'a> {
                     // holds, which may not be destructible: it is instantiated
                     // only where the bridge's own signatures hold one in a
                     // smart pointer, for which cxx writes the support itself.
+                    // A `concrete!` directive asserts that its type may be
+                    // owned, and a completed one has every argument complete.
                     incomplete_argument.is_none()
-                        && provenance != ConcreteProvenance::CanonicalSpecialization,
+                        && (provenance != ConcreteProvenance::CanonicalSpecialization
+                            || is_named_by_directive(&name, self.config)),
                     || None,
                     doc_attrs.clone(),
                     associated_methods,

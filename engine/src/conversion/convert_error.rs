@@ -467,10 +467,41 @@ pub enum ConvertErrorFromCpp {
         name: QualifiedName,
         reason: Box<ConvertErrorFromCpp>,
     },
-    /// A `concrete!` directive naming a specialization autocxx names by its
-    /// arguments itself.
-    #[error("concrete!(\"{0}\") names a {1} specialization. autocxx names each {1} specialization it binds by all of its template arguments, and does not yet read concrete! directives for them; remove the directive and use the type autocxx generates. Its `new()` makes an empty one where the comparator, hasher, key equality and allocator are the standard library's.")]
-    ConcreteDirectiveForIdentityTemplate(String, String),
+    /// Two `concrete!` directives whose texts name one C++ type.
+    #[error(
+        "{first} and {second} name the same C++ type, which takes one name: remove one of them."
+    )]
+    ConcreteDirectivesForOneType { first: String, second: String },
+    /// A `concrete!` directive naming an instantiation of an alias template.
+    #[error("concrete!(\"{text}\", {name}) names an instantiation of an alias template, which concrete! cannot name: write the type the alias template stands for.")]
+    ConcreteDirectiveForAliasTemplate { text: String, name: String },
+    /// A `concrete!` directive naming a type autocxx turned down.
+    #[error("concrete!(\"{text}\", {name}) names a type autocxx does not bind: {why}")]
+    ConcreteDirectiveNotBound {
+        text: String,
+        name: String,
+        why: String,
+    },
+    /// A type a `concrete!` directive names, met where another type already
+    /// has the directive's name.
+    #[error("Another type already has the name {0}, which a concrete! directive gives this one.")]
+    ConcreteNameOfAnotherType(String),
+    /// A `concrete!` directive choosing a name the headers use.
+    #[error("{directive} gives the type the name {name}, which the headers this include_cpp! block includes give {what} already: choose another name.")]
+    ConcreteNameTaken {
+        directive: String,
+        name: String,
+        what: &'static str,
+    },
+    /// A name autocxx generates beside a `concrete!` type which something
+    /// else has.
+    #[error("{directive} gives the type the name {name}, beside which autocxx generates {companion}, and {by} has that name already: choose another name.")]
+    ConcreteCompanionTaken {
+        directive: String,
+        name: String,
+        companion: String,
+        by: String,
+    },
     /// A completed specialization passed by value, or taken or returned by
     /// value or by rvalue reference by an overridable method.
     #[error("A {0} is bound by reference, through std::unique_ptr or as a by-value return; passing one by value is not supported, nor is overriding a virtual method which takes or returns one by value or by rvalue reference, which the override would take by value.")]

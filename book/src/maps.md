@@ -879,10 +879,28 @@ hands out `ffi2::V`, a Rust type distinct from `ffi::V`.
 
 ### `concrete!`
 
-autocxx names map specializations itself and does not read
-[`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html) for
-them. `concrete!("std::map<int, int>", MapIntInt)` is an error which says so.
-Use the generated type, or a C++ `typedef` for the name you want.
+[`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html) gives
+a map specialization a name of your choosing, which keeps the whole surface
+above. `concrete!("std::map<int, Item>", ItemsById)` names the map whether a
+signature spells it `std::map<int32_t, Item>` or writes out its comparator and
+allocator:
+
+```rust,ignore
+include_cpp! {
+    #include "store.h"
+    safety!(unsafe_ffi)
+    generate!("Store")
+    concrete!("std::map<int, Item>", ItemsById)
+}
+
+let by_id: &ffi::ItemsById = store.by_id();
+let item = by_id.get(&c_int(2));
+let empty: cxx::UniquePtr<ffi::ItemsById> = ffi::ItemsById::new();
+```
+
+The iterator `iter` returns is `ffi::ItemsById_autocxx_iterator`. See
+[Naming an instantiation](cpp_types.md#naming-an-instantiation-concrete) for
+what else the directive does and refuses.
 
 ### `unsafe_references_wrapped`
 

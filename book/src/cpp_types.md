@@ -416,9 +416,9 @@ one. Two exceptions:
   container is a Rust type of its own beside the one a signature spelling
   `std::pair<std::string, Item>` gets. An item of the container cannot be
   passed to a function taking the other, though both have their accessors;
-* a pair a `concrete!` directive names gets `first()` and `second()` only
-  where a signature reaches it as well: the directive spells the type as text
-  and autocxx reads no members from it.
+* a pair a `concrete!` directive names by its text, as [Naming an
+  instantiation](#naming-an-instantiation-concrete) lists, gets `first()` and
+  `second()` only where a signature reaches it as well.
 
 An accessor is left out, never refused, where it cannot be generated. The pair
 stays as usable as it was and its documentation says what is missing and why:
@@ -482,14 +482,12 @@ extract data or otherwise deal with them.
 An instantiation with `begin` and `end` can also be walked from Rust: see
 [Iterating C++ ranges](iteration.md).
 
-Usually, such concrete types are synthesized automatically because they're
-parameters or return values from functions. Very rarely, you may
-want to synthesize them yourself - you can do this using the
+### Naming an instantiation: `concrete!`
+
+autocxx names each instantiation it binds after its C++ spelling:
+`Tea<Tapioca>` is `ffi::Tea_Tapioca_AutocxxConcrete`. A
 [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
-directive. As noted, though, these types are currently opaque and fairly
-useless without passing them back and forth to C++, so this is not a commonly
-used facility. It does, however, allow you to give a more descriptive name
-to the type in Rust:
+directive gives one instantiation a name of your choosing:
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -529,6 +527,71 @@ fn main() {
 )
 ```
 
+The directive names a C++ type, not a spelling of one. autocxx asks clang
+which type the text names, so every signature using that type gets `ffi::Boba`
+however the header spells it: through a typedef of an argument, with default
+arguments written out or left off, `uint32_t` where the directive says
+`unsigned int`. The text may be a typedef of the instantiation, through any
+number of typedefs. The text has to be a type C++ can name at global scope after
+the headers the block includes; one which is not fails the block with an error
+naming the directive.
+
+The type keeps everything autocxx generates for that instantiation under the
+new name. A standard container iterates and has `len()`; a set or map has its
+lookups; a map has its whole surface, `new()` included; a `std::pair` has
+`first()` and `second()`. What autocxx generates beside the type follows the
+name: the iterator of `concrete!("std::set<Item>", ItemSet)` is
+`ffi::ItemSet_autocxx_iterator`. The type is generated even where no signature
+uses it, and so may be owned: it gets its `UniquePtr` support, a standard
+container's included.
+
+Other instantiations of the same template keep the names autocxx gives them.
+
+A directive whose text autocxx cannot read argument by argument names its text
+instead, as every `concrete!` did before: the C++ typedef is that text, and a
+signature gets the type only where it spells it the same way. That is a class
+nested in an instantiation, such as `Outer<int>::Inner`; an instantiation with
+a non-type or template template argument or a parameter pack; one with an
+argument the headers only declare, or declare inside a class, a function or an
+unnamed namespace; one with an argument of a kind autocxx does not tell from
+others, such as a reference, a function type, `wchar_t`, `long double` or
+anything `volatile`; and a type autocxx binds as a `cxx` type, such as
+`std::vector<int>`, or through a [`smart_pointer!`](#your-own-smart-pointers)
+template. A directive naming one
+over an argument the headers only declare still gets its `UniquePtr` support,
+which the C++ compiler refuses if destroying the type needs the argument
+complete.
+
+These are refused, each with an error naming the directive:
+
+* two directives naming one type, whatever their texts;
+* a name the headers this block includes give a class, an enum, a typedef of
+  another type, a function, a variable or a namespace at global scope. A
+  typedef of the very type by the chosen name satisfies the directive
+  instead: the type is reached by that name, as a Rust alias of the type
+  autocxx names, which a `#[cxx::bridge]` of your own cannot import by it;
+* for a type autocxx generates an iterator beside, a name whose iterator,
+  `<name>_autocxx_iterator` or `<name>_autocxx_get_all_iterator`, is a name
+  the headers or another directive use;
+* an instantiation written through an alias template autocxx cannot see
+  through.
+
+Naming a `std::pair` gives it `first()` and `second()` where it had none
+before, when no signature reached it. Those are methods of the type itself, so
+a call such as `pair.first()` reaches them before a method of the same name
+from a trait of your own; the trait's still compiles, and is reached by its
+path: `MyTrait::first(&pair)`.
+
+What other directives take for such a type:
+
+* `instantiable!` takes the directive's text or the chosen name. Another
+  spelling of the type names nothing. It has no effect on a standard
+  container or any other instantiation autocxx names by all of its arguments;
+* `iterable!` takes the C++ spelling or the chosen name;
+* `block!` and `movable!` take C++ names only: `block!` a template's or a
+  class's, `movable!` a map's mapped class, which an instantiation is not;
+* `exclude_impls!` and `exclude_utilities!` apply to the whole block.
+
 ### In several `include_cpp!` blocks
 
 Several `include_cpp!` blocks may each bind the same instantiation, by value,
@@ -547,6 +610,7 @@ over an imported class keeps.
 A [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
 type is the exception. Its bridge names it by the name the directive gives it,
 so a `#[cxx::bridge]` of your own can declare `type Boba = crate::ffi::Boba;`.
+That holds for a type a signature reaches by any spelling.
 Write the directive in one block only: the same `concrete!` in two blocks
 defines the type's support twice, which GNU ld, lld and the MSVC linker reject.
 Another block which reaches that instantiation without the directive binds a
@@ -686,8 +750,8 @@ These are refused, with an error saying why:
 * a member template of a class;
 * a partial specialization the header instantiates, which bindgen gives only
   an opaque blob;
-* an instantiation of a template a `smart_pointer!` or `concrete!` directive
-  names, which keeps the route that directive gives it.
+* an instantiation of a template a `smart_pointer!` directive names, which
+  keeps the route that directive gives it.
 
 ## Your own smart pointers
 

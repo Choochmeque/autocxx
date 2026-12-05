@@ -6117,26 +6117,36 @@ fn test_map_identity_value_named_like_a_rust_type_is_refused() {
     );
 }
 
-/// A `concrete!` directive naming a std::map specialization is refused:
-/// autocxx names those itself, and does not yet read the directive for them.
+/// A `concrete!` directive names a std::map specialization, which keeps the
+/// map's whole surface under that name.
 #[test]
-fn test_map_identity_concrete_directive_is_refused() {
+fn test_map_identity_named_by_concrete_directive() {
     let hdr = indoc! {"
         #include <cstddef>
         #include <cstdint>
         #include <map>
         inline uint32_t count(const std::map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
+        inline const std::map<int, int>* numbers() { static const std::map<int, int> m{{1, 2}}; return &m; }
     "};
-    run_test_expect_fail_with_errors_ex(
+    run_test_ex(
         "",
         hdr,
-        quote! {},
+        quote! {
+            // SAFETY: a static which is never mutated.
+            let numbers: &ffi::MapIntInt = unsafe { &*ffi::numbers() };
+            assert_eq!(ffi::count(numbers), 1);
+            assert_eq!(numbers.get(&autocxx::c_int(1)), Some(&autocxx::c_int(2)));
+            let _: ffi::MapIntInt_autocxx_iterator<'_> = numbers.iter();
+            let _: cxx::UniquePtr<ffi::MapIntInt> = ffi::MapIntInt::new();
+        },
         quote! {
             generate!("count")
+            generate!("numbers")
             concrete!("std::map<int, int>", MapIntInt)
         },
         None,
-        &["concrete!(\"std::map<int, int>\") names a std::map specialization"],
+        None,
+        None,
     );
 }
 
@@ -14911,25 +14921,29 @@ fn test_unordered_map_identity_pointer_key_binds() {
     );
 }
 
-/// A `concrete!` directive naming a std::unordered_map specialization is
-/// refused, naming the template.
+/// A `concrete!` directive names a std::unordered_map specialization, spelled
+/// with its defaults or without.
 #[test]
-fn test_unordered_map_identity_concrete_directive_is_refused() {
+fn test_unordered_map_identity_named_by_concrete_directive() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <unordered_map>
         inline uint32_t count(const std::unordered_map<int, int>& m) { return static_cast<uint32_t>(m.size()); }
     "};
-    run_test_expect_fail_with_errors_ex(
+    run_test_ex(
         "",
         hdr,
-        quote! {},
+        quote! {
+            let numbers: cxx::UniquePtr<ffi::MapIntInt> = ffi::MapIntInt::new();
+            assert_eq!(ffi::count(&numbers), 0);
+        },
         quote! {
             generate!("count")
-            concrete!("std::unordered_map<int, int>", MapIntInt)
+            concrete!("std::unordered_map<int, int, std::hash<int>>", MapIntInt)
         },
         None,
-        &["concrete!(\"std::unordered_map<int, int>\") names a std::unordered_map specialization. autocxx names each std::unordered_map specialization"],
+        None,
+        None,
     );
 }
 
@@ -75220,10 +75234,10 @@ fn test_instantiation_over_a_private_argument_is_refused() {
     );
 }
 
-/// A template a `smart_pointer!` or `concrete!` directive names keeps the
-/// route that directive gives it: a specialization of one which drops a
-/// parameter is refused as before, while the same header without the
-/// directive binds it by its arguments.
+/// A template a `smart_pointer!` directive names keeps the route that
+/// directive gives it: a specialization of one which drops a parameter is
+/// refused as before, while the same header without the directive binds it
+/// by its arguments, as it does with a `concrete!` directive naming it.
 #[test]
 fn test_instantiation_directives_take_precedence() {
     let hdr = format!(
@@ -75249,22 +75263,33 @@ fn test_instantiation_directives_take_precedence() {
         &["handle", "handle_value"],
         &[],
     );
-    for directive in [
-        quote! { smart_pointer!("Handle") },
-        quote! { concrete!("Handle<Item, TagA>", ItemHandle) },
-    ] {
-        run_test_expect_fail_with_errors_ex(
-            "",
-            &hdr,
-            quote! {},
-            quote! {
-                generate!("handle_value")
-                #directive
-            },
-            None,
-            &["bindgen did not write all of the template parameters"],
-        );
-    }
+    run_test_ex(
+        "",
+        &hdr,
+        quote! {
+            let handle: &ffi::ItemHandle = unsafe { &*ffi::handle() };
+            assert_eq!(ffi::handle_value(handle).0, 3);
+        },
+        quote! {
+            generate!("handle")
+            generate!("handle_value")
+            concrete!("Handle<Item, TagA>", ItemHandle)
+        },
+        None,
+        None,
+        None,
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        &hdr,
+        quote! {},
+        quote! {
+            generate!("handle_value")
+            smart_pointer!("Handle")
+        },
+        None,
+        &["bindgen did not write all of the template parameters"],
+    );
 }
 
 /// A specialization named by all of its arguments returned by value arrives
@@ -77048,9 +77073,8 @@ fn test_std_pair_items_of_ranges() {
 }
 
 /// A header's typedef of a pair names the pair's own type, accessors and all,
-/// as does a `concrete!` directive's name for a pair a signature reaches. A
-/// pair a `concrete!` directive alone names has no arguments autocxx could
-/// read, and gets no accessors.
+/// as does a `concrete!` directive's name, whether or not a signature reaches
+/// the pair.
 #[test]
 fn test_std_pair_accessors_through_typedefs_and_concrete() {
     let hdr = format!(
@@ -77084,8 +77108,8 @@ fn test_std_pair_accessors_through_typedefs_and_concrete() {
         },
         None,
         Some(make_checks(vec![
-            Box::new(CppLineCount(&["inline const ", "_autocxx_first_0x"], 2)),
-            Box::new(RustTextCount("pub fn first", 2)),
+            Box::new(CppLineCount(&["inline const ", "_autocxx_first_0x"], 3)),
+            Box::new(RustTextCount("pub fn first", 3)),
         ])),
         None,
     );
@@ -80095,6 +80119,872 @@ fn test_std_containers_move_in_through_an_alias() {
         Some(make_checks(vec![Box::new(CppLineCount(
             &["autocxx: movable! names ns::Item, which"],
             2,
+        ))])),
+        None,
+    );
+}
+
+/// The types the `concrete!` tests below name, with a value in each.
+const CONCRETE_NAMED: &str = indoc! {"
+    #include <cstdint>
+    #include <deque>
+    #include <map>
+    #include <set>
+    #include <string>
+    #include <unordered_map>
+    #include <utility>
+    struct Item {
+        explicit Item(int v) : value(v) {}
+        bool operator<(const Item& other) const { return value < other.value; }
+        bool operator==(const Item& other) const { return value == other.value; }
+        int value;
+    };
+    inline int32_t value_of(const Item& item) { return item.value; }
+    using ItemAlias = Item;
+    using Id = int;
+    template <typename T> struct Interval { T first; T last; };
+    struct TagA {};
+    template <typename T, typename Tag> struct Handle { T* p; };
+    class Store {
+    public:
+        Store()
+            : items_{Item(5), Item(4)}, ints_{1, 3}, deque_{Item(7)},
+              by_id_{{1, Item(10)}, {2, Item(20)}}, by_name_{{\"a\", Item(30)}},
+              multi_{{1u, Item(40)}, {1u, Item(41)}}, entry_{7, Item(70)},
+              nested_{9, {Item(1)}}, interval_{1, 4}, held_(80), handle_{&held_} {}
+        const std::set<Item>& items() const { return items_; }
+        const std::set<int32_t>& ints() const { return ints_; }
+        const std::deque<Item>& deque() const { return deque_; }
+        const std::map<int32_t, Item>& by_id() const { return by_id_; }
+        const std::unordered_map<std::string, Item>& by_name() const { return by_name_; }
+        const std::multimap<uint32_t, Item>& multi() const { return multi_; }
+        const std::pair<Id, Item>& entry() const { return entry_; }
+        const std::pair<int, std::set<Item>>& nested() const { return nested_; }
+        const Interval<Id>& interval() const { return interval_; }
+        const Handle<Item, TagA>& handle() const { return handle_; }
+    private:
+        std::set<Item> items_;
+        std::set<int32_t> ints_;
+        std::deque<Item> deque_;
+        std::map<int32_t, Item> by_id_;
+        std::unordered_map<std::string, Item> by_name_;
+        std::multimap<uint32_t, Item> multi_;
+        std::pair<Id, Item> entry_;
+        std::pair<int, std::set<Item>> nested_;
+        Interval<Id> interval_;
+        Item held_;
+        Handle<Item, TagA> handle_;
+    };
+    inline int32_t width(const Interval<int>& i) { return i.last - i.first; }
+    inline int32_t handle_value(const Handle<Item, TagA>& h) { return h.p->value; }
+"};
+
+/// The directives naming each type `CONCRETE_NAMED`'s `Store` hands out,
+/// each written differently from the signature: spaces and a default spelled
+/// out, a typedef'd argument, `int` for `int32_t`, `unsigned int` for
+/// `uint32_t`.
+fn concrete_named_directives() -> TokenStream {
+    quote! {
+        generate!("Store")
+        generate!("value_of")
+        generate!("width")
+        generate!("handle_value")
+        concrete!("std::set< Item, std::less<Item> >", ItemSet)
+        concrete!("std::set<int>", IntSet)
+        concrete!("std::deque<ItemAlias>", ItemDeque)
+        concrete!("std::map<Id, Item>", ItemsById)
+        concrete!("std::unordered_map<std::string, Item>", ItemsByName)
+        concrete!("std::multimap<unsigned int, Item>", ItemsByNumber)
+        concrete!("std::pair<int, Item>", Entry)
+        concrete!("std::pair<int, std::set<Item>>", NestedEntry)
+        concrete!("Interval<int32_t>", IntInterval)
+        concrete!("Handle<ItemAlias, TagA>", ItemHandle)
+    }
+}
+
+/// A `concrete!` directive names the type a signature uses however each
+/// spells it, and the type keeps everything autocxx generates for it under
+/// that name: iteration, length, lookup, the map surface and the pair
+/// accessors, with the iterators named after it.
+#[test]
+fn test_concrete_names_one_type_whatever_the_spelling() {
+    let rs = quote! {
+        let store = ffi::Store::new().within_unique_ptr();
+        let items: &ffi::ItemSet = store.items();
+        assert_eq!(items.len(), 2);
+        let values: Vec<i32> = items.iter().map(ffi::value_of).collect();
+        assert_eq!(values, [4, 5]);
+        let _: ffi::ItemSet_autocxx_iterator<'_> = items.iter();
+        let ints: &ffi::IntSet = store.ints();
+        assert!(ints.contains(&autocxx::c_int(3)));
+        let deque: &ffi::ItemDeque = store.deque();
+        assert_eq!(ffi::value_of(deque.iter().next().unwrap()), 7);
+        let by_id: &ffi::ItemsById = store.by_id();
+        assert_eq!(ffi::value_of(by_id.get(&autocxx::c_int(2)).unwrap()), 20);
+        let _: ffi::ItemsById_autocxx_iterator<'_> = by_id.iter();
+        let by_name: &ffi::ItemsByName = store.by_name();
+        assert_eq!(ffi::value_of(by_name.get("a").unwrap()), 30);
+        let multi: &ffi::ItemsByNumber = store.multi();
+        assert_eq!(multi.len(), 2);
+        let entry: &ffi::Entry = store.entry();
+        assert_eq!((entry.first().0, ffi::value_of(entry.second())), (7, 70));
+        let nested: &ffi::NestedEntry = store.nested();
+        let inner: &ffi::ItemSet = nested.second();
+        assert_eq!(inner.len(), 1);
+        let interval: &ffi::IntInterval = store.interval();
+        assert_eq!(ffi::width(interval), 3);
+        let handle: &ffi::ItemHandle = store.handle();
+        assert_eq!(ffi::handle_value(handle), 80);
+    };
+    run_test_ex(
+        "",
+        CONCRETE_NAMED,
+        rs,
+        concrete_named_directives(),
+        None,
+        Some(make_checks(vec![Box::new(NoBridgeSymbolTwice)])),
+        None,
+    );
+}
+
+/// The type a directive names is generated though no signature uses it, and
+/// whatever order the directives come in: a type first met as another
+/// instantiation's argument is named too.
+#[test]
+fn test_concrete_names_in_any_order() {
+    let hdr = format!(
+        "{CONCRETE_NAMED}{}",
+        indoc! {"
+            inline const std::pair<int, std::set<Item>>* only_nested() {
+                static const std::pair<int, std::set<Item>> p{2, {Item(3)}};
+                return &p;
+            }
+        "}
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            concrete!("std::set<Item>", ItemSet)
+            concrete!("std::deque<Item>", Unused)
+            safety!(unsafe_ffi)
+            generate!("only_nested")
+        }
+        fn unused_is_generated(deque: &ffi::Unused) -> usize {
+            deque.len()
+        }
+        fn main() {
+            let _ = unused_is_generated;
+            let _: Option<cxx::UniquePtr<ffi::Unused>> = None;
+            // SAFETY: a static which is never mutated.
+            let nested = unsafe { &*ffi::only_nested() };
+            let set: &ffi::ItemSet = nested.second();
+            assert_eq!(set.len(), 1);
+        }
+    };
+    do_run_test_manual("", &hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A directive whose text names something other than an instantiation
+/// bindgen reads argument by argument - here a class nested in one - names
+/// its text, as every directive did before: the C++ typedef is that text.
+#[test]
+fn test_concrete_directive_naming_its_text() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template<typename T>
+        class Outer {
+        public:
+            struct Inner { uint32_t x; };
+        private:
+            T a[2];
+        };
+        inline uint32_t take_outer(const Outer<uint32_t>&) { return 1; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let inner = ffi::InnerInt::new();
+            assert!(!inner.is_null());
+        },
+        quote! {
+            generate!("take_outer")
+            concrete!("Outer< uint32_t >::Inner", InnerInt)
+            instantiable!("InnerInt")
+        },
+        None,
+        Some(make_checks(vec![Box::new(CppLineCount(
+            &["typedef Outer< uint32_t >::Inner InnerInt;"],
+            1,
+        ))])),
+        None,
+    );
+}
+
+/// A directive naming an instantiation through an alias template which
+/// bindgen sees through names the type the alias template stands for.
+#[test]
+fn test_concrete_directive_through_an_alias_template() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T, typename U> struct Two { T t; U u; };
+        template <typename T> using Same = Two<T, T>;
+        inline const Two<int, int>* two() { static const Two<int, int> t{1, 2}; return &t; }
+        inline int32_t first(const Two<int, int>& two) { return two.t; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: a static which is never mutated.
+            let two: &ffi::SameInt = unsafe { &*ffi::two() };
+            assert_eq!(ffi::first(two), 1);
+        },
+        quote! {
+            generate!("two")
+            generate!("first")
+            concrete!("Same<int>", SameInt)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive whose text names no type fails the block, saying which
+/// directive.
+#[test]
+fn test_concrete_directive_naming_no_type() {
+    let hdr = indoc! {"
+        #include <set>
+        inline int count(const std::set<int>& s) { return static_cast<int>(s.size()); }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("count")
+            concrete!("std::set<int>", IntSet)
+            concrete!("Nowhere<int>", Missing)
+        },
+        None,
+        &["concrete!(\"Nowhere<int>\", Missing) is not a type C++ can name at global scope"],
+    );
+}
+
+/// Each name a directive chooses is refused where something else has it:
+/// another directive's type, an item the headers declare, a header's alias
+/// of another type, or the iterator autocxx generates beside a set or a
+/// map.
+#[test]
+fn test_concrete_name_conflicts() {
+    let base = format!(
+        "{CONCRETE_NAMED}{}",
+        indoc! {"
+            struct Taken { int32_t x; };
+            inline int32_t taken(const Taken& t) { return t.x; }
+            typedef std::set<Item> HeaderSet;
+            inline int32_t header_set(const HeaderSet& s) { return static_cast<int32_t>(s.size()); }
+            struct ById_autocxx_iterator { int32_t x; };
+            inline int32_t iterator_like(const ById_autocxx_iterator& i) { return i.x; }
+        "}
+    );
+    let cases: Vec<(TokenStream, &str)> = vec![
+        (
+            quote! {
+                generate!("Store")
+                concrete!("std::set<Item>", ItemSet)
+                concrete!("std::set< Item, std::less<Item> >", OtherSet)
+            },
+            "concrete!(\"std::set<Item>\", ItemSet) and concrete!(\"std::set< Item, std::less<Item> >\", OtherSet) name the same C++ type",
+        ),
+        (
+            quote! {
+                generate!("taken")
+                concrete!("std::set<Item>", Taken)
+            },
+            "concrete!(\"std::set<Item>\", Taken) gives the type the name Taken, which the headers this include_cpp! block includes give a class already",
+        ),
+        (
+            quote! {
+                generate!("header_set")
+                concrete!("std::set<int>", HeaderSet)
+            },
+            "concrete!(\"std::set<int>\", HeaderSet) gives the type the name HeaderSet, which the headers this include_cpp! block includes give a typedef already",
+        ),
+        (
+            quote! {
+                generate!("taken")
+                concrete!("std::set<Item>", taken)
+            },
+            "give a function or a variable already",
+        ),
+        (
+            quote! {
+                generate!("iterator_like")
+                concrete!("std::map<int, Item>", ById)
+            },
+            "concrete!(\"std::map<int, Item>\", ById) gives the type the name ById, beside which autocxx generates ById_autocxx_iterator, and the class the headers declare has that name already",
+        ),
+        (
+            quote! {
+                generate!("Store")
+                concrete!("std::set<Item>", ItemSet)
+                concrete!("std::set<int>", ItemSet_autocxx_iterator)
+            },
+            "beside which autocxx generates ItemSet_autocxx_iterator, and concrete!(\"std::set<int>\", ItemSet_autocxx_iterator) has that name already",
+        ),
+    ];
+    for (directives, expected) in cases {
+        run_test_expect_fail_with_errors_ex("", &base, quote! {}, directives, None, &[expected]);
+    }
+}
+
+/// A directive over an instantiation on a type the header only declares
+/// keeps the ownership it asserted: a template holding the argument through
+/// a pointer is destroyed without it, and arrives as a `UniquePtr`.
+#[test]
+fn test_concrete_directive_on_an_incomplete_argument_keeps_ownership() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Fwd;
+        template <typename T> struct Pointing { T* p; int32_t n; };
+        inline Pointing<Fwd> make_pointing() { return Pointing<Fwd>{nullptr, 5}; }
+        inline int32_t pointing_n(const Pointing<Fwd>& p) { return p.n; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p: cxx::UniquePtr<ffi::FwdPointing> = ffi::make_pointing();
+            assert_eq!(ffi::pointing_n(&p), 5);
+        },
+        quote! {
+            generate!("make_pointing")
+            generate!("pointing_n")
+            concrete!("Pointing<Fwd>", FwdPointing)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive over an instantiation whose destructor needs the argument the
+/// header only declares fails as it always has: in C++, naming that type.
+#[test]
+fn test_concrete_directive_on_an_incomplete_argument_it_destroys() {
+    let hdr = indoc! {"
+        #include <memory>
+        class Destroyed;
+        template <typename T> class Owning { std::unique_ptr<T> owned; public: Owning() {} };
+        inline Owning<Destroyed>* owning() { return nullptr; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {
+            let _: Option<cxx::UniquePtr<ffi::DestroyedOwning>> = None;
+        },
+        quote! {
+            generate!("owning")
+            concrete!("Owning<Destroyed>", DestroyedOwning)
+        },
+        None,
+        &["Destroyed"],
+    );
+}
+
+/// A pair only a directive names gets its accessors, which an inherent method
+/// call reaches before a trait method of the same name: a user's extension
+/// trait still compiles, and is reached through its own path.
+#[test]
+fn test_concrete_pair_accessors_beside_an_extension_trait() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        struct Item { int32_t value; };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = |p: &ffi::Entry| -> (autocxx::c_short, i32) { (*p.first(), Firstly::first(p)) };
+        },
+        quote! {
+            generate_pod!("Item")
+            concrete!("std::pair<short, Item>", Entry)
+        },
+        None,
+        None,
+        Some(quote! {
+            trait Firstly {
+                fn first(&self) -> i32;
+            }
+            impl Firstly for ffi::Entry {
+                fn first(&self) -> i32 {
+                    1
+                }
+            }
+        }),
+    );
+}
+
+/// A directive names one instantiation and leaves the template's others as
+/// they were: another instantiation of a template which keeps every
+/// parameter binds under autocxx's name as before, and one of a template
+/// which drops a parameter binds by all of its arguments.
+#[test]
+fn test_concrete_directive_leaves_other_instantiations_alone() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct TagA {};
+        struct TagB {};
+        template <typename T, typename Tag> struct Dropping { T value; };
+        template <typename T, typename Tag> struct Keeping { T value; Tag tag; };
+        inline const Dropping<int32_t, TagA>* dropping_a() { static const Dropping<int32_t, TagA> d{1}; return &d; }
+        inline const Dropping<int32_t, TagB>* dropping_b() { static const Dropping<int32_t, TagB> d{2}; return &d; }
+        inline int32_t dropping_b_value(const Dropping<int32_t, TagB>& d) { return d.value; }
+        inline const Keeping<int32_t, TagA>* keeping_a() { static const Keeping<int32_t, TagA> k{3, {}}; return &k; }
+        inline const Keeping<int32_t, TagB>* keeping_b() { static const Keeping<int32_t, TagB> k{4, {}}; return &k; }
+        inline int32_t keeping_b_value(const Keeping<int32_t, TagB>& k) { return k.value; }
+    "};
+    let rs = quote! {
+        // SAFETY: statics which are never mutated.
+        let (da, db, ka, kb) = unsafe {
+            (&*ffi::dropping_a(), &*ffi::dropping_b(), &*ffi::keeping_a(), &*ffi::keeping_b())
+        };
+        let _: &ffi::DroppingA = da;
+        let _: &ffi::KeepingA = ka;
+        assert_eq!(ffi::dropping_b_value(db), 2);
+        assert_eq!(ffi::keeping_b_value(kb), 4);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("dropping_a")
+            generate!("dropping_b")
+            generate!("dropping_b_value")
+            generate!("keeping_a")
+            generate!("keeping_b")
+            generate!("keeping_b_value")
+            concrete!("Dropping<int32_t, TagA>", DroppingA)
+            concrete!("Keeping<int32_t, TagA>", KeepingA)
+        },
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "Keeping_int32_t_TagB_AutocxxConcrete".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// `instantiable!` answers to a directive's type by the directive's text and
+/// by the name it chose. Another spelling of the type names nothing.
+#[test]
+fn test_concrete_type_instantiable_by_text_or_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template<typename T>
+        class A {
+        public:
+            uint32_t foo() { return 12; };
+        private:
+            T a[2];
+        };
+        inline uint32_t take(const A<unsigned int>& a) { return static_cast<uint32_t>(sizeof(a)); }
+    "};
+    for instantiable in ["AConc", "A<uint32_t>"] {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                let a = ffi::AConc::new();
+                assert_eq!(ffi::take(&a), 8);
+            },
+            quote! {
+                generate!("take")
+                concrete!("A<uint32_t>", AConc)
+                instantiable!(#instantiable)
+            },
+            None,
+            None,
+            None,
+        );
+    }
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("take")
+            concrete!("A<uint32_t>", AConc)
+            instantiable!("A<unsigned int>")
+        },
+        None,
+        &["The 'instantiable' directive for 'A<unsigned int>' matched nothing autocxx saw"],
+    );
+}
+
+/// Two blocks reaching one instantiation where only the first names it: the
+/// first binds it under the chosen name, the second under autocxx's own
+/// per-bridge name, and nothing is defined twice.
+#[test]
+fn test_concrete_name_in_one_of_two_blocks() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <set>
+        inline const std::set<int32_t>* numbers() { static const std::set<int32_t> s{1, 2}; return &s; }
+        inline const std::set<int32_t>* more_numbers() { return numbers(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("std::set<int>", Numbers)
+            generate!("numbers")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("more_numbers")
+        }
+        fn main() {
+            // SAFETY: a static which is never mutated.
+            let (one, two) = unsafe { (&*ffi::numbers(), &*ffi2::more_numbers()) };
+            let one: &ffi::Numbers = one;
+            assert_eq!((one.len(), two.len()), (2, 2));
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// `iterable!` takes the name a `concrete!` directive chose as well as the
+/// C++ spelling.
+#[test]
+fn test_concrete_name_in_iterable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> class Ring {
+        public:
+            Ring() : values_{1, 2, 3} {}
+            const T* begin() const { return values_; }
+            const T* end() const { return values_ + 3; }
+        private:
+            T values_[3];
+        };
+        inline const Ring<int32_t>* ring() { static const Ring<int32_t> r; return &r; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: a static which is never mutated.
+            let ring: &ffi::IntRing = unsafe { &*ffi::ring() };
+            let values: Vec<i32> = ring.iter().map(|v| v.0).collect();
+            assert_eq!(values, [1, 2, 3]);
+        },
+        quote! {
+            generate!("ring")
+            concrete!("Ring<int>", IntRing)
+            iterable!("IntRing")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A name a directive chooses is never one autocxx gives another
+/// instantiation, whichever is made first: the two stay two types, and the
+/// directive's is the one it names.
+#[test]
+fn test_concrete_name_equal_to_a_generated_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Foo { T v; };
+        template <typename T> struct Bar { T w; };
+        using B = Bar<int>;
+        using F = Foo<int>;
+        inline const Foo<int>* foo() { static const Foo<int> f{1}; return &f; }
+        inline const Bar<int>* bar() { static const Bar<int> b{2}; return &b; }
+        inline int32_t foo_v(const Foo<int>& f) { return f.v; }
+        inline int32_t bar_w(const Bar<int>& b) { return b.w; }
+    "};
+    let rs = quote! {
+        // SAFETY: statics which are never mutated.
+        let (f, b) = unsafe { (&*ffi::foo(), &*ffi::bar()) };
+        assert_eq!((ffi::foo_v(f), ffi::bar_w(b)), (1, 2));
+    };
+    for (typedef, directive, named, other) in [
+        (
+            "B",
+            quote! { concrete!("Foo<int>", Bar_int_AutocxxConcrete) },
+            quote! { ffi::Bar_int_AutocxxConcrete },
+            quote! { ffi::B },
+        ),
+        (
+            "F",
+            quote! { concrete!("Bar<int>", Foo_int_AutocxxConcrete) },
+            quote! { ffi::Foo_int_AutocxxConcrete },
+            quote! { ffi::F },
+        ),
+    ] {
+        let named_is_foo = typedef == "B";
+        let check = if named_is_foo {
+            quote! { let _: &#named = f; }
+        } else {
+            quote! { let _: &#named = b; }
+        };
+        run_test_ex(
+            "",
+            hdr,
+            quote! { #rs #check },
+            quote! {
+                generate!(#typedef)
+                generate!("foo")
+                generate!("bar")
+                generate!("foo_v")
+                generate!("bar_w")
+                #directive
+            },
+            None,
+            None,
+            Some(quote! {
+                trait Distinct {}
+                impl Distinct for #named {}
+                impl Distinct for #other {}
+            }),
+        );
+    }
+}
+
+/// A directive naming a typedef of an instantiation, through any number of
+/// typedefs, in a namespace or a class, names the instantiation. One naming a
+/// typedef of a class names its text, as before.
+#[test]
+fn test_concrete_directive_through_typedefs() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Interval { T first; T last; };
+        using I = Interval<int>;
+        namespace ns { using J = I; }
+        struct Holder { using K = ns::J; };
+        inline const Interval<int>* interval() { static const Interval<int> i{1, 4}; return &i; }
+        inline int32_t width(const Interval<int>& i) { return i.last - i.first; }
+        struct Widget { int32_t v; };
+        using W = Widget;
+        inline int32_t widget_v(const Widget& w) { return w.v; }
+    "};
+    for text in ["I", "ns::J", "Holder::K"] {
+        run_test_ex(
+            "",
+            hdr,
+            quote! {
+                // SAFETY: a static which is never mutated.
+                let i: &ffi::Named = unsafe { &*ffi::interval() };
+                assert_eq!(ffi::width(i), 3);
+            },
+            quote! {
+                generate!("interval")
+                generate!("width")
+                concrete!(#text, Named)
+            },
+            None,
+            None,
+            None,
+        );
+    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = |w: &ffi::NamedWidget| { let _ = w; };
+        },
+        quote! {
+            generate!("widget_v")
+            concrete!("W", NamedWidget)
+        },
+        None,
+        Some(make_checks(vec![Box::new(CppLineCount(
+            &["typedef W NamedWidget;"],
+            1,
+        ))])),
+        None,
+    );
+}
+
+/// Only an iterator autocxx generates is reserved beside a chosen name: two
+/// instantiations without one may take names such an iterator would have.
+#[test]
+fn test_concrete_names_without_an_iterator() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Bin { T value; };
+        inline const Bin<int>* ints() { static const Bin<int> b{1}; return &b; }
+        inline const Bin<double>* doubles() { static const Bin<double> b{2.0}; return &b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: statics which are never mutated.
+            let _: &ffi::A = unsafe { &*ffi::ints() };
+            let _: &ffi::A_autocxx_iterator = unsafe { &*ffi::doubles() };
+        },
+        quote! {
+            generate!("ints")
+            generate!("doubles")
+            concrete!("Bin<int>", A)
+            concrete!("Bin<double>", A_autocxx_iterator)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A directive written over several lines leaves an error in the next one
+/// attributed to the next one.
+#[test]
+fn test_concrete_directive_error_after_a_multiline_one() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Bin { T value; };
+        inline int32_t value(const Bin<int>& b) { return b.value; }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("value")
+            concrete!("Bin<\nint\n>", A)
+            concrete!("Nowhere<int>", B)
+        },
+        None,
+        &["concrete!(\"Nowhere<int>\", B) is not a type C++ can name"],
+    );
+}
+
+/// A header's typedef of the very instantiation, under the name the directive
+/// chooses, satisfies the directive: one type, by that name, however a
+/// signature spells it.
+#[test]
+fn test_concrete_name_of_a_header_typedef_of_the_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Interval { T first; T last; };
+        typedef Interval<int> IntInterval;
+        inline const IntInterval* interval() { static const IntInterval i{1, 4}; return &i; }
+        inline int32_t width(const Interval<int>& i) { return i.last - i.first; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: a static which is never mutated.
+            let i: &ffi::IntInterval = unsafe { &*ffi::interval() };
+            assert_eq!(ffi::width(i), 3);
+        },
+        quote! {
+            generate!("interval")
+            generate!("width")
+            concrete!("Interval<int>", IntInterval)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Two templates of one name, one in an inline namespace and one in a named
+/// namespace beside it, stay two types: a directive names the one in the
+/// named namespace, and one naming the template in the inline namespace,
+/// whose path bindgen flattens, names its text. Where both namespaces are
+/// inline the template's name is ambiguous to bindgen, which binds neither; a
+/// directive naming one names its text, which is the type it spells.
+#[test]
+fn test_concrete_names_in_inline_namespaces() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace lib {
+        inline namespace v1 { template <typename T> struct Bin { T one; }; }
+        namespace v2 { template <typename T> struct Bin { T two; int32_t extra; }; }
+        }
+        inline const lib::v1::Bin<int>* one() { static const lib::v1::Bin<int> b{1}; return &b; }
+        inline const lib::v2::Bin<int>* two() { static const lib::v2::Bin<int> b{2, 3}; return &b; }
+        inline int32_t one_value(const lib::v1::Bin<int>& b) { return b.one; }
+        inline int32_t two_value(const lib::v2::Bin<int>& b) { return b.two + b.extra; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: statics which are never mutated.
+            let (one, two) = unsafe { (&*ffi::one(), &*ffi::two()) };
+            let _: &ffi::Named = two;
+            assert_eq!((ffi::one_value(one), ffi::two_value(two)), (1, 5));
+        },
+        quote! {
+            generate!("one")
+            generate!("two")
+            generate!("one_value")
+            generate!("two_value")
+            concrete!("lib::v2::Bin<int>", Named)
+        },
+        None,
+        None,
+        None,
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _ = |b: &ffi::OneBin| { let _ = b; };
+        },
+        quote! {
+            generate!("one")
+            concrete!("lib::v1::Bin<int>", OneBin)
+        },
+        None,
+        Some(make_checks(vec![Box::new(CppLineCount(
+            &["typedef lib::v1::Bin<int> OneBin;"],
+            1,
+        ))])),
+        None,
+    );
+    let both_inline = indoc! {"
+        #include <cstdint>
+        namespace lib {
+        inline namespace v1 { template <typename T> struct Bin { T one; }; }
+        inline namespace v2 { template <typename T> struct Bin { T two; int32_t extra; }; }
+        }
+        inline int32_t answer() { return 42; }
+    "};
+    run_test_ex(
+        "",
+        both_inline,
+        quote! {
+            let _ = |b: &ffi::OneBin| { let _ = b; };
+            assert_eq!(ffi::answer(), 42);
+        },
+        quote! {
+            generate!("answer")
+            concrete!("lib::v1::Bin<int>", OneBin)
+        },
+        None,
+        Some(make_checks(vec![Box::new(CppLineCount(
+            &["typedef lib::v1::Bin<int> OneBin;"],
+            1,
         ))])),
         None,
     );
