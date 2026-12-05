@@ -30,27 +30,13 @@ use super::{
     generated_names,
     iterable_probe::{Discovery, FoundRange},
     std_containers::{
-        ClassValue, ContainerElement, LookupKey, Mutator, StdContainer, StdContainerFacts, Withheld,
+        ClassValue, ContainerElement, LookupKey, Mutator, StdContainer, StdContainerFacts,
+        Withheld, C_INTEGERS,
     },
     ConvertErrorFromCpp,
 };
 use crate::known_types::known_types;
 use crate::types::QualifiedName;
-
-/// The integers autocxx gives its own newtypes, as the converted element
-/// type names them.
-const NEWTYPE_INTEGERS: &[&str] = &[
-    "c_schar",
-    "c_uchar",
-    "c_short",
-    "c_ushort",
-    "c_int",
-    "c_uint",
-    "c_long",
-    "c_ulong",
-    "c_longlong",
-    "c_ulonglong",
-];
 
 /// The Rust primitives an element may be.
 const PRIMITIVES: &[&str] = &[
@@ -553,7 +539,7 @@ fn part_destruction(
     let segments: Vec<&str> = name.segment_iter().collect();
     match segments.as_slice() {
         [primitive] if PRIMITIVES.contains(primitive) => Ok(()),
-        ["autocxx", newtype] if NEWTYPE_INTEGERS.contains(newtype) => Ok(()),
+        ["autocxx", newtype] if C_INTEGERS.contains(newtype) => Ok(()),
         ["cxx", "CxxString"] => Ok(()),
         [.., "c_char" | "c_char16_t" | "c_char32_t" | "c_char8_t" | "c_wchar_t"] => Ok(()),
         _ if !known_types().is_known_type(&name) => Err(undestroyable(
@@ -1335,7 +1321,7 @@ fn element_problem(item: &Type, apis: &ApiVec<FnPhase>) -> Option<ElementProblem
     let segments: Vec<&str> = name.segment_iter().collect();
     match segments.as_slice() {
         [primitive] if PRIMITIVES.contains(primitive) => None,
-        ["autocxx", newtype] if NEWTYPE_INTEGERS.contains(newtype) => None,
+        ["autocxx", newtype] if C_INTEGERS.contains(newtype) => None,
         ["cxx", "CxxString"] => None,
         [.., "c_char" | "c_char16_t" | "c_char32_t" | "c_char8_t" | "c_wchar_t"] => {
             Some(ElementProblem::Character)

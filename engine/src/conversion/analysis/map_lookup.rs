@@ -29,7 +29,7 @@ use crate::conversion::{
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
-    std_containers::is_std_string,
+    std_containers::{is_std_string, C_INTEGERS},
     type_helpers::unwrap_const,
     ConvertErrorFromCpp,
 };
@@ -38,20 +38,6 @@ use crate::types::QualifiedName;
 use crate::vendored_bindgen::callbacks::{ComparisonOperator, StandardFunctor};
 
 use super::fun::{FnPhase, PodAndDepAnalysis};
-
-/// The integer kinds bindgen renders under `std::os::raw`.
-const INTEGERS: &[&str] = &[
-    "c_schar",
-    "c_uchar",
-    "c_short",
-    "c_ushort",
-    "c_int",
-    "c_uint",
-    "c_long",
-    "c_ulong",
-    "c_longlong",
-    "c_ulonglong",
-];
 
 /// A key or mapped type `get` and `iter` are generated over, before
 /// conversion.
@@ -98,7 +84,7 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
         ["bool"] => Kind::Integral,
         ["f32"] | ["f64"] => Kind::Float,
         ["std", "os", "raw", "c_char"] => Kind::Character,
-        ["std", "os", "raw", builtin] if INTEGERS.contains(builtin) => Kind::Integral,
+        ["std", "os", "raw", builtin] if C_INTEGERS.contains(builtin) => Kind::Integral,
         ["root", "std", .., "basic_string"] if is_std_string(ty, spelling) => Kind::String,
         ["root", "std", .., "vector"] => Kind::Container,
         ["root", "std", ..] if !template_arguments(ty).is_empty() => {

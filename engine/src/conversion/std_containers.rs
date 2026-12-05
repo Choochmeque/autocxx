@@ -823,8 +823,9 @@ const KEY_PRIMITIVES: &[&str] = &[
     "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize",
 ];
 
-/// autocxx's own integers a converted key may be: every one but `c_char`.
-const KEY_INTEGERS: &[&str] = &[
+/// The integers `std::os::raw` and `autocxx` name by their C++ type, but
+/// `c_char`.
+pub(crate) const C_INTEGERS: &[&str] = &[
     "c_schar",
     "c_uchar",
     "c_short",
@@ -872,7 +873,7 @@ fn key_kind(key: &Type) -> Option<KeyKind> {
         [primitive] if typ.path.leading_colon.is_none() && KEY_PRIMITIVES.contains(primitive) => {
             Some(KeyKind::FixedWidth)
         }
-        ["autocxx", integer] if KEY_INTEGERS.contains(integer) => Some(KeyKind::CInteger),
+        ["autocxx", integer] if C_INTEGERS.contains(integer) => Some(KeyKind::CInteger),
         ["cxx", "CxxString"] => Some(KeyKind::String),
         _ => None,
     }
