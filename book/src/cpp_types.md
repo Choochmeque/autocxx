@@ -425,6 +425,42 @@ fn main() {
 )
 ```
 
+### In several `include_cpp!` blocks
+
+Several `include_cpp!` blocks may each bind the same instantiation, by value,
+by reference or in a `UniquePtr`. So may they each bind the same holder: a
+`std::unique_ptr`, `std::shared_ptr` or `std::weak_ptr` of a `const` type, a
+`std::vector` of pointers or a [`smart_pointer!`](#your-own-smart-pointers)
+template. Each block names its own copy of the type's `UniquePtr`, `SharedPtr`
+and `WeakPtr` support and of a holder's helpers, so the crate links. Each block
+also declares a Rust type of its own:
+`ffi::IntRange` and `ffi2::IntRange` are distinct types for one C++ type.
+
+A [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
+type is the exception. Its bridge names it by the name the directive gives it,
+so a `#[cxx::bridge]` of your own can declare `type Boba = crate::ffi::Boba;`.
+Write the directive in one block only: the same `concrete!` in two blocks
+defines the type's support twice, which GNU ld, lld and the MSVC linker reject.
+Another block which reaches that instantiation without the directive binds a
+copy of its own under autocxx's name.
+
+To name an instantiation from a bridge of your own, give it a name with
+`concrete!`. The name autocxx generates for one, such as
+`Interval_int_AutocxxConcrete`, is not the name its bridge declares it by,
+so `type Interval_int_AutocxxConcrete = crate::ffi::Interval_int_AutocxxConcrete;`
+in your own `#[cxx::bridge]` fails to compile with a type mismatch on
+`ExternType::Id`.
+
+Blocks with identical contents, `name!` included, still name their copies alike
+and collide; that can only happen in two modules or two crates.
+
+`extern_cpp_type!` cannot take a typedef of an instantiation from another
+block: `using IntRange = Range<int>;` is a Rust alias of the instantiation's
+type, whose bridge names it after the instantiation, so the second block's
+declaration fails to compile with a type mismatch on `ExternType::Id`. Bind
+the instantiation in each block instead. A typedef named in
+[`iterable!`](iteration.md) is a type of its own and may be taken this way.
+
 ### Templates bindgen writes without some of their parameters
 
 bindgen writes a class template instantiation with only the template
