@@ -6,6 +6,7 @@ You can:
 * Declare that Rust types should be available to C++ using [`extern_rust_type`](https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_type.html)
 * Make Rust functions available to C++ using [`extern_rust_function`](https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_function.html).
 * Allow Rust subclasses of C++ classes.
+* Pass a Rust closure where a C++ function takes a `std::function`.
 
 This latter option is most commonly used for implementing "listeners" or ["observers"](https://en.wikipedia.org/wiki/Observer_pattern), so is often in practice how C++ will call into Rust. More details below.
 
@@ -224,3 +225,83 @@ instance - because there would be nothing for the implementation to call.)
 Older releases did not write that impl. If you filled the gap with an
 `impl Dinosaur_methods for Dinosaur` of your own, delete it when you upgrade:
 Rust rejects the two together with `E0119`, conflicting implementations.
+
+## Closures as `std::function`
+
+A C++ function, method or constructor which takes a `std::function` by value
+or by `const` reference can be passed a Rust closure. Given
+
+```cpp
+#include <cstdint>
+#include <functional>
+#include <string>
+namespace ui {
+void on_change(std::function<void(int32_t)> callback);
+int32_t apply(const std::function<int32_t(int32_t, int32_t)>& op, int32_t a, int32_t b);
+class Button {
+public:
+    void set_handler(std::function<void(const std::string&)> handler);
+};
+}
+```
+
+Rust calls them as
+
+```rust,ignore
+ffi::ui::on_change(move |v| println!("changed to {v}"));
+let sum = ffi::ui::apply(|a, b| a + b, 2, 3);
+button.pin_mut().set_handler(|name| println!("{}", name.to_string_lossy()));
+```
+
+A `std::function` named through a typedef takes a closure as well when it is
+taken by value. A `const` reference to such a typedef keeps what it had
+before: a binding as a reference to an opaque type on libc++ and libstdc++
+and a refusal on MSVC's library.
+
+The parameter is `impl Fn(Args) -> R + Send + Sync + 'static`, so a closure's
+parameters need no annotations and a named `fn` works too. Each argument has
+the type a call into C++ would give that C++ type: `bool`, the fixed-width
+integers, floating point, the C integer types as `autocxx::c_int` and its kin,
+a `const` reference to one of those scalars or to a class these bindings
+include as `&T`, a `const std::string&` as `&CxxString` and a raw pointer as a
+raw pointer. The
+closure returns nothing or one of the scalars.
+
+C++ owns the closure once it has it. It may copy the `std::function`, call
+the copies from several threads at once and destroy the last copy on any
+thread at any time. That is why the closure must be `Sync`, as concurrent
+calls share it; `Send`, as it may be dropped on another thread; `'static`, as
+nothing bounds how long C++ keeps it; and `Fn`, as calls may overlap or
+recurse. Every copy C++ makes shares the one closure, which is dropped once,
+when C++ destroys the last copy. A closure which makes C++ release that last
+copy while it runs - by clearing a stored callback from inside it - keeps its
+captures until it returns.
+
+A reference handed to the closure is valid for that call only. The closure's
+signature is generic over the reference's lifetime, so the compiler rejects a
+closure which tries to keep it.
+
+A panic in the closure, or in a destructor of something it captured, cannot
+unwind into C++: the process aborts.
+
+Release the callbacks C++ has stored before the process ends or the Rust code
+is unloaded. Calling or destroying a stored closure after that is invalid. A
+closure runs on whichever thread C++ calls it on and its thread-local storage
+is that thread's, which may already be gone while the thread or the process
+is shutting down.
+
+Not supported yet, and refused with a note saying which part is the problem:
+
+* enums, by value or by reference: C++ may hold a value in one which is none
+  of its enumerators, which the Rust enum cannot represent;
+* `char16_t`, `char32_t` and `wchar_t`, by value or by reference;
+* signatures taking a class by value, a non-`const` reference, an rvalue
+  reference or another `std::function`; returning a class, a reference or
+  anything but a scalar; C-variadic, `noexcept` and qualified function types;
+* a `std::function` taken by non-`const` reference, by rvalue reference or
+  through a pointer, returned or read as a field;
+* other templates over a function type, such as `std::packaged_task` or a
+  `Callback<void(int)>` of your own;
+* the `unsafe_references_wrapped` safety policy, under which a reference
+  handed to a closure would arrive as a `CppRef` the closure could keep.
+
