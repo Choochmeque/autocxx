@@ -862,36 +862,45 @@ impl<'a> RsCodeGenerator<'a> {
             }
         };
         let mut methods: Vec<ImplItem> = Vec::new();
-        let mut method = |shim: &KeyedShim, name: &str, returns: Type, doc: String| {
+        let mut method = |shim: &KeyedShim,
+                          name: &str,
+                          bridge_returns: Type,
+                          returns: Type,
+                          wrap: &dyn Fn(TokenStream) -> TokenStream,
+                          doc: String| {
             let id = make_ident(&shim.shim);
             result.extern_c_mod_items.push(parse_quote! {
                 #[doc(hidden)]
-                fn #id(container: &#bridge_range, key: &#bridge_key) -> #returns;
+                fn #id(container: &#bridge_range, key: &#bridge_key) -> #bridge_returns;
             });
             let call = match &shim.str_shim {
                 Some(str_shim) => {
                     let str_id = make_ident(str_shim);
                     result.extern_c_mod_items.push(parse_quote! {
                         #[doc(hidden)]
-                        fn #str_id(container: &#bridge_range, key: &str) -> #returns;
+                        fn #str_id(container: &#bridge_range, key: &str) -> #bridge_returns;
                     });
                     string_param_call(&id, &str_id, quote! {})
                 }
                 None => quote! { cxxbridge::#id(self, key) },
             };
             let name = make_ident(name);
+            let body = wrap(call);
             methods.push(parse_quote! {
                 #[doc = #doc]
                 pub fn #name(&self, key: #key_param) -> #returns {
-                    #call
+                    #body
                 }
             });
         };
+        let plain = |call: TokenStream| call;
         if let Some(contains) = &lookup.contains {
             method(
                 contains,
                 "contains",
                 parse_quote! { bool },
+                parse_quote! { bool },
+                &plain,
                 doc(format!(
                     " Whether the container holds an element whose key is `key`: one \
                      `{container}::find`."
@@ -903,9 +912,98 @@ impl<'a> RsCodeGenerator<'a> {
                 count,
                 "count",
                 parse_quote! { usize },
+                parse_quote! { usize },
+                &plain,
                 doc(format!(
                     " How many elements have the key `key`: one `{container}::count`, which \
                      walks every one of them, clamped to `usize::MAX` as `len` is."
+                )),
+            );
+        }
+        if let Some(get_all) = &lookup.get_all {
+            let cursor = make_ident(&get_all.cursor);
+            let next = make_ident(&get_all.next);
+            let iterator = make_ident(&get_all.iterator);
+            let item = &get_all.item;
+            let storage = lookup.container.storage_note();
+            let iterator_doc = format!(
+                " The iterator `get_all` returns for this `{container}`. Yields a shared \
+                 reference to each element with one key, in the order C++ iterates them. \
+                 Neither Send nor Sync."
+            );
+            result.output_mod_items.push(parse_quote! {
+                #[doc = #iterator_doc]
+                pub struct #iterator<'a> {
+                    cursor: ::cxx::UniquePtr<cxxbridge::#cursor>,
+                    done: ::core::primitive::bool,
+                    container: ::core::marker::PhantomData<&'a #id>,
+                }
+            });
+            result.output_mod_items.push(parse_quote! {
+                impl<'a> ::core::iter::Iterator for #iterator<'a> {
+                    type Item = &'a #item;
+
+                    fn next(&mut self) -> ::core::option::Option<Self::Item> {
+                        if self.done {
+                            return ::core::option::Option::None;
+                        }
+                        let item = cxxbridge::#next(self.cursor.pin_mut());
+                        if item.is_null() {
+                            self.done = true;
+                            return ::core::option::Option::None;
+                        }
+                        // SAFETY: non-null, so the address of the lvalue the
+                        // cursor's iterator yielded before advancing, between
+                        // the ends `equal_range` returned: an element the
+                        // container holds, which `'a` borrows shared. The
+                        // key the walk was started with is not part of it.
+                        // Rust reaches the container's mutation or
+                        // destruction only through `Pin<&mut>` or by
+                        // dropping its owner, both excluded for 'a; C++
+                        // doing either behind the borrow is excluded by the
+                        // references policy; nothing else moves or frees an
+                        // element of these containers
+                        // (`StdContainer::storage_note`).
+                        ::core::option::Option::Some(unsafe { &*item })
+                    }
+                }
+            });
+            // Once `next` answers null the iterator never calls it again.
+            result.output_mod_items.push(parse_quote! {
+                impl<'a> ::core::iter::FusedIterator for #iterator<'a> {}
+            });
+            // Keeps the container borrowed until the cursor, whose iterators a
+            // checked standard library registers with it, is destroyed.
+            // Empty: the cursor is a field, destroyed as part of this drop.
+            result.output_mod_items.push(parse_quote! {
+                impl<'a> ::core::ops::Drop for #iterator<'a> {
+                    fn drop(&mut self) {}
+                }
+            });
+            let wrap = |call: TokenStream| {
+                quote! {
+                    #iterator {
+                        cursor: #call,
+                        done: false,
+                        container: ::core::marker::PhantomData,
+                    }
+                }
+            };
+            method(
+                &get_all.shim,
+                "get_all",
+                parse_quote! { UniquePtr<#cursor> },
+                parse_quote! { #iterator<'_> },
+                &wrap,
+                doc(format!(
+                    " Every element whose key is `key`, in the order C++ iterates them, as \
+                     references to the elements this `{container}` holds: one \
+                     `{container}::equal_range`, then a step per element.\n\n Each \
+                     reference borrows the container, not `key`, which may go at once. Rust \
+                     can mutate or destroy the container only through `Pin<&mut Self>` or by \
+                     dropping its owner, and the borrow excludes both while it lives; C++ \
+                     changing it behind a live borrow is excluded by autocxx's references \
+                     policy. {storage} One C++ allocation per call, for the cursor."
                 )),
             );
         }
