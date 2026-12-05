@@ -20051,9 +20051,7 @@ fn test_other_operators_get_no_note() {
     );
 }
 
-/// Operators on a class in a namespace: the conversion operator is bound on
-/// the class there, and the call operator's note is filed under the class's
-/// own namespace rather than the root.
+/// Operators on a class in a namespace: both are bound on the class there.
 #[test]
 fn test_operators_in_a_namespace() {
     let hdr = indoc! {"
@@ -20075,14 +20073,15 @@ fn test_operators_in_a_namespace() {
             let n = ffi::fx_ns::Nested::new().within_unique_ptr();
             assert_eq!(n.plain(), 12);
             assert_eq!(n.to_long_long(), autocxx::c_longlong(1));
+            n.call();
         },
         quote! {
             generate!("fx_ns::Nested")
         },
         None,
-        Some(make_string_finder(vec![
-            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-        ])),
+        Some(make_string_absence_finder(
+            vec!["call_operator".to_string()],
+        )),
         None,
     );
 }
