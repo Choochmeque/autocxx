@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c7219108.js";
+            window.path_to_searchindex_js = "searchindex-a0825897.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -327,9 +327,10 @@ describes:</p>
     let item: &amp;ffi::Item = entry.second();
     ffi::audit(entry);
 }</code></pre>
-<p>A multimap is not a map here: it has no <code>get</code>, no insertion and no erasure,
-and its items are pairs rather than <code>(&amp;K, &amp;V)</code>. Iteration does not depend on
-the value class being bound in the block. Where it is not, the items have
+<p>A multimap is not a map here: it has <code>contains</code>, <code>count</code> and <code>get_all</code> but no
+<code>get</code>, no insertion and no erasure. Its items are pairs rather than
+<code>(&amp;K, &amp;V)</code>. Iteration does not depend on the value class being bound in the
+block. Where it is not, the items have
 <code>first()</code> alone and the pair’s documentation says how to get <code>second()</code>.</p>
 <h3 id="withheld-iteration"><a class="header" href="#withheld-iteration">Withheld iteration</a></h3>
 <p>Iteration is left out, never refused, where it cannot be generated. The
@@ -382,6 +383,101 @@ method of that name. <code>std::forward_list</code>’s documentation says why i
 <code>len</code>. A <code>size_type</code> wider than <code>std::size_t</code>, which an allocator of your own
 may declare, is clamped to <code>usize::MAX</code>: no address space holds more
 elements than that.</p>
+<h3 id="looking-up-a-key"><a class="header" href="#looking-up-a-key">Looking up a key</a></h3>
+<p>The sets and the multimaps take a key whose type is <code>bool</code>, an integer type
+other than <code>char</code> or <code>std::string</code>:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Container</th><th><code>contains</code></th><th><code>count</code></th><th><code>get_all</code></th></tr>
+</thead>
+<tbody>
+<tr><td><code>std::set</code>, <code>std::unordered_set</code></td><td>yes</td><td>no</td><td>no</td></tr>
+<tr><td><code>std::multiset</code>, <code>std::unordered_multiset</code></td><td>yes</td><td>yes</td><td>yes</td></tr>
+<tr><td><code>std::multimap</code>, <code>std::unordered_multimap</code></td><td>yes</td><td>yes</td><td>yes</td></tr>
+</tbody>
+</table>
+</div>
+<p><code>contains(&amp;key)</code> says whether an element has that key, through one <code>find</code>.
+<code>count(&amp;key)</code> says how many do, through one <code>count</code>, which walks each of
+them; it is clamped as <code>len</code> is. <code>get_all(&amp;key)</code> walks the elements with that
+key, found through one <code>equal_range</code>: shared references to what the container
+holds, as <code>iter</code> yields, so a multimap’s are its entries. Its iterator is not
+an <code>ExactSizeIterator</code>. It borrows the container and not the key, which may go
+as soon as <code>get_all</code> returns. A container holding each key at most once has
+<code>contains</code> alone, which says as much. A <code>std::string</code> key is any
+<code>autocxx::StringParam</code>: a <code>&amp;CxxString</code> is looked up as it is, while a <code>&amp;str</code> or
+<code>&amp;String</code> has a <code>std::string</code> built from its bytes on each call, NUL bytes
+included. If allocating that string fails the process aborts. The key type is
+the one iteration hands a key out as, so a key read from <code>iter()</code>, or from a
+multimap entry’s <code>first()</code>, can be passed straight back.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;map&gt;
+#include &lt;set&gt;
+#include &lt;string&gt;
+class Item {
+public:
+    explicit Item(int id) : id_(id) {}
+    int id() const { return id_; }
+private:
+    int id_;
+};
+class Inventory {
+public:
+    Inventory() : tags_{"red", "round"} {
+        by_shelf_.emplace(3, Item(1));
+        by_shelf_.emplace(3, Item(2));
+    }
+    const std::set&lt;std::string&gt;&amp; tags() const { return tags_; }
+    const std::multimap&lt;int, Item&gt;&amp; by_shelf() const { return by_shelf_; }
+private:
+    std::set&lt;std::string&gt; tags_;
+    std::multimap&lt;int, Item&gt; by_shelf_;
+};
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Inventory")
+    generate!("Item")
+}
+
+fn main() {
+    let inventory = ffi::Inventory::new().within_unique_ptr();
+    assert!(inventory.tags().contains("red"));
+    assert!(!inventory.tags().contains("blue"));
+    assert!(inventory.by_shelf().contains(&amp;c_int(3)));
+    assert_eq!(inventory.by_shelf().count(&amp;c_int(3)), 2);
+    assert_eq!(inventory.by_shelf().count(&amp;c_int(4)), 0);
+    let ids: Vec&lt;i32&gt; = inventory
+        .by_shelf()
+        .get_all(&amp;c_int(3))
+        .map(|entry| entry.second().id().0)
+        .collect();
+    assert_eq!(ids, [1, 2]);
+}
+</code></pre>
+<p><code>contains</code> and <code>count</code> hand out no reference and read no element, so neither
+depends on the element: a multimap whose mapped class the block does not bind
+has them, and <code>safety!(unsafe_references_wrapped)</code> keeps them. <code>get_all</code> hands
+out what <code>iter</code> does and is withheld wherever <code>iter</code> is, its note saying why
+<code>iter</code> is. All three are
+withheld, with a note in the container’s documentation as for <code>iter</code>, where:</p>
+<ul>
+<li>the key is a class, an enum, a floating-point type, a pointer or <code>char</code>;</li>
+<li>the comparator is not <code>std::less</code> of the key type, the hasher not
+<code>std::hash</code> of it or the key equality not <code>std::equal_to</code> of it. That
+includes the transparent <code>std::less&lt;&gt;</code> and <code>std::equal_to&lt;&gt;</code>. A template
+argument left out is that default, which cannot throw for these keys;</li>
+<li>a template argument is only declared, or the container cannot hold its
+element, as for size;</li>
+<li>the container’s binding already has a method of that name, or for
+<code>get_all</code> another item already has the name of its iterator type.</li>
+</ul>
 <p>A typedef of a container, <code>using ItemSet = std::set&lt;Item&gt;;</code>, is a Rust type of
 its own and gets nothing by itself: name it in <code>iterable!</code> to walk it. A
 container inside a template of your own, such as <code>Range&lt;std::set&lt;Item&gt;&gt;</code>,

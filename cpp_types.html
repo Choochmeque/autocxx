@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c7219108.js";
+            window.path_to_searchindex_js = "searchindex-a0825897.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -697,7 +697,10 @@ instantiation: <code>Range&lt;std::set&lt;Item&gt;&gt;</code>.</p>
 reference or through a pointer, so you can borrow one from C++ and hand it
 back to C++. A standard container among these iterates and has <code>len</code> and
 <code>is_empty</code> with no directive, as
-<a href="iteration.html#standard-containers">Standard containers</a> lists; walk any other
+<a href="iteration.html#standard-containers">Standard containers</a> lists. A set or
+multimap over a <code>bool</code>, integer or <code>std::string</code> key also has <code>contains</code>, and
+<code>count</code> and <code>get_all</code> where it may hold a key more than once, as
+<a href="iteration.html#looking-up-a-key">Looking up a key</a> describes. Walk any other
 with <a href="iteration.html"><code>iterable!</code></a>. Every spelling of one
 specialization is one Rust type: <code>std::set&lt;Item&gt;</code>, <code>std::set&lt;Item, std::less&lt;Item&gt;&gt;</code> and a spelling through an alias template.</p>
 <p><em>C++ header:</em></p>
