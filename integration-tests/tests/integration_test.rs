@@ -35606,6 +35606,147 @@ fn test_instantiation_of_substituted_argument_does_not_shrink_its_class() {
     );
 }
 
+/// A class holding an instantiation of a template with a base is sized in Rust
+/// the way C++ sizes it where the template's own members, rather than its
+/// arguments, are written narrower than C++ declares them.
+///
+/// The base stops the arithmetic and the instantiation was measured as clang
+/// measured it, although the struct written for the template holds the
+/// substitute where C++ holds the wider type. One row for a member of the
+/// template itself, one for a member of its base, one for an array of the
+/// wider type, one for an argument of a nested instantiation, one for an
+/// argument of an instantiation nested in that and two for a stand-in wider
+/// than the type it replaces; the plain row writes nothing narrower and stays a
+/// typed field.
+#[test]
+fn test_instantiation_with_narrower_member_does_not_shrink_its_class() {
+    struct PlainMembersStayTyped;
+    impl CodeCheckerFns for PlainMembersStayTyped {
+        fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+            let text = quote::quote!(#rs).to_string();
+            if !text.contains("m : root :: fx_PlainWrap < u64 >") {
+                return Err(TestError::RsCodeExaminationFail(
+                    "an instantiation with no narrower member was not written as its own type"
+                        .into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_Real { uint64_t a; uint64_t b; uint64_t c; };
+        /** <div rustbindgen replaces=\"fx_Real\"></div> */
+        struct fx_Stand { void* p; };
+        template <typename T> struct fx_NoMembers {};
+        template <typename T> struct fx_Wrap : fx_NoMembers<T> { fx_Real v; T t; };
+        template <typename T> struct fx_RealBase { fx_Real r; };
+        template <typename T> struct fx_BaseWrap : fx_RealBase<T> { T t; };
+        template <typename T> struct fx_ArrayWrap : fx_NoMembers<T> { fx_Real v[2]; T t; };
+        template <typename T> struct fx_PlainWrap : fx_NoMembers<T> { uint64_t v; T t; };
+        template <typename A, typename B> struct fx_Pair2 { A a; B b; };
+        template <typename T> struct fx_NestedWrap : fx_NoMembers<T> { fx_Pair2<T, fx_Real> v; };
+        template <typename T> struct fx_DeepWrap : fx_NoMembers<T> {
+            fx_Pair2<T, fx_Pair2<T, fx_Real>> v;
+        };
+        struct fx_Small { uint32_t s; };
+        /** <div rustbindgen replaces=\"fx_Small\"></div> */
+        struct fx_Large { uint64_t a; uint64_t b; uint64_t c; };
+        template <typename T> struct fx_WideWrap : fx_NoMembers<T> { fx_Small v; T t; };
+        template <typename T> struct fx_WideNestedWrap : fx_NoMembers<T> { fx_Pair2<T, fx_Small> v; };
+        // The member first, so the bytes to account for are in front of
+        // another member rather than at the end.
+        struct fx_HoldsWrap { fx_Wrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsBaseWrap { fx_BaseWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsArrayWrap { fx_ArrayWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsPlainWrap { uint32_t n; fx_PlainWrap<uint64_t> m; };
+        struct fx_HoldsNestedWrap { fx_NestedWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsDeepWrap { fx_DeepWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsWideWrap { fx_WideWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsWideNestedWrap { fx_WideNestedWrap<uint64_t> m; uint32_t n; };
+        inline size_t fx_size(size_t which) {
+            switch (which) {
+                case 0: return sizeof(fx_HoldsWrap);
+                case 1: return sizeof(fx_HoldsBaseWrap);
+                case 2: return sizeof(fx_HoldsArrayWrap);
+                case 3: return sizeof(fx_HoldsPlainWrap);
+                case 4: return sizeof(fx_HoldsNestedWrap);
+                case 5: return sizeof(fx_HoldsDeepWrap);
+                case 6: return sizeof(fx_HoldsWideWrap);
+                default: return sizeof(fx_HoldsWideNestedWrap);
+            }
+        }
+        inline size_t fx_align(size_t which) {
+            switch (which) {
+                case 0: return alignof(fx_HoldsWrap);
+                case 1: return alignof(fx_HoldsBaseWrap);
+                case 2: return alignof(fx_HoldsArrayWrap);
+                case 3: return alignof(fx_HoldsPlainWrap);
+                case 4: return alignof(fx_HoldsNestedWrap);
+                case 5: return alignof(fx_HoldsDeepWrap);
+                case 6: return alignof(fx_HoldsWideWrap);
+                default: return alignof(fx_HoldsWideNestedWrap);
+            }
+        }
+    "};
+    let rs = quote! {
+        let mut report = String::new();
+        macro_rules! check {
+            ($which:expr, $class:ty, $name:literal) => {
+                let (rust_size, cpp_size) =
+                    (std::mem::size_of::<$class>(), ffi::fx_size($which));
+                let (rust_align, cpp_align) =
+                    (std::mem::align_of::<$class>(), ffi::fx_align($which));
+                if rust_size != cpp_size || rust_align != cpp_align {
+                    report.push_str(&format!(
+                        "\n{}: Rust {}/{}, C++ {}/{} (size/align)",
+                        $name, rust_size, rust_align, cpp_size, cpp_align
+                    ));
+                }
+            };
+        }
+        check!(0, ffi::fx_HoldsWrap, "a narrower member of the template");
+        check!(1, ffi::fx_HoldsBaseWrap, "a narrower member of its base");
+        check!(2, ffi::fx_HoldsArrayWrap, "an array of the narrower member");
+        check!(3, ffi::fx_HoldsPlainWrap, "no narrower member");
+        check!(4, ffi::fx_HoldsNestedWrap, "a narrower argument of a nested instantiation");
+        check!(5, ffi::fx_HoldsDeepWrap, "a narrower argument nested two deep");
+        check!(6, ffi::fx_HoldsWideWrap, "a wider member of the template");
+        check!(7, ffi::fx_HoldsWideNestedWrap, "a wider argument of a nested instantiation");
+        assert!(
+            report.is_empty(),
+            "Rust's idea of a class holding an instantiation with a narrower member disagrees with C++:{report}"
+        );
+        // Placement construction into Rust-provided storage of that size.
+        let _ = ffi::fx_HoldsWrap::new().within_box();
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "fx_HoldsWrap",
+                "fx_HoldsBaseWrap",
+                "fx_HoldsArrayWrap",
+                "fx_HoldsPlainWrap",
+                "fx_HoldsNestedWrap",
+                "fx_HoldsDeepWrap",
+                "fx_HoldsWideWrap",
+                "fx_HoldsWideNestedWrap",
+                "fx_size",
+                "fx_align",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(PlainMembersStayTyped)),
+        None,
+    );
+}
+
 /// A class template whose nested class holds an array of a member typedef
 /// generates Rust which compiles, and a class holding an instantiation of it is
 /// sized as C++ sizes it.
