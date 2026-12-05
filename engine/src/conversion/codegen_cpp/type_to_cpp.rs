@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use crate::conversion::analysis::fun::function_wrapper::DeclaredCppType;
 use crate::conversion::generated_names;
 use crate::{
     conversion::{
@@ -367,6 +368,19 @@ impl CppNameMap {
             self.type_to_cpp(pointee)
         } else {
             self.qualified("const", pointee)
+        }
+    }
+
+    /// A type in a function's signature, as C++ declared it.
+    pub(crate) fn declared_type_to_cpp(
+        &self,
+        ty: &DeclaredCppType,
+    ) -> Result<String, ConvertErrorFromCpp> {
+        match ty {
+            DeclaredCppType::Plain(ty) => self.type_to_cpp(ty),
+            DeclaredCppType::RValueReference { pointee, mutable } => self
+                .pointee_to_cpp(pointee, *mutable)
+                .map(|pointee| format!("{pointee}&&")),
         }
     }
 

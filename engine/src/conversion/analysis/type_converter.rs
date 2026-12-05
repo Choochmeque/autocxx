@@ -10,6 +10,7 @@ use crate::conversion::generated_names;
 use crate::{
     conversion::{
         analysis::{
+            fun::function_wrapper::DeclaredCppType,
             map_lookup::{construction, key_class, lookup_arguments, LookupArgument, MapArguments},
             name_check::check_type_name,
         },
@@ -1644,9 +1645,21 @@ impl<'a> TypeConverter<'a> {
 
     /// How C++ spells a parameter declared as the type converted to
     /// `annotated`, for documentation. `None` where the converted type no
-    /// longer says: a `volatile` Rust has no spelling for, or a subclass
-    /// holder.
+    /// longer says; see [`Self::declared_cpp_type`].
     pub(crate) fn parameter_spelling(&self, annotated: &Annotated<Box<Type>>) -> Option<String> {
+        self.declared_type_spelling(&Self::declared_cpp_type(annotated)?)
+    }
+
+    /// How C++ spells `ty`, by the names analysis knows types by. Codegen
+    /// spells it again with the names it emits.
+    pub(crate) fn declared_type_spelling(&self, ty: &DeclaredCppType) -> Option<String> {
+        self.original_name_map.declared_type_to_cpp(ty).ok()
+    }
+
+    /// The type C++ declared, as the type converted to `annotated` and what
+    /// conversion knows beside it. `None` where that no longer says: a
+    /// `volatile` Rust has no spelling for, or a subclass holder.
+    pub(crate) fn declared_cpp_type(annotated: &Annotated<Box<Type>>) -> Option<DeclaredCppType> {
         if annotated.has_volatile_pointee
             || annotated.unwritten_volatile != UnwrittenVolatile::Nowhere
         {
@@ -1654,13 +1667,12 @@ impl<'a> TypeConverter<'a> {
         }
         match (&annotated.kind, annotated.ty.as_ref()) {
             (TypeKind::SubclassHolder(_), _) => None,
-            (TypeKind::RValueReference, Type::Ptr(ptr)) => self
-                .original_name_map
-                .pointee_to_cpp(&ptr.elem, ptr_is_mut(&ptr.mutability))
-                .ok()
-                .map(|pointee| format!("{pointee}&&")),
+            (TypeKind::RValueReference, Type::Ptr(ptr)) => Some(DeclaredCppType::RValueReference {
+                pointee: (*ptr.elem).clone().into(),
+                mutable: ptr_is_mut(&ptr.mutability),
+            }),
             (TypeKind::RValueReference, _) => None,
-            (_, ty) => self.original_name_map.type_to_cpp(ty).ok(),
+            (_, ty) => Some(DeclaredCppType::Plain(ty.clone().into())),
         }
     }
 

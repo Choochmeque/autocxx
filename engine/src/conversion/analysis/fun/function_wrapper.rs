@@ -711,6 +711,67 @@ fn unique_ptr_of(innerty: &crate::minisyn::Type) -> Type {
     }
 }
 
+/// A parameter or return type as C++ declared it, kept as the Rust type it was
+/// converted to so that codegen spells it with the name map it emits names
+/// with.
+#[derive(Clone, Debug)]
+pub(crate) enum DeclaredCppType {
+    Plain(crate::minisyn::Type),
+    /// `T&&`, which converts to the pointer a `T&` does.
+    RValueReference {
+        pointee: crate::minisyn::Type,
+        mutable: bool,
+    },
+}
+
+/// A member function's type as C++ declares it, but for its class: return
+/// type (`None` for `void`), parameter types, `const` and an `&`
+/// ref-qualifier. Made only for a member every part of whose type has an
+/// exact spelling; see `FnAnalysis::member_signature`.
+#[derive(Clone, Debug)]
+pub(crate) struct MemberSignature {
+    pub(crate) ret: Option<DeclaredCppType>,
+    pub(crate) params: Vec<DeclaredCppType>,
+    pub(crate) is_const: bool,
+    pub(crate) lvalue_ref_qualified: bool,
+    /// The type as the analysis spells it, which tells two members apart.
+    pub(crate) spelled: String,
+}
+
+/// Why a member function's type has no exact spelling.
+#[derive(Clone, Debug)]
+pub(crate) enum InexactSignature {
+    NoReceiver,
+    VolatileMember,
+    RValueQualified,
+    Variadic,
+    ExplicitObject,
+    QualifiedReturn,
+    UnconvertedParameter,
+    /// `return type` or `parameter N`.
+    Unspellable(String),
+}
+
+impl std::fmt::Display for InexactSignature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoReceiver => write!(f, "autocxx could not read its receiver"),
+            Self::VolatileMember => write!(f, "it is a `volatile` member function"),
+            Self::RValueQualified => write!(f, "it is `&&`-qualified"),
+            Self::Variadic => write!(f, "it is variadic"),
+            Self::ExplicitObject => write!(f, "it has an explicit object parameter"),
+            Self::QualifiedReturn => write!(
+                f,
+                "its return type is itself `const` or `volatile`, which autocxx does not write back"
+            ),
+            Self::UnconvertedParameter => write!(f, "autocxx could not convert a parameter"),
+            Self::Unspellable(what) => {
+                write!(f, "autocxx cannot write the C++ type of its {what} exactly")
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum CppFunctionBody {
     FunctionCall(Namespace, CppEffectiveName),
@@ -763,6 +824,23 @@ pub(crate) enum CppFunctionBody {
         target: String,
         receiver_mutability: ReceiverMutability,
         lvalue_ref_qualified: bool,
+    },
+    /// A call to one member of an overload set a base declares, inherited by
+    /// the receiver's class: through a pointer to member whose type is that
+    /// member's own as C++ declares it, applied to the receiver cast to the
+    /// base. The pointer's type selects the member, so neither overload
+    /// resolution nor default arguments take part; a pointer to a virtual
+    /// member still dispatches virtually.
+    ///
+    /// The base is carried as for [`Self::BaseClassMethodCall`]. `signature`
+    /// is filled in by the analysis of this function, from the types it
+    /// converted; codegen refuses a body without one.
+    InheritedOverloadCall {
+        base: QualifiedName,
+        base_cpp_spelling: String,
+        method: CppEffectiveName,
+        receiver_mutability: ReceiverMutability,
+        signature: Option<Box<MemberSignature>>,
     },
     /// Read a data member off the receiver, by the name C++ gives it. This is
     /// the whole body of a synthesized field accessor; see

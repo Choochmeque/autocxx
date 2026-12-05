@@ -105,7 +105,7 @@ fn is_keyword(word: &str) -> bool {
 /// alone. `None` for a spelling which cannot follow `operator` or which holds
 /// something unrecognised: a pointer or reference to a function or an array,
 /// a type in an unnamed namespace, anything with a parenthesis or a bracket.
-pub(super) fn globally_qualified(spelling: &str) -> Option<String> {
+pub(crate) fn globally_qualified(spelling: &str) -> Option<String> {
     let (tokens, skipped) = tokenize(spelling);
     if skipped || tokens.is_empty() {
         return None;
