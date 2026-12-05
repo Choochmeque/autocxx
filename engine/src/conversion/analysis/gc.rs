@@ -182,3 +182,44 @@ fn binds_alike_in_every_block(api: &Api<FnPhase>) -> bool {
         } | Api::ExternCppType { .. }
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::binds_alike_in_every_block;
+    use crate::conversion::{
+        analysis::fun::FnPhase,
+        api::{Api, ApiName, ConcreteProvenance},
+    };
+    use crate::types::QualifiedName;
+
+    fn concrete(provenance: ConcreteProvenance) -> Api<FnPhase> {
+        Api::ConcreteType {
+            name: ApiName::new_from_qualified_name(QualifiedName::new_from_cpp_name(
+                "Range_int_AutocxxConcrete",
+            )),
+            rs_definition: None,
+            cpp_definition: "Range<int>".into(),
+            holder_surface: None,
+            constructor_and_allocator_deps: Vec::new(),
+            incomplete_argument: None,
+            provenance,
+            std_container: None,
+        }
+    }
+
+    /// A container's element is bound beside it only where that owns
+    /// nothing: a completed instantiation. One bindgen writes out in full is
+    /// named per bridge as well, but would bring its smart-pointer support.
+    #[test]
+    fn only_completed_instantiations_bind_alike() {
+        assert!(binds_alike_in_every_block(&concrete(
+            ConcreteProvenance::CanonicalSpecialization
+        )));
+        assert!(!binds_alike_in_every_block(&concrete(
+            ConcreteProvenance::Written
+        )));
+        assert!(!binds_alike_in_every_block(&concrete(
+            ConcreteProvenance::Directive
+        )));
+    }
+}
