@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-98ae8630.js";
+            window.path_to_searchindex_js = "searchindex-a0e60617.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -488,6 +488,100 @@ field such as <code>const int (*rows)[3]</code> cannot be <code>generate_pod!</c
 directive naming it fails the build. The <code>const</code> form of such a field used to
 be accepted while the unqualified one was refused. <code>generate!</code> still binds the
 struct, as an opaque type.</p>
+<h2 id="stdpair"><a class="header" href="#stdpair"><code>std::pair</code></a></h2>
+<p>A <code>std::pair</code> autocxx binds has <code>first()</code> and <code>second()</code>. Each returns a shared
+reference to that member of the pair, which borrows the pair:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;string&gt;
+#include &lt;utility&gt;
+struct Item {
+    explicit Item(int id) : id(id) {}
+    int id;
+};
+inline int id_of(const Item&amp; item) { return item.id; }
+class Inventory {
+public:
+    Inventory() : best_{3, Item(7)} {}
+    std::pair&lt;int, Item&gt; best() const { return best_; }
+private:
+    std::pair&lt;int, Item&gt; best_;
+};
+inline const std::pair&lt;std::string, int&gt;* named() {
+    static const std::pair&lt;std::string, int&gt; p{std::string("ada"), 4};
+    return &amp;p;
+}
+inline int total(const std::pair&lt;int, Item&gt;&amp; p) { return p.first + p.second.id; }
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Inventory")
+    generate!("named")
+    generate!("id_of")
+    generate!("total")
+}
+
+fn main() {
+    let inventory = ffi::Inventory::new().within_unique_ptr();
+    let best = inventory.best();
+    assert_eq!(best.first().0, 3);
+    assert_eq!(ffi::id_of(best.second()).0, 7);
+    assert_eq!(ffi::total(&amp;best).0, 10);
+    // SAFETY: points at a static which is never mutated.
+    let named = unsafe { &amp;*ffi::named() };
+    assert_eq!(named.first().to_str().unwrap(), "ada");
+    assert_eq!(named.second().0, 4);
+}
+</code></pre>
+<p>A member arrives as an item of a range does, as <a href="iteration.html#items">Items</a>
+lists: a class autocxx binds, <code>std::string</code> as <code>cxx::CxxString</code>, <code>bool</code>, an
+integer type, <code>float</code> or <code>double</code>. A member which is itself a <code>std::pair</code> or a
+standard container arrives as that type, with its own accessors or operations.
+A member’s top-level <code>const</code> is dropped: <code>first()</code> of
+<code>std::pair&lt;const int, Item&gt;</code> returns <code>&amp;autocxx::c_int</code>. <code>std::pair&lt;const int, Item&gt;</code> and <code>std::pair&lt;int, Item&gt;</code> stay two types all the same.</p>
+<p>A pair is one Rust type however it is reached: by reference, in the
+<code>cxx::UniquePtr</code> a by-value return arrives in, as an element of a standard
+container or an item of an <code>iterable!</code> range, or through a typedef. It stays
+the C++ object, so a pair Rust holds can be passed to a C++ function taking
+one. Two exceptions:</p>
+<ul>
+<li>a pair with a <code>std::string</code> member which is the element of a standard
+container is a Rust type of its own beside the one a signature spelling
+<code>std::pair&lt;std::string, Item&gt;</code> gets. An item of the container cannot be
+passed to a function taking the other, though both have their accessors;</li>
+<li>a pair a <code>concrete!</code> directive names gets <code>first()</code> and <code>second()</code> only
+where a signature reaches it as well: the directive spells the type as text
+and autocxx reads no members from it.</li>
+</ul>
+<p>An accessor is left out, never refused, where it cannot be generated. The pair
+stays as usable as it was and its documentation says what is missing and why:</p>
+<ul>
+<li>a member which is an enum, a pointer, an array, a character type or
+<code>volatile</code> costs the pair that member’s accessor alone: <code>std::pair&lt;int, Colour&gt;</code> keeps <code>first()</code>. A typedef is seen through: a member whose type is
+<code>using Register = volatile int;</code> is <code>volatile</code>;</li>
+<li>so does a member class nothing else in the block binds, or a class or
+instantiation the member needs in turn. Name a class in <code>generate!</code> or take
+it from another block with <code>extern_cpp_type!</code>. Name an instantiation in
+<code>concrete!</code>;</li>
+<li>both accessors are left out where a member is a reference, only declared,
+abstract or has a destructor nothing outside it may call, typedefs again
+seen through. The pair keeps
+working by reference and pointer as before;</li>
+<li>both are left out under <code>safety!(unsafe_references_wrapped)</code>;</li>
+<li>a pair whose binding already has a method of that name keeps that method.</li>
+</ul>
+<p>An accessor needs the C++ definition of the pair. A header which names a pair
+only by pointer, over a type whose instantiation does not compile, builds
+without that definition. With the accessors generated the build fails
+instead, with the compiler’s error for that instantiation.</p>
+<p><code>first()</code> and <code>second()</code> are methods of the generated type itself. A method of
+either name you add to a pair type in an <code>impl</code> block of your own no longer
+compiles beside them and has to go. One from a trait of your own still
+compiles but is no longer the one a call reaches.</p>
 <h2 id="forward-declarations"><a class="header" href="#forward-declarations">Forward declarations</a></h2>
 <p>A type which is incomplete in the C++ headers (i.e. represented only by a forward
 declaration) can’t be held in a <code>UniquePtr</code> within Rust (because Rust can’t know

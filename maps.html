@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-98ae8630.js";
+            window.path_to_searchindex_js = "searchindex-a0e60617.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -748,6 +748,10 @@ can be walked the same way once named in
 <code>std::list</code>, <code>std::deque</code> and the other containers
 <a href="iteration.html#standard-containers">Standard containers</a> lists iterate with no
 directive.</p>
+<p><code>std::multimap</code> and <code>std::unordered_multimap</code> are among those containers, not
+maps in the sense of this chapter. They have no <code>get</code> or other method taking a
+key, and their items are the pairs they hold rather than <code>(&amp;K, &amp;V)</code>: see
+<a href="iteration.html#multimaps">Multimaps</a>.</p>
 <p><code>iter</code> is withheld for the same key and mapped types as the methods taking a
 key. It stays where only the comparator, hasher or key equality withholds those
 methods, since walking a map compares no keys. An enum key whose ordering,
