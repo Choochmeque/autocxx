@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-186130e8.js";
+            window.path_to_searchindex_js = "searchindex-ae08a89f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1169,6 +1169,25 @@ function exists, although it is valid C++ for that to be
 deleted<sup class="footnote-reference" id="fr-explicitly-defaulted-1"><a href="#footnote-explicitly-defaulted">3</a></sup>. Clang’s
 <a href="https://clang.llvm.org/docs/DiagnosticsReference.html#wdefaulted-function-deleted">-Wdefaulted-function-deleted</a>
 flag (enabled by default) will warn about types like this.</p>
+<p>A member whose type bindgen cannot represent is one <code>autocxx</code> cannot see
+inside. Which types those are depends on the standard library: with libc++
+they include <code>std::istringstream</code> and <code>std::atomic&lt;int&gt;</code>. An instantiation of a
+class template with a non-type parameter is one with any library. <code>autocxx</code>
+assumes such a member can be copied and moved, which is right for most
+standard containers but not for a stream or an atomic. The generated C++ asks the compiler before it copies or
+moves the class, so where the assumption is wrong the build stops with a
+message such as <code>autocxx assumed Stream is copyable, as it does when it cannot see inside one of its members, and C++ says it is not</code>. For a copy or move
+constructor C++ declares implicitly, the message names the directive which
+removes it, here <code>block_constructors!("Stream")</code>. That directive withdraws
+every special member C++ declares implicitly for the class: its default, copy
+and move constructors and its destructor, as far as autocxx would otherwise
+generate them. The message lists the ones this class loses. Constructors and a
+destructor the header declares stay. Where the destructor was an implicit one,
+a <code>Stream</code> held in a <code>Box</code> or on the stack is then never destroyed: keep one in
+a <code>UniquePtr</code>. A copy constructor the header declares <code>= default</code> has no such
+directive.
+A class C++ cannot move at all also fails in the <code>std::vector</code> support <code>cxx</code>
+generates for it.</p>
 <p>A C++ type whose destructor is inaccessible - <code>private</code>, <code>protected</code>, or
 <code>= delete</code>d, whether declared that way or made so by a base or member - is one
 Rust could never destroy. <code>autocxx</code> therefore does not generate any way for
