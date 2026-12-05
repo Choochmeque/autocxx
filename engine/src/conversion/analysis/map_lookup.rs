@@ -759,10 +759,10 @@ fn class_facts(
 
 /// Why autocxx knows nothing of destroying or moving a type `extern_cpp_type!`
 /// takes from another block: the facts are the other block's.
-const IMPORTED: &str = "this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one";
+pub(crate) const IMPORTED: &str = "this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one";
 
 /// Whether C++ lets anyone destroy the class `analysis` is of, or why not.
-fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
+pub(crate) fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
     let constructors = &analysis.constructors;
     if analysis.pod.kind == TypeKind::Abstract {
         Err("it is abstract".to_string())
@@ -987,7 +987,7 @@ fn note_movable_mapped_classes(
 
 /// Whether `class` is an enum in `apis`, generated or imported, or one of
 /// `blocked_enums`.
-fn is_enum(
+pub(crate) fn is_enum(
     apis: &ApiVec<FnPhase>,
     blocked_enums: &HashSet<QualifiedName>,
     class: &QualifiedName,
