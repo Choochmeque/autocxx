@@ -217,7 +217,9 @@ impl<'a> ParseBindgen<'a> {
                     .filter(|api| api.name() == &name.name)
                     .find_map(|api| match api {
                         Api::Struct { .. } => Some(ImportedDefinition::Class),
-                        Api::Enum { .. } => Some(ImportedDefinition::Enum),
+                        Api::Enum { item, .. } => {
+                            Some(ImportedDefinition::Enum(Box::new(item.clone())))
+                        }
                         _ => None,
                     })
                     .unwrap_or(ImportedDefinition::Other);

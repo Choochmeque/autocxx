@@ -2339,7 +2339,9 @@ mod tests {
             ),
         ] {
             for item in [
-                imported(ImportedDefinition::Enum),
+                imported(ImportedDefinition::Enum(Box::new(
+                    parse_quote! { pub enum Item { A } },
+                ))),
                 Api::Enum {
                     name: name("Item"),
                     item: parse_quote! { pub enum Item { A } },

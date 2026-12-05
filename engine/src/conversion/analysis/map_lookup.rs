@@ -728,9 +728,13 @@ fn class_facts(
             Ok(()) => ClassFacts::Destructible,
             Err(why) => ClassFacts::Other(why),
         },
-        Some(Api::Enum { .. }) => {
-            ClassFacts::Enum(parse_callback_results.enum_functor_specializations(class))
-        }
+        Some(
+            Api::Enum { .. }
+            | Api::ExternCppType {
+                definition: ImportedDefinition::Enum(_),
+                ..
+            },
+        ) => ClassFacts::Enum(parse_callback_results.enum_functor_specializations(class)),
         Some(Api::IgnoredItem { err, .. }) => ClassFacts::Other(err.to_string()),
         Some(Api::ForwardDeclaration { .. }) => {
             ClassFacts::Other("this header only declares it".to_string())
@@ -942,7 +946,7 @@ pub(crate) fn is_enum(
                     api,
                     Api::Enum { .. }
                         | Api::ExternCppType {
-                            definition: ImportedDefinition::Enum,
+                            definition: ImportedDefinition::Enum(_),
                             ..
                         }
                 )
@@ -1061,8 +1065,12 @@ fn settle_keys(
             _ => None,
         })
         .map(|key| {
-            let facts = match apis.iter().find(|api| api.name() == &key) {
-                Some(Api::Enum { item, .. }) => KeyFacts::Enum {
+            let facts = match apis
+                .iter()
+                .find(|api| api.name() == &key)
+                .and_then(enum_definition)
+            {
+                Some(item) => KeyFacts::Enum {
                     operators: parse_callback_results
                         .enum_comparison_operators(&key)
                         .map(<[_]>::to_vec),
@@ -1094,10 +1102,24 @@ fn settle_keys(
         .collect()
 }
 
+/// The Rust enum bindgen wrote for `api`, an enum this block generates or
+/// imports with `extern_cpp_type!`. An imported one is written from this
+/// block's headers, which the block defining it is taken to share.
+fn enum_definition(api: &Api<FnPhase>) -> Option<&syn::ItemEnum> {
+    match api {
+        Api::Enum { item, .. } => Some(item),
+        Api::ExternCppType {
+            definition: ImportedDefinition::Enum(item),
+            ..
+        } => Some(item),
+        _ => None,
+    }
+}
+
 /// What autocxx knows of the class or enum keying a map.
 #[derive(Debug, Clone)]
 pub(crate) enum KeyFacts {
-    /// An enum autocxx generates, with the comparison operators declared over
+    /// An enum autocxx generates or imports, with the comparison operators declared over
     /// it alone and the specializations of standard functors which may apply
     /// to it, each where anything reported them, and how `iter` copies it
     /// out.
@@ -1377,9 +1399,8 @@ enum ValueSettlement {
 ///
 /// A class `extern_cpp_type!` imports is the other block's Rust type, which
 /// references into the map may name; what it allows beyond them is withheld,
-/// as this block knows nothing of its destructor or moves. An imported enum is
-/// refused: no reference to an enum is handed out, while copying one out needs
-/// the variants of a Rust enum this block generates.
+/// as this block knows nothing of its destructor or moves. An enum, generated
+/// or imported, is copied out as [`enum_definition`] says.
 ///
 /// `movable!` is asked about every class here, not only those it can act on,
 /// so that one naming a class the map withholds its lookups over is not
@@ -1395,24 +1416,20 @@ fn settle_value_class(
     let found = apis.iter().find(|api| api.name() == class);
     let movable = !is_enum(apis, blocked_enums, class) && config.is_movable(value);
     let value = value.to_string();
+    if let Some(item) = found.and_then(enum_definition) {
+        return match copied_enum(item, value, "mapped type") {
+            Ok(copied) => ValueSettlement::Enum(copied),
+            Err(refusal) => ValueSettlement::Refused(refusal),
+        };
+    }
     let why = match found {
         Some(Api::Struct { analysis, .. }) => {
             return ValueSettlement::Class(mapped_class(movable, destructible(analysis)))
-        }
-        Some(Api::Enum { item, .. }) => {
-            return match copied_enum(item, value, "mapped type") {
-                Ok(copied) => ValueSettlement::Enum(copied),
-                Err(refusal) => ValueSettlement::Refused(refusal),
-            }
         }
         Some(Api::ExternCppType {
             definition: ImportedDefinition::Class,
             ..
         }) => return ValueSettlement::Class(mapped_class(movable, Err(IMPORTED.to_string()))),
-        Some(Api::ExternCppType {
-            definition: ImportedDefinition::Enum,
-            ..
-        }) => return ValueSettlement::Refused(MapLookupRefusal::ImportedEnumValue(value)),
         Some(Api::IgnoredItem { err, .. }) => err.to_string(),
         Some(_) => "it is not a class autocxx generates".to_string(),
         None => "nothing declares it".to_string(),
