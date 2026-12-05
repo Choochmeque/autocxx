@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-a0e60617.js";
+            window.path_to_searchindex_js = "searchindex-98ae8630.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -251,13 +251,11 @@ arrives in:</p>
 <ul>
 <li><code>std::set</code> and <code>std::multiset</code>;</li>
 <li><code>std::unordered_set</code> and <code>std::unordered_multiset</code>;</li>
-<li><code>std::list</code>, <code>std::deque</code> and <code>std::forward_list</code>;</li>
-<li><code>std::multimap</code> and <code>std::unordered_multimap</code>.</li>
+<li><code>std::list</code>, <code>std::deque</code> and <code>std::forward_list</code>.</li>
 </ul>
-<p>The element is the first template argument, except for the two multimaps:
-their element is the pair <code>std::pair&lt;const K, V&gt;</code> of their first two
-arguments. The comparator, hash, key equality and allocator may be anything:
-they stay part of the container’s type and iteration never looks at them.</p>
+<p>The element is the first template argument. The comparator, hash, key equality
+and allocator may be anything: they stay part of the container’s type and
+iteration never looks at them.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;set&gt;
 class Item {
@@ -302,9 +300,7 @@ fn main() {
 <p>Items are shared references to the elements the container holds, of the types
 <a href="#items">Items</a> lists. An element which is itself one of these containers
 arrives as that container’s own type and iterates in turn:
-<code>std::list&lt;std::set&lt;Item&gt;&gt;</code> yields <code>&amp;</code> the type a <code>std::set&lt;Item&gt;</code> gets. An
-element which is a <code>std::pair</code> arrives as the pair’s type, with <code>first()</code> and
-<code>second()</code>.</p>
+<code>std::list&lt;std::set&lt;Item&gt;&gt;</code> yields <code>&amp;</code> the type a <code>std::set&lt;Item&gt;</code> gets.</p>
 <p>No promise is asked of you. An item borrows the container: Rust can change or
 destroy the container only through <code>Pin&lt;&amp;mut&gt;</code> or by dropping its owner. The
 borrow rules out both while it lives. C++ changing the container behind a
@@ -313,25 +309,6 @@ hands out. Nothing else moves an element of these containers: an element of a
 <code>std::deque</code> stays put because nothing which invalidates element storage can
 run during the borrow. A rehash of an unordered container cannot run either.
 It would invalidate only the cursor.</p>
-<h3 id="multimaps"><a class="header" href="#multimaps">Multimaps</a></h3>
-<p>A multimap’s items are its entries, every entry of a key that has several,
-each a <code>&amp;</code> to the <code>std::pair&lt;const K, V&gt;</code> it holds. That is the Rust type a
-signature spelling <code>std::pair&lt;const K, V&gt;</code> gets, through any typedef and
-<code>std::string</code> included, so an item can be passed to a C++ function taking the
-entry. A pointer key is <code>K* const</code> in the entry: its <code>first()</code> is withheld as
-any pointer member’s is, and <code>second()</code> stands. <code>first()</code> and
-<code>second()</code> read its key and value, as <a href="cpp_types.html#stdpair"><code>std::pair</code></a>
-describes:</p>
-<pre><code class="language-rust ignore">for entry in inventory.by_shelf() {
-    let shelf: &amp;autocxx::c_int = entry.first();
-    let item: &amp;ffi::Item = entry.second();
-    ffi::audit(entry);
-}</code></pre>
-<p>A multimap is not a map here: it has no <code>get</code>, no insertion and no erasure,
-and its items are pairs rather than <code>(&amp;K, &amp;V)</code>. Iteration does not depend on
-the value class being bound in the block. Where it is not, the items have
-<code>first()</code> alone and the pair’s documentation says how to get <code>second()</code>.</p>
-<h3 id="withheld-iteration"><a class="header" href="#withheld-iteration">Withheld iteration</a></h3>
 <p>Iteration is left out, never refused, where it cannot be generated. The
 container stays as usable as it was and its documentation says what is
 missing and why:</p>
@@ -349,12 +326,6 @@ container do not both define cxx’s support for the class;</li>
 <li><code>safety!(unsafe_references_wrapped)</code>;</li>
 <li>a container whose binding already has a method called <code>iter</code>.</li>
 </ul>
-<p>Iterating a container, or reading a pair’s member, needs the C++ definition of
-the element or the pair. A header which names a container or pair only by
-pointer, over a type whose instantiation does not compile, builds without
-that definition. With these operations generated the build fails instead,
-with the compiler’s error for that instantiation. Such a type is not one a
-program can use: fix the instantiation or <code>block!</code> what names it.</p>
 <h3 id="size"><a class="header" href="#size">Size</a></h3>
 <p>These containers also get <code>len</code> and <code>is_empty</code>, from <code>size()</code> and <code>empty()</code>.
 <code>std::forward_list</code> has no <code>size()</code>, so it gets <code>is_empty</code> alone. Where a
@@ -370,7 +341,6 @@ iterator counts down as items are taken, so <code>collect</code> allocates once.
 <tr><td><code>std::unordered_set</code>, <code>std::unordered_multiset</code></td><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
 <tr><td><code>std::list</code>, <code>std::deque</code></td><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
 <tr><td><code>std::forward_list</code></td><td>yes</td><td>no</td><td>yes</td><td>no</td></tr>
-<tr><td><code>std::multimap</code>, <code>std::unordered_multimap</code></td><td>yes</td><td>yes</td><td>yes</td><td>yes</td></tr>
 </tbody>
 </table>
 </div>
@@ -394,6 +364,7 @@ it.</p>
 which iterate already;</li>
 <li><code>std::map</code> and <code>std::unordered_map</code> have methods of their own: see
 <a href="maps.html">Maps</a>;</li>
+<li>the elements of <code>std::multimap</code> and <code>std::unordered_multimap</code> are pairs;</li>
 <li><code>std::queue</code>, <code>std::stack</code> and <code>std::priority_queue</code> have no <code>begin</code> and
 <code>end</code>;</li>
 <li><code>std::span</code> and <code>std::initializer_list</code> view storage they do not own, so
@@ -484,15 +455,8 @@ Nothing is copied. A range whose <code>const</code> iterator yields <code>T&amp;
 <li>a class, or a typedef of one, which autocxx binds;</li>
 <li><code>std::string</code>, which arrives as <code>cxx::CxxString</code>;</li>
 <li><code>bool</code>, an integer type, <code>float</code> or <code>double</code>. An integer type arrives as the
-type autocxx gives it in a function signature: <code>int</code> is <code>autocxx::c_int</code>;</li>
-<li>a <code>std::pair</code>, which arrives as the pair’s type with <code>first()</code> and
-<code>second()</code>, as <a href="cpp_types.html#stdpair"><code>std::pair</code></a> describes. The item is
-still the C++ object, so it can be passed to a C++ function taking the pair:</li>
+type autocxx gives it in a function signature: <code>int</code> is <code>autocxx::c_int</code>.</li>
 </ul>
-<pre><code class="language-rust ignore">for entry in ledger.iter() {
-    let key: &amp;autocxx::c_int = entry.first();
-    ffi::record(entry);
-}</code></pre>
 <p>C++ reports an integer element without its typedef. A range of <code>uint32_t</code>
 therefore yields <code>&amp;autocxx::c_uint</code>, not <code>&amp;u32</code>. <code>.copied()</code> gives the
 <code>c_uint</code> values and <code>.map(|n| n.0)</code> the <code>u32</code>s:</p>
