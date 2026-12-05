@@ -15,8 +15,8 @@ use crate::conversion::{
     api::Api,
     apivec::ApiVec,
     std_containers::{
-        argument_of, check_allocator, lookup_key, multimap_element, raw_argument, ContainerElement,
-        LookupKey, StdContainer, StdContainerFacts, Withheld,
+        argument_of, check_allocator, inserted_value, lookup_key, multimap_element, raw_argument,
+        ContainerElement, LookupKey, StdContainer, StdContainerFacts, Withheld,
     },
 };
 use crate::types::QualifiedName;
@@ -120,6 +120,13 @@ impl FnAnalyzer<'_> {
                                     self.convert_key(&rs_definition, container, &mut manufactured)
                                 }
                             });
+                            let value =
+                                container.is_sequence().then(|| match &incomplete_argument {
+                                    Some(argument) => {
+                                        Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
+                                    }
+                                    None => self.convert_value(&rs_definition, &mut manufactured),
+                                });
                             let parts = match (&incomplete_argument, container) {
                                 (
                                     None,
@@ -150,6 +157,7 @@ impl FnAnalyzer<'_> {
                                 element,
                                 second: None,
                                 key,
+                                value,
                                 parts,
                                 allocator,
                                 destruction: None,
@@ -197,6 +205,7 @@ impl FnAnalyzer<'_> {
             element,
             second: Some(second),
             key: None,
+            value: None,
             allocator: Ok(()),
             destruction: None,
         }
@@ -246,6 +255,31 @@ impl FnAnalyzer<'_> {
         let (key, string) = lookup_key(rs_definition, container, &mut convert)?;
         Ok(LookupKey {
             ty: Box::new(key.into()),
+            string,
+            deps,
+        })
+    }
+
+    /// The element of the sequence `rs_definition`, as the methods adding
+    /// one take it, converted as iteration's element is.
+    fn convert_value(
+        &mut self,
+        rs_definition: &Type,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<LookupKey, Withheld> {
+        let mut deps = HashSet::new();
+        let mut convert = |ty: &Type| -> Result<Type, String> {
+            let mut converted = self
+                .type_converter
+                .convert_container_element(ty.clone())
+                .map_err(|err| err.to_string())?;
+            manufactured.append(&mut converted.extra_apis);
+            deps.extend(converted.types_encountered);
+            Ok(converted.ty)
+        };
+        let (value, string) = inserted_value(rs_definition, &mut convert)?;
+        Ok(LookupKey {
+            ty: Box::new(value.into()),
             string,
             deps,
         })

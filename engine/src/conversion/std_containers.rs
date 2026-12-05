@@ -47,6 +47,9 @@ pub(crate) struct StdContainerFacts {
     /// withheld; `None` otherwise. Not an element: nothing is kept or
     /// withheld for it but those methods.
     pub(crate) key: Option<Result<LookupKey, Withheld>>,
+    /// For a sequence, the element as the methods adding one take it, or why
+    /// they are withheld; `None` otherwise.
+    pub(crate) value: Option<Result<LookupKey, Withheld>>,
     /// What removing an element destroys, converted: the element, a
     /// multimap's key and mapped type or a pair's members. Kept whatever
     /// becomes of iteration and accessors, and no dependency of anything.
@@ -116,6 +119,21 @@ impl StdContainerFacts {
             .iter()
             .filter_map(|key| key.as_ref().ok())
             .flat_map(|key| key.deps.iter())
+    }
+
+    /// The names the methods adding an element to a sequence need, while
+    /// they stand.
+    pub(crate) fn value_deps(&self) -> impl Iterator<Item = &QualifiedName> {
+        self.value
+            .iter()
+            .filter_map(|value| value.as_ref().ok())
+            .flat_map(|value| value.deps.iter())
+    }
+
+    /// What the methods taking a key or an element take: the key of a keyed
+    /// container, the element of a sequence.
+    pub(crate) fn operand(&self) -> Option<&Result<LookupKey, Withheld>> {
+        self.key.as_ref().or(self.value.as_ref())
     }
 }
 
@@ -204,6 +222,8 @@ pub(crate) enum Withheld {
     /// The `unsafe_references_wrapped` safety policy, for a method changing
     /// the container.
     WrappedMutation,
+    /// The element is not a type the methods adding one take.
+    UnsupportedValue(String),
 }
 
 impl Withheld {
@@ -287,7 +307,8 @@ impl Withheld {
             | Self::UserAllocator(_)
             | Self::UnreadableAllocator(_)
             | Self::Undestroyable(..)
-            | Self::WrappedMutation => std::fmt::Display::fmt(self, f),
+            | Self::WrappedMutation
+            | Self::UnsupportedValue(_) => std::fmt::Display::fmt(self, f),
         }
     }
 }
@@ -406,6 +427,10 @@ impl std::fmt::Display for Withheld {
                 f,
                 "the unsafe_references_wrapped safety policy can hand the container out as a CppMutRef, which does not borrow it exclusively, so the methods changing it are withheld, as a map's are"
             ),
+            Self::UnsupportedValue(element) => write!(
+                f,
+                "its element {element} is none of bool, float, double, std::string and the integer types other than char"
+            ),
         }
     }
 }
@@ -487,6 +512,12 @@ impl StdContainer {
         self != Self::ForwardList
     }
 
+    /// Whether it is a sequence: `std::list`, `std::deque` and
+    /// `std::forward_list`.
+    pub(crate) fn is_sequence(self) -> bool {
+        matches!(self, Self::List | Self::Deque | Self::ForwardList)
+    }
+
     /// Whether it finds elements by key: the sets and the multimaps.
     pub(crate) fn is_keyed(self) -> bool {
         matches!(
@@ -545,7 +576,14 @@ impl StdContainer {
                 &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
             }
             Self::Multimap | Self::UnorderedMultimap => &[Mutator::Erase, Mutator::Clear],
-            Self::List | Self::Deque | Self::ForwardList => &[Mutator::Clear],
+            Self::List | Self::Deque => &[
+                Mutator::PushBack,
+                Mutator::PushFront,
+                Mutator::PopBack,
+                Mutator::PopFront,
+                Mutator::Clear,
+            ],
+            Self::ForwardList => &[Mutator::PushFront, Mutator::PopFront, Mutator::Clear],
             Self::Pair => &[],
         }
     }
@@ -581,9 +619,15 @@ pub(crate) enum Mutator {
     /// Every element with a key.
     Erase,
     Clear,
+    /// An element, at one end of a sequence.
+    PushBack,
+    PushFront,
+    /// The element at one end of a sequence, if there is one.
+    PopBack,
+    PopFront,
 }
 
-/// How a [`Mutator`] takes the key.
+/// How a [`Mutator`] takes the key or the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Operand {
     /// By value, a `std::string` as any `autocxx::StringParam`.
@@ -600,21 +644,30 @@ impl Mutator {
             Self::Insert => "insert",
             Self::Erase => "erase",
             Self::Clear => "clear",
+            Self::PushBack => "push_back",
+            Self::PushFront => "push_front",
+            Self::PopBack => "pop_back",
+            Self::PopFront => "pop_front",
         }
     }
 
-    /// How it takes the key, if it takes one.
+    /// How it takes the key or the element, if it takes one.
     pub(crate) fn operand(self) -> Option<Operand> {
         match self {
-            Self::TryInsert | Self::Insert => Some(Operand::Inserted),
+            Self::TryInsert | Self::Insert | Self::PushBack | Self::PushFront => {
+                Some(Operand::Inserted)
+            }
             Self::Erase => Some(Operand::Looked),
-            Self::Clear => None,
+            Self::Clear | Self::PopBack | Self::PopFront => None,
         }
     }
 
     /// Whether it destroys elements.
     pub(crate) fn destroys(self) -> bool {
-        matches!(self, Self::Erase | Self::Clear)
+        matches!(
+            self,
+            Self::Erase | Self::Clear | Self::PopBack | Self::PopFront
+        )
     }
 }
 
@@ -769,6 +822,30 @@ pub(crate) fn lookup_key(
         }
     }
     Ok((key, kind == KeyKind::String))
+}
+
+/// The element of `rs_definition`, a sequence as autocxx named it, as the
+/// methods adding one take it: converted as iteration's element is, and
+/// whether it is `std::string`; or why they are withheld. It is `bool`, an
+/// integer but plain `char`, `float`, `double` or `std::string`.
+pub(crate) fn inserted_value(
+    rs_definition: &Type,
+    convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
+) -> Result<(Type, bool), Withheld> {
+    let (value, cpp) = argument_of(rs_definition, 0).ok_or_else(|| {
+        Withheld::UnsupportedValue(quote::ToTokens::to_token_stream(rs_definition).to_string())
+    })?;
+    if !is_plain_path(&value) {
+        return Err(Withheld::UnsupportedValue(cpp));
+    }
+    let value = convert(&value).map_err(|why| Withheld::ElementNotGenerated(cpp.clone(), why))?;
+    let floating = matches!(&value, Type::Path(typ) if typ.path.leading_colon.is_none()
+        && (typ.path.is_ident("f32") || typ.path.is_ident("f64")));
+    match key_kind(&value) {
+        Some(kind) => Ok((value, kind == KeyKind::String)),
+        None if floating => Ok((value, false)),
+        None => Err(Withheld::UnsupportedValue(cpp)),
+    }
 }
 
 /// Whether `functor`, the `role` argument, is `std::<default><key>`, its
@@ -992,7 +1069,8 @@ pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> 
 #[cfg(test)]
 mod tests {
     use super::{
-        argument_of, check_allocator, lookup_key, multimap_element, Mutator, StdContainer, Withheld,
+        argument_of, check_allocator, inserted_value, lookup_key, multimap_element, Mutator,
+        StdContainer, Withheld,
     };
     use crate::types::QualifiedName;
     use quote::ToTokens;
@@ -1696,7 +1774,50 @@ mod tests {
             StdContainer::UnorderedMultimap.mutators(),
             [Mutator::Erase, Mutator::Clear]
         );
-        assert_eq!(StdContainer::ForwardList.mutators(), [Mutator::Clear]);
+        assert_eq!(
+            StdContainer::ForwardList.mutators(),
+            [Mutator::PushFront, Mutator::PopFront, Mutator::Clear]
+        );
         assert!(StdContainer::Pair.mutators().is_empty());
+    }
+
+    fn value(ty: Type) -> Result<(String, bool), Withheld> {
+        inserted_value(&ty, &mut convert)
+            .map(|(value, string)| (value.to_token_stream().to_string(), string))
+    }
+
+    #[test]
+    fn sequences_take_numbers_bools_and_strings() {
+        assert_eq!(
+            value(parse_quote! { root::std::list<__bindgen_marker_CppName<f64, "double">> }),
+            Ok(("f64".into(), false))
+        );
+        assert_eq!(
+            value(parse_quote! { root::std::deque<f32, root::std::allocator<f32>> }),
+            Ok(("f32".into(), false))
+        );
+        assert_eq!(
+            value(parse_quote! { root::std::forward_list<root::Key> }),
+            Ok((INT.into(), false))
+        );
+        assert_eq!(
+            value(parse_quote! { root::std::list<root::std::string> }),
+            Ok(("cxx :: CxxString".into(), true))
+        );
+        assert_eq!(
+            value(parse_quote! { root::std::list<bool> }),
+            Ok(("bool".into(), false))
+        );
+        for (ty, spelling) in [
+            (quote::quote! { ::std::os::raw::c_char }, "char"),
+            (quote::quote! { root::Item }, "Item"),
+            (quote::quote! { *mut ::std::os::raw::c_int }, "int *"),
+        ] {
+            let spelling = syn::LitStr::new(spelling, proc_macro2::Span::call_site());
+            assert_eq!(
+                value(parse_quote! { root::std::list<__bindgen_marker_CppName<#ty, #spelling>> }),
+                Err(Withheld::UnsupportedValue(spelling.value()))
+            );
+        }
     }
 }

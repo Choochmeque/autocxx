@@ -109,9 +109,9 @@ pub(crate) struct Iterables {
 #[derive(Debug)]
 pub(crate) struct ContainerMutation {
     pub(crate) container: StdContainer,
-    /// The key the methods taking one take, converted, and whether it is
-    /// `std::string`, so that each such method has a shim taking a Rust
-    /// string beside it.
+    /// The key or the element the methods taking one take, converted, and
+    /// whether it is `std::string`, so that each such method has a shim
+    /// taking a Rust string beside it.
     pub(crate) operand: Option<(Type, bool)>,
     pub(crate) mutators: Vec<(Mutator, KeyedShim)>,
 }
@@ -400,9 +400,9 @@ pub(crate) fn automatic_operations(
                 let operand = match mutator.operand() {
                     Some(_) => Some(
                         facts
-                            .key
-                            .clone()
-                            .expect("only a keyed container takes a key")?,
+                            .operand()
+                            .cloned()
+                            .expect("only a keyed container or a sequence takes one")?,
                     ),
                     None => None,
                 };
@@ -1270,7 +1270,12 @@ pub(crate) fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<Qualifi
             Api::ConcreteType {
                 std_container: Some(facts),
                 ..
-            } => Some(facts.element_deps().chain(facts.key_deps())),
+            } => Some(
+                facts
+                    .element_deps()
+                    .chain(facts.key_deps())
+                    .chain(facts.value_deps()),
+            ),
             _ => None,
         })
         .flatten()
@@ -1329,6 +1334,7 @@ mod tests {
                 element: Ok(element),
                 second: None,
                 key: None,
+                value: Some(Err(Withheld::UnsupportedValue("Item".into()))),
                 allocator: Ok(()),
                 destruction: None,
             })),
@@ -1441,6 +1447,7 @@ mod tests {
                 element: member(first, "int"),
                 second: Some(member(second, "int")),
                 key: None,
+                value: None,
                 allocator: Ok(()),
                 destruction: None,
             })),
@@ -1704,6 +1711,9 @@ mod tests {
             if !container.is_keyed() {
                 facts.key = None;
             }
+            if container.is_sequence() {
+                facts.value = Some(int_key());
+            }
         }
         api
     }
@@ -1723,9 +1733,18 @@ mod tests {
             ),
             (StdContainer::Multimap, &["erase", "clear"]),
             (StdContainer::UnorderedMultimap, &["erase", "clear"]),
-            (StdContainer::List, &["clear"]),
-            (StdContainer::Deque, &["clear"]),
-            (StdContainer::ForwardList, &["clear"]),
+            (
+                StdContainer::List,
+                &["push_back", "push_front", "pop_back", "pop_front", "clear"],
+            ),
+            (
+                StdContainer::Deque,
+                &["push_back", "push_front", "pop_back", "pop_front", "clear"],
+            ),
+            (
+                StdContainer::ForwardList,
+                &["push_front", "pop_front", "clear"],
+            ),
         ] {
             let mut apis = ApiVec::new();
             apis.push(int_container(container));
@@ -1924,6 +1943,31 @@ mod tests {
                     "it is only declared by the headers this block includes".into()
                 ))
             )
+        );
+    }
+
+    #[test]
+    fn an_element_pushes_do_not_take_withholds_them_alone() {
+        let mut apis = ApiVec::new();
+        let mut list = int_container(StdContainer::List);
+        if let Api::ConcreteType {
+            std_container: Some(facts),
+            ..
+        } = &mut list
+        {
+            facts.value = Some(Err(Withheld::UnsupportedValue("Colour".into())));
+        }
+        apis.push(list);
+        let unsupported = Err(Withheld::UnsupportedValue("Colour".into()));
+        assert_eq!(
+            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            [
+                ("push_back", unsupported.clone()),
+                ("push_front", unsupported),
+                ("pop_back", Ok(())),
+                ("pop_front", Ok(())),
+                ("clear", Ok(()))
+            ]
         );
     }
 }
