@@ -263,6 +263,9 @@ pub(crate) struct ArgumentAnalysis {
     has_buried_volatile: bool,
     /// How C++ declared this parameter, for telling overloads apart.
     passing: ParamPassing,
+    /// This parameter's type as C++ spells it, for documentation. See
+    /// [`TypeConverter::parameter_spelling`].
+    cpp_spelling: Option<String>,
     /// The type a signature check holds this parameter to, where it names a
     /// completed specialization.
     declared: Option<DeclaredType>,
@@ -3244,12 +3247,33 @@ impl<'a> FnAnalyzer<'a> {
             )
         };
 
+        // The declaration this is, where C++ declares others of its name in
+        // the same scope; see `rename_doc`.
+        let overload = cpp_original_name
+            .map(CppOriginalName::for_validation)
+            .filter(|cpp_name| {
+                self.bindgen_declarations
+                    .get(&(
+                        signature_check::declaration_scope(&name, fun),
+                        cpp_name.to_string(),
+                    ))
+                    .is_some_and(|count| *count > 1)
+            })
+            .and_then(|cpp_name| {
+                cpp_signature(
+                    cpp_name,
+                    &param_details,
+                    receiver_mutability,
+                    fun.ref_qualifier,
+                )
+            });
         let rename_doc = rename_doc(
             &rust_name,
             cpp_original_name,
             &fun.provenance,
             &kind,
             overload_index,
+            overload.as_deref(),
         );
 
         // Whether this is C++'s `operator=`. Three of the ignore reasons below
@@ -4574,6 +4598,7 @@ impl<'a> FnAnalyzer<'a> {
                     is_placement_return_destination,
                 )?;
                 let passing = ParamPassing::new(&annotated_type);
+                let cpp_spelling = self.type_converter.parameter_spelling(&annotated_type);
                 let declared = signature_check::declared_type(&annotated_type, |name| {
                     self.type_converter.is_canonical_specialization(name)
                 });
@@ -4613,6 +4638,7 @@ impl<'a> FnAnalyzer<'a> {
                         is_placement_return_destination,
                         has_buried_volatile,
                         passing,
+                        cpp_spelling,
                         declared,
                     },
                 )
@@ -6028,14 +6054,16 @@ fn ideal_rust_name(
 /// numbering: "essentially awful without rust-analyzer IDE support" - which is
 /// exactly where a doc comment shows up.
 ///
-/// What is said here is deliberately less than the C++ signature a reader would
-/// most like. By this point the parameters have been through bindgen and carry
-/// Rust types - a `const int&` arrives as `*const c_int` - so writing a C++
-/// parameter list out would mean guessing at spellings autocxx no longer holds,
-/// and a plausible wrong signature is worse than a true short one. The C++ name
-/// and the position among the declarations of that name are both recorded
-/// facts, and the position is the one the Rust name loses: a suffix skips
-/// numbers taken by real functions, so `get3` need not be the fourth `get`.
+/// Where C++ declares several functions of the name in one scope, each of them
+/// is given `overload`, the C++ signature it binds, which is what tells the
+/// declarations apart. The one which kept its name gets it too. See
+/// [`cpp_signature`] for where its spelling comes from. Where a parameter has
+/// no spelling the note falls back to the C++ name; the declaration which kept
+/// it then gets no note.
+///
+/// A numbered note also says the position among the declarations of that
+/// name, which is the fact the Rust name loses: a suffix skips numbers taken by
+/// real functions, so `get3` need not be the fourth `get`.
 ///
 /// The position is counted in the order autocxx met the declarations, and the
 /// note claims exactly that rather than the header's order, which analysis does
@@ -6050,6 +6078,7 @@ fn rename_doc(
     provenance: &Provenance,
     kind: &FnKind,
     overload_index: Option<usize>,
+    overload: Option<&str>,
 ) -> Vec<Attribute> {
     if !matches!(provenance, Provenance::Bindgen) {
         // autocxx synthesized this; there is no C++ declaration to point at.
@@ -6078,6 +6107,25 @@ fn rename_doc(
             ..
         }
     );
+    let what = if is_constructor {
+        "constructor"
+    } else {
+        "overload"
+    };
+    if let Some(signature) = overload {
+        let position = match (overload_index, is_constructor) {
+            (Some(index), true) => format!(
+                ", constructor {} of `{cpp_name}`, counting in the order autocxx met them",
+                index + 1
+            ),
+            (Some(index), false) => format!(
+                ", declaration {} of that name, counting in the order autocxx met them",
+                index + 1
+            ),
+            (None, _) => String::new(),
+        };
+        return make_doc_attrs(format!(" C++: {what} `{signature}`{position}."));
+    }
     let note = match (overload_index, is_constructor) {
         // A constructor's C++ name is the type's, so naming it says nothing the
         // `impl` block does not; which of the constructors this is, does.
@@ -6100,6 +6148,38 @@ fn rename_doc(
         (None, false) => return Vec::new(),
     };
     make_doc_attrs(note)
+}
+
+/// `cpp_name(parameters)` with the receiver's qualifiers, as C++ declares the
+/// function, or `None` where a parameter has no spelling.
+///
+/// Each parameter is spelled from the type it was converted to, the way the
+/// C++ autocxx generates names that type, with the reference or pointer C++
+/// declared it through; that is the signature the bridge holds the function
+/// to. A qualifier C++ puts on a parameter itself is not part of the
+/// function's type and is not written.
+fn cpp_signature(
+    cpp_name: &str,
+    params: &[ArgumentAnalysis],
+    receiver: Option<ReceiverMutability>,
+    ref_qualifier: CppRefQualifier,
+) -> Option<String> {
+    let params = params
+        .iter()
+        .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
+        .map(|param| param.cpp_spelling.as_deref())
+        .collect::<Option<Vec<_>>>()?
+        .join(", ");
+    let constness = match receiver {
+        Some(ReceiverMutability::Const) => " const",
+        _ => "",
+    };
+    let reference = match ref_qualifier {
+        CppRefQualifier::None => "",
+        CppRefQualifier::LValue => " &",
+        CppRefQualifier::RValue => " &&",
+    };
+    Some(format!("{cpp_name}({params}){constness}{reference}"))
 }
 
 /// The Rust name a note left in place of a C++ member would take, or `None`
