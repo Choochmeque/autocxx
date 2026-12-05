@@ -78700,18 +78700,21 @@ fn test_std_container_mutation_in_two_blocks() {
     .unwrap();
 }
 
-/// Runs `rust` against a `std::multiset<int>` from `make_numbers`, and wants
-/// rustc to refuse it with `code`.
+/// Runs `rust` against a `std::multiset<int>` from `make_numbers` and a
+/// `std::list<int>` from `make_queue`, and wants rustc to refuse it with
+/// `code`.
 fn assert_std_container_borrow_refused(rust: TokenStream, code: &str) {
     let hdr = indoc! {"
+        #include <list>
         #include <set>
         inline std::multiset<int> make_numbers() { return std::multiset<int>{1, 1, 2}; }
+        inline std::list<int> make_queue() { return std::list<int>{1, 2}; }
     "};
     let err = do_run_test(
         "",
         hdr,
         rust,
-        directives_from_lists(&["make_numbers"], &[], None),
+        directives_from_lists(&["make_numbers", "make_queue"], &[], None),
         None,
         None,
         None,
@@ -78808,4 +78811,254 @@ fn test_std_container_mutation_under_wrapped_references() {
         }),
     )
     .unwrap();
+}
+
+/// A sequence adds an element at either end it has, and removes one there,
+/// saying whether there was one: popping an empty sequence answers `false`.
+/// C++ sees what changed.
+#[test]
+fn test_std_sequences_push_and_pop() {
+    let hdr = indoc! {"
+        #include <deque>
+        #include <forward_list>
+        #include <list>
+        class Queues {
+        public:
+            Queues() {}
+            std::list<int>& list() { return list_; }
+            std::deque<double>& deque() { return deque_; }
+            std::forward_list<bool>& flags() { return flags_; }
+            int list_front() const { return list_.front(); }
+        private:
+            std::list<int> list_;
+            std::deque<double> deque_;
+            std::forward_list<bool> flags_;
+        };
+        inline std::deque<float> make_floats() { return std::deque<float>{1.5f}; }
+        inline float back_of(const std::deque<float>& d) { return d.back(); }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        let mut queues = ffi::Queues::new().within_unique_ptr();
+        assert!(!queues.pin_mut().list().pop_back());
+        assert!(!queues.pin_mut().list().pop_front());
+        queues.pin_mut().list().push_back(c_int(2));
+        queues.pin_mut().list().push_front(c_int(1));
+        queues.pin_mut().list().push_back(c_int(3));
+        let items: Vec<i32> = queues.pin_mut().list().iter().map(|v| v.0).collect();
+        assert_eq!(items, [1, 2, 3]);
+        assert_eq!(queues.list_front().0, 1);
+        assert!(queues.pin_mut().list().pop_front());
+        assert_eq!(queues.list_front().0, 2);
+        assert!(queues.pin_mut().list().pop_back());
+        assert!(queues.pin_mut().list().pop_back());
+        assert!(!queues.pin_mut().list().pop_back());
+        assert!(queues.pin_mut().list().is_empty());
+        queues.pin_mut().deque().push_back(2.5);
+        queues.pin_mut().deque().push_front(0.5);
+        let items: Vec<f64> = queues.pin_mut().deque().iter().copied().collect();
+        assert_eq!(items, [0.5, 2.5]);
+        assert!(queues.pin_mut().deque().pop_back());
+        assert_eq!(queues.pin_mut().deque().len(), 1);
+        queues.pin_mut().deque().clear();
+        assert!(!queues.pin_mut().deque().pop_front());
+        assert!(!queues.pin_mut().flags().pop_front());
+        queues.pin_mut().flags().push_front(true);
+        queues.pin_mut().flags().push_front(false);
+        let flags: Vec<bool> = queues.pin_mut().flags().iter().copied().collect();
+        assert_eq!(flags, [false, true]);
+        assert!(queues.pin_mut().flags().pop_front());
+        assert!(queues.pin_mut().flags().pop_front());
+        assert!(queues.pin_mut().flags().is_empty());
+        let mut floats = ffi::make_floats();
+        floats.pin_mut().push_back(4.0);
+        assert_eq!(ffi::back_of(&floats), 4.0);
+        assert!(floats.pin_mut().pop_back());
+        assert_eq!(ffi::back_of(&floats), 1.5);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Queues", "make_floats", "back_of"], &[], None),
+        None,
+        Some(make_checks(vec![
+            // `std::forward_list` has no back.
+            Box::new(RustTextCount("pub fn push_back", 3)),
+            Box::new(RustTextCount("pub fn pop_back", 3)),
+            Box::new(RustTextCount("pub fn push_front", 4)),
+            Box::new(RustTextCount("pub fn pop_front", 4)),
+            Box::new(CppLineCount(
+                &["noexcept", "if (container.empty()) { return false; }"],
+                7,
+            )),
+        ])),
+        None,
+    );
+}
+
+/// A `std::string` element goes in as a C++ string, copied and left as it
+/// was, or as a Rust string, whose bytes become the element, NUL bytes
+/// included.
+#[test]
+fn test_std_sequences_string_elements() {
+    let hdr = indoc! {"
+        #include <deque>
+        #include <forward_list>
+        #include <list>
+        #include <string>
+        class Lines {
+        public:
+            Lines() {}
+            std::list<std::string>& list() { return list_; }
+            std::deque<std::string>& deque() { return deque_; }
+            std::forward_list<std::string>& stack() { return stack_; }
+            std::size_t front_size() const { return list_.front().size(); }
+        private:
+            std::list<std::string> list_;
+            std::deque<std::string> deque_;
+            std::forward_list<std::string> stack_;
+        };
+    "};
+    let rs = quote! {
+        let mut lines = ffi::Lines::new().within_unique_ptr();
+        lines.pin_mut().list().push_back("b");
+        lines.pin_mut().list().push_front("a\0z");
+        cxx::let_cxx_string!(c = "c");
+        lines.pin_mut().list().push_back(&c);
+        lines.pin_mut().list().push_back(&String::from("d"));
+        assert_eq!(c.to_str().unwrap(), "c");
+        assert_eq!(lines.front_size(), 3);
+        let items: Vec<Vec<u8>> = lines.pin_mut().list().iter().map(|s| s.as_bytes().to_vec()).collect();
+        assert_eq!(items, [b"a\0z".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec()]);
+        assert!(lines.pin_mut().list().pop_front());
+        assert_eq!(lines.front_size(), 1);
+        lines.pin_mut().deque().push_front(&c);
+        lines.pin_mut().deque().push_back("e");
+        let items: Vec<String> = lines.pin_mut().deque().iter().map(|s| s.to_string()).collect();
+        assert_eq!(items, ["c", "e"]);
+        lines.pin_mut().stack().push_front("x");
+        lines.pin_mut().stack().push_front(&c);
+        let items: Vec<String> = lines.pin_mut().stack().iter().map(|s| s.to_string()).collect();
+        assert_eq!(items, ["c", "x"]);
+        assert!(lines.pin_mut().stack().pop_front());
+        assert!(lines.pin_mut().stack().pop_front());
+        assert!(!lines.pin_mut().stack().pop_front());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["Lines"], &[], None),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("value : impl autocxx :: StringParam", 5)),
+            Box::new(CppLineCount(
+                &["inline void ", "_autocxx_push_back_str_0x"],
+                2,
+            )),
+            Box::new(CppLineCount(
+                &["inline void ", "_autocxx_push_front_str_0x"],
+                3,
+            )),
+        ])),
+        None,
+    );
+}
+
+/// An element the pushes do not take withholds them alone, saying why;
+/// popping and emptying stay where C++ may destroy the element. An
+/// allocator other than `std::allocator` withholds all of them.
+#[test]
+fn test_std_sequence_pushes_withheld() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <deque>
+            #include <list>
+            enum class Colour { Red, Green };
+            template <typename T> struct PlainAllocator {
+                using value_type = T;
+                PlainAllocator() {}
+                template <typename U> PlainAllocator(const PlainAllocator<U>&) {}
+                T* allocate(std::size_t n) { return static_cast<T*>(::operator new(n * sizeof(T))); }
+                void deallocate(T* p, std::size_t) { ::operator delete(p); }
+            };
+            template <typename T, typename U>
+            bool operator==(const PlainAllocator<T>&, const PlainAllocator<U>&) { return true; }
+            template <typename T, typename U>
+            bool operator!=(const PlainAllocator<T>&, const PlainAllocator<U>&) { return false; }
+            class Odd {
+            public:
+                Odd() : items_{Item(1), Item(2)}, colours_{Colour::Red} {}
+                std::list<Item>& items() { return items_; }
+                std::deque<Colour>& colours() { return colours_; }
+                std::list<char>& chars() { return chars_; }
+                std::deque<int, PlainAllocator<int>>& allocated() { return allocated_; }
+            private:
+                std::list<Item> items_;
+                std::deque<Colour> colours_;
+                std::list<char> chars_;
+                std::deque<int, PlainAllocator<int>> allocated_;
+            };
+        "}
+    );
+    let rs = quote! {
+        let mut odd = ffi::Odd::new().within_unique_ptr();
+        assert!(odd.pin_mut().items().pop_front());
+        assert_eq!(odd.pin_mut().items().len(), 1);
+        assert!(odd.pin_mut().colours().pop_back());
+        assert!(!odd.pin_mut().colours().pop_back());
+        assert!(!odd.pin_mut().chars().pop_front());
+        assert!(odd.pin_mut().allocated().is_empty());
+    };
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(&["Odd", "value_of"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `push_back` for this type, because its element Item is none of bool, float, double, std::string and the integer types other than char.".to_string(),
+                "autocxx has not generated `push_front` for this type, because its element Colour is none of".to_string(),
+                "autocxx has not generated `push_back` for this type, because its element char is none of".to_string(),
+                "autocxx has not generated `pop_back` for this type, because its allocator PlainAllocator".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn push_back", 0)),
+            Box::new(RustTextCount("pub fn push_front", 0)),
+            Box::new(RustTextCount("pub fn pop_back", 3)),
+            Box::new(RustTextCount("pub fn pop_front", 3)),
+        ])),
+        None,
+    );
+}
+
+/// A sequence cannot grow while an iterator over it is live.
+#[test]
+fn test_std_sequence_push_blocked_while_iter_live() {
+    assert_std_container_borrow_refused(
+        quote! {
+            let mut queue = ffi::make_queue();
+            let mut walk = queue.iter();
+            queue.pin_mut().push_back(autocxx::c_int(3));
+            let _ = walk.next();
+        },
+        "E0502",
+    );
+}
+
+/// A sequence cannot lose an element while an item iteration handed out is
+/// live.
+#[test]
+fn test_std_sequence_pop_blocked_while_item_live() {
+    assert_std_container_borrow_refused(
+        quote! {
+            let mut queue = ffi::make_queue();
+            let first = queue.iter().next().unwrap();
+            queue.pin_mut().pop_front();
+            let _ = *first;
+        },
+        "E0502",
+    );
 }
