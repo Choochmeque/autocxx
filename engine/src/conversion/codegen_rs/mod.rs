@@ -752,16 +752,11 @@ impl<'a> RsCodeGenerator<'a> {
                 #size_hint
             }
         });
-        if entry.sized {
-            // `size()` counts the elements `begin` to `end` walks.
-            result.output_mod_items.push(parse_quote! {
-                impl<'a> ::core::iter::ExactSizeIterator for #iterator<'a> {}
-            });
-        }
-        // Once `next` answers null the iterator never calls it again.
-        result.output_mod_items.push(parse_quote! {
-            impl<'a> ::core::iter::FusedIterator for #iterator<'a> {}
-        });
+        // Exact where `size()` counts the elements `begin` to `end` walks.
+        // Fused: once `next` answers null the iterator never calls it again.
+        result
+            .output_mod_items
+            .extend(iterator_trait_impls(&iterator, entry.sized));
         // Keeps the range borrowed until the cursor, whose iterators a
         // checked standard library registers with the range, is destroyed.
         // Empty: the cursor is a field, destroyed as part of this drop.
@@ -770,16 +765,11 @@ impl<'a> RsCodeGenerator<'a> {
                 fn drop(&mut self) {}
             }
         });
-        result.output_mod_items.push(parse_quote! {
-            impl<'a> ::core::iter::IntoIterator for &'a #range {
-                type Item = &'a #item;
-                type IntoIter = #iterator<'a>;
-
-                fn into_iter(self) -> Self::IntoIter {
-                    self.iter()
-                }
-            }
-        });
+        result.output_mod_items.push(into_iterator_impl(
+            &range,
+            &parse_quote! { &'a #item },
+            &iterator,
+        ));
         result.output_mod_items.push(parse_quote! {
             impl #range {
                 #[doc = #iter_doc]
@@ -973,9 +963,9 @@ impl<'a> RsCodeGenerator<'a> {
                 }
             });
             // Once `next` answers null the iterator never calls it again.
-            result.output_mod_items.push(parse_quote! {
-                impl<'a> ::core::iter::FusedIterator for #iterator<'a> {}
-            });
+            result
+                .output_mod_items
+                .extend(iterator_trait_impls(&iterator, false));
             // Keeps the container borrowed until the cursor, whose iterators a
             // checked standard library registers with it, is destroyed.
             // Empty: the cursor is a field, destroyed as part of this drop.
@@ -3383,24 +3373,14 @@ impl<'a> RsCodeGenerator<'a> {
                         }
                     }
                 });
-                result.output_mod_items.push(parse_quote! {
-                    impl<'a> ::core::iter::ExactSizeIterator for #iter_type<'a> {}
-                });
-                // `next` never advances past the end.
-                result.output_mod_items.push(parse_quote! {
-                    impl<'a> ::core::iter::FusedIterator for #iter_type<'a> {}
-                });
+                // Fused: `next` never advances past the end.
+                result
+                    .output_mod_items
+                    .extend(iterator_trait_impls(&iter_type, true));
                 // Shared only: nothing iterates the map mutably.
-                result.output_mod_items.push(parse_quote! {
-                    impl<'a> ::core::iter::IntoIterator for &'a #holder {
-                        type Item = #item_type;
-                        type IntoIter = #iter_type<'a>;
-
-                        fn into_iter(self) -> Self::IntoIter {
-                            self.iter()
-                        }
-                    }
-                });
+                result
+                    .output_mod_items
+                    .push(into_iterator_impl(&holder, &item_type, &iter_type));
                 let doc = match (copied_key, copied_value) {
                     (None, None) => map_iter_doc(container),
                     (Some(_), None) => map_iter_copied_doc(container, "key"),
@@ -4916,6 +4896,35 @@ fn map_erase_doc() -> String {
     "Removes the entry under `key`, and answers whether there was one.\n\n\
      Needs the map pinned: `map.pin_mut().erase(&k)`."
         .to_string()
+}
+
+/// `ExactSizeIterator` for `iterator` where `exact`, then `FusedIterator`.
+fn iterator_trait_impls(iterator: &Ident, exact: bool) -> Vec<Item> {
+    let mut impls: Vec<Item> = Vec::new();
+    if exact {
+        impls.push(parse_quote! {
+            impl<'a> ::core::iter::ExactSizeIterator for #iterator<'a> {}
+        });
+    }
+    impls.push(parse_quote! {
+        impl<'a> ::core::iter::FusedIterator for #iterator<'a> {}
+    });
+    impls
+}
+
+/// `IntoIterator` for `&'a container`, through its `iter` returning an
+/// `iterator` over `item`.
+fn into_iterator_impl(container: &Ident, item: &Type, iterator: &Ident) -> Item {
+    parse_quote! {
+        impl<'a> ::core::iter::IntoIterator for &'a #container {
+            type Item = #item;
+            type IntoIter = #iterator<'a>;
+
+            fn into_iter(self) -> Self::IntoIter {
+                self.iter()
+            }
+        }
+    }
 }
 
 fn map_iter_doc(container: MapContainer) -> String {
