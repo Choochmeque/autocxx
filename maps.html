@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-98ae8630.js";
+            window.path_to_searchindex_js = "searchindex-c7219108.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -748,6 +748,10 @@ can be walked the same way once named in
 <code>std::list</code>, <code>std::deque</code> and the other containers
 <a href="iteration.html#standard-containers">Standard containers</a> lists iterate with no
 directive.</p>
+<p><code>std::multimap</code> and <code>std::unordered_multimap</code> are among those containers, not
+maps in the sense of this chapter. They have no <code>get</code> or other method taking a
+key, and their items are the pairs they hold rather than <code>(&amp;K, &amp;V)</code>: see
+<a href="iteration.html#multimaps">Multimaps</a>.</p>
 <p><code>iter</code> is withheld for the same key and mapped types as the methods taking a
 key. It stays where only the comparator, hasher or key equality withholds those
 methods, since walking a map compares no keys. An enum key whose ordering,
@@ -789,6 +793,8 @@ only for an enum mapped type.</p>
 <tr><td>An enum mapped type</td><td><code>get</code> and <code>index_mut</code>; use <code>get_copied</code></td></tr>
 <tr><td>A class mapped type no <code>movable!</code> names</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
 <tr><td>An abstract mapped class, or one with no destructor autocxx may call</td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
+<tr><td>A mapped class taken from another block with <code>extern_cpp_type!</code></td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
+<tr><td>An enum key or mapped type taken from another block with <code>extern_cpp_type!</code></td><td>the methods taking a key and <code>iter</code></td></tr>
 <tr><td>A map as the mapped type</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
 <tr><td>An inner map C++ cannot destroy</td><td><code>erase</code></td></tr>
 <tr><td>A <code>char</code>, pointer, <code>std::vector</code>, <code>std::pair</code> or <code>const</code> mapped type</td><td>the methods taking a key and <code>iter</code></td></tr>
@@ -808,7 +814,8 @@ for the class;</li>
 <code>std::hash</code> or <code>std::equal_to</code>, or might through a partial specialization,
 since autocxx cannot tell whether it can be default-constructed;</li>
 <li>a key or mapped type autocxx cannot show C++ can destroy: a class with no
-usable destructor or a class autocxx does not bind, alone or inside a
+usable destructor, a class autocxx does not bind or one taken from another
+block with <code>extern_cpp_type!</code>, alone or inside a
 <code>std::pair</code>, a <code>const</code> type, a <code>std::vector</code> or an inner map;</li>
 <li>an inner map holding a functor or allocator class autocxx cannot show C++
 can destroy, or hashing a key <code>std::hash</code> may not be enabled for.</li>
@@ -947,11 +954,37 @@ so <code>ffi::Map</code> and <code>ffi2::Map</code> are distinct types, each wit
 The same holds for any other instantiation and for a holder of one, as
 <a href="cpp_types.html#in-several-include_cpp-blocks">Generic types</a> describes, along
 with what two blocks still cannot share.</p>
-<p>A class generated in two blocks is another matter. Its <code>UniquePtr</code> support is
+<p>A class generated in two blocks is another matter. Its smart-pointer support is
 then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
-one C++ function bound in two blocks. So keep a class mapped value, with its
-<code>movable!</code>, in one block, or refer to it from the others as
-<a href="large_codebase.html">Large codebases</a> describes.</p>
+one C++ function bound in two blocks. A map over a class generates the class in
+its block with no <code>generate!</code> for it, so a map in a second block over a class
+the first block generates fails to link on Linux and Windows.</p>
+<p>Generate the class in one block and import it into the others with
+<code>extern_cpp_type!</code>, as <a href="large_codebase.html">Large codebases</a> describes:</p>
+<pre><code class="language-rust ignore">include_cpp! {
+    #include "store.h"
+    safety!(unsafe_ffi)
+    generate!("V")
+}
+include_cpp! {
+    #include "store.h"
+    name!(ffi2)
+    safety!(unsafe_ffi)
+    generate!("filled") // returns a std::map&lt;int, V&gt;
+    extern_cpp_type!("V", crate::ffi::V)
+}</code></pre>
+<p>The second block’s map then hands out the first block’s <code>ffi::V</code>, which every
+function of the first block takes. <code>get</code>, <code>index_mut</code>, <code>iter</code> and
+<code>for (key, value) in &amp;map</code> work, as do <code>len</code> and <code>is_empty</code>. <code>try_insert</code>,
+<code>insert_or_assign</code>, <code>erase</code> and <code>new</code> are stubs saying why: each needs to know
+how C++ moves or destroys the class, which the importing block does not. Insert
+into maps in the block which generates the class, with its <code>movable!</code>.</p>
+<p>An enum imported this way, as the key or the mapped type, leaves the map
+neither the methods taking a key nor <code>iter</code>. Copying an enum out and checking
+it needs the enum generated in the map’s block, as does comparing enum keys.</p>
+<p><code>exclude_impls!()</code> in the second block, with no import, also links. That block
+then generates no <code>UniquePtr</code> or <code>CxxVector</code> support for any type. Its map
+hands out <code>ffi2::V</code>, a Rust type distinct from <code>ffi::V</code>.</p>
 <h3 id="concrete"><a class="header" href="#concrete"><code>concrete!</code></a></h3>
 <p>autocxx names map specializations itself and does not read
 <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a> for
