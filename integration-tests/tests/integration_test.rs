@@ -79691,33 +79691,42 @@ fn test_std_container_lookup_in_two_blocks() {
     do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
 }
 
-/// `contains` hands out no reference, so the `unsafe_references_wrapped`
-/// policy keeps it, as it keeps `len`; `get_all`, which hands out what `iter`
-/// does, goes with `iter`. autocxx accepts the policy only on nightly Rust.
+/// Under the `unsafe_references_wrapped` policy, `contains` and `count` take
+/// their key as a plain Rust reference, a string key through an
+/// `autocxx::StringParam`, which only references implement, so they are
+/// withheld, as a map's methods taking a key are; `len` and `is_empty` stay.
+/// autocxx accepts the policy only on nightly Rust.
 #[test]
-fn test_std_container_contains_under_wrapped_references() {
+fn test_std_container_lookups_withheld_under_wrapped_references() {
     if !rustversion::cfg!(nightly) {
         return;
     }
     let hdr = indoc! {"
         #include <set>
+        #include <string>
         inline const std::multiset<int>* numbers() { static const std::multiset<int> s{1, 2, 2}; return &s; }
+        inline const std::set<std::string>* names() { static const std::set<std::string> s{\"a\"}; return &s; }
     "};
+    let reason = "the unsafe_references_wrapped safety policy passes C++ references between Rust and C++ as CppRef, and the methods taking a key take it as a plain Rust reference: `&K`, or for a std::string key an autocxx::StringParam, which only references implement.";
     do_run_test(
         "",
         hdr,
         quote! {
-            // SAFETY: points at a static which is never mutated.
-            let numbers = unsafe { &*ffi::numbers() };
-            assert!(numbers.contains(&autocxx::c_int(1)));
-            assert_eq!(numbers.count(&autocxx::c_int(2)), 2);
+            // SAFETY: each points at a static which is never mutated.
+            let (numbers, names) = unsafe { (&*ffi::numbers(), &*ffi::names()) };
+            assert_eq!(numbers.len(), 3);
+            assert!(!names.is_empty());
         },
-        directives_from_lists(&["numbers"], &[], None),
+        directives_from_lists(&["numbers", "names"], &[], None),
         None,
         Some(make_checks(vec![
-            Box::new(RustTextCount("pub fn contains", 1)),
+            Box::new(RustTextCount("pub fn contains", 0)),
+            Box::new(RustTextCount("pub fn count", 0)),
             Box::new(RustTextCount("pub fn get_all", 0)),
+            Box::new(RustTextCount("pub fn len", 2)),
             make_string_finder(vec![
+                format!("autocxx has not generated `contains` for this type, because {reason}"),
+                format!("autocxx has not generated `count` for this type, because {reason}"),
                 "autocxx has not generated `get_all` for this type, because it needs iter, which autocxx has not generated, because the unsafe_references_wrapped safety policy".to_string(),
             ]),
         ])),
@@ -80421,8 +80430,8 @@ fn test_std_container_erase_blocked_while_get_all_live() {
 }
 
 /// The methods changing a container are withheld under the
-/// `unsafe_references_wrapped` policy, as a map's are, while those looking a
-/// key up stay. autocxx accepts the policy only on nightly Rust.
+/// `unsafe_references_wrapped` policy, as a map's are, while `len` stays.
+/// autocxx accepts the policy only on nightly Rust.
 #[test]
 fn test_std_container_mutation_under_wrapped_references() {
     if !rustversion::cfg!(nightly) {
@@ -80438,7 +80447,7 @@ fn test_std_container_mutation_under_wrapped_references() {
         quote! {
             // SAFETY: points at a static which is never mutated.
             let numbers = unsafe { &*ffi::numbers() };
-            assert_eq!(numbers.count(&autocxx::c_int(2)), 2);
+            assert_eq!(numbers.len(), 3);
         },
         directives_from_lists(&["numbers"], &[], None),
         None,
