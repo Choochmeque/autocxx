@@ -695,7 +695,13 @@ impl<'a> CppCodeGenerator<'a> {
     }
 
     /// `len` and `is_empty` of each standard container given them: `size()`,
-    /// converted to `std::size_t` by [`size_helpers`], and `empty()`.
+    /// converted to `std::size_t` by [`size_helpers`], and `empty()`. And the
+    /// methods of each keyed container taking a key, over `find` and `count`,
+    /// the latter converted alike: with the key types and functors autocxx
+    /// accepts, neither runs code which throws. A `_str` twin builds the
+    /// `std::string` key from the Rust string's bytes, NUL bytes included;
+    /// that allocation failing terminates the process, as each shim is
+    /// `noexcept`.
     fn generate_container_sizes(&mut self) {
         let helpers = generated_names::size_helpers(self.config);
         let mut lines = Vec::new();
@@ -712,17 +718,53 @@ impl<'a> CppCodeGenerator<'a> {
                 ));
             }
         }
+        let mut string_keys = false;
+        for (range, lookup) in self.iterables.lookups() {
+            let range = format!("::{}", self.original_name_map.map(range));
+            let key = format!("const {range}::key_type& key");
+            let mut shims = Vec::new();
+            if let Some(contains) = &lookup.contains {
+                shims.push((
+                    contains,
+                    "bool",
+                    "container.find(key) != container.end()".to_string(),
+                ));
+            }
+            if let Some(count) = &lookup.count {
+                shims.push((
+                    count,
+                    "::std::size_t",
+                    format!("{helpers}::to_size_t(container.count(key))"),
+                ));
+            }
+            for (shim, returns, body) in shims {
+                let name = &shim.shim;
+                lines.push(format!(
+                    "inline {returns} {name}(const {range}& container, {key}) noexcept {{ return {body}; }}"
+                ));
+                if let Some(str_shim) = &shim.str_shim {
+                    string_keys = true;
+                    lines.push(format!(
+                        "inline {returns} {str_shim}(const {range}& container, ::rust::Str key) noexcept {{ return {name}(container, {range}::key_type(key.data(), key.size())); }}"
+                    ));
+                }
+            }
+        }
         if lines.is_empty() {
             return;
         }
         lines.insert(0, size_helpers(&helpers));
+        let mut headers = vec![
+            Header::System("cstddef"),
+            Header::System("limits"),
+            Header::System("type_traits"),
+        ];
+        if string_keys {
+            headers.extend([Header::System("string"), Header::CxxH]);
+        }
         self.additional_functions.push(ExtraCpp {
             declaration: Some(lines.join("\n")),
-            headers: vec![
-                Header::System("cstddef"),
-                Header::System("limits"),
-                Header::System("type_traits"),
-            ],
+            headers,
             ..Default::default()
         });
     }
