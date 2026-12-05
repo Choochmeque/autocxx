@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-adc51e29.js";
+            window.path_to_searchindex_js = "searchindex-25d40839.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1100,7 +1100,9 @@ back to C++. A standard container among these iterates and has <code>len</code> 
 <a href="#standard-containers">Standard containers</a> lists. A set or
 multimap over a <code>bool</code>, integer or <code>std::string</code> key also has <code>contains</code>, and
 <code>count</code> and <code>get_all</code> where it may hold a key more than once, as
-<a href="#looking-up-a-key">Looking up a key</a> describes. Walk any other
+<a href="#looking-up-a-key">Looking up a key</a> describes. Through
+<code>Pin&lt;&amp;mut&gt;</code> these containers also change, as
+<a href="#changing-a-container">Changing a container</a> describes. Walk any other
 with <a href="#iterating-c-ranges"><code>iterable!</code></a>. Every spelling of one
 specialization is one Rust type: <code>std::set&lt;Item&gt;</code>, <code>std::set&lt;Item, std::less&lt;Item&gt;&gt;</code> and a spelling through an alias template.</p>
 <p><em>C++ header:</em></p>
@@ -2264,10 +2266,16 @@ constructor or move assignment without <code>noexcept</code> fails.</p>
 <p>Name the class in full as C++ spells it, enclosing classes included:
 <code>movable!("ns::Outer::Value")</code>, not the flattened <code>ns::Outer_Value</code>. A
 <code>movable!</code> is a build error unless some bound map has the class as its mapped
-type. Where that map’s methods taking a key are withheld, for its key or its
-comparator or hasher, the directive is accepted and the insertion stubs give
-that reason. An abstract class, or one with no destructor autocxx may call,
-keeps the stubs, which say why.</p>
+type, or a <code>std::list</code>, <code>std::deque</code>, <code>std::forward_list</code>, <code>std::multimap</code> or
+<code>std::unordered_multimap</code> holds it as its element or mapped type. Where that
+map’s methods taking a key are withheld, for its key or its comparator or
+hasher, the directive is accepted and the insertion stubs give that reason. An
+abstract class, or one with no destructor autocxx may call, keeps the stubs,
+which say why.</p>
+<p>The same directive lets those standard containers take the class from a
+<code>UniquePtr</code>, as <a href="#class-elements">Class elements</a> describes.
+They only move-construct it, so there <code>movable!</code> needs nothrow move
+construction alone.</p>
 <h3 id="maps-of-maps"><a class="header" href="#maps-of-maps">Maps of maps</a></h3>
 <p>A map whose mapped type is another map hands out the inner map: <code>get</code> and
 <code>iter</code> give <code>&amp;Inner</code> and <code>index_mut</code> gives <code>Pin&lt;&amp;mut Inner&gt;</code>. The inner map
@@ -2438,9 +2446,11 @@ can be walked the same way once named in
 directive.</p>
 <p><code>std::multimap</code> and <code>std::unordered_multimap</code> are among those containers, not
 maps in the sense of this chapter. They have <code>contains</code>, <code>count</code> and <code>get_all</code>, as
-<a href="#looking-up-a-key">Looking up a key</a> describes, but no <code>get</code>,
-insertion or erasure. Their items are the pairs they hold rather than
-<code>(&amp;K, &amp;V)</code>: see <a href="#multimaps">Multimaps</a>.</p>
+<a href="#looking-up-a-key">Looking up a key</a> describes, but no <code>get</code>.
+They have <code>insert</code>, <code>erase</code> and <code>clear</code>, as
+<a href="#changing-a-container">Changing a container</a> describes, but no
+<code>try_insert</code> or <code>insert_or_assign</code>. Their items are the pairs they hold rather than <code>(&amp;K, &amp;V)</code>: see
+<a href="#multimaps">Multimaps</a>.</p>
 <p><code>iter</code> is withheld for the same key and mapped types as the methods taking a
 key. It stays where only the comparator, hasher or key equality withholds those
 methods, since walking a map compares no keys. An enum key whose ordering,
@@ -2827,8 +2837,9 @@ describes:</p>
     ffi::audit(entry);
 }</code></pre>
 <p>A multimap is not a map here: it has <code>contains</code>, <code>count</code> and <code>get_all</code> but no
-<code>get</code>, no insertion and no erasure. Its items are pairs rather than
-<code>(&amp;K, &amp;V)</code>. Iteration does not depend on the value class being bound in the
+<code>get</code>. It has <code>insert</code>, <code>erase</code> and <code>clear</code>, as
+<a href="#changing-a-container">Changing a container</a> describes, but no <code>try_insert</code>. Its
+items are pairs rather than <code>(&amp;K, &amp;V)</code>. Iteration does not depend on the value class being bound in the
 block. Where it is not, the items have
 <code>first()</code> alone and the pair’s documentation says how to get <code>second()</code>.</p>
 <h3 id="withheld-iteration"><a class="header" href="#withheld-iteration">Withheld iteration</a></h3>
@@ -2998,6 +3009,190 @@ borrowing one says nothing about that storage;</li>
 </ul>
 <p>Any of these, or a container of your own, can still be walked through
 <code>iterable!</code> where it qualifies, as the rest of this chapter describes.</p>
+<h3 id="changing-a-container"><a class="header" href="#changing-a-container">Changing a container</a></h3>
+<p>These containers also change through <code>Pin&lt;&amp;mut Self&gt;</code>. <code>K</code> is the key
+<a href="#looking-up-a-key">Looking up a key</a> takes. <code>T</code> is a sequence’s element and
+<code>V</code> a multimap’s mapped type, each where it is <code>bool</code>, an integer type other
+than <code>char</code>, <code>float</code>, <code>double</code> or <code>std::string</code>, or <code>UniquePtr&lt;C&gt;</code> for a class
+<code>C</code> as <a href="#class-elements">Class elements</a> describes:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Container</th><th>Methods</th></tr>
+</thead>
+<tbody>
+<tr><td><code>std::set</code>, <code>std::unordered_set</code></td><td><code>try_insert(K) -&gt; bool</code>, <code>erase(&amp;K) -&gt; bool</code>, <code>clear()</code></td></tr>
+<tr><td><code>std::multiset</code>, <code>std::unordered_multiset</code></td><td><code>insert(K)</code>, <code>erase(&amp;K) -&gt; usize</code>, <code>clear()</code></td></tr>
+<tr><td><code>std::multimap</code>, <code>std::unordered_multimap</code></td><td><code>insert(K, V)</code>, <code>erase(&amp;K) -&gt; usize</code>, <code>clear()</code></td></tr>
+<tr><td><code>std::list</code>, <code>std::deque</code></td><td><code>push_back(T)</code>, <code>push_front(T)</code>, <code>pop_back() -&gt; bool</code>, <code>pop_front() -&gt; bool</code>, <code>clear()</code></td></tr>
+<tr><td><code>std::forward_list</code></td><td><code>push_front(T)</code>, <code>pop_front() -&gt; bool</code>, <code>clear()</code></td></tr>
+</tbody>
+</table>
+</div>
+<p><code>try_insert</code> adds the key unless an element equal to it is there and says
+whether it added it. An element already there is left as it is. <code>insert</code> adds
+the key beside any equal ones, or on a multimap an entry of the key and the
+value beside any with that key. <code>erase</code> removes and destroys every element with
+the key. It says how many there were, clamped as <code>len</code> is, or for a set
+whether there was one. <code>clear</code> removes and destroys every element.
+<code>push_back</code> and <code>push_front</code> add the element at that end. <code>pop_back</code> and
+<code>pop_front</code> remove and destroy the element there and say whether there was
+one: on an empty sequence they do nothing and answer <code>false</code>. They do not hand
+the element back. Methods taking a key, an element or a mapped value take a
+<code>std::string</code> as any <code>autocxx::StringParam</code>: a <code>&amp;CxxString</code> is copied into the container and
+left as it was, while a <code>&amp;str</code> or <code>&amp;String</code> becomes a <code>std::string</code> built from
+its bytes, NUL bytes included.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;list&gt;
+#include &lt;map&gt;
+#include &lt;set&gt;
+#include &lt;string&gt;
+class Inventory {
+public:
+    Inventory() : tags_{"red"}, sizes_{3}, history_{1, 2} {}
+    std::set&lt;std::string&gt;&amp; tags() { return tags_; }
+    std::multiset&lt;int&gt;&amp; sizes() { return sizes_; }
+    std::list&lt;int&gt;&amp; history() { return history_; }
+    std::multimap&lt;int, std::string&gt;&amp; notes() { return notes_; }
+private:
+    std::set&lt;std::string&gt; tags_;
+    std::multiset&lt;int&gt; sizes_;
+    std::list&lt;int&gt; history_;
+    std::multimap&lt;int, std::string&gt; notes_;
+};
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Inventory")
+}
+
+fn main() {
+    let mut inventory = ffi::Inventory::new().within_unique_ptr();
+    assert!(inventory.pin_mut().tags().try_insert("blue"));
+    assert!(!inventory.pin_mut().tags().try_insert("red"));
+    assert!(inventory.pin_mut().tags().erase("red"));
+    inventory.pin_mut().sizes().insert(c_int(3));
+    assert_eq!(inventory.pin_mut().sizes().erase(&amp;c_int(3)), 2);
+    inventory.pin_mut().history().push_front(c_int(0));
+    assert!(inventory.pin_mut().history().pop_back());
+    inventory.pin_mut().history().clear();
+    assert!(!inventory.pin_mut().history().pop_front());
+    inventory.pin_mut().notes().insert(c_int(1), "first");
+    inventory.pin_mut().notes().insert(c_int(1), "again");
+    assert_eq!(inventory.pin_mut().notes().count(&amp;c_int(1)), 2);
+}
+</code></pre>
+<p>These containers have no <code>new</code>. One to change comes from C++: from a method
+answering a non-<code>const</code> reference, called through <code>Pin&lt;&amp;mut&gt;</code> of its owner as
+above, or by value from a function, in the <code>cxx::UniquePtr</code> it arrives in,
+through <code>pin_mut()</code>.</p>
+<p>Each method is left out, never refused, with a note in the container’s
+documentation saying why, where:</p>
+<ul>
+<li>the policy is <code>safety!(unsafe_references_wrapped)</code>, under which a map’s
+methods changing it are withheld too;</li>
+<li>the allocator is not <code>std::allocator</code> of the element, or autocxx cannot tell
+whether it is. Changing the container runs the allocator’s code;</li>
+<li>for <code>try_insert</code>, <code>insert</code> and <code>erase</code>, the key or a functor withholds
+<code>contains</code>;</li>
+<li>for <code>push_back</code> and <code>push_front</code>, the element is not one of the types <code>T</code>
+above: an enum, a pointer or <code>char</code>, say, or a class
+<a href="#class-elements">Class elements</a> does not move in. For a multimap’s
+<code>insert</code>, the mapped type is not one of the types <code>V</code>;</li>
+<li>for <code>erase</code>, <code>clear</code>, <code>pop_back</code> and <code>pop_front</code>, removing an element
+destroys something autocxx does not know C++ may destroy. Numbers, pointers,
+enums and <code>std::string</code> are fine. So is a class the headers define with a
+destructor anyone may call, whether the block binds it or not. A class taken
+from another block through <code>extern_cpp_type!</code>, one only declared, one
+autocxx could not generate bindings for or one with no destructor anyone may
+call is not. A <code>std::pair</code> of fine types is fine. So is a container in the
+list holding them, unless its allocator is not <code>std::allocator</code> or it finds
+elements by a key which is not one <code>contains</code> takes:
+<code>std::list&lt;std::set&lt;Item&gt;&gt;</code> has no <code>clear</code> and no pops. A multimap asks this
+of its key and its mapped type;</li>
+<li>a template argument is only declared or the container cannot hold its
+element, as for size;</li>
+<li>the container’s binding already has a method of that name.</li>
+</ul>
+<p>No promise is asked of you. Each method takes <code>Pin&lt;&amp;mut Self&gt;</code>, so no item of
+<code>iter</code> or <code>get_all</code>, no member a pair’s accessor handed out and no iterator
+over the container can be live across it: Rust refuses the program. C++ references and
+raw pointers into the container are outside the borrow checker. Using one
+after the container changed is yours to rule out, as for every reference
+autocxx hands out.</p>
+<p>These methods are generated only where the key, its functors and the
+allocator are the standard library’s types autocxx checks. Those can still
+throw where allocating fails: <code>std::allocator</code> making a node, or copying a
+<code>std::string</code> or building one from a Rust string. A destructor may throw too. Any exception which escapes terminates the process,
+as the C++ behind each method is <code>noexcept</code>. <code>try_insert</code> adds no node for a
+key already there, but a Rust string key longer than the small-string buffer
+is built into a temporary <code>std::string</code> first, which allocates.</p>
+<h3 id="class-elements"><a class="header" href="#class-elements">Class elements</a></h3>
+<p>A sequence of a class, or a multimap whose mapped type is a class, takes the
+class from a <code>UniquePtr</code> where
+<a href="#inserting-class-values"><code>movable!</code></a> names it, as a map’s
+<code>try_insert</code> does: <code>push_back(UniquePtr&lt;C&gt;)</code> and <code>push_front(UniquePtr&lt;C&gt;)</code>
+on a sequence, <code>insert(K, UniquePtr&lt;C&gt;)</code> on a multimap. C++ moves the object
+out of the <code>UniquePtr</code> into the new element and destroys the moved-from object
+before the call returns. A null <code>UniquePtr</code> panics before anything reaches
+C++, with a message such as <code>push_back was handed a null UniquePtr&lt;Note&gt;, so there is no value to move into the container</code>.</p>
+<p>Unlike a map’s <code>insert_or_assign</code>, these methods never assign an element, so
+<code>movable!</code> states nothrow move construction alone here, and the generated C++
+<code>static_assert</code>s only that, naming the class and the methods. A class whose
+move assignment is deleted or may throw is moved in all the same.</p>
+<p>The class must be one the block binds: named in <code>generate!</code>, or reached from
+a function or method the block generates. A container never binds its element
+by itself. Where the pushes or <code>insert</code> are not generated, the note in the
+container’s documentation says which of these is missing:</p>
+<ul>
+<li>no <code>movable!</code> names the class;</li>
+<li>nothing else in the block binds it;</li>
+<li>the block takes it from another block with <code>extern_cpp_type!</code>, so knows
+nothing of how C++ moves or destroys one. Move it in from the block which
+generates it;</li>
+<li>it has no destructor autocxx may call.</li>
+</ul>
+<p>A set of a class takes no such insertion, as its element is its key, which
+methods taking a key do not take, and a <code>movable!</code> naming a class only a set
+holds is a build error.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;list&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+struct Note { std::string text; };
+inline std::unique_ptr&lt;Note&gt; make_note(std::string text) {
+    return std::unique_ptr&lt;Note&gt;(new Note{text});
+}
+inline std::unique_ptr&lt;std::list&lt;Note&gt;&gt; notes() {
+    return std::unique_ptr&lt;std::list&lt;Note&gt;&gt;(new std::list&lt;Note&gt;());
+}
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Note")
+    generate!("make_note")
+    generate!("notes")
+    movable!("Note")
+}
+
+fn main() {
+    let mut notes = ffi::notes();
+    notes.pin_mut().push_back(ffi::make_note("milk"));
+    notes.pin_mut().push_front(ffi::make_note("eggs"));
+    assert_eq!(notes.len(), 2);
+    assert!(notes.pin_mut().pop_front());
+}
+</code></pre>
 <h2 id="naming-the-range"><a class="header" href="#naming-the-range">Naming the range</a></h2>
 <p>The directive takes a C++ type, spelled as C++ would spell it at global scope
 after the headers you include: <code>iterable!("ns::Inventory")</code>,

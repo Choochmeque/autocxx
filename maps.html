@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-adc51e29.js";
+            window.path_to_searchindex_js = "searchindex-25d40839.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -576,10 +576,16 @@ constructor or move assignment without <code>noexcept</code> fails.</p>
 <p>Name the class in full as C++ spells it, enclosing classes included:
 <code>movable!("ns::Outer::Value")</code>, not the flattened <code>ns::Outer_Value</code>. A
 <code>movable!</code> is a build error unless some bound map has the class as its mapped
-type. Where that map’s methods taking a key are withheld, for its key or its
-comparator or hasher, the directive is accepted and the insertion stubs give
-that reason. An abstract class, or one with no destructor autocxx may call,
-keeps the stubs, which say why.</p>
+type, or a <code>std::list</code>, <code>std::deque</code>, <code>std::forward_list</code>, <code>std::multimap</code> or
+<code>std::unordered_multimap</code> holds it as its element or mapped type. Where that
+map’s methods taking a key are withheld, for its key or its comparator or
+hasher, the directive is accepted and the insertion stubs give that reason. An
+abstract class, or one with no destructor autocxx may call, keeps the stubs,
+which say why.</p>
+<p>The same directive lets those standard containers take the class from a
+<code>UniquePtr</code>, as <a href="iteration.html#class-elements">Class elements</a> describes.
+They only move-construct it, so there <code>movable!</code> needs nothrow move
+construction alone.</p>
 <h3 id="maps-of-maps"><a class="header" href="#maps-of-maps">Maps of maps</a></h3>
 <p>A map whose mapped type is another map hands out the inner map: <code>get</code> and
 <code>iter</code> give <code>&amp;Inner</code> and <code>index_mut</code> gives <code>Pin&lt;&amp;mut Inner&gt;</code>. The inner map
@@ -750,9 +756,11 @@ can be walked the same way once named in
 directive.</p>
 <p><code>std::multimap</code> and <code>std::unordered_multimap</code> are among those containers, not
 maps in the sense of this chapter. They have <code>contains</code>, <code>count</code> and <code>get_all</code>, as
-<a href="iteration.html#looking-up-a-key">Looking up a key</a> describes, but no <code>get</code>,
-insertion or erasure. Their items are the pairs they hold rather than
-<code>(&amp;K, &amp;V)</code>: see <a href="iteration.html#multimaps">Multimaps</a>.</p>
+<a href="iteration.html#looking-up-a-key">Looking up a key</a> describes, but no <code>get</code>.
+They have <code>insert</code>, <code>erase</code> and <code>clear</code>, as
+<a href="iteration.html#changing-a-container">Changing a container</a> describes, but no
+<code>try_insert</code> or <code>insert_or_assign</code>. Their items are the pairs they hold rather than <code>(&amp;K, &amp;V)</code>: see
+<a href="iteration.html#multimaps">Multimaps</a>.</p>
 <p><code>iter</code> is withheld for the same key and mapped types as the methods taking a
 key. It stays where only the comparator, hasher or key equality withholds those
 methods, since walking a map compares no keys. An enum key whose ordering,
