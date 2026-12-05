@@ -1,0 +1,51 @@
+Subject: Write an array element with the template parameters it uses
+
+A field whose type is a member typedef of a class template, or a class nested
+in one, is written with the template parameters the type uses implicitly: the
+Rust alias or struct bindgen emits for it is generic over them, so naming it
+bare does not compile. An array of the same type is not, because the array arm
+of `TryToRustTy for Type` converts the element without them.
+
+    template <typename Tr> struct Buf {
+        typedef typename Tr::off_type off_type;
+        off_type one;
+        off_type three[3];
+    };
+
+`one` is written `Buf_off_type<Tr>` and `three` as `[Buf_off_type; 3]`, which
+fails to compile with E0107: the alias takes one generic argument. libstdc++'s
+`std::basic_stringbuf` holds two such arrays in a nested class, so anything
+which reaches it - a class holding a `std::ostringstream`, say - produced
+bindings which did not compile.
+
+Write the element the way the pointer arm and the template-argument arm write
+theirs: resolved through type refs, with `with_implicit_template_params`, and
+with the qualifiers of the unresolved node put back where resolution moved off
+it.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -5959,7 +5959,22 @@ impl Type {
+                 Ok(syn::parse_quote! { ::#prefix::option::Option<#ty> })
+             }
+             TypeKind::Array(item, len) => {
+-                let ty = item.try_to_rust_ty(ctx, &())?;
++                // Written as a field of the element's type would be, with the
++                // template parameters it uses implicitly. The qualifiers are
++                // read before resolving, as in the template-argument arm.
++                let is_const = ctx.resolve_type(item).is_const();
++                let is_volatile = ctx.resolve_type(item).is_volatile();
++                let element =
++                    item.into_resolver().through_type_refs().resolve(ctx);
++                let ty = element
++                    .try_to_rust_ty(ctx, &())?
++                    .with_implicit_template_params(ctx, element);
++                let is_const = is_const &&
++                    !element.as_type().is_some_and(|ty| ty.is_const());
++                let is_volatile = is_volatile &&
++                    !element.as_type().is_some_and(|ty| ty.is_volatile());
++                let ty = helpers::volatile_wrapper(ty, is_volatile, ctx);
++                let ty = helpers::const_wrapper(ty, is_const, ctx);
+                 let array = syn::parse_quote! { [ #ty ; #len ] };
+                 // The name is the whole of the difference. A class lowered to
+                 // the array it is laid out as keeps the class's name; an array

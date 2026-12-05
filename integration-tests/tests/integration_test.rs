@@ -35469,6 +35469,120 @@ fn test_instantiation_of_substituted_argument_does_not_shrink_its_class() {
     );
 }
 
+/// A class template whose nested class holds an array of a member typedef
+/// generates Rust which compiles, and a class holding an instantiation of it is
+/// sized as C++ sizes it.
+///
+/// The typedef is written as an alias generic over the template's parameters,
+/// and an array of it was written without them. libstdc++'s
+/// `std::basic_stringbuf` is this shape.
+#[test]
+fn test_array_of_dependent_member_typedef_compiles() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_Traits { typedef int64_t off_type; };
+        template <typename C, typename Tr> struct fx_Buf {
+            typedef typename Tr::off_type off_type;
+            struct Xfer { fx_Buf* to; off_type goff[3]; };
+            off_type poff[2];
+            C* c;
+        };
+        struct fx_HoldsBuf { fx_Buf<char, fx_Traits> b; int32_t n; };
+        inline size_t fx_size() { return sizeof(fx_HoldsBuf); }
+        inline size_t fx_align() { return alignof(fx_HoldsBuf); }
+    "};
+    let rs = quote! {
+        assert_eq!(std::mem::size_of::<ffi::fx_HoldsBuf>(), ffi::fx_size());
+        assert_eq!(std::mem::align_of::<ffi::fx_HoldsBuf>(), ffi::fx_align());
+    };
+    run_test("", hdr, rs, &["fx_HoldsBuf", "fx_size", "fx_align"], &[]);
+}
+
+/// A member class of a class template defined outside the template generates
+/// Rust which compiles.
+///
+/// The definition's own template parameter list declares the parameters its
+/// body names, and a struct using them was written without declaring them.
+/// Such a definition is now opaque. One naming none of them, and an
+/// instantiation of either, keep their members. libstdc++'s
+/// `std::basic_ostream::sentry` is this shape.
+#[test]
+fn test_out_of_line_member_class_of_template_compiles() {
+    /// The instantiations are written with their members.
+    struct InstantiationsKeepMembers;
+    impl CodeCheckerFns for InstantiationsKeepMembers {
+        fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+            let text = quote::quote!(#rs).to_string();
+            for member in ["pub where_ :", "pub count :", "pub x : i32"] {
+                if !text.contains(member) {
+                    return Err(TestError::RsCodeExaminationFail(format!(
+                        "an instantiation of an out-of-line member class lost `{member}`"
+                    )));
+                }
+            }
+            Ok(())
+        }
+    }
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        template <typename C, typename T> struct fx_Os {
+            class Sentry;
+            C* c;
+            T* t;
+        };
+        template <typename C, typename T> class fx_Os<C, T>::Sentry {
+        public:
+            explicit Sentry(fx_Os<C, T>& o) : ok(true), os(o) {}
+            bool ok;
+            fx_Os<C, T>& os;
+        };
+        template <typename C, typename T> struct fx_Cells {
+            struct Cell;
+            struct Plain;
+            C* c;
+        };
+        template <typename C, typename T> struct fx_Cells<C, T>::Cell {
+            C* where;
+            T count[3];
+        };
+        // Names none of the parameters, so it is written as before.
+        template <typename C, typename T> struct fx_Cells<C, T>::Plain { int32_t x; };
+        struct fx_HoldsOs { fx_Os<char, int32_t> o; int32_t n; };
+        struct fx_HoldsCell {
+            uint32_t n;
+            fx_Cells<char, int32_t>::Cell c;
+            fx_Cells<char, int32_t>::Plain p;
+        };
+        inline size_t fx_size(size_t which) {
+            return which == 0 ? sizeof(fx_HoldsOs) : sizeof(fx_HoldsCell);
+        }
+        inline size_t fx_align(size_t which) {
+            return which == 0 ? alignof(fx_HoldsOs) : alignof(fx_HoldsCell);
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(std::mem::size_of::<ffi::fx_HoldsOs>(), ffi::fx_size(0));
+        assert_eq!(std::mem::align_of::<ffi::fx_HoldsOs>(), ffi::fx_align(0));
+        assert_eq!(std::mem::size_of::<ffi::fx_HoldsCell>(), ffi::fx_size(1));
+        assert_eq!(std::mem::align_of::<ffi::fx_HoldsCell>(), ffi::fx_align(1));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["fx_HoldsOs", "fx_HoldsCell", "fx_size", "fx_align"],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(InstantiationsKeepMembers)),
+        None,
+    );
+}
+
 /// A class holding a type bindgen could not render is sized in Rust the way C++
 /// sizes it.
 ///

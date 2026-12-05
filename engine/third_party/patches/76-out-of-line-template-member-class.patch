@@ -1,0 +1,113 @@
+Subject: Make a member class of a class template defined outside it opaque
+
+A member class of a class template can be declared in the template and defined
+outside it:
+
+    template <typename C, typename T> struct Os {
+        class Sentry;
+        C* c;
+        T* t;
+    };
+    template <typename C, typename T> class Os<C, T>::Sentry {
+        bool ok;
+        Os<C, T>& os;
+    };
+
+The definition declares a template parameter list of its own, and `C` and `T`
+in its body are that list's parameters rather than the template's. bindgen
+ties a type parameter to its declaration, so they are parameters of nothing it
+knows: `Sentry` is found to use none of `Os`'s parameters and is emitted with
+no generics, while its field is written `Os<C, T>`, which fails to compile with
+E0425. libstdc++ defines `std::basic_ostream::sentry` and
+`std::basic_istream::sentry` this way, so anything which reaches them - a class
+holding a `std::ostringstream`, say - produced bindings which did not compile.
+
+Where a base or field of such a definition names one of those parameters, make
+it opaque, as a class with a non-type template parameter already is: the
+definition is generic over the template's parameters and never laid out. One
+whose members name none of them is written as before. An instantiation of
+either, `Os<char, int>::Sentry`, is a class of its own with the members clang
+instantiated and is unaffected.
+
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1471,6 +1471,14 @@ pub(crate) struct CompInfo {
+     /// opaque type in this case.
+     has_unevaluable_bit_field_width: bool,
+ 
++    /// Whether this is a member class of a class template defined outside the
++    /// template, with a base or field naming the template's parameters. The
++    /// definition names them through a template parameter list of its own,
++    /// whose declarations are not the template's, so those members would be
++    /// written with type parameters the struct does not declare. We generate
++    /// an opaque type in this case.
++    is_out_of_line_template_member: bool,
++
+     /// Whether we saw `__attribute__((packed))` on or within this type.
+     packed_attr: bool,
+ 
+@@ -1516,6 +1524,7 @@ impl CompInfo {
+             has_nonempty_base: false,
+             has_non_type_template_params: false,
+             has_unevaluable_bit_field_width: false,
++            is_out_of_line_template_member: false,
+             packed_attr: false,
+             found_unknown_attr: false,
+             is_forward_declaration: false,
+@@ -1722,6 +1731,33 @@ impl CompInfo {
+     }
+ 
+     /// Construct a new compound type from a Clang type.
++    /// Whether a base or field of `definition` names a template parameter.
++    fn member_names_template_parameter(definition: &clang::Cursor) -> bool {
++        use clang_sys::*;
++        let mut found = false;
++        definition.visit(|member| {
++            if !matches!(
++                member.kind(),
++                CXCursor_FieldDecl | CXCursor_CXXBaseSpecifier
++            ) {
++                return CXChildVisit_Continue;
++            }
++            member.visit(|cur| {
++                if cur.referenced().is_some_and(|r| r.is_template_parameter()) {
++                    found = true;
++                    return CXChildVisit_Break;
++                }
++                CXChildVisit_Recurse
++            });
++            if found {
++                CXChildVisit_Break
++            } else {
++                CXChildVisit_Continue
++            }
++        });
++        found
++    }
++
+     pub(crate) fn from_ty(
+         potential_id: ItemId,
+         ty: &clang::Type,
+@@ -1753,6 +1789,12 @@ impl CompInfo {
+             kind,
+         );
+         ci.visibility = Visibility::from(cursor.access_specifier());
++        let definition = cursor.definition().unwrap_or(cursor);
++        ci.is_out_of_line_template_member = definition.is_definition() &&
++            definition.is_in_non_fully_specialized_template() &&
++            definition.fallible_semantic_parent() !=
++                Some(definition.lexical_parent()) &&
++            Self::member_names_template_parameter(&definition);
+         ci.is_forward_declaration =
+             location.map_or(true, |cur| match cur.kind() {
+                 CXCursor_ParmDecl => true,
+@@ -2447,7 +2489,8 @@ impl IsOpaque for CompInfo {
+         _layout: &Option<Layout>,
+     ) -> bool {
+         if self.has_non_type_template_params ||
+-            self.has_unevaluable_bit_field_width
++            self.has_unevaluable_bit_field_width ||
++            self.is_out_of_line_template_member
+         {
+             return true;
+         }
