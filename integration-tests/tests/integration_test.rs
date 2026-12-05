@@ -58279,6 +58279,32 @@ fn test_c_long_and_c_ushort_vectors() {
     run_test("", hdr, rs, &["fx_give_longs", "fx_give_ushorts"], &[]);
 }
 
+/// The C integer newtypes returned from C++ compute and compare without
+/// reaching for the wrapped integer; a literal is compared through `into()`.
+#[test]
+fn test_c_integer_arithmetic_on_returned_values() {
+    let hdr = indoc! {"
+        inline int fx_f() { return 30; }
+        inline int fx_g() { return 12; }
+        inline long fx_big() { return 1000; }
+        inline unsigned int fx_mask() { return 0xF0u; }
+    "};
+    let rs = quote! {
+        let sum = ffi::fx_f() + ffi::fx_g();
+        assert_eq!(sum, 42.into());
+        assert!(ffi::fx_f() > ffi::fx_g());
+        assert!(ffi::fx_g() < 13.into());
+        assert_eq!(sum.0, 42);
+        let mut total = ffi::fx_big();
+        total -= autocxx::c_long::from(1);
+        assert_eq!(total * autocxx::c_long::from(2), 1998.into());
+        assert_eq!(-ffi::fx_g(), (-12).into());
+        assert_eq!(ffi::fx_mask() >> 4, 0xF.into());
+        assert_eq!(ffi::fx_mask() & autocxx::c_uint(0x30), 0x30.into());
+    };
+    run_test("", hdr, rs, &["fx_f", "fx_g", "fx_big", "fx_mask"], &[]);
+}
+
 /// The C++ used by the two `extern_cpp_type!`-with-a-nested-type tests below.
 const NESTED_EXTERN_TYPE_HDR: &str = indoc! {"
     #include <cstdint>
