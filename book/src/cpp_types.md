@@ -882,11 +882,46 @@ a base reached by more than one path, which is more than one base subobject -
 `autocxx` declines these even where C++ would allow the conversion, as it does
 for a virtual base, because `bindgen` says which bases are virtual only for the
 class declaring them; a base whose C++ name `bindgen` never reported, which the
-cast could not write; a name the base merges with a `using` declaration of its
-own; and a name the base overloads, since `bindgen` reports neither the default
-arguments nor enough of the parameter types to say which overload C++ would
-pick. Static members are not imported, a static call having no receiver to make
-it on, and neither are data members.
+cast could not write; and a name the base merges with a `using` declaration of
+its own, since `bindgen` does not say which members that brings in. Static
+members are not imported, a static call having no receiver to make it on, and
+neither are data members.
+
+A name the base overloads, with other member functions or with a member
+function template, is imported member by member. The call to each one
+goes through a pointer to member whose type is that member's own signature -
+`R (Base::*)(A, B) const` - so the Rust method reaches the declaration it was
+generated from, whatever default arguments or overload resolution would have
+chosen, and a virtual member still dispatches on the object's dynamic type. A
+public instance member function is imported where `autocxx` can write its
+signature exactly. Left out are static members, member function templates,
+`volatile`, `&&`-qualified and variadic members, members `autocxx` cannot bind
+on the base itself and members whose signature it cannot write exactly, such as
+one returning a `const`-qualified value. Where anything is left out the
+deriving class gets one note for the name, listing what and why; private and
+deleted overloads are not listed, no caller being able to reach them. The
+imports are numbered on the deriving class as its own overloads are, in the
+order the base declares them, and a numbered import never takes a name that
+any member of the deriving class or of a base it imports from already has in
+C++. Each one's doc comment gives the C++ signature it binds:
+
+```cpp
+class Base {
+public:
+    uint32_t get(uint32_t a) const;
+    uint32_t get(uint32_t a, uint32_t b = 0) const;
+    void set(uint32_t a);
+    void set(const std::string& s);
+};
+class Derived : public Base {};
+```
+
+```rust,ignore
+let mut d = ffi::Derived::new().within_unique_ptr();
+d.get(1); // get(uint32_t) const
+d.get1(1, 0); // get(uint32_t, uint32_t) const
+d.pin_mut().set(1); // set(uint32_t)
+```
 
 Three kinds of declaration hide an inherited member in C++ which `bindgen` does
 not describe well enough for `autocxx` to notice: a member of an anonymous
