@@ -1752,8 +1752,15 @@ impl<'a> CppCodeGenerator<'a> {
                     ReceiverMutability::Mutable => "",
                 };
                 let ref_qualifier = if *lvalue_ref_qualified { " &" } else { "" };
+                // MSVC rejects `operator` followed directly by `::` (C2738);
+                // `typename` before a qualified name is the same type.
+                let conversion_type = if target.starts_with("::") {
+                    format!("typename {target}")
+                } else {
+                    target.clone()
+                };
                 callee_declaration = format!(
-                    "{target} (::{class}::*{TYPED_CALLEE})(){constness}{ref_qualifier} = &::{class}::operator {target}; "
+                    "{target} (::{class}::*{TYPED_CALLEE})(){constness}{ref_qualifier} = &::{class}::operator {conversion_type}; "
                 );
                 (
                     format!("(({receiver}).*{TYPED_CALLEE})()"),

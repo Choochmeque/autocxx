@@ -20500,6 +20500,10 @@ fn test_virtual_conversion_operator_dispatches() {
 /// deriving from it stays abstract until it overrides that conversion operator
 /// rather than another. The test is that the bindings compile: autocxx
 /// generates no constructor for an abstract class, and C++ refuses one.
+///
+/// The using-declaration keeps the base's conversion operator visible beside
+/// the deriving class's own, which GCC would otherwise warn
+/// `-Woverloaded-virtual` that it hides.
 #[test]
 fn test_pure_virtual_conversion_operator_makes_a_class_abstract() {
     let hdr = indoc! {"
@@ -20513,6 +20517,7 @@ fn test_pure_virtual_conversion_operator_makes_a_class_abstract() {
         class StillAbstract : public Abstract {
         public:
             StillAbstract() {}
+            using Abstract::operator uint32_t;
             virtual operator double() const { return 1.0; }
         };
         class Concrete : public Abstract {
