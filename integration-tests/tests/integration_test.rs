@@ -14345,6 +14345,143 @@ fn test_map_insert_movable_class_in_two_bridges_excluding_impls_builds() {
     .unwrap();
 }
 
+#[test]
+fn test_map_over_a_class_from_another_block_looks_up_and_iterates() {
+    check_map_over_a_class_from_another_block("std::map");
+}
+
+#[test]
+fn test_unordered_map_over_a_class_from_another_block_looks_up_and_iterates() {
+    check_map_over_a_class_from_another_block("std::unordered_map");
+}
+
+/// A map in one `include_cpp!` block over a class another generates and it
+/// imports with `extern_cpp_type!`: `get`, `index_mut` and iteration hand out
+/// the other block's type while the class's support is defined once.
+/// Insertion, `erase` and `new`, which need what this block does not know of
+/// the class, are stubs saying so.
+fn check_map_over_a_class_from_another_block(container: &str) {
+    let hdr = format!(
+        indoc! {"
+            #include <cstdint>
+            #include <map>
+            #include <unordered_map>
+            struct V {{ uint32_t n; }};
+            inline uint32_t value_of(const V& v) {{ return v.n; }}
+            inline void set_value(V& v, uint32_t n) {{ v.n = n; }}
+            inline {c}<int, V> filled() {{
+                {c}<int, V> m;
+                m.emplace(1, V{{10u}});
+                m.emplace(2, V{{20u}});
+                return m;
+            }}
+        "},
+        c = container
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("filled")
+            extern_cpp_type!("V", crate::ffi::V)
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("V")
+            generate!("value_of")
+            generate!("set_value")
+        }
+        fn main() {
+            let mut m = ffi2::filled();
+            let v: &ffi::V = m.get(&c_int(1)).unwrap();
+            assert_eq!(ffi::value_of(v), 10);
+            assert!(m.get(&c_int(3)).is_none());
+            ffi::set_value(m.pin_mut().index_mut(&c_int(2)).unwrap(), 21);
+            assert!(m.pin_mut().index_mut(&c_int(3)).is_none());
+            let mut seen: Vec<(i32, u32)> = m.iter().map(|(k, v)| (k.0, ffi::value_of(v))).collect();
+            seen.sort_unstable();
+            assert_eq!(seen, vec![(1, 10), (2, 21)]);
+            let mut total = 0;
+            for (_, v) in &*m {
+                total += ffi::value_of(v);
+            }
+            assert_eq!(total, 31);
+        }
+    };
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> =
+        vec![Box::new(NoBridgeSymbolTwice)];
+    for method in ["try_insert", "insert_or_assign"] {
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the mapped type `V` is a class autocxx cannot move into the map, so try_insert and insert_or_assign are not generated: this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one",
+        )));
+    }
+    checks.push(Box::new(MapStubWithheld(
+        "erase",
+        "erase destroys the mapped value, and autocxx cannot establish that C++ lets it destroy a `V`, so erase is not generated: this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one",
+    )));
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "dropping the map destroys its `V` entries, and autocxx cannot establish that C++ can destroy one: this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one",
+    )));
+    do_run_test_manual("", &hdr, rs, None, Some(make_checks(checks))).unwrap();
+}
+
+/// A map over an enum another `include_cpp!` block generates and this one
+/// imports with `extern_cpp_type!`, as its mapped type or its key, binds with
+/// the methods handing either out withheld, saying why.
+#[test]
+fn test_map_over_an_enum_from_another_block_withholds_its_lookups() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        enum class E : uint32_t { A, B };
+        inline uint32_t raw(E e) { return static_cast<uint32_t>(e); }
+        inline std::map<int, E> valued() { return std::map<int, E>{{1, E::B}}; }
+        inline std::map<E, int> keyed() { return std::map<E, int>{{E::A, 2}}; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("valued")
+            generate!("keyed")
+            extern_cpp_type!("E", crate::ffi::E)
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("E")
+            generate!("raw")
+        }
+        fn main() {
+            assert_eq!(ffi2::valued().len(), 1);
+            assert_eq!(ffi2::keyed().len(), 1);
+            assert_eq!(ffi::raw(ffi::E::B), 1);
+        }
+    };
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> =
+        vec![Box::new(NoBridgeSymbolTwice)];
+    for method in ["get", "iter"] {
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the mapped type `E` is an enum this block imports with extern_cpp_type!; no reference to an enum is handed out; copying one out and checking it needs the enum generated in this block",
+        )));
+        checks.push(Box::new(MapStubWithheld(
+            method,
+            "the key type `E` is a class, or an enum autocxx does not generate; iter and the methods taking a key are generated only for bool, built-in integer, enum and std::string keys",
+        )));
+    }
+    do_run_test_manual("", hdr, rs, None, Some(make_checks(checks))).unwrap();
+}
+
 /// A null string key panics before the moved value is released, so the value
 /// is destroyed on unwind.
 #[test]

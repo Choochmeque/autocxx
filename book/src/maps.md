@@ -647,6 +647,8 @@ These are the reasons you will meet for the methods other than `new`:
 | An enum mapped type | `get` and `index_mut`; use `get_copied` |
 | A class mapped type no `movable!` names | `try_insert` and `insert_or_assign` |
 | An abstract mapped class, or one with no destructor autocxx may call | `try_insert`, `insert_or_assign` and `erase` |
+| A mapped class taken from another block with `extern_cpp_type!` | `try_insert`, `insert_or_assign` and `erase` |
+| An enum key or mapped type taken from another block with `extern_cpp_type!` | the methods taking a key and `iter` |
 | A map as the mapped type | `try_insert` and `insert_or_assign` |
 | An inner map C++ cannot destroy | `erase` |
 | A `char`, pointer, `std::vector`, `std::pair` or `const` mapped type | the methods taking a key and `iter` |
@@ -664,7 +666,8 @@ These are the reasons you will meet for the methods other than `new`:
   `std::hash` or `std::equal_to`, or might through a partial specialization,
   since autocxx cannot tell whether it can be default-constructed;
 * a key or mapped type autocxx cannot show C++ can destroy: a class with no
-  usable destructor or a class autocxx does not bind, alone or inside a
+  usable destructor, a class autocxx does not bind or one taken from another
+  block with `extern_cpp_type!`, alone or inside a
   `std::pair`, a `const` type, a `std::vector` or an inner map;
 * an inner map holding a functor or allocator class autocxx cannot show C++
   can destroy, or hashing a key `std::hash` may not be enabled for.
@@ -825,11 +828,44 @@ The same holds for any other instantiation and for a holder of one, as
 [Generic types](cpp_types.md#in-several-include_cpp-blocks) describes, along
 with what two blocks still cannot share.
 
-A class generated in two blocks is another matter. Its `UniquePtr` support is
+A class generated in two blocks is another matter. Its smart-pointer support is
 then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
-one C++ function bound in two blocks. So keep a class mapped value, with its
-`movable!`, in one block, or refer to it from the others as
-[Large codebases](large_codebase.md) describes.
+one C++ function bound in two blocks. A map over a class generates the class in
+its block with no `generate!` for it, so a map in a second block over a class
+the first block generates fails to link on Linux and Windows.
+
+Generate the class in one block and import it into the others with
+`extern_cpp_type!`, as [Large codebases](large_codebase.md) describes:
+
+```rust,ignore
+include_cpp! {
+    #include "store.h"
+    safety!(unsafe_ffi)
+    generate!("V")
+}
+include_cpp! {
+    #include "store.h"
+    name!(ffi2)
+    safety!(unsafe_ffi)
+    generate!("filled") // returns a std::map<int, V>
+    extern_cpp_type!("V", crate::ffi::V)
+}
+```
+
+The second block's map then hands out the first block's `ffi::V`, which every
+function of the first block takes. `get`, `index_mut`, `iter` and
+`for (key, value) in &map` work, as do `len` and `is_empty`. `try_insert`,
+`insert_or_assign`, `erase` and `new` are stubs saying why: each needs to know
+how C++ moves or destroys the class, which the importing block does not. Insert
+into maps in the block which generates the class, with its `movable!`.
+
+An enum imported this way, as the key or the mapped type, leaves the map
+neither the methods taking a key nor `iter`. Copying an enum out and checking
+it needs the enum generated in the map's block, as does comparing enum keys.
+
+`exclude_impls!()` in the second block, with no import, also links. That block
+then generates no `UniquePtr` or `CxxVector` support for any type. Its map
+hands out `ffi2::V`, a Rust type distinct from `ffi::V`.
 
 ### `concrete!`
 

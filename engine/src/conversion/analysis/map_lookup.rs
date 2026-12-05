@@ -24,8 +24,8 @@ use syn::{parse_quote, GenericArgument, PathArguments, Type, TypePath};
 use crate::conversion::{
     api::{
         Api, CopiedEnum, DestroyedFunctor, EnumRepr, FunctorRefusal, HolderSurface,
-        MapConstruction, MapConstructionChecks, MapContainer, MapLookup, MapLookupRefusal,
-        MapNewRefusal, MappedClass, MutableValue, TypeKind,
+        ImportedDefinition, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
+        MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue, TypeKind,
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
@@ -751,10 +751,15 @@ fn class_facts(
         Some(Api::ForwardDeclaration { .. }) => {
             ClassFacts::Other("this header only declares it".to_string())
         }
+        Some(Api::ExternCppType { .. }) => ClassFacts::Other(IMPORTED.to_string()),
         Some(_) => ClassFacts::Other("it is not a class autocxx generates".to_string()),
         None => ClassFacts::Other("nothing declares it".to_string()),
     }
 }
+
+/// Why autocxx knows nothing of destroying or moving a type `extern_cpp_type!`
+/// takes from another block: the facts are the other block's.
+const IMPORTED: &str = "this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one";
 
 /// Whether C++ lets anyone destroy the class `analysis` is of, or why not.
 fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
@@ -980,16 +985,25 @@ fn note_movable_mapped_classes(
     }
 }
 
-/// Whether `class` is an enum in `apis` or one of `blocked_enums`.
+/// Whether `class` is an enum in `apis`, generated or imported, or one of
+/// `blocked_enums`.
 fn is_enum(
     apis: &ApiVec<FnPhase>,
     blocked_enums: &HashSet<QualifiedName>,
     class: &QualifiedName,
 ) -> bool {
     blocked_enums.contains(class)
-        || apis
-            .iter()
-            .any(|api| api.name() == class && matches!(api, Api::Enum { .. }))
+        || apis.iter().any(|api| {
+            api.name() == class
+                && matches!(
+                    api,
+                    Api::Enum { .. }
+                        | Api::ExternCppType {
+                            definition: ImportedDefinition::Enum,
+                            ..
+                        }
+                )
+        })
 }
 
 /// Settles, for every map whose mapped type is a map, whether C++ may
@@ -1411,11 +1425,18 @@ enum ValueSettlement {
     /// An enum, copied out rather than referenced.
     Enum(CopiedEnum),
     Refused(MapLookupRefusal),
-    /// A class autocxx generates, which `get` and `iter` name.
+    /// A class autocxx generates or `extern_cpp_type!` imports, which `get`
+    /// and `iter` name.
     Class(MappedClass),
 }
 
 /// What `class`, a mapped class C++ spells `value`, settles to.
+///
+/// A class `extern_cpp_type!` imports is the other block's Rust type, which
+/// references into the map may name; what it allows beyond them is withheld,
+/// as this block knows nothing of its destructor or moves. An imported enum is
+/// refused: no reference to an enum is handed out, while copying one out needs
+/// the variants of a Rust enum this block generates.
 ///
 /// `movable!` is asked about every class here, not only those it can act on,
 /// so that one naming a class the map withholds its lookups over is not
@@ -1441,6 +1462,14 @@ fn settle_value_class(
                 Err(refusal) => ValueSettlement::Refused(refusal),
             }
         }
+        Some(Api::ExternCppType {
+            definition: ImportedDefinition::Class,
+            ..
+        }) => return ValueSettlement::Class(mapped_class(movable, Err(IMPORTED.to_string()))),
+        Some(Api::ExternCppType {
+            definition: ImportedDefinition::Enum,
+            ..
+        }) => return ValueSettlement::Refused(MapLookupRefusal::ImportedEnumValue(value)),
         Some(Api::IgnoredItem { err, .. }) => err.to_string(),
         Some(_) => "it is not a class autocxx generates".to_string(),
         None => "nothing declares it".to_string(),

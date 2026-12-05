@@ -12,8 +12,8 @@ use indexmap::set::IndexSet as HashSet;
 use crate::{
     conversion::{
         api::{
-            Api, ApiName, ConcreteProvenance, NullPhase, StructDetails, SubclassName, TypedefKind,
-            UnanalyzedApi,
+            Api, ApiName, ConcreteProvenance, ImportedDefinition, NullPhase, StructDetails,
+            SubclassName, TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         check_for_fatal_attrs,
@@ -226,12 +226,23 @@ impl<'a> ParseBindgen<'a> {
                 let pod = name
                     .cpp_spellings()
                     .any(|spelling| pod_requests.contains(spelling.as_str()));
+                let definition = self
+                    .apis
+                    .iter()
+                    .filter(|api| api.name() == &name.name)
+                    .find_map(|api| match api {
+                        Api::Struct { .. } => Some(ImportedDefinition::Class),
+                        Api::Enum { .. } => Some(ImportedDefinition::Enum),
+                        _ => None,
+                    })
+                    .unwrap_or(ImportedDefinition::Other);
                 (
                     name.name.clone(),
                     Api::ExternCppType {
                         name,
                         details: details.clone(),
                         pod,
+                        definition,
                     },
                 )
             })
