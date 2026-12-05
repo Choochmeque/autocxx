@@ -696,12 +696,16 @@ impl IncludeCppEngine {
             // silence. See google/autocxx#109.
             .report_member_function_templates(true)
             // The conversion functions of any class, which bindgen otherwise
-            // does not parse as members at all, and the call operators, for
-            // which it generates nothing. autocxx binds neither - a conversion
-            // and a call are C++ expressions rather than named functions - so
-            // what this buys is the note which says the member is there, in
-            // place of a class which reads as having no such thing.
+            // does not parse as members at all. The public ones become methods
+            // autocxx binds as `to_<target>`; the report says which methods
+            // those are, and is what a note stands on for one bindgen did not
+            // generate.
+            .generate_conversion_functions(true)
             .report_conversion_functions(true)
+            // The call operators, for which bindgen generates nothing. autocxx
+            // does not bind one, so what this buys is the note which says the
+            // member is there, in place of a class which reads as having no
+            // such thing.
             .report_call_operators(true)
             // A comparison operator declared over an enum replaces the
             // built-in one std::less and std::equal_to would call, so a map

@@ -1735,6 +1735,21 @@ pub(crate) struct FuncToConvert {
     /// argument does not say. Always `false` for a function we synthesize
     /// ourselves.
     pub(crate) is_volatile: bool,
+    /// For a conversion function, what it converts to. bindgen names every
+    /// conversion function alike, so this is what tells one from another.
+    /// `None` for every other function.
+    pub(crate) conversion_target: Option<ConversionTarget>,
+}
+
+/// The type a conversion function converts to, as C++ spells it.
+#[derive(Clone, Debug)]
+pub(crate) struct ConversionTarget {
+    /// As the declaration wrote it, which is what names and messages use.
+    pub(crate) written: String,
+    /// The canonical type, fully qualified, which identifies the function: a
+    /// typedef and the type it names declare conversion functions to one
+    /// type.
+    pub(crate) canonical: String,
 }
 
 /// Layers of analysis which may be applied to decorate each API.

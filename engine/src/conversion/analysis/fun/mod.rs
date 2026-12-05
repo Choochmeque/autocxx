@@ -7,6 +7,7 @@
 // except according to those terms.
 
 mod bridge_name_tracker;
+mod conversion_names;
 pub(crate) mod function_wrapper;
 mod implicit_constructors;
 mod overload_ambiguity;
@@ -590,6 +591,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// namespace and class.
     bindgen_declarations:
         std::collections::HashMap<(signature_check::DeclarationScope, String), usize>,
+    /// The Rust name each conversion function bindgen generated asks for, by
+    /// the function's API name: see [`conversion_names`].
+    conversion_rust_names: HashMap<QualifiedName, String>,
 }
 
 /// What one class's declaration says about where its members come from.
@@ -717,6 +721,7 @@ impl<'a> FnAnalyzer<'a> {
             operators: Self::build_operators(&apis, parse_callback_results),
             force_wrapper_generation,
             parse_callback_results,
+            conversion_rust_names: HashMap::new(),
             bindgen_declarations: signature_check::bindgen_declaration_counts(
                 apis.iter().filter_map(|api| match api {
                     Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
@@ -1300,6 +1305,7 @@ impl<'a> FnAnalyzer<'a> {
         unsettled_reference_return: Option<&ConvertErrorFromCpp>,
         passes_specialization: Option<CanonicalTemplate>,
         is_volatile: bool,
+        is_conversion: bool,
     ) -> Option<ConvertErrorFromCpp> {
         let reference_refusal = (returns_reference
             && !matches!(
@@ -1318,6 +1324,7 @@ impl<'a> FnAnalyzer<'a> {
                     .map(CanonicalTemplate::by_value_refusal)
             })
             .or_else(|| is_volatile.then_some(ConvertErrorFromCpp::VolatileMemberFunction))
+            .or_else(|| is_conversion.then_some(ConvertErrorFromCpp::OverrideOfConversionOperator))
     }
 
     /// Whether a Rust subclass reaches this function through the items
@@ -1367,6 +1374,7 @@ impl<'a> FnAnalyzer<'a> {
                         .clone()
                         .or(self.specialization_by_rvalue_reference.clone()),
                     fun.is_volatile,
+                    fun.conversion_target.is_some(),
                 )
                 .is_none()
             && override_exception_specification(fun.exception_specification).is_ok()
@@ -1569,7 +1577,8 @@ impl<'a> FnAnalyzer<'a> {
         // rvalue reference, which an override would take by value: left to
         // the superclass, or, for a pure virtual one, refusing the subclass.
         // Nor for a `volatile` method, which an override declared without the
-        // qualifier would not override.
+        // qualifier would not override, or a conversion operator, which the
+        // peer class would have to declare under its C++ name.
         let override_refusal = self.override_refusal(
             &analysis.rust_name,
             analysis.returns_reference,
@@ -1579,6 +1588,7 @@ impl<'a> FnAnalyzer<'a> {
                 .clone()
                 .or(analysis.passes_specialization_by_rvalue_reference.clone()),
             fun.is_volatile,
+            fun.conversion_target.is_some(),
         );
         if let (
             FnKind::Method {
@@ -1932,6 +1942,11 @@ impl<'a> FnAnalyzer<'a> {
             ) {
                 continue;
             }
+            // A using-declaration names a conversion function `operator` and a
+            // type, and bindgen names every one alike, so none is matched.
+            if fun.conversion_target.is_some() {
+                continue;
+            }
             let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
             if members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
                 continue;
@@ -2282,6 +2297,9 @@ impl<'a> FnAnalyzer<'a> {
         let mut declined_notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)> =
             Vec::new();
         let mut noted: HashSet<(QualifiedName, CppOriginalName)> = HashSet::new();
+        // The deriving class, the name the conversion operator has on the base
+        // and why it is not imported.
+        let mut conversion_notes: Vec<(QualifiedName, String, ConvertErrorFromCpp)> = Vec::new();
         for api in apis.iter() {
             let Api::Function {
                 name,
@@ -2298,6 +2316,7 @@ impl<'a> FnAnalyzer<'a> {
                             },
                         ignore_reason,
                         param_details,
+                        rust_name,
                         ..
                     },
             } = api
@@ -2377,6 +2396,20 @@ impl<'a> FnAnalyzer<'a> {
                 if !resolves_here {
                     continue;
                 }
+                // Not imported: bindgen names every conversion function alike,
+                // so the counting and hiding above, which go by name, do not
+                // tell one from another.
+                if let Some(target) = &fun.conversion_target {
+                    conversion_notes.push((
+                        derived.clone(),
+                        rust_name.clone(),
+                        ConvertErrorFromCpp::InheritedConversionOperator {
+                            base: base_cpp_spelling.clone(),
+                            target: target.written.clone(),
+                        },
+                    ));
+                    continue;
+                }
                 if merged || declared != 1 {
                     // One note for the family, not one per member: the outer
                     // loop reaches this once for each member of the set, and
@@ -2424,7 +2457,46 @@ impl<'a> FnAnalyzer<'a> {
             );
         }
         self.add_declined_notes(&mut results, declined_notes);
+        self.add_inherited_conversion_notes(&mut results, conversion_notes);
         results
+    }
+
+    /// One note on each deriving class for each conversion operator of a base
+    /// it was not given, under the name the operator's binding asks for.
+    fn add_inherited_conversion_notes(
+        &mut self,
+        results: &mut ApiVec<FnPrePhase1>,
+        notes: Vec<(QualifiedName, String, ConvertErrorFromCpp)>,
+    ) {
+        let mut taken: HashSet<QualifiedName> = results
+            .iter()
+            .map(|api| api.name().clone())
+            .chain(self.extra_apis.iter().map(|api| api.name().clone()))
+            .collect();
+        for (derived, rust_name, err) in notes {
+            let stem = generated_names::member_item(derived.get_final_item(), &rust_name);
+            let mut ident = stem.clone();
+            let mut suffix = 1;
+            while !taken.insert(QualifiedName::new(
+                derived.get_namespace(),
+                make_ident(&ident),
+            )) {
+                ident = generated_names::numbered(&stem, suffix);
+                suffix += 1;
+            }
+            let (rust_name, _) = self.get_overload_name(
+                derived.get_namespace(),
+                derived.get_final_item(),
+                rust_name,
+                None,
+            );
+            let ctx = self.error_context_for_method(&derived, &rust_name);
+            results.push(Api::IgnoredItem {
+                name: ApiName::new(derived.get_namespace(), make_ident(ident)),
+                err,
+                ctx: Some(ctx),
+            });
+        }
     }
 
     /// One note on each deriving class for each base member it was not given,
@@ -2801,15 +2873,17 @@ impl<'a> FnAnalyzer<'a> {
         results
     }
 
-    /// Leave a note in place of each conversion operator and call operator a
-    /// class declares, none of which autocxx binds.
+    /// Leave a note in place of each call operator a class declares, and of
+    /// each conversion operator bindgen generated no method for: autocxx binds
+    /// neither. A conversion operator which arrived as a method is bound as
+    /// that method, or the method's own refusal says why not.
     ///
     /// The notes above are named from C++ and these are not: `operator long
     /// long` and `operator()` are no identifiers, so the name is invented here
     /// and the overload tracker numbers it, exactly as it numbers a class's
-    /// second `get`. Two conversion operators on one class therefore read as
-    /// `conversion_operator` and `conversion_operator1`, with the target type
-    /// each one converts to in its own message.
+    /// second `get`. Two such conversion operators on one class therefore read
+    /// as `conversion_operator` and `conversion_operator1`, with the target
+    /// type each one converts to in its own message.
     ///
     /// Only an ordinary class gets these. A class template's `impl` block is
     /// never generated, and an instantiation is not offered them either:
@@ -2841,6 +2915,22 @@ impl<'a> FnAnalyzer<'a> {
             .map(|api| api.name().clone())
             .chain(self.extra_apis.iter().map(|api| api.name().clone()))
             .collect();
+        // The conversion functions which arrived as methods.
+        let methods: HashSet<(&QualifiedName, &str)> = apis
+            .iter()
+            .filter_map(|api| match api {
+                Api::Function {
+                    fun,
+                    analysis:
+                        FnAnalysis {
+                            kind: FnKind::Method { impl_for, .. },
+                            ..
+                        },
+                    ..
+                } => Some((impl_for, fun.conversion_target.as_ref()?.written.as_str())),
+                _ => None,
+            })
+            .collect();
         let mut notes = Vec::new();
         for self_ty in owners {
             let Some((conversions, calls)) = self.operators.get(&self_ty) else {
@@ -2849,10 +2939,11 @@ impl<'a> FnAnalyzer<'a> {
             // A private operator gets no note, for the reason a private
             // anything gets none: nothing generated outside the class may name
             // it, so there is nothing the reader could do about it.
-            for conversion in conversions
-                .iter()
-                .filter(|conversion| matches!(conversion.visibility, CppVisibility::Public))
-            {
+            for conversion in conversions.iter().filter(|conversion| {
+                matches!(conversion.visibility, CppVisibility::Public)
+                    && !(conversion.generated
+                        && methods.contains(&(&self_ty, conversion.target_type.as_str())))
+            }) {
                 notes.push((
                     self_ty.clone(),
                     "conversion_operator",
@@ -2999,7 +3090,7 @@ impl<'a> FnAnalyzer<'a> {
 
         // End of parameter processing.
         // Work out naming, part one.
-        let ideal_rust_name = ideal_rust_name(initial_rust_name, cpp_original_name);
+        let ideal_rust_name = self.ideal_rust_name_of(&name, fun);
 
         // The name C++ declares this function under, keying the count of which
         // declaration of that name this is. Falls back to the ideal Rust name,
@@ -3007,10 +3098,12 @@ impl<'a> FnAnalyzer<'a> {
         // a function autocxx synthesized: that is no declaration and must not
         // shift the count of one.
         let cpp_declared_name: Option<String> =
-            matches!(fun.provenance, Provenance::Bindgen).then(|| {
-                cpp_original_name
+            matches!(fun.provenance, Provenance::Bindgen).then(|| match &fun.conversion_target {
+                // bindgen names every conversion function alike.
+                Some(target) => format!("operator {}", target.written),
+                None => cpp_original_name
                     .map(|n| n.for_validation().to_string())
-                    .unwrap_or_else(|| ideal_rust_name.clone())
+                    .unwrap_or_else(|| ideal_rust_name.clone()),
             });
 
         // Let's spend some time figuring out the kind of this function (i.e. method,
@@ -3274,14 +3367,17 @@ impl<'a> FnAnalyzer<'a> {
                     fun.ref_qualifier,
                 )
             });
-        let rename_doc = rename_doc(
-            &rust_name,
-            cpp_original_name,
-            &fun.provenance,
-            &kind,
-            overload_index,
-            overload.as_deref(),
-        );
+        let rename_doc = match &fun.conversion_target {
+            Some(target) => conversion_doc(&target.written, receiver_mutability, fun),
+            None => rename_doc(
+                &rust_name,
+                cpp_original_name,
+                &fun.provenance,
+                &kind,
+                overload_index,
+                overload.as_deref(),
+            ),
+        };
 
         // Whether this is C++'s `operator=`. Three of the ignore reasons below
         // turn on it, because the reason recorded for an assignment operator is
@@ -3543,6 +3639,13 @@ impl<'a> FnAnalyzer<'a> {
                     }
                     if fun.is_volatile {
                         set_ignore_reason(ConvertErrorFromCpp::VolatileMemberFunction);
+                    }
+                    if let Some(target) = &fun.conversion_target {
+                        if conversion_names::globally_qualified(&target.canonical).is_none() {
+                            set_ignore_reason(ConvertErrorFromCpp::ConversionTargetNotSpellable(
+                                target.canonical.clone(),
+                            ));
+                        }
                     }
                     if self.is_generic_type(impl_for) {
                         set_ignore_reason(ConvertErrorFromCpp::MethodOfGenericType);
@@ -3997,6 +4100,9 @@ impl<'a> FnAnalyzer<'a> {
             _ if fun.deprecation.is_some() => true,
             _ if cpp_name_incompatible_with_cxx => true,
             _ if fun.synthetic_cpp.is_some() => true,
+            // cxx calls a function by name, and a conversion function's is
+            // `operator` and a type.
+            _ if fun.conversion_target.is_some() => true,
             _ => false,
         };
         // cxx's shim turns only a `std::exception` into an `Err`, and anything
@@ -4016,7 +4122,18 @@ impl<'a> FnAnalyzer<'a> {
                 self.config,
                 &cxxbridge_name.to_string(),
             ));
-            let (payload, cpp_function_kind) = match fun.synthetic_cpp.as_ref().cloned() {
+            // A conversion function whose target cannot be written down has
+            // been refused above, and takes the default body unemitted.
+            let conversion_call = fun.conversion_target.as_ref().and_then(|target| {
+                Some((
+                    CppFunctionBody::ConversionFunctionCall {
+                        target: conversion_names::globally_qualified(&target.canonical)?,
+                    },
+                    CppFunctionKind::Method,
+                ))
+            });
+            let synthetic_cpp = fun.synthetic_cpp.as_ref().cloned().or(conversion_call);
+            let (payload, cpp_function_kind) = match synthetic_cpp {
                 Some((payload, cpp_function_kind)) => (payload, cpp_function_kind),
                 None => match kind {
                     FnKind::Method {
@@ -4300,10 +4417,10 @@ impl<'a> FnAnalyzer<'a> {
     /// suffix just skips a number), so approximations err in that
     /// direction.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
+        self.conversion_rust_names = Self::build_conversion_rust_names(apis);
         for api in apis.iter() {
             if let Api::Function { name, fun, .. } = api {
-                let initial_rust_name = fun.ident.to_string();
-                let bare = ideal_rust_name(initial_rust_name, name.cpp_name_if_present());
+                let bare = self.ideal_rust_name_of(name, fun);
                 let ns = name.name.get_namespace().clone();
                 // Methods reserve within their type's scope; free
                 // functions within the namespace's function scope --
@@ -4335,6 +4452,66 @@ impl<'a> FnAnalyzer<'a> {
                     );
                 }
             }
+        }
+    }
+
+    /// The name each conversion function asks for: the one
+    /// [`conversion_names`] makes from its target type, or, where another
+    /// member of its class asks for that, the first numbered form of it none
+    /// does. A member C++ declared under a name keeps it, beside a conversion
+    /// operator whose name autocxx made up.
+    fn build_conversion_rust_names(apis: &ApiVec<PodPhase>) -> HashMap<QualifiedName, String> {
+        let mut targets: HashMap<QualifiedName, Vec<(&QualifiedName, &str)>> = HashMap::new();
+        let mut requested: HashMap<QualifiedName, HashSet<String>> = HashMap::new();
+        for api in apis.iter() {
+            let Api::Function { name, fun, .. } = api else {
+                continue;
+            };
+            // From the receiver: bindgen generates no `impl` block entry for a
+            // virtual method, which is where `self_ty` comes from.
+            let Some(class) = signature_check::receiver_class(fun) else {
+                continue;
+            };
+            match &fun.conversion_target {
+                Some(target) => targets
+                    .entry(class)
+                    .or_default()
+                    .push((&name.name, target.written.as_str())),
+                None => {
+                    requested.entry(class).or_default().insert(ideal_rust_name(
+                        fun.ident.to_string(),
+                        name.cpp_name_if_present(),
+                    ));
+                }
+            }
+        }
+        let mut names = HashMap::new();
+        for (class, functions) in targets {
+            let by_target =
+                conversion_names::conversion_names(functions.iter().map(|(_, target)| *target));
+            let taken = requested.get(&class);
+            for (function, target) in functions {
+                let stem = &by_target[target];
+                let name = (0..)
+                    .map(|n| match n {
+                        0 => stem.clone(),
+                        n => generated_names::numbered(stem, n),
+                    })
+                    .find(|candidate| !taken.is_some_and(|taken| taken.contains(candidate)))
+                    .expect("an unbounded range of candidates");
+                names.insert(function.clone(), name);
+            }
+        }
+        names
+    }
+
+    /// The name a function asks for before the overload tracker numbers it:
+    /// see [`ideal_rust_name`], and for a conversion function
+    /// [`Self::build_conversion_rust_names`].
+    fn ideal_rust_name_of(&self, name: &ApiName, fun: &FuncToConvert) -> String {
+        match self.conversion_rust_names.get(&name.name) {
+            Some(conversion_name) if fun.conversion_target.is_some() => conversion_name.clone(),
+            _ => ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present()),
         }
     }
 
@@ -5521,6 +5698,7 @@ impl<'a> FnAnalyzer<'a> {
                         exception_specification: ExceptionSpecification::None,
                         explicit_object: false,
                         is_volatile: false,
+                        conversion_target: None,
                     }),
                 )
             })
@@ -5835,6 +6013,7 @@ fn template_member_function(
         exception_specification: ExceptionSpecification::None,
         explicit_object: member.explicit_object,
         is_volatile: member.is_volatile,
+        conversion_target: None,
         // A class may declare both qualifications of one name, and the shim
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),
@@ -6050,6 +6229,28 @@ fn ideal_rust_name(
             }
         }
     }
+}
+
+/// The doc comment on a conversion operator's binding, which says which C++
+/// conversion function it binds: the binding's name is autocxx's own.
+fn conversion_doc(
+    target: &str,
+    receiver_mutability: Option<ReceiverMutability>,
+    fun: &FuncToConvert,
+) -> Vec<Attribute> {
+    let constness = match receiver_mutability {
+        Some(ReceiverMutability::Const) => " const",
+        _ => "",
+    };
+    let volatility = if fun.is_volatile { " volatile" } else { "" };
+    let ref_qualifier = match fun.ref_qualifier {
+        CppRefQualifier::None => "",
+        CppRefQualifier::LValue => " &",
+        CppRefQualifier::RValue => " &&",
+    };
+    make_doc_attrs(format!(
+        " C++: conversion operator `operator {target}(){constness}{volatility}{ref_qualifier}`."
+    ))
 }
 
 /// A note saying which C++ declaration a function came from, for a function

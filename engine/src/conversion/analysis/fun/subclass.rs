@@ -141,6 +141,7 @@ pub(super) fn create_subclass_fn_wrapper(
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
         is_volatile: false,
+        conversion_target: None,
     })
 }
 
@@ -417,6 +418,7 @@ pub(super) fn create_subclass_constructor(
         exception_specification: ExceptionSpecification::None,
         explicit_object: false,
         is_volatile: false,
+        conversion_target: None,
     });
     let subclass_constructor_name = ApiName::new_with_cpp_name(
         &Namespace::new(),

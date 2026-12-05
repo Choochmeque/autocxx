@@ -411,7 +411,7 @@ reports without generating it. The generated code is unchanged.
                      cursor.cur_type().canonical_type().exception_specification(),
                  ),
              },
-+            cursor.kind() == CXCursor_CXXMethod &&
++            (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
 +                has_explicit_object_parameter(&cursor),
          );
  

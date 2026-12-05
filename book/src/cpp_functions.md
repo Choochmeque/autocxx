@@ -316,6 +316,101 @@ behind a reference or a smart pointer. There's no way to express that, so no
 bindings are generated for such methods. The rest of the type is unaffected,
 and the generated code carries an explanation where the method would have been.
 
+## Conversion operators
+
+A public conversion operator is bound as a method called `to_` and the type it
+converts to:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+class Unit {
+public:
+    Unit() : id(3) {}
+    uint32_t id;
+};
+class Sloth {
+public:
+    Sloth() {}
+    operator double() const { return 1.5; }
+    explicit operator bool() const { return true; }
+    operator const Unit&() const { return unit; }
+private:
+    Unit unit;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Unit")
+    generate!("Sloth")
+}
+
+fn main() {
+    let sloth = ffi::Sloth::new().within_unique_ptr();
+    assert_eq!(sloth.to_double(), 1.5);
+    assert!(sloth.to_bool());
+    let unit: &ffi::Unit = sloth.to_Unit();
+    let _ = unit;
+}
+}
+)
+```
+
+The name comes from the target type as the declaration spells it:
+
+* A class, an enum or a typedef gives its own name, without the namespaces or
+  classes around it: `operator ns::Unit()` is `to_Unit` and
+  `operator uint32_t()` is `to_uint32_t`.
+* A builtin type of several words joins them with `_`: `operator unsigned int()`
+  is `to_unsigned_int`.
+* `const`, `volatile`, `*`, `&` and template arguments are left out:
+  `operator const Unit&()` is `to_Unit` too.
+* Where that gives two conversion operators of one class the same name but
+  their target types are spelled differently, each is named from the whole
+  spelling instead, with `*` read as `ptr`, `&` as `ref` and `&&` as
+  `rvalue_ref`. `operator Unit()` beside `operator const Unit&()` gives
+  `to_Unit` and `to_const_Unit_ref`; `operator a::Len()` beside
+  `operator b::Len()` gives `to_a_Len` and `to_b_Len`.
+* A `const` and a non-`const` conversion operator to one type are numbered as
+  [overloads](#overloads---and-identifiers-ending-in-digits) are: `to_uint32_t`
+  and `to_uint32_t1`.
+* A method the class declares under the same name keeps it, and the conversion
+  operator takes the next free number: `to_double1` beside a `to_double()`.
+
+Each binding's doc comment says which conversion operator it calls, such as
+``C++: conversion operator `operator double() const`.``
+
+An `explicit` conversion operator is bound like any other. A virtual one
+dispatches to the override. The result comes back as any method's does: a
+class by value as something to put in a `UniquePtr` with
+`.within_unique_ptr()`, a `std::string` as a `UniquePtr<CxxString>`, a
+reference as a reference borrowing from the receiver and a pointer as a raw
+pointer. The binding calls the conversion operator itself, so a conversion
+operator to the class's own base, which C++ never uses for a conversion, is
+called all the same.
+
+The generated code carries a note where a conversion operator is not bound:
+
+* under the name its binding would have had, for one autocxx cannot bind - one
+  returning an rvalue reference, one declared `volatile` or `&&`, or one
+  converting to a type autocxx cannot represent, such as `long double` or a
+  pointer to function - saying why;
+* under `conversion_operator`, for a deleted one;
+* on a class deriving from the class which declares it, under the name it has
+  on that class. A derived class does not get its bases' conversion operators. A
+  `const` one is reachable through the derived class's `AsRef` impl for the
+  base.
+
+A private or protected conversion operator, a conversion operator template and
+a conversion operator of a class template are neither bound nor noted. A Rust
+subclass cannot override a virtual conversion operator.
+
 ## Member function templates
 
 ```cpp

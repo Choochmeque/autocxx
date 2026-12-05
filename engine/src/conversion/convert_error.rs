@@ -425,8 +425,20 @@ pub enum ConvertErrorFromCpp {
     MemberFunctionTemplate(usize),
     #[error("The class template this type instantiates declares a member function template of this name, with template parameters of its own ({0} of them). autocxx does not bind member function templates: a call has to reach one chosen specialization, and nothing autocxx generates can name one. Bind a non-template C++ function which calls it, choosing the template arguments there; writing an explicit specialization or an explicit instantiation in the header is not enough on its own, libclang reporting either outside the class. Only the class template was read for this: bindgen reports nothing about a specialization, so an explicit specialization for these template arguments may declare something else entirely. See https://github.com/google/autocxx/issues/109.")]
     MemberFunctionTemplateOfClassTemplate(usize),
-    #[error("C++ declares a conversion operator to {0} here. autocxx does not bind one: `operator {0}` is no name Rust can spell. A class whose only reader is a conversion operator therefore arrives with nothing able to read it. Add a named C++ accessor - `{0} value() const`, say - and bind that instead.")]
+    #[error("C++ declares a conversion operator to {0} here, and bindgen generated no function for it, so autocxx has nothing to bind: it is deleted, or bindgen declined it. Add a named C++ accessor - `{0} value() const`, say - and bind that instead.")]
     ConversionOperator(String),
+    #[error("C++ declares a conversion operator to {target} here, which autocxx cannot bind: {reason} Add a named C++ accessor - `{target} value() const`, say - and bind that instead.")]
+    ConversionOperatorNotBound {
+        target: String,
+        #[source]
+        reason: Box<ConvertErrorFromCpp>,
+    },
+    #[error("autocxx cannot write the type this conversion operator converts to, {0}, in the C++ it generates: a pointer or reference to a function or an array, or a type in an unnamed namespace, cannot follow `operator` in a name qualified from the global namespace.")]
+    ConversionTargetNotSpellable(String),
+    #[error("The base class {base} declares a conversion operator to {target}, which autocxx binds on {base} and not on a class deriving from it. A const one is reachable through the AsRef impl which hands you a reference to {base}, where that base is generated too; for another, bind a C++ function of your own which takes the deriving class and converts it there.")]
+    InheritedConversionOperator { base: String, target: String },
+    #[error("autocxx does not let a Rust subclass override a conversion operator: the C++ peer class would have to declare it under its C++ name, `operator` and a type, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
+    OverrideOfConversionOperator,
     #[error("C++ declares a call operator here, with parameters of its own ({0} of them). autocxx does not bind one: `operator()` is no name Rust can spell. Add a named C++ method which does what the operator does, and bind that instead.")]
     CallOperator(usize),
     #[error("This member function of a class template has a signature which mentions a template parameter, and bindgen reports nothing about a specialization, so autocxx has no way to know what that parameter became in this instantiation. Only the members whose signatures mention no template parameter can be generated for an instantiation. See https://github.com/google/autocxx/issues/723.")]

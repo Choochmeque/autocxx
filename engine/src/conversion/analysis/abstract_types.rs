@@ -24,7 +24,7 @@ use crate::{
             fun::ReceiverMutability,
             tdef::{resolve_typedefs, typedef_targets},
         },
-        api::{ApiName, TypeKind},
+        api::{ApiName, FuncToConvert, TypeKind},
         convert_error::{ConvertErrorWithContext, ErrorContextType},
         error_reporter::{convert_apis, convert_item_apis},
         ConvertErrorFromCpp, CppEffectiveName,
@@ -42,15 +42,24 @@ struct Signature {
     name: CppEffectiveName,
     args: Vec<syn::Type>,
     constness: ReceiverMutability,
+    /// For a conversion function, the canonical type it converts to: bindgen
+    /// names every conversion function alike, and an override of one converts
+    /// to the same type, however either spells it.
+    conversion_to: Option<String>,
 }
 
 impl Signature {
     fn new(
+        fun: &FuncToConvert,
         name: &ApiName,
         params: &Punctuated<FnArg, Comma>,
         constness: ReceiverMutability,
     ) -> Self {
         Signature {
+            conversion_to: fun
+                .conversion_target
+                .as_ref()
+                .map(|target| target.canonical.clone()),
             name: name.cpp_name(),
             args: params
                 .iter()
@@ -127,6 +136,7 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
         match api {
             Api::Function {
                 name,
+                fun,
                 analysis:
                     FnAnalysis {
                         kind:
@@ -138,7 +148,6 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
                         params,
                         ..
                     },
-                ..
             } => match method_kind {
                 MethodKind::PureVirtual(constness) => {
                     class_states
@@ -147,7 +156,7 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
                         .undefined
                         .insert(PureVirtual {
                             declared_by: self_ty_name.clone(),
-                            signature: Signature::new(name, params, *constness),
+                            signature: Signature::new(fun, name, params, *constness),
                         });
                 }
                 MethodKind::Virtual(constness) => {
@@ -155,7 +164,7 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
                         .entry(self_ty_name.clone())
                         .or_default()
                         .defined
-                        .insert(Signature::new(name, params, *constness));
+                        .insert(Signature::new(fun, name, params, *constness));
                 }
                 _ => {}
             },
@@ -424,7 +433,17 @@ pub(crate) fn discard_ignored_functions(apis: ApiVec<FnPhase>) -> ApiVec<FnPhase
     convert_apis(
         apis,
         &mut apis_new,
-        |name, fun, analysis| {
+        |name, fun, mut analysis| {
+            // A conversion operator's note says what it converts to, which
+            // nothing else in it does: bindgen names every one alike.
+            if let (Some(target), Err(ConvertErrorWithContext(err, _))) =
+                (&fun.conversion_target, &mut analysis.ignore_reason)
+            {
+                *err = ConvertErrorFromCpp::ConversionOperatorNotBound {
+                    target: target.written.clone(),
+                    reason: Box::new(err.clone()),
+                };
+            }
             // A refused free function keeps the C++ name it shares with its
             // overloads, so that the directive naming that keeps its stub.
             if let (FnKind::Function, Err(ConvertErrorWithContext(err, Some(ctx)))) =

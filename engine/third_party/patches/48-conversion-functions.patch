@@ -1,4 +1,4 @@
-Subject: Report a class's conversion functions through `ParseCallbacks`
+Subject: Report and generate a class's conversion functions
 
 bindgen parses no member from a conversion function. libclang reports one as a
 `CXCursor_ConversionFunction`, and the visitor in `CompInfo::from_ty` lists that
@@ -12,14 +12,34 @@ integer, a handle which converts to a string - is generated as a type with no
 way to read it at all, and nothing in the bindings says why. The reader is left
 to find the C++ declaration and work out that bindgen never saw it.
 
+Two options, each opt-in.
+
 `--report-conversion-functions` keeps what C++ said about each of them and
 reports it through `denote_conversion_function`: what the function converts to,
-the constness, and the access. Nothing is generated for one with the option on
-either. Whether bindgen *should* generate them is a separate question and a
-larger one - a conversion function's name is `operator` followed by a type, so
-every generated name would have to be invented from that type and kept stable
-as the type's spelling changes - and this is only about not being silent while
-that question is open.
+both as the declaration spells it and as the canonical type, the constness, the
+access and the method generated for it if one was. The canonical spelling is
+the one which identifies the function: a typedef in one declaration and the
+type it names in another declare conversion functions to the same type.
+
+`--generate-conversion-functions` makes a method of each one which can be
+called from outside the class: public, not deleted, in a class which is not a
+template. The cursor goes through `Function::parse` as a member function does,
+so the method carries what any method carries - the receiver and its
+constness, the ref-qualifier, virtualness, the access and the exception
+specification - and it joins the class's methods. A conversion function's C++
+name is `operator` followed by a type, which is no identifier, so the method is
+called `operator_conversion` and numbered as overloads are; what it converts to
+is its return type, and the report above says which conversion function a
+method is. The name is not invented from the target type here: a name a
+consumer shows its users is the consumer's to choose, and the report gives it
+what it needs to choose one. The method is named by its own option rather than
+by `--represent-cxx-operators`, which renames only the operators whose names it
+can spell.
+
+A conversion function is virtual like any other member function, so one now
+counts toward the class having a vtable whether or not a method is made of it.
+Before, a class whose only virtual member was a conversion function was laid
+out without its vtable pointer.
 
 The target type comes from `clang_getCursorResultType` rather than from the
 cursor's spelling. The spelling prints the type through a policy of libclang's
@@ -33,30 +53,28 @@ nothing here instantiates anything, and a consumer which cares reads the class's
 template parameters beside it.
 
 A conversion function template is not reported, where a conversion function of
-any other kind now is. libclang gives one a `CXCursor_FunctionTemplate`, which
-`--report-member-function-templates` already passes over for the same reason it
-would be useless here: libclang spells one `operator type-parameter-0-0` rather
-than `operator T`, so the target type - the whole of what distinguishes one
-conversion function from another - does not survive.
+any other kind now is, and no method is made of one. libclang gives one a
+`CXCursor_FunctionTemplate`, which `--report-member-function-templates` already
+passes over for the same reason it would be useless here: libclang spells one
+`operator type-parameter-0-0` rather than `operator T`, so the target type - the
+whole of what distinguishes one conversion function from another - does not
+survive.
 
 The report is made from `CompInfo::codegen`, beside the reports every class
 makes, and is subject to `--generate=methods` as any other member function is.
-There is no per-member blocklist to consult, a conversion function never
-becoming an item for a blocklist to match, and a blocklisted class does not
-reach codegen at all.
+A blocklisted class does not reach codegen at all.
 
-Opt-in, because a report made unconditionally would be a new one for every
-consumer which already implements `ParseCallbacks`. With the option off nothing
-changes at all.
+With both options off nothing changes at all.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -488,6 +488,32 @@
+@@ -488,6 +488,34 @@ pub trait ParseCallbacks: fmt::Debug {
      ) {
      }
  
 +    /// Report one conversion function of a class, which bindgen does not parse
-+    /// as a member of that class at all.
++    /// as a member of that class unless `--generate-conversion-functions` asks
++    /// it to.
 +    ///
 +    /// `CompInfo::from_ty` lists `CXCursor_ConversionFunction` among the
 +    /// cursors it passes over, so a conversion function reaches no IR and no
@@ -72,8 +90,9 @@ changes at all.
 +    /// [`ParseCallbacks::denote_member_function_template`] does not report one
 +    /// either.
 +    ///
-+    /// Nothing is generated for a conversion function with this on. What a
-+    /// consumer gets is that the member is there and what it converts to.
++    /// What a consumer gets is that the member is there and what it converts
++    /// to. Where `--generate-conversion-functions` made a method of it,
++    /// [`ConversionFunctionInfo::function`] names that method.
 +    fn denote_conversion_function(
 +        &self,
 +        _parent: DiscoveredItemId,
@@ -84,7 +103,7 @@ changes at all.
      /// Report the exception specification a C++ function was declared with.
      ///
      /// Nothing bindgen generates carries one, and no ABI mangles one into a
-@@ -916,6 +942,30 @@
+@@ -916,6 +944,43 @@ pub struct MemberFunctionTemplateInfo<'a> {
      pub template_parameters: usize,
  }
  
@@ -96,17 +115,30 @@ changes at all.
 +    /// What the function converts to, as libclang spells the type it was
 +    /// declared to return.
 +    ///
-+    /// A qualified C++ spelling rather than a Rust one: bindgen makes no item
-+    /// for a conversion function, so there is no signature it rendered for this
-+    /// to agree with, and the name is there to be looked up. The spelling is
++    /// A qualified C++ spelling rather than a Rust one: the name is there to be
++    /// looked up, and a method generated for the function returns the type as
++    /// bindgen renders it, which need not say what C++ wrote. The spelling is
 +    /// the declaration's own, which for a class template may name a parameter
 +    /// of the class - `operator T` reports `T` - because nothing here
 +    /// instantiates anything.
 +    pub target_type: &'a str,
 +
++    /// The same type with every typedef and alias resolved, as libclang spells
++    /// a canonical type: fully qualified, with its cv-qualifiers where C++ put
++    /// them. Two conversion functions convert to the same type exactly when
++    /// these are equal, which is what tells an override of one from a
++    /// conversion function to a type of another spelling.
++    pub canonical_target_type: &'a str,
++
 +    /// Whether C++ declared the function `const`, which says how a caller must
 +    /// take the receiver.
 +    pub is_const: bool,
++
++    /// The method generated for the function, where
++    /// `--generate-conversion-functions` made one; `None` where nothing was
++    /// generated for it. The method is reported under this id like any other,
++    /// unless codegen then declines to generate it.
++    pub function: Option<DiscoveredItemId>,
 +
 +    /// The access C++ gave the function.
 +    pub visibility: Visibility,
@@ -117,7 +149,7 @@ changes at all.
  pub enum Virtualness {
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -2904,6 +2904,7 @@
+@@ -3093,6 +3093,7 @@ impl CodeGenerator for CompInfo {
          utils::report_data_members(ctx, id, self);
          utils::report_using_declarations(ctx, id, self);
          utils::report_member_function_templates(ctx, id, self);
@@ -125,7 +157,7 @@ changes at all.
  
          // Don't output classes with template parameters that aren't types, and
          // also don't output template specializations, neither total or partial.
-@@ -6645,7 +6646,7 @@
+@@ -6834,7 +6835,7 @@ pub(crate) mod utils {
      use super::serialize::CSerialize;
      use super::{error, CodegenError, CodegenResult, ToRustTyOrOpaque};
      use crate::callbacks::{
@@ -134,7 +166,7 @@ changes at all.
          MemberFunctionTemplateInfo, UsingDeclarationInfo, Visibility,
      };
      use crate::ir::comp::{CompInfo, Field, FieldMethods, Method, MethodKind};
-@@ -7498,6 +7499,37 @@
+@@ -7687,6 +7688,41 @@ pub(crate) mod utils {
          }
      }
  
@@ -161,8 +193,12 @@ changes at all.
 +                    parent,
 +                    ConversionFunctionInfo {
 +                        target_type: function.target_type(),
++                        canonical_target_type: function.canonical_target_type(),
 +                        is_const: function.is_const(),
 +                        visibility: function.visibility(),
++                        function: function.function().map(|id| {
++                            DiscoveredItemId::new(ItemId::from(id).as_usize())
++                        }),
 +                    },
 +                );
 +            });
@@ -174,14 +210,15 @@ changes at all.
          item: &Item,
 --- a/ir/comp.rs
 +++ b/ir/comp.rs
-@@ -230,6 +230,54 @@
+@@ -230,6 +230,74 @@ impl MemberFunctionTemplate {
      }
  }
  
 +/// One conversion function of a class.
 +///
-+/// bindgen parses no member from a `CXCursor_ConversionFunction`, so this is
-+/// the only thing which says such a member exists.
++/// Unless `--generate-conversion-functions` makes a method of it, bindgen
++/// parses no member from a `CXCursor_ConversionFunction`, and this is the only
++/// thing which says such a member exists.
 +///
 +/// What it converts to is kept and what it is called is not: a conversion
 +/// function's C++ name is `operator` followed by the type, so the type is the
@@ -189,8 +226,10 @@ changes at all.
 +#[derive(Debug, Clone)]
 +pub(crate) struct ConversionFunction {
 +    target_type: String,
++    canonical_target_type: String,
 +    is_const: bool,
 +    visibility: Visibility,
++    function: Option<FunctionId>,
 +}
 +
 +impl ConversionFunction {
@@ -202,17 +241,34 @@ changes at all.
 +    /// and has the word `operator` in front of it. Qualified, because the name
 +    /// is there to be looked up: `Type::spelling` drops the qualification a
 +    /// consumer would need to find `std::string` rather than some `string`.
-+    fn from_cursor(cursor: &clang::Cursor) -> Option<Self> {
++    fn from_cursor(
++        cursor: &clang::Cursor,
++        function: Option<FunctionId>,
++    ) -> Option<Self> {
++        let target = cursor.ret_type()?;
 +        Some(Self {
-+            target_type: cursor.ret_type()?.qualified_spelling(),
++            target_type: target.qualified_spelling(),
++            canonical_target_type: target.canonical_type().qualified_spelling(),
 +            is_const: cursor.method_is_const(),
 +            visibility: Visibility::from(cursor.access_specifier()),
++            function,
 +        })
++    }
++
++    /// The method `--generate-conversion-functions` made of the function, if
++    /// it made one.
++    pub(crate) fn function(&self) -> Option<FunctionId> {
++        self.function
 +    }
 +
 +    /// What the function converts to, as libclang spells it.
 +    pub(crate) fn target_type(&self) -> &str {
 +        &self.target_type
++    }
++
++    /// What the function converts to, as libclang spells the canonical type.
++    pub(crate) fn canonical_target_type(&self) -> &str {
++        &self.canonical_target_type
 +    }
 +
 +    /// Whether C++ declared the function `const`.
@@ -229,7 +285,7 @@ changes at all.
  /// A struct representing a C++ method, either static, normal, or virtual.
  #[derive(Debug)]
  pub(crate) struct Method {
-@@ -1331,6 +1379,11 @@
+@@ -1331,6 +1399,11 @@ pub(crate) struct CompInfo {
      /// parsed from a `CXCursor_FunctionTemplate`.
      member_function_templates: Vec<MemberFunctionTemplate>,
  
@@ -241,7 +297,7 @@ changes at all.
      /// Whether this type should generate an vtable (TODO: Should be able to
      /// look at the virtual methods and ditch this field).
      has_own_virtual_method: bool,
-@@ -1386,6 +1439,7 @@
+@@ -1386,6 +1459,7 @@ impl CompInfo {
              inner_vars: vec![],
              using_declarations: vec![],
              member_function_templates: vec![],
@@ -249,7 +305,7 @@ changes at all.
              has_own_virtual_method: false,
              has_destructor: false,
              has_nonempty_base: false,
-@@ -1577,6 +1631,11 @@
+@@ -1577,6 +1651,11 @@ impl CompInfo {
          &self.member_function_templates
      }
  
@@ -261,20 +317,50 @@ changes at all.
      /// Construct a new compound type from a Clang type.
      pub(crate) fn from_ty(
          potential_id: ItemId,
-@@ -1927,10 +1986,23 @@
+@@ -1927,10 +2006,53 @@ impl CompInfo {
                          }
                      }
                  }
 +                CXCursor_ConversionFunction => {
-+                    // A conversion function, which was passed over entirely:
-+                    // no member is parsed from this cursor. Nothing is
-+                    // generated for one with the option on either;
-+                    // `--report-conversion-functions` keeps what C++ said about
-+                    // it, for a consumer which has to account for a member it
-+                    // cannot call.
++                    // A conversion function, which was passed over entirely.
++                    // It is virtual like any other member function, and a
++                    // class whose only virtual member it is still has a
++                    // vtable.
++                    let is_virtual = cur.method_is_virtual();
++                    ci.has_own_virtual_method |= is_virtual;
++
++                    // `--generate-conversion-functions` makes a method of one
++                    // which can be called from outside the class; the method
++                    // is parsed as any member function is.
++                    let function = (ctx.options().generate_conversion_functions &&
++                        ci.template_params.is_empty() &&
++                        cur.access_specifier() == CX_CXXPublic &&
++                        !cur.is_deleted_function_in_any_context())
++                    .then(|| Item::parse(cur, Some(potential_id), ctx).ok())
++                    .flatten()
++                    .filter(|item| ctx.resolve_item(*item).kind().is_function())
++                    .map(|item| item.expect_function_id(ctx));
++                    if let Some(function) = function {
++                        let method_kind = if is_virtual {
++                            MethodKind::Virtual {
++                                pure_virtual: cur.method_is_pure_virtual(),
++                            }
++                        } else {
++                            MethodKind::Normal
++                        };
++                        ci.methods.push(Method::new(
++                            method_kind,
++                            function,
++                            cur.method_is_const(),
++                        ));
++                    }
++
++                    // `--report-conversion-functions` keeps what C++ said
++                    // about every one, for a consumer which has to account
++                    // for a member it may not be able to call.
 +                    if ctx.options().report_conversion_functions {
 +                        if let Some(function) =
-+                            ConversionFunction::from_cursor(&cur)
++                            ConversionFunction::from_cursor(&cur, function)
 +                        {
 +                            ci.conversion_functions.push(function);
 +                        }
@@ -288,28 +374,116 @@ changes at all.
                  _ => {
                      warn!(
                          "unhandled comp member `{}` (kind {:?}) in `{}` ({})",
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -48,7 +48,10 @@ impl FunctionKind {
+                     MethodKind::Destructor
+                 })
+             }
+-            clang_sys::CXCursor_CXXMethod => {
++            // A conversion function is a member function like any other, which
++            // C++ does not allow to be static.
++            clang_sys::CXCursor_CXXMethod |
++            clang_sys::CXCursor_ConversionFunction => {
+                 if cursor.method_is_virtual() {
+                     FunctionKind::Method(MethodKind::Virtual {
+                         pure_virtual: cursor.method_is_pure_virtual(),
+@@ -700,12 +703,16 @@ impl FunctionSig {
+ 
+         let spelling = cursor.spelling();
+ 
+-        // Don't parse operatorxx functions in C++
++        // Don't parse operatorxx functions in C++. A conversion function gets
++        // a name of its own in `Function::parse`.
+         let is_operator = |spelling: &str| {
+             spelling.starts_with("operator") &&
+                 !clang::is_valid_identifier(spelling)
+         };
+-        if is_operator(&spelling) && !ctx.options().represent_cxx_operators {
++        if is_operator(&spelling) &&
++            kind != CXCursor_ConversionFunction &&
++            !ctx.options().represent_cxx_operators
++        {
+             return Err(ParseError::Continue);
+         }
+ 
+@@ -728,6 +735,7 @@ impl FunctionSig {
+             CXCursor_FunctionDecl |
+             CXCursor_Constructor |
+             CXCursor_CXXMethod |
++            CXCursor_ConversionFunction |
+             CXCursor_ObjCInstanceMethodDecl |
+             CXCursor_ObjCClassMethodDecl => {
+                 args_from_ty_and_cursor(ty, &cursor, ctx)
+@@ -791,7 +799,8 @@ impl FunctionSig {
+             });
+         is_divergent = is_divergent || has_attribute_noreturn;
+ 
+-        let is_method = kind == CXCursor_CXXMethod;
++        let is_method =
++            kind == CXCursor_CXXMethod || kind == CXCursor_ConversionFunction;
+         let is_constructor = kind == CXCursor_Constructor;
+         let is_destructor = kind == CXCursor_Destructor;
+         if (is_constructor || is_destructor || is_method) &&
+@@ -999,6 +1008,13 @@ impl ClangSubItemParser for Function {
+         let Some(kind) = FunctionKind::from_cursor(&cursor) else {
+             return Err(ParseError::Continue);
+         };
++        let is_conversion_function =
++            cursor.kind() == CXCursor_ConversionFunction;
++        if is_conversion_function &&
++            !context.options().generate_conversion_functions
++        {
++            return Err(ParseError::Continue);
++        }
+ 
+         debug!("Function::parse({cursor:?}, {:?})", cursor.cur_type());
+         let visibility = cursor.visibility();
+@@ -1050,6 +1066,13 @@ impl ClangSubItemParser for Function {
+         let mut name = cursor.spelling();
+         assert!(!name.is_empty(), "Empty function name?");
+ 
++        // `operator` and a type, which is no identifier. The type is the
++        // signature's return type, and overloads are numbered as for any
++        // other method.
++        if is_conversion_function {
++            name = "operator_conversion".to_owned();
++        }
++
+         if cursor.kind() == CXCursor_Destructor {
+             // Remove the leading `~`. The alternative to this is special-casing
+             // code-generation for destructor functions, which seems less than
 --- a/options/cli.rs
 +++ b/options/cli.rs
-@@ -481,6 +481,9 @@
+@@ -481,6 +481,12 @@ struct BindgenCommand {
      /// Report a class's member function templates through `ParseCallbacks`.
      #[arg(long)]
      report_member_function_templates: bool,
++    /// Generate a method for each public conversion function of a class.
++    #[arg(long)]
++    generate_conversion_functions: bool,
 +    /// Report the conversion functions of a class through `ParseCallbacks`.
 +    #[arg(long)]
 +    report_conversion_functions: bool,
      /// Always be specific about the 'receiver' of a virtual function.
      #[arg(long)]
      use_specific_virtual_function_receiver: bool,
-@@ -707,6 +710,7 @@
+@@ -726,8 +732,10 @@ where
+         translate_enum_integer_types,
+         c_naming,
          explicit_padding,
++        generate_conversion_functions,
          report_template_member_functions,
          report_member_function_templates,
 +        report_conversion_functions,
          use_specific_virtual_function_receiver,
          use_distinct_char16_t,
          use_distinct_wchar_t,
-@@ -1026,6 +1030,7 @@
+@@ -1045,8 +1053,10 @@ where
+             translate_enum_integer_types,
+             c_naming,
              explicit_padding,
++            generate_conversion_functions,
              report_template_member_functions,
              report_member_function_templates,
 +            report_conversion_functions,
@@ -318,20 +492,49 @@ changes at all.
              use_distinct_wchar_t,
 --- a/options/mod.rs
 +++ b/options/mod.rs
-@@ -255,6 +255,31 @@
+@@ -255,6 +255,60 @@ options! {
          as_args: "--report-member-function-templates",
      },
  
++    /// Generate a method for each public conversion function of a class,
++    /// which bindgen otherwise passes over.
++    ///
++    /// A conversion function's C++ name is `operator` followed by a type, so
++    /// the method is named `operator_conversion`, numbered as any overloaded
++    /// method is where a class declares several. What it converts to is the
++    /// method's return type, and
++    /// [`ParseCallbacks::denote_conversion_function`] says which conversion
++    /// function each one is.
++    ///
++    /// Only a conversion function which can be called from outside the class:
++    /// a public one, not deleted, of a class which is not a template. A
++    /// conversion function template is not one either way.
++    ///
++    /// [`ParseCallbacks::denote_conversion_function`]:
++    ///     callbacks::ParseCallbacks::denote_conversion_function
++    generate_conversion_functions: bool {
++        methods: {
++            /// If this is true, generate a method for each public conversion
++            /// function of a class.
++            pub fn generate_conversion_functions(mut self, doit: bool) -> Builder {
++                self.options.generate_conversion_functions = doit;
++                self
++            }
++        },
++        as_args: "--generate-conversion-functions",
++    },
++
 +    /// Report the conversion functions of a class through
 +    /// [`ParseCallbacks::denote_conversion_function`], which bindgen otherwise
 +    /// passes over: `CompInfo::from_ty` lists `CXCursor_ConversionFunction`
 +    /// among the cursors it does not handle, so nothing in the output says such
 +    /// a member exists.
 +    ///
-+    /// Nothing is generated for them with the option on either. What a consumer
-+    /// gets is that the member is there and what it converts to, which for a
-+    /// class whose only reader is a conversion function is the difference
-+    /// between a type it can explain and one it cannot.
++    /// What a consumer gets is that the member is there and what it converts
++    /// to, which for a class whose only reader is a conversion function is the
++    /// difference between a type it can explain and one it cannot. With
++    /// `--generate-conversion-functions` as well, the report also names the
++    /// function generated for one.
 +    ///
 +    /// [`ParseCallbacks::denote_conversion_function`]:
 +    ///     callbacks::ParseCallbacks::denote_conversion_function

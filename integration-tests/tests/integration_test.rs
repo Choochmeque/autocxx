@@ -19790,12 +19790,10 @@ fn test_member_function_templates_in_a_namespace_are_noted() {
 }
 
 /// A conversion operator, which is how a great many C++ classes offer the one
-/// value they wrap. bindgen parses no member from one at all, so before this
-/// the class arrived with no way to read it and nothing saying why; now it
-/// arrives with the note every other unbindable member gets, naming what C++
-/// converts to.
+/// value they wrap. It is bound as a method named after the type it converts
+/// to, here `to_long_long`, where it used to leave a note.
 #[test]
-fn test_conversion_operator_is_noted() {
+fn test_conversion_operator_is_bound() {
     let hdr = indoc! {"
         #include <cstdint>
         class Distance {
@@ -19813,23 +19811,24 @@ fn test_conversion_operator_is_noted() {
         quote! {
             let d = ffi::Distance::new().within_unique_ptr();
             assert_eq!(d.plain(), 34);
+            assert_eq!(d.to_long_long(), autocxx::c_longlong(12));
         },
         quote! {
             generate!("Distance")
         },
         None,
         Some(make_string_finder(vec![
-            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "C++ declares a conversion operator to long long here".to_string(),
+            "C++: conversion operator `operator long long() const`.".to_string(),
         ])),
         None,
     );
 }
 
-/// A conversion operator whose target is a class type rather than a builtin.
-/// The note names what C++ names, whatever kind of type that is.
+/// A conversion operator to `std::string`, which comes back as a
+/// `UniquePtr<CxxString>` as any `std::string` returned by value does. Named
+/// after the type's last name, so `to_string`.
 #[test]
-fn test_conversion_operator_to_a_class_type_is_noted() {
+fn test_conversion_operator_to_a_string_is_bound() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <string>
@@ -19846,15 +19845,13 @@ fn test_conversion_operator_to_a_class_type_is_noted() {
         quote! {
             let l = ffi::Label::new().within_unique_ptr();
             assert_eq!(l.plain(), 12);
+            assert_eq!(l.to_string().to_str().unwrap(), "hi");
         },
         quote! {
             generate!("Label")
         },
         None,
-        Some(make_string_finder(vec![
-            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "C++ declares a conversion operator to std::string here".to_string(),
-        ])),
+        None,
         None,
     );
 }
@@ -19893,11 +19890,12 @@ fn test_call_operator_is_noted() {
 }
 
 /// One class declaring both kinds of operator twice over, beside a method
-/// which binds. Every operator leaves a note, the second of each kind is
-/// numbered by the overload tracker which numbers the bound methods, and the
-/// method beside them is unaffected.
+/// which binds. The conversion operators are bound, each named after its own
+/// target type. Every call operator leaves a note, the second numbered by the
+/// overload tracker which numbers the bound methods, and the method beside
+/// them is unaffected.
 #[test]
-fn test_a_class_with_every_kind_of_operator_is_noted() {
+fn test_a_class_with_every_kind_of_operator() {
     let hdr = indoc! {"
         #include <cstdint>
         class Everything {
@@ -19916,18 +19914,16 @@ fn test_a_class_with_every_kind_of_operator_is_noted() {
         quote! {
             let e = ffi::Everything::new().within_unique_ptr();
             assert_eq!(e.plain(), 12);
+            assert_eq!(e.to_long_long(), autocxx::c_longlong(1));
+            assert!(e.to_bool());
         },
         quote! {
             generate!("Everything")
         },
         None,
         Some(make_string_finder(vec![
-            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "fn conversion_operator1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn call_operator1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "C++ declares a conversion operator to long long here".to_string(),
-            "C++ declares a conversion operator to bool here".to_string(),
             "C++ declares a call operator here, with parameters of its own (0 of them)".to_string(),
             "C++ declares a call operator here, with parameters of its own (1 of them)".to_string(),
         ])),
@@ -19937,7 +19933,8 @@ fn test_a_class_with_every_kind_of_operator_is_noted() {
 
 /// A private conversion operator and a private call operator get no note, for
 /// the reason a private anything gets none: generated code outside the class
-/// may not name them, so there is nothing the user could do about it.
+/// may not name them, so there is nothing the user could do about it. Nor is
+/// the conversion operator bound.
 #[test]
 fn test_private_operators_are_not_noted() {
     let hdr = indoc! {"
@@ -19965,6 +19962,7 @@ fn test_private_operators_are_not_noted() {
         Some(make_string_absence_finder(vec![
             "conversion operator".to_string(),
             "call operator".to_string(),
+            "to_long_long".to_string(),
         ])),
         None,
     );
@@ -20012,10 +20010,11 @@ fn test_other_operators_get_no_note() {
     );
 }
 
-/// Operators on a class in a namespace, which is where the note has to be filed
-/// under the class's own namespace rather than the root.
+/// Operators on a class in a namespace: the conversion operator is bound on
+/// the class there, and the call operator's note is filed under the class's
+/// own namespace rather than the root.
 #[test]
-fn test_operators_in_a_namespace_are_noted() {
+fn test_operators_in_a_namespace() {
     let hdr = indoc! {"
         #include <cstdint>
         namespace fx_ns {
@@ -20034,14 +20033,854 @@ fn test_operators_in_a_namespace_are_noted() {
         quote! {
             let n = ffi::fx_ns::Nested::new().within_unique_ptr();
             assert_eq!(n.plain(), 12);
+            assert_eq!(n.to_long_long(), autocxx::c_longlong(1));
         },
         quote! {
             generate!("fx_ns::Nested")
         },
         None,
         Some(make_string_finder(vec![
-            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Conversion operators to scalars: a builtin type, `bool` through an
+/// `explicit` conversion operator, a fixed-width typedef and an enumeration.
+/// Each is named after its target as the declaration spells it.
+#[test]
+fn test_conversion_operators_to_scalars() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class Colour : uint32_t { Red = 1, Green = 2 };
+        class Measure {
+        public:
+            Measure() : v(12) {}
+            operator double() const { return static_cast<double>(v) + 0.5; }
+            explicit operator bool() const { return v != 0; }
+            operator uint32_t() const { return v; }
+            operator Colour() const { return Colour::Green; }
+            operator unsigned short() const { return static_cast<unsigned short>(v + 1); }
+        private:
+            uint32_t v;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let m = ffi::Measure::new().within_unique_ptr();
+            assert_eq!(m.to_double(), 12.5);
+            assert!(m.to_bool());
+            assert_eq!(m.to_uint32_t(), 12);
+            assert!(matches!(m.to_Colour(), ffi::Colour::Green));
+            assert_eq!(m.to_unsigned_short(), autocxx::c_ushort(13));
+        },
+        quote! {
+            generate!("Measure")
+            generate!("Colour")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "C++: conversion operator `operator double() const`.".to_string(),
+            "C++: conversion operator `operator bool() const`.".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `explicit(bool)`, which C++20 resolves when it reads the declaration: a
+/// conversion operator is bound whichever way it resolved.
+#[test]
+fn test_conditionally_explicit_conversion_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Switch {
+        public:
+            Switch() {}
+            explicit(true) operator uint32_t() const { return 3; }
+            explicit(false) operator double() const { return 4.0; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::Switch::new().within_unique_ptr();
+            assert_eq!(s.to_uint32_t(), 3);
+            assert_eq!(s.to_double(), 4.0);
+        },
+        quote! {
+            generate!("Switch")
+        },
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// Conversion operators to a class: by value, which comes back as something
+/// `within_unique_ptr` can hold, as any class returned by value does, and
+/// through a `const` reference, which comes back as a
+/// reference borrowing from the receiver. One class declares each, so each
+/// takes the short name.
+#[test]
+fn test_conversion_operators_to_a_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Unit {
+        public:
+            Unit() : id(0) {}
+            uint32_t get() const { return id; }
+            uint32_t id;
+        };
+        class ByValue {
+        public:
+            ByValue() {}
+            operator Unit() const { Unit u; u.id = 5; return u; }
+        };
+        class ByReference {
+        public:
+            ByReference() { u.id = 6; }
+            operator const Unit&() const { return u; }
+        private:
+            Unit u;
+        };
+        class ByConstValue {
+        public:
+            ByConstValue() {}
+            operator const Unit() const { Unit u; u.id = 7; return u; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let v = ffi::ByValue::new().within_unique_ptr();
+            assert_eq!(v.to_Unit().within_unique_ptr().get(), 5);
+            let r = ffi::ByReference::new().within_unique_ptr();
+            let u: &ffi::Unit = r.to_Unit();
+            assert_eq!(u.get(), 6);
+            let c = ffi::ByConstValue::new().within_unique_ptr();
+            assert_eq!(c.to_Unit().within_unique_ptr().get(), 7);
+        },
+        quote! {
+            generate!("Unit")
+            generate!("ByValue")
+            generate!("ByReference")
+            generate!("ByConstValue")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "C++: conversion operator `operator const Unit &() const`.".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A conversion operator to a pointer comes back as a raw pointer.
+#[test]
+fn test_conversion_operator_to_a_pointer() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Unit {
+        public:
+            Unit() : id(0) {}
+            uint32_t get() const { return id; }
+            uint32_t id;
+        };
+        class Pointing {
+        public:
+            Pointing() { u.id = 9; }
+            operator const Unit*() const { return &u; }
+        private:
+            Unit u;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p = ffi::Pointing::new().within_unique_ptr();
+            let u: *const ffi::Unit = p.to_Unit();
+            assert_eq!(unsafe { &*u }.get(), 9);
+        },
+        quote! {
+            generate!("Unit")
+            generate!("Pointing")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Conversion operators whose targets share a last name: a class by value,
+/// through a `const` reference and through a pointer to `const`, and two
+/// classes of one name in different namespaces. Each is named from its whole
+/// spelling instead.
+#[test]
+fn test_conversion_operators_sharing_a_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace a { struct Len { uint32_t get() const { return 1; } }; }
+        namespace b { struct Len { uint32_t get() const { return 2; } }; }
+        class Unit {
+        public:
+            Unit() : id(0) {}
+            uint32_t get() const { return id; }
+            uint32_t id;
+        };
+        class Many {
+        public:
+            Many() { u.id = 7; }
+            operator Unit() const { Unit r; r.id = 8; return r; }
+            operator const Unit&() const { return u; }
+            operator const Unit*() const { return &u; }
+            operator a::Len() const { return a::Len(); }
+            operator b::Len() const { return b::Len(); }
+        private:
+            Unit u;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let m = ffi::Many::new().within_unique_ptr();
+            assert_eq!(m.to_Unit().within_unique_ptr().get(), 8);
+            assert_eq!(m.to_const_Unit_ref().get(), 7);
+            assert_eq!(unsafe { &*m.to_const_Unit_ptr() }.get(), 7);
+            assert_eq!(m.to_a_Len().within_unique_ptr().get(), 1);
+            assert_eq!(m.to_b_Len().within_unique_ptr().get(), 2);
+        },
+        quote! {
+            generate!("Unit")
+            generate!("a::Len")
+            generate!("b::Len")
+            generate!("Many")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `const` and a non-`const` conversion operator to one type. The two ask
+/// for one name, the second is numbered as any overload is, and each says
+/// which declaration it binds.
+#[test]
+fn test_const_and_mutable_conversion_operators_to_one_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Twin {
+        public:
+            Twin() {}
+            operator uint32_t() const { return 1; }
+            operator uint32_t() { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut t = ffi::Twin::new().within_unique_ptr();
+            assert_eq!(t.to_uint32_t(), 1);
+            assert_eq!(t.pin_mut().to_uint32_t1(), 2);
+        },
+        quote! {
+            generate!("Twin")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "C++: conversion operator `operator uint32_t() const`.".to_string(),
+            "C++: conversion operator `operator uint32_t()`.".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A method C++ declares under the name a conversion operator would take keeps
+/// it, and the conversion operator takes the next free one.
+#[test]
+fn test_conversion_operator_beside_a_method_of_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Dual {
+        public:
+            Dual() {}
+            operator double() const { return 2.0; }
+            double to_double() const { return 1.0; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Dual::new().within_unique_ptr();
+            assert_eq!(d.to_double(), 1.0);
+            assert_eq!(d.to_double1(), 2.0);
+        },
+        quote! {
+            generate!("Dual")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "C++: conversion operator `operator double() const`.".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A conversion operator to the class's own base. C++ never uses one for a
+/// conversion - converting to a base slices instead - so a binding which cast
+/// the receiver would never reach it. The binding calls the operator.
+///
+/// GCC and clang warn `-Wclass-conversion` for the declaration, and the
+/// harness builds fixtures with warnings as errors. The warning is this test's
+/// subject - a conversion operator to a base which drew none would not be one
+/// C++ passes over - so it is turned off for that declaration alone, and only
+/// for the compilers which issue it. MSVC has no such warning.
+#[test]
+fn test_conversion_operator_to_a_base_is_called() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() : tag(0) {}
+            uint32_t get() const { return tag; }
+            uint32_t tag;
+        };
+        #if defined(__clang__)
+        #pragma clang diagnostic push
+        #pragma clang diagnostic ignored \"-Wclass-conversion\"
+        #elif defined(__GNUC__)
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Wclass-conversion\"
+        #endif
+        class Derived : public Base {
+        public:
+            Derived() { tag = 1; }
+            operator Base() const { Base b; b.tag = 99; return b; }
+        };
+        #if defined(__clang__)
+        #pragma clang diagnostic pop
+        #elif defined(__GNUC__)
+        #pragma GCC diagnostic pop
+        #endif
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Derived::new().within_unique_ptr();
+            assert_eq!(d.to_Base().within_unique_ptr().get(), 99);
+        },
+        quote! {
+            generate!("Base")
+            generate!("Derived")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A conversion operator to a class which also has a constructor from the
+/// source. Direct-initialization of the target would choose the constructor;
+/// the binding calls the operator.
+#[test]
+fn test_conversion_operator_beside_a_converting_constructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Source;
+        class Target {
+        public:
+            Target() : how(0) {}
+            Target(const Source&) : how(1) {}
+            uint32_t get() const { return how; }
+            uint32_t how;
+        };
+        class Source {
+        public:
+            Source() {}
+            operator Target() const { Target t; t.how = 2; return t; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::Source::new().within_unique_ptr();
+            assert_eq!(s.to_Target().within_unique_ptr().get(), 2);
+        },
+        quote! {
+            generate!("Target")
+            generate!("Source")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Conversion operators of a class nested in a namespace and of a class nested
+/// in another class.
+#[test]
+fn test_conversion_operators_of_nested_classes() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace fx_ns {
+            class Unit {
+            public:
+                Unit() : id(0) {}
+                uint32_t get() const { return id; }
+                uint32_t id;
+            };
+            class Outer {
+            public:
+                Outer() {}
+                operator Unit() const { Unit u; u.id = 3; return u; }
+                class Inner {
+                public:
+                    Inner() {}
+                    operator uint32_t() const { return 4; }
+                };
+            };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = ffi::fx_ns::Outer::new().within_unique_ptr();
+            assert_eq!(o.to_Unit().within_unique_ptr().get(), 3);
+            let i = ffi::fx_ns::Outer_Inner::new().within_unique_ptr();
+            assert_eq!(i.to_uint32_t(), 4);
+        },
+        quote! {
+            generate!("fx_ns::Unit")
+            generate!("fx_ns::Outer")
+            generate!("fx_ns::Outer_Inner")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A virtual conversion operator, called through a reference to the base which
+/// declares it, reaches the override.
+#[test]
+fn test_virtual_conversion_operator_dispatches() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Shape {
+        public:
+            Shape() {}
+            virtual ~Shape() {}
+            virtual operator uint32_t() const { return 1; }
+        };
+        class Square : public Shape {
+        public:
+            Square() {}
+            operator uint32_t() const override { return 4; }
+        };
+        inline const Shape& as_shape(const Square& s) { return s; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sq = ffi::Square::new().within_unique_ptr();
+            assert_eq!(sq.to_uint32_t(), 4);
+            assert_eq!(ffi::as_shape(&sq).to_uint32_t(), 4);
+            let sh = ffi::Shape::new().within_unique_ptr();
+            assert_eq!(sh.to_uint32_t(), 1);
+        },
+        quote! {
+            generate!("Shape")
+            generate!("Square")
+            generate!("as_shape")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A pure virtual conversion operator makes its class abstract, and a class
+/// deriving from it stays abstract until it overrides that conversion operator
+/// rather than another. The test is that the bindings compile: autocxx
+/// generates no constructor for an abstract class, and C++ refuses one.
+///
+/// The using-declaration keeps the base's conversion operator visible beside
+/// the deriving class's own, which GCC would otherwise warn
+/// `-Woverloaded-virtual` that it hides.
+#[test]
+fn test_pure_virtual_conversion_operator_makes_a_class_abstract() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Abstract {
+        public:
+            Abstract() {}
+            virtual ~Abstract() {}
+            virtual operator uint32_t() const = 0;
+        };
+        class StillAbstract : public Abstract {
+        public:
+            StillAbstract() {}
+            using Abstract::operator uint32_t;
+            virtual operator double() const { return 1.0; }
+        };
+        class Concrete : public Abstract {
+        public:
+            Concrete() {}
+            operator uint32_t() const override { return 3; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::Concrete::new().within_unique_ptr();
+            assert_eq!(c.to_uint32_t(), 3);
+        },
+        quote! {
+            generate!("Abstract")
+            generate!("StillAbstract")
+            generate!("Concrete")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A Rust subclass of a class with a virtual conversion operator gets no
+/// override for it: the superclass's own implementation stands, and the
+/// subclass's other overrides are unaffected.
+#[test]
+fn test_subclass_of_a_class_with_a_virtual_conversion_operator() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual void foo() const = 0;
+        virtual operator uint32_t() const { return 7; }
+        virtual ~Observer() {}
+    };
+    inline uint32_t convert(const Observer& o) { return o; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { a: 3, cpp_peer: Default::default() });
+            assert_eq!(ffi::convert(obs.borrow().as_ref()), 7);
+        },
+        quote! {
+            generate!("convert")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+                a: u32
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) {
+                }
+            }
+        }),
+    );
+}
+
+/// A conversion operator a class inherits is bound on the base and not on the
+/// deriving class, which gets a note saying where to find it.
+#[test]
+fn test_inherited_conversion_operator_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            operator uint32_t() const { return 5; }
+        };
+        class Derived : public Base {
+        public:
+            Derived() {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Derived::new().within_unique_ptr();
+            let b: &ffi::Base = AsRef::<ffi::Base>::as_ref(d.as_ref().unwrap());
+            assert_eq!(b.to_uint32_t(), 5);
+        },
+        quote! {
+            generate!("Base")
+            generate!("Derived")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn to_uint32_t (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "The base class Base declares a conversion operator to uint32_t".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// Conversion operators to a pointer and to a pointer to `volatile` of one
+/// type, to a `const` pointer and to a reference to `volatile`. Each binding
+/// calls the conversion operator to exactly its own target type; the
+/// `volatile` ones come back as a `VolatilePtr`.
+#[test]
+fn test_conversion_operators_to_qualified_pointers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef uint32_t* Pointer;
+        class Qualified {
+        public:
+            Qualified() : a(1), b(2), c(3) {}
+            operator volatile uint32_t*() { return &a; }
+            operator uint32_t*() { return &b; }
+            operator Pointer const() { return &c; }
+        private:
+            uint32_t a;
+            uint32_t b;
+            uint32_t c;
+        };
+        class VolatileReference {
+        public:
+            VolatileReference() : a(4) {}
+            operator volatile uint32_t&() { return a; }
+        private:
+            uint32_t a;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut v = ffi::VolatileReference::new().within_unique_ptr();
+            assert_eq!(unsafe { v.pin_mut().to_uint32_t().read() }, 4);
+            let mut q = ffi::Qualified::new().within_unique_ptr();
+            assert_eq!(unsafe { q.pin_mut().to_volatile_uint32_t_ptr().read() }, 1);
+            assert_eq!(unsafe { *q.pin_mut().to_uint32_t_ptr() }, 2);
+            assert_eq!(unsafe { *q.pin_mut().to_Pointer() }, 3);
+        },
+        quote! {
+            generate!("Qualified")
+            generate!("VolatileReference")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A member of the class may not decide which conversion operator a binding
+/// calls, whatever it is called.
+#[test]
+fn test_conversion_operator_call_ignores_member_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Hijack {
+        public:
+            Hijack() {}
+            using autocxx_conversion_target = int;
+            using autocxx_callee = int;
+            operator bool() const { return false; }
+            operator int() const { return 7; }
+        };
+        struct Target {
+            Target() : v(5) {}
+            int get() const { return v; }
+            int v;
+        };
+        class Shadowing {
+        public:
+            Shadowing() {}
+            typedef int Target;
+            operator ::Target() const { return ::Target(); }
+            operator int() const { return 6; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Hijack::new().within_unique_ptr();
+            assert!(!h.to_bool());
+            assert_eq!(h.to_int(), autocxx::c_int(7));
+            let s = ffi::Shadowing::new().within_unique_ptr();
+            assert_eq!(s.to_Target().within_unique_ptr().get(), autocxx::c_int(5));
+            assert_eq!(s.to_int(), autocxx::c_int(6));
+        },
+        quote! {
+            generate!("Hijack")
+            generate!("Target")
+            generate!("Shadowing")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An override of a pure virtual conversion operator which spells the target
+/// type differently - through a typedef - still overrides it, so the deriving
+/// class is not abstract.
+#[test]
+fn test_pure_virtual_conversion_operator_overridden_through_a_typedef() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef uint32_t Alias;
+        class Base {
+        public:
+            Base() {}
+            virtual ~Base() {}
+            virtual operator Alias() const = 0;
+        };
+        class Derived : public Base {
+        public:
+            Derived() {}
+            operator uint32_t() const override { return 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Derived::new().within_unique_ptr();
+            assert_eq!(d.to_uint32_t(), 2);
+        },
+        quote! {
+            generate!("Base")
+            generate!("Derived")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class whose only virtual member is a conversion operator has a vtable
+/// pointer, so it cannot be POD: Rust would read its fields where C++ did not
+/// put them. Private, so that the conversion operator is not bound and the
+/// vtable is all that is at stake.
+#[test]
+fn test_class_whose_only_virtual_member_is_a_conversion_operator_is_refused_as_pod() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct fx_VirtualConversion {
+            uint32_t x;
+        private:
+            virtual operator uint32_t() const { return x; }
+        };
+    "};
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["fx_VirtualConversion"],
+        "could not be POD because it has virtual functions",
+    );
+}
+
+/// The conversion operators autocxx cannot bind, each leaving a note under the
+/// name its binding would have had which says why.
+#[test]
+fn test_unbindable_conversion_operators_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef void (*Callback)();
+        inline void callback() {}
+        class Refused {
+        public:
+            Refused() {}
+            operator long double() const { return 1.0L; }
+            operator uint32_t() const volatile { return 2; }
+            operator double() && { return 3.0; }
+            operator Callback() const { return &callback; }
+            operator int16_t() const = delete;
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let r = ffi::Refused::new().within_unique_ptr();
+            assert_eq!(r.plain(), 12);
+        },
+        quote! {
+            generate!("Refused")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn to_long_double (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a conversion operator to long double here, which autocxx cannot bind".to_string(),
+            "fn to_uint32_t (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "This member function is declared `volatile`".to_string(),
+            "fn to_double (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn to_Callback (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a conversion operator to Callback here, which autocxx cannot bind".to_string(),
+            "fn conversion_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a conversion operator to int16_t here, and bindgen generated no function for it".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A conversion operator returning an rvalue reference, which autocxx refuses
+/// as it refuses any such return, with a note.
+#[test]
+fn test_conversion_operator_to_an_rvalue_reference_is_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        class Unit {
+        public:
+            Unit() : id(0) {}
+            uint32_t id;
+        };
+        class Moving {
+        public:
+            Moving() {}
+            operator Unit&&() { return std::move(u); }
+            uint32_t plain() const { return 12; }
+        private:
+            Unit u;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let m = ffi::Moving::new().within_unique_ptr();
+            assert_eq!(m.plain(), 12);
+        },
+        quote! {
+            generate!("Unit")
+            generate!("Moving")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn to_Unit (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a conversion operator to Unit && here, which autocxx cannot bind"
+                .to_string(),
         ])),
         None,
     );

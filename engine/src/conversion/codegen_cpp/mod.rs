@@ -1899,6 +1899,18 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
+            // Not through a pointer to member function: MSVC refuses
+            // `&C::operator T` for a class `T` in a function which also
+            // placement-news a `T` (C2738), which is how a class returned by
+            // value reaches Rust.
+            CppFunctionBody::ConversionFunctionCall { target } => {
+                let receiver = receiver.expect("a conversion function call with no receiver");
+                (
+                    format!("({receiver}).operator {target}()"),
+                    "".to_string(),
+                    false,
+                )
+            }
             // The receiver has already been converted to whatever C++ needs to
             // read a member off it, which for the `const T&` an accessor takes
             // is `(*autocxx_gen_this)`.

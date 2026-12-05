@@ -209,11 +209,12 @@ unchanged.
  }
  
  impl DotAttributes for Function {
-@@ -1403,6 +1418,7 @@ impl ClangSubItemParser for Function {
+@@ -1403,6 +1418,8 @@ impl ClangSubItemParser for Function {
              },
-             cursor.kind() == CXCursor_CXXMethod &&
+             (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
                  has_explicit_object_parameter(&cursor),
-+            cursor.kind() == CXCursor_CXXMethod && cursor.method_is_volatile(),
++            (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
++                cursor.method_is_volatile(),
          );
  
          let function = Self::new(
