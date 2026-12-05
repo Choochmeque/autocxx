@@ -41,6 +41,21 @@ pub(crate) struct StdContainerFacts {
     /// For a pair, its `second` member, or why `second()` is withheld; `None`
     /// for a container.
     pub(crate) second: Option<Result<ContainerElement, Withheld>>,
+    /// For a keyed container, its key, or why the methods taking one are
+    /// withheld; `None` otherwise. Not an element: nothing is kept or
+    /// withheld for it but those methods.
+    pub(crate) key: Option<Result<LookupKey, Withheld>>,
+}
+
+/// The key the methods of a keyed container take, converted.
+#[derive(Debug, Clone)]
+pub(crate) struct LookupKey {
+    pub(crate) ty: Box<crate::minisyn::Type>,
+    /// Whether it is `std::string`, which a Rust string may stand for.
+    pub(crate) string: bool,
+    /// Every name its conversion met: built-in types, whose C typedefs the
+    /// generated C++ may need.
+    pub(crate) deps: HashSet<QualifiedName>,
 }
 
 /// A container's element, converted.
@@ -80,6 +95,14 @@ impl StdContainerFacts {
         self.members()
             .filter_map(|(_, member)| member.as_ref().ok())
             .flat_map(|element| element.deps.iter())
+    }
+
+    /// The names the methods taking a key need, while they stand.
+    pub(crate) fn key_deps(&self) -> impl Iterator<Item = &QualifiedName> {
+        self.key
+            .iter()
+            .filter_map(|key| key.as_ref().ok())
+            .flat_map(|key| key.deps.iter())
     }
 }
 
@@ -130,6 +153,30 @@ pub(crate) enum Withheld {
     /// This, about the pair's member of this name rather than a container's
     /// element.
     PairMember(&'static str, Box<Withheld>),
+    /// The key is not a type the methods taking a key take.
+    UnsupportedKey(String),
+    /// autocxx turned the key down, for this reason.
+    KeyNotGenerated(String, String),
+    /// The comparator, hasher or key equality, by its role and spelled so, is
+    /// not the standard library's `std::<default>` of the key.
+    UserFunctor {
+        role: &'static str,
+        functor: String,
+        default: &'static str,
+    },
+    /// Whether the comparator, hasher or key equality, by its role and
+    /// spelled so, is `std::<default>` of the key cannot be read.
+    UnreadableFunctor {
+        role: &'static str,
+        functor: String,
+        default: &'static str,
+    },
+    /// The comparator or key equality, by its role, is the transparent
+    /// `std::<default><void>`.
+    TransparentFunctor {
+        role: &'static str,
+        default: &'static str,
+    },
 }
 
 impl Withheld {
@@ -203,7 +250,12 @@ impl Withheld {
             | Self::WrappedReferences
             | Self::MethodClash(_)
             | Self::IteratorNameClash(_)
-            | Self::PairMember(..) => std::fmt::Display::fmt(self, f),
+            | Self::PairMember(..)
+            | Self::UnsupportedKey(_)
+            | Self::KeyNotGenerated(..)
+            | Self::UserFunctor { .. }
+            | Self::UnreadableFunctor { .. }
+            | Self::TransparentFunctor { .. } => std::fmt::Display::fmt(self, f),
         }
     }
 }
@@ -274,6 +326,34 @@ impl std::fmt::Display for Withheld {
             Self::ReferenceMember => write!(f, "a member is a reference"),
             Self::VolatileMember => write!(f, "a member is volatile"),
             Self::PairMember(member, why) => why.fmt_pair_member(member, f),
+            Self::UnsupportedKey(key) => write!(
+                f,
+                "its key {key} is none of bool, std::string and the integer types other than char"
+            ),
+            Self::KeyNotGenerated(key, why) => write!(
+                f,
+                "autocxx could not generate bindings for its key {key}: {why}"
+            ),
+            Self::UserFunctor {
+                role,
+                functor,
+                default,
+            } => write!(
+                f,
+                "its {role} {functor} is not std::{default} of the key type, the only one autocxx knows cannot throw"
+            ),
+            Self::UnreadableFunctor {
+                role,
+                functor,
+                default,
+            } => write!(
+                f,
+                "autocxx cannot tell whether its {role} {functor} is std::{default} of the key type, the only one autocxx knows cannot throw"
+            ),
+            Self::TransparentFunctor { role, default } => write!(
+                f,
+                "its {role} is the transparent std::{default}<void>, and keys are looked up only through std::{default} of the key type"
+            ),
         }
     }
 }
@@ -355,6 +435,45 @@ impl StdContainer {
         self != Self::ForwardList
     }
 
+    /// Whether it finds elements by key: the sets and the multimaps.
+    pub(crate) fn is_keyed(self) -> bool {
+        matches!(
+            self,
+            Self::Set
+                | Self::Multiset
+                | Self::UnorderedSet
+                | Self::UnorderedMultiset
+                | Self::Multimap
+                | Self::UnorderedMultimap
+        )
+    }
+
+    /// Whether it may hold several elements with one key.
+    pub(crate) fn is_multi(self) -> bool {
+        matches!(
+            self,
+            Self::Multiset | Self::UnorderedMultiset | Self::Multimap | Self::UnorderedMultimap
+        )
+    }
+
+    /// Whether it finds a key by its hash and key equality rather than by
+    /// ordering.
+    pub(crate) fn is_hashed(self) -> bool {
+        matches!(
+            self,
+            Self::UnorderedSet | Self::UnorderedMultiset | Self::UnorderedMultimap
+        )
+    }
+
+    /// The template argument holding the comparator, or the hasher with the
+    /// key equality after it: after the key, and a multimap's mapped type.
+    fn first_functor(self) -> usize {
+        match self {
+            Self::Multimap | Self::UnorderedMultimap => 2,
+            _ => 1,
+        }
+    }
+
     /// Why a shared borrow of the container keeps the references iteration
     /// hands out valid, beyond the borrow itself: what could otherwise move
     /// or free an element, and why it cannot run.
@@ -383,7 +502,12 @@ impl StdContainer {
 /// are `__bindgen_marker_CppName`s where the instantiation was completed and
 /// plain types where it was written in full.
 pub(crate) fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, String)> {
-    let mut element = raw_argument(rs_definition, index)?;
+    Some(normalized(raw_argument(rs_definition, index)?))
+}
+
+/// The template argument `argument` as [`argument_of`] reads it.
+fn normalized(argument: &Type) -> (Type, String) {
+    let mut element = argument;
     let mut spelling = None;
     loop {
         if let Some((ty, written)) = cpp_name_parts(element) {
@@ -404,10 +528,10 @@ pub(crate) fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, S
     }
     let spelling = match (spelling, element) {
         (Some(spelling), ty) if is_std_string(ty, &spelling) => {
-            return Some((
+            return (
                 syn::parse_quote! { root::std::string },
                 "std::string".into(),
-            ))
+            )
         }
         (Some(spelling), _) => spelling,
         (None, Type::Path(path)) if path.qself.is_none() => {
@@ -415,7 +539,202 @@ pub(crate) fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, S
         }
         (None, _) => quote::ToTokens::to_token_stream(element).to_string(),
     };
-    Some((element.clone(), spelling))
+    (element.clone(), spelling)
+}
+
+/// The Rust primitives a converted key may be: `bool`, and the integers
+/// bindgen names the fixed-width integer types by.
+const KEY_PRIMITIVES: &[&str] = &[
+    "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize",
+];
+
+/// autocxx's own integers a converted key may be: every one but `c_char`.
+const KEY_INTEGERS: &[&str] = &[
+    "c_schar",
+    "c_uchar",
+    "c_short",
+    "c_ushort",
+    "c_int",
+    "c_uint",
+    "c_long",
+    "c_ulong",
+    "c_longlong",
+    "c_ulonglong",
+];
+
+/// What a converted key is, if the methods taking a key take it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyKind {
+    Bool,
+    /// An integer bindgen named by a fixed-width Rust primitive, whose C++
+    /// type the name does not say.
+    FixedWidth,
+    /// An integer named by its C++ type.
+    CInteger,
+    String,
+}
+
+fn key_kind(key: &Type) -> Option<KeyKind> {
+    let Type::Path(typ) = key else {
+        return None;
+    };
+    if !is_plain_path(key) {
+        return None;
+    }
+    let idents: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    match idents
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["bool"] if typ.path.leading_colon.is_none() => Some(KeyKind::Bool),
+        [primitive] if typ.path.leading_colon.is_none() && KEY_PRIMITIVES.contains(primitive) => {
+            Some(KeyKind::FixedWidth)
+        }
+        ["autocxx", integer] if KEY_INTEGERS.contains(integer) => Some(KeyKind::CInteger),
+        ["cxx", "CxxString"] => Some(KeyKind::String),
+        _ => None,
+    }
+}
+
+/// Whether `ty` is a path with no template arguments, which converting
+/// manufactures nothing for.
+fn is_plain_path(ty: &Type) -> bool {
+    matches!(ty, Type::Path(typ) if typ.qself.is_none()
+        && typ.path.segments.iter().all(|s| s.arguments.is_empty()))
+}
+
+/// The key of `rs_definition`, an instantiation of the keyed `container` as
+/// autocxx named it, converted, and whether it is `std::string`; or why the
+/// methods taking a key are withheld. A key is `bool`, an integer but plain
+/// `char`, or `std::string`, found through the standard library's own
+/// `std::less`, or `std::hash` and `std::equal_to`, of it, none of which
+/// throws. An omitted functor is that default.
+///
+/// The key and each functor's argument are judged as `convert` converts
+/// them, typedefs followed: the key is then the type iteration hands it out
+/// as, and an instantiation completed reads as one written in full does.
+pub(crate) fn lookup_key(
+    rs_definition: &Type,
+    container: StdContainer,
+    convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
+) -> Result<(Type, bool), Withheld> {
+    let (key, cpp) = argument_of(rs_definition, 0).ok_or_else(|| {
+        Withheld::UnsupportedKey(quote::ToTokens::to_token_stream(rs_definition).to_string())
+    })?;
+    if !is_plain_path(&key) {
+        return Err(Withheld::UnsupportedKey(cpp));
+    }
+    let key = convert(&key).map_err(|why| Withheld::KeyNotGenerated(cpp.clone(), why))?;
+    let Some(kind) = key_kind(&key) else {
+        return Err(Withheld::UnsupportedKey(cpp));
+    };
+    let functors: &[(&'static str, &'static str)] = if container.is_hashed() {
+        &[("hasher", "hash"), ("key equality", "equal_to")]
+    } else {
+        &[("comparator", "less")]
+    };
+    for (offset, (role, default)) in functors.iter().enumerate() {
+        if let Some(functor) = raw_argument(rs_definition, container.first_functor() + offset) {
+            check_functor(functor, role, default, (&key, kind), convert)?;
+        }
+    }
+    Ok((key, kind == KeyKind::String))
+}
+
+/// Whether `functor`, the `role` argument, is `std::<default><key>`, its
+/// argument converted as the key was.
+fn check_functor(
+    functor: &Type,
+    role: &'static str,
+    default: &'static str,
+    (key, kind): (&Type, KeyKind),
+    convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
+) -> Result<(), Withheld> {
+    let mut unmarked = functor;
+    let mut spelling = None;
+    while let Some((ty, written)) = cpp_name_parts(unmarked) {
+        spelling.get_or_insert(written);
+        unmarked = ty;
+    }
+    let spelling = spelling.unwrap_or_else(|| match unmarked {
+        Type::Path(path) if path.qself.is_none() => {
+            QualifiedName::from_type_path(path).to_cpp_name()
+        }
+        _ => quote::ToTokens::to_token_stream(unmarked).to_string(),
+    });
+    let user = || Withheld::UserFunctor {
+        role,
+        functor: spelling.clone(),
+        default,
+    };
+    let unreadable = || Withheld::UnreadableFunctor {
+        role,
+        functor: spelling.clone(),
+        default,
+    };
+    let Type::Path(typ) = unmarked else {
+        return Err(user());
+    };
+    if typ.qself.is_some()
+        || !typ
+            .path
+            .segments
+            .iter()
+            .map(|s| s.ident.to_string())
+            .eq(["root", "std", default])
+    {
+        return Err(user());
+    }
+    let arguments: Vec<&Type> = match &typ.path.segments.last().map(|s| &s.arguments) {
+        Some(PathArguments::AngleBracketed(args)) => args
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                GenericArgument::Type(ty) => Some(ty),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    // bindgen may drop an argument it found unused, so a missing one says
+    // nothing.
+    let [argument] = arguments.as_slice() else {
+        return Err(unreadable());
+    };
+    let (argument, _) = normalized(argument);
+    if is_void(&argument) {
+        return Err(match default {
+            "hash" => user(),
+            _ => Withheld::TransparentFunctor { role, default },
+        });
+    }
+    if !is_plain_path(&argument) {
+        return Err(unreadable());
+    }
+    let argument = convert(&argument).map_err(|_| unreadable())?;
+    let tokens = |ty: &Type| quote::ToTokens::to_token_stream(ty).to_string();
+    if tokens(&argument) == tokens(key) {
+        return Ok(());
+    }
+    // `u32` and `c_uint` may or may not be one C++ type.
+    match (kind, key_kind(&argument)) {
+        (KeyKind::FixedWidth, Some(KeyKind::CInteger))
+        | (KeyKind::CInteger, Some(KeyKind::FixedWidth)) => Err(unreadable()),
+        _ => Err(user()),
+    }
+}
+
+/// Whether `ty` is the builtin `void`, not a class named `c_void`.
+fn is_void(ty: &Type) -> bool {
+    matches!(ty, Type::Path(typ) if typ.qself.is_none()
+        && typ.path.segments.iter().map(|s| s.ident.to_string()).eq(["std", "os", "raw", "c_void"]))
 }
 
 /// `spelling` without the `const` clang writes for a type `const` in its own
@@ -475,7 +794,7 @@ pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> 
 
 #[cfg(test)]
 mod tests {
-    use super::{argument_of, multimap_element, StdContainer};
+    use super::{argument_of, lookup_key, multimap_element, StdContainer, Withheld};
     use crate::types::QualifiedName;
     use quote::ToTokens;
     use syn::{parse_quote, Type};
@@ -660,6 +979,328 @@ mod tests {
         assert_eq!(
             written,
             "root :: std :: pair < __bindgen_marker_Const < :: std :: os :: raw :: c_int > , root :: Item >"
+        );
+    }
+
+    /// As autocxx converts: builtin integers to its own, `std::string` to
+    /// `CxxString`, the typedefs `Key` and `KeyKey` to what they name.
+    fn convert(ty: &Type) -> Result<Type, String> {
+        let tokens = ty.to_token_stream().to_string();
+        if let Some(integer) = tokens.strip_prefix(":: std :: os :: raw :: ") {
+            let integer = crate::types::make_ident(integer);
+            return Ok(parse_quote! { autocxx::#integer });
+        }
+        Ok(match tokens.as_str() {
+            "root :: std :: string" => parse_quote! { cxx::CxxString },
+            "root :: Key" | "root :: KeyKey" => parse_quote! { autocxx::c_int },
+            "root :: Unconvertible" => return Err("it cannot be converted".into()),
+            _ => ty.clone(),
+        })
+    }
+
+    fn key(ty: Type, container: StdContainer) -> Result<String, Withheld> {
+        lookup_key(&ty, container, &mut convert).map(|(key, _)| key.to_token_stream().to_string())
+    }
+
+    const INT: &str = "autocxx :: c_int";
+
+    #[test]
+    fn typedef_keys_read_as_what_they_name() {
+        for key_type in [quote::quote! { root::Key }, quote::quote! { root::KeyKey }] {
+            assert_eq!(
+                key(
+                    parse_quote! { root::std::multiset<#key_type, root::std::less<::std::os::raw::c_int>> },
+                    StdContainer::Multiset
+                ),
+                Ok(INT.into())
+            );
+            assert_eq!(
+                key(
+                    parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<#key_type>> },
+                    StdContainer::Set
+                ),
+                Ok(INT.into())
+            );
+        }
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<root::Colour> },
+                StdContainer::Set
+            ),
+            Err(Withheld::UnsupportedKey("Colour".into()))
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<root::Unconvertible> },
+                StdContainer::Set
+            ),
+            Err(Withheld::KeyNotGenerated(
+                "Unconvertible".into(),
+                "it cannot be converted".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn integers_spelled_two_ways_are_not_taken_for_one() {
+        let unreadable = |functor: &str| {
+            Err(Withheld::UnreadableFunctor {
+                role: "comparator",
+                functor: functor.into(),
+                default: "less",
+            })
+        };
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<u32, root::std::less<::std::os::raw::c_uint>> },
+                StdContainer::Set
+            ),
+            unreadable("std::less")
+        );
+        assert_eq!(
+            key(
+                parse_quote! {
+                    root::std::set<
+                        __bindgen_marker_CppName<::std::os::raw::c_uint, "unsigned int">,
+                        __bindgen_marker_CppName<root::std::less<u32>, "std::less<uint32_t>">
+                    >
+                },
+                StdContainer::Set
+            ),
+            unreadable("std::less<uint32_t>")
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<u32, root::std::less<u64>> },
+                StdContainer::Set
+            ),
+            Err(Withheld::UserFunctor {
+                role: "comparator",
+                functor: "std::less".into(),
+                default: "less",
+            })
+        );
+    }
+
+    #[test]
+    fn keys_of_completed_instantiations() {
+        assert_eq!(
+            key(
+                parse_quote! {
+                    root::std::multiset<
+                        __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                        __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
+                        __bindgen_marker_CppName<root::std::allocator<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::allocator<int>">
+                    >
+                },
+                StdContainer::Multiset
+            ),
+            Ok(INT.into())
+        );
+        let string = quote::quote! {
+            __bindgen_marker_CppName<root::std::__cxx11::basic_string<
+                __bindgen_marker_CppName<::std::os::raw::c_char, "char">
+            >, "std::basic_string<char, std::char_traits<char>, std::allocator<char>>">
+        };
+        assert_eq!(
+            key(
+                parse_quote! {
+                    root::std::unordered_set<
+                        #string,
+                        __bindgen_marker_CppName<root::std::hash<#string>, "std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>">,
+                        __bindgen_marker_CppName<root::std::equal_to<#string>, "std::equal_to<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>">
+                    >
+                },
+                StdContainer::UnorderedSet
+            ),
+            Ok("cxx :: CxxString".into())
+        );
+        // A multimap's comparator follows its mapped type.
+        assert_eq!(
+            key(
+                parse_quote! {
+                    root::std::multimap<
+                        __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                        __bindgen_marker_CppName<root::Item, "Item">,
+                        __bindgen_marker_CppName<root::Descending, "Descending">
+                    >
+                },
+                StdContainer::Multimap
+            ),
+            Err(Withheld::UserFunctor {
+                role: "comparator",
+                functor: "Descending".into(),
+                default: "less",
+            })
+        );
+        assert_eq!(
+            key(
+                parse_quote! {
+                    root::std::set<
+                        __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                        __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::less<void>">
+                    >
+                },
+                StdContainer::Set
+            ),
+            Err(Withheld::TransparentFunctor {
+                role: "comparator",
+                default: "less",
+            })
+        );
+    }
+
+    #[test]
+    fn keys_of_instantiations_written_in_full() {
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<::std::os::raw::c_int> },
+                StdContainer::Set
+            ),
+            Ok(INT.into())
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Unbound> },
+                StdContainer::Multimap
+            ),
+            Ok(INT.into())
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<u32, root::std::less<u32>> },
+                StdContainer::Set
+            ),
+            Ok("u32".into())
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<root::std::string, root::std::less<root::std::string>> },
+                StdContainer::Set
+            ),
+            Ok("cxx :: CxxString".into())
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::multiset<::std::os::raw::c_int, root::std::less> },
+                StdContainer::Multiset
+            ),
+            Err(Withheld::UnreadableFunctor {
+                role: "comparator",
+                functor: "std::less".into(),
+                default: "less",
+            })
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_void>> },
+                StdContainer::Set
+            ),
+            Err(Withheld::TransparentFunctor {
+                role: "comparator",
+                default: "less",
+            })
+        );
+        // A comparator over another type than the key is not the default.
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_long>> },
+                StdContainer::Set
+            ),
+            Err(Withheld::UserFunctor {
+                role: "comparator",
+                functor: "std::less".into(),
+                default: "less",
+            })
+        );
+    }
+
+    #[test]
+    fn hasher_and_key_equality_are_checked_apart() {
+        let hashed = |hasher: Type, equality: Type| {
+            key(
+                parse_quote! { root::std::unordered_multiset<::std::os::raw::c_int, #hasher, #equality> },
+                StdContainer::UnorderedMultiset,
+            )
+        };
+        assert_eq!(
+            hashed(
+                parse_quote! { root::std::hash<::std::os::raw::c_int> },
+                parse_quote! { root::std::equal_to<::std::os::raw::c_int> }
+            ),
+            Ok(INT.into())
+        );
+        assert_eq!(
+            hashed(
+                parse_quote! { root::IntHash },
+                parse_quote! { root::std::equal_to<::std::os::raw::c_int> }
+            ),
+            Err(Withheld::UserFunctor {
+                role: "hasher",
+                functor: "IntHash".into(),
+                default: "hash",
+            })
+        );
+        assert_eq!(
+            hashed(
+                parse_quote! { root::std::hash<::std::os::raw::c_int> },
+                parse_quote! { root::SameParity }
+            ),
+            Err(Withheld::UserFunctor {
+                role: "key equality",
+                functor: "SameParity".into(),
+                default: "equal_to",
+            })
+        );
+        assert_eq!(
+            hashed(
+                parse_quote! { root::std::hash<::std::os::raw::c_int> },
+                parse_quote! { root::std::equal_to<::std::os::raw::c_void> }
+            ),
+            Err(Withheld::TransparentFunctor {
+                role: "key equality",
+                default: "equal_to",
+            })
+        );
+        // A key equality alone, the hasher omitted, is impossible in C++;
+        // the hasher alone leaves the key equality the default.
+        assert_eq!(
+            key(
+                parse_quote! { root::std::unordered_set<::std::os::raw::c_int, root::std::hash<::std::os::raw::c_int>> },
+                StdContainer::UnorderedSet
+            ),
+            Ok(INT.into())
+        );
+    }
+
+    #[test]
+    fn keys_other_than_bool_integers_and_strings_are_refused() {
+        for (ty, spelling) in [
+            (quote::quote! { ::std::os::raw::c_char }, "char"),
+            (quote::quote! { f64 }, "double"),
+            (quote::quote! { root::Item }, "Item"),
+            (quote::quote! { root::Colour }, "Colour"),
+            (quote::quote! { *mut ::std::os::raw::c_int }, "int *"),
+        ] {
+            let spelling = syn::LitStr::new(spelling, proc_macro2::Span::call_site());
+            assert_eq!(
+                key(
+                    parse_quote! { root::std::set<__bindgen_marker_CppName<#ty, #spelling>> },
+                    StdContainer::Set
+                ),
+                Err(Withheld::UnsupportedKey(spelling.value()))
+            );
+        }
+        assert_eq!(
+            key(parse_quote! { root::std::set<bool> }, StdContainer::Set),
+            Ok("bool".into())
+        );
+        assert_eq!(
+            key(
+                parse_quote! { root::std::set<root::bool> },
+                StdContainer::Set
+            ),
+            Err(Withheld::UnsupportedKey("bool".into()))
         );
     }
 }

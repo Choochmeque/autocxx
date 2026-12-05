@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use indexmap::set::IndexSet as HashSet;
 use syn::Type;
 
 use super::{FnAnalyzer, FnPrePhase3};
@@ -14,8 +15,8 @@ use crate::conversion::{
     api::Api,
     apivec::ApiVec,
     std_containers::{
-        argument_of, multimap_element, raw_argument, ContainerElement, StdContainer,
-        StdContainerFacts, Withheld,
+        argument_of, lookup_key, multimap_element, raw_argument, ContainerElement, LookupKey,
+        StdContainer, StdContainerFacts, Withheld,
     },
 };
 use crate::types::QualifiedName;
@@ -111,10 +112,19 @@ impl FnAnalyzer<'_> {
                                     self.convert_argument(&rs_definition, 0, &mut manufactured)
                                 }
                             };
+                            let key = container.is_keyed().then(|| match &incomplete_argument {
+                                Some(argument) => {
+                                    Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
+                                }
+                                None => {
+                                    self.convert_key(&rs_definition, container, &mut manufactured)
+                                }
+                            });
                             Box::new(StdContainerFacts {
                                 container,
                                 element,
                                 second: None,
+                                key,
                             })
                         });
                         Api::ConcreteType {
@@ -157,7 +167,37 @@ impl FnAnalyzer<'_> {
             container: StdContainer::Pair,
             element,
             second,
+            key: None,
         }
+    }
+
+    /// The key of the keyed `container` `rs_definition`, as the methods
+    /// taking one take it: converted as iteration's element or a pair's
+    /// member is, so the same Rust type. What a conversion manufactures is
+    /// kept as an element's is, for the collector to drop if nothing needs
+    /// it.
+    fn convert_key(
+        &mut self,
+        rs_definition: &Type,
+        container: StdContainer,
+        manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
+    ) -> Result<LookupKey, Withheld> {
+        let mut deps = HashSet::new();
+        let mut convert = |ty: &Type| -> Result<Type, String> {
+            let mut converted = self
+                .type_converter
+                .convert_container_element(ty.clone())
+                .map_err(|err| err.to_string())?;
+            manufactured.append(&mut converted.extra_apis);
+            deps.extend(converted.types_encountered);
+            Ok(converted.ty)
+        };
+        let (key, string) = lookup_key(rs_definition, container, &mut convert)?;
+        Ok(LookupKey {
+            ty: Box::new(key.into()),
+            string,
+            deps,
+        })
     }
 
     fn convert_pair_member(
