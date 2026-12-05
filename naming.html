@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-452519ec.js";
+            window.path_to_searchindex_js = "searchindex-186130e8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -221,6 +221,35 @@ fn main() {
     ffi::submarines::hey_boomer(); // launches missiles
 }
 </code></pre>
+<p>A namespace named after a Rust keyword gets a trailing underscore on the
+Rust side: C++’s <code>namespace loop</code> is the mod <code>ffi::loop_</code>. Directives name
+it the same way, as <code>generate!("loop_::f")</code> or <code>generate_ns!("loop_")</code>.
+This includes the keywords Rust cannot write as raw identifiers, such as
+<code>self</code> and <code>crate</code>. The generated C++ still calls the namespace <code>loop</code>.
+<code>iterable!</code> is the exception: it names the range as C++ spells it,
+<code>iterable!("loop::Inventory")</code>, because C++ is what is asked about it.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+namespace loop {
+  uint32_t spin(uint32_t times);
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("loop_::spin")
+}
+
+fn main() {
+    assert_eq!(ffi::loop_::spin(2), 4);
+}
+</code></pre>
 <h2 id="nested-types"><a class="header" href="#nested-types">Nested types</a></h2>
 <p>There is support for generating bindings of nested types, with some
 restrictions. Currently the C++ type <code>A::B</code> will be given the Rust name
@@ -252,6 +281,20 @@ fn main() {
 </code></pre>
 <h2 id="overloads"><a class="header" href="#overloads">Overloads</a></h2>
 <p>See <a href="cpp_functions.html">the chapter on C++ functions</a>.</p>
+<h2 id="names-ending-in-an-underscore"><a class="header" href="#names-ending-in-an-underscore">Names ending in an underscore</a></h2>
+<p>A class, a method, a free function, a field or a namespace whose C++ name
+ends in an underscore keeps that name in Rust: <code>Range_</code> is <code>ffi::Range_</code>, its
+constructor is <code>ffi::Range_::new()</code> and a method <code>size_()</code> is called as
+<code>size_()</code>.</p>
+<p>A C++ name which is a Rust keyword gets a trailing underscore instead, so a
+method <code>type()</code> is called as <code>type_()</code>. Where a class also has a member C++
+really calls <code>type_</code>, the keyword keeps <code>type_</code> and the other is numbered,
+<code>type_1</code>, whichever of the two the header declares first. Between two free
+functions so named, the one the header declares first keeps <code>type_</code>.</p>
+<p>Where two overloads of a member ending in an underscore take the same number
+of arguments, the first one the header declares is numbered after the others: <code>bar_(uint32_t)</code>, <code>bar_(uint64_t)</code> and <code>bar_(uint16_t)</code> are
+<code>bar_2</code>, <code>bar_</code> and <code>bar_1</code>. The same goes for the constructors of a class
+whose name ends in one.</p>
 
                     </main>
 
