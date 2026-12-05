@@ -784,7 +784,10 @@ impl<'a> CppCodeGenerator<'a> {
         }
         for (range, mutation) in self.iterables.mutations() {
             let range = format!("::{}", self.original_name_map.map(range));
-            let string = mutation.operand.as_ref().is_some_and(|(_, string)| *string);
+            let string = mutation
+                .operand
+                .as_ref()
+                .is_some_and(|(_, form)| *form == InsertedValue::ByReference);
             let inserted = if string {
                 format!("const {range}::value_type& value")
             } else {
@@ -796,9 +799,10 @@ impl<'a> CppCodeGenerator<'a> {
             for (mutator, shim) in &mutation.mutators {
                 let name = &shim.shim;
                 let multi = mutation.container.is_multi();
-                if let (Mutator::Insert, Some((_, string_value))) = (mutator, &mutation.mapped) {
-                    string_keys |= string || *string_value;
-                    lines.extend(multimap_insert_shims(&range, shim, string, *string_value));
+                if let (Mutator::Insert, Some((_, form))) = (mutator, &mutation.mapped) {
+                    let string_value = *form == InsertedValue::ByReference;
+                    string_keys |= string || string_value;
+                    lines.extend(multimap_insert_shims(&range, shim, string, string_value));
                     continue;
                 }
                 // (returns, parameter, body, str twin's body)

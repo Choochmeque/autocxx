@@ -1030,7 +1030,10 @@ impl<'a> RsCodeGenerator<'a> {
         let id = range.get_final_ident();
         let bridge_range = self.bridge_type_names.get(range);
         let container = mutation.container.cpp_name();
-        let string = mutation.operand.as_ref().is_some_and(|(_, string)| *string);
+        let string = mutation
+            .operand
+            .as_ref()
+            .is_some_and(|(_, form)| *form == InsertedValue::ByReference);
         let mut methods: Vec<ImplItem> = Vec::new();
         for (mutator, shim) in &mutation.mutators {
             if let (Mutator::Insert, Some(mapped), Some(key)) =
@@ -1219,11 +1222,12 @@ impl<'a> RsCodeGenerator<'a> {
         container: StdContainer,
         bridge_range: &crate::minisyn::Ident,
         shims: &MutatorShims,
-        (key, string_key): &(Type, bool),
-        (value, string_value): &(Type, bool),
+        (key, key_form): &(Type, InsertedValue),
+        (value, value_form): &(Type, InsertedValue),
         result: &mut RsCodegenResult,
     ) -> ImplItem {
-        let (string_key, string_value) = (*string_key, *string_value);
+        let string_key = *key_form == InsertedValue::ByReference;
+        let string_value = *value_form == InsertedValue::ByReference;
         let part = |ty: &Type, string: bool| -> (Type, TokenStream) {
             let bridge_ty = unqualify_type(ty.clone(), self.bridge_type_names);
             if string {

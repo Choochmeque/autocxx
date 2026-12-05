@@ -12,11 +12,12 @@ use syn::Type;
 use super::{FnAnalyzer, FnPrePhase3};
 use crate::conversion::{
     analysis::type_converter::{add_analysis, MemberQualification},
-    api::Api,
+    api::{Api, MappedClass},
     apivec::ApiVec,
     std_containers::{
         argument_of, check_allocator, inserted_value, lookup_key, multimap_element, raw_argument,
-        ContainerElement, LookupKey, StdContainer, StdContainerFacts, Withheld,
+        ClassValue, ContainerElement, InsertedKind, LookupKey, StdContainer, StdContainerFacts,
+        Withheld,
     },
 };
 use crate::types::QualifiedName;
@@ -263,6 +264,7 @@ impl FnAnalyzer<'_> {
             ty: Box::new(key.into()),
             string,
             deps,
+            class: None,
         })
     }
 
@@ -285,11 +287,25 @@ impl FnAnalyzer<'_> {
             deps.extend(converted.types_encountered);
             Ok(converted.ty)
         };
-        let (value, string) = inserted_value(rs_definition, container, &mut convert)?;
+        let (value, kind) = inserted_value(rs_definition, container, &mut convert)?;
+        let class = match (&kind, &value) {
+            (InsertedKind::Class(cpp), Type::Path(path)) => Some(Box::new(ClassValue {
+                name: QualifiedName::from_type_path(path),
+                cpp: cpp.clone(),
+                role: if container.has_mapped() {
+                    "mapped type"
+                } else {
+                    "element"
+                },
+                insertion: MappedClass::Unsettled,
+            })),
+            _ => None,
+        };
         Ok(LookupKey {
             ty: Box::new(value.into()),
-            string,
+            string: kind == InsertedKind::String,
             deps,
+            class,
         })
     }
 

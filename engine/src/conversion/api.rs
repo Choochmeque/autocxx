@@ -505,6 +505,20 @@ pub(crate) enum MutableValue {
     Pinned,
 }
 
+/// What a `movable!` naming `class` states, as a note withholding the
+/// insertion of one says: nothrow move construction, and with `assignment`
+/// nothrow move assignment, which only a map's `insert_or_assign` needs.
+pub(crate) fn movable_statement(class: &str, assignment: bool) -> String {
+    let assignment = if assignment {
+        " and nothrow move-assignable"
+    } else {
+        ""
+    };
+    format!(
+        "a movable!(\"{class}\") directive states that it is nothrow move-constructible{assignment}"
+    )
+}
+
 /// How `try_insert` and `insert_or_assign` take the mapped value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InsertedValue {
@@ -1032,7 +1046,8 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::ClassValueInsertion(v) => write!(
                 f,
-                "the mapped type `{v}` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless a movable!(\"{v}\") directive states that it is nothrow move-constructible and nothrow move-assignable"
+                "the mapped type `{v}` is a class; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a class can be moved into the map, unless {}",
+                movable_statement(v, true)
             ),
             Self::UnmovableClass { value, why } => write!(
                 f,

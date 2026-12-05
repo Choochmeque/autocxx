@@ -29,7 +29,11 @@
 use indexmap::set::IndexSet as HashSet;
 use syn::{GenericArgument, PathArguments, Type};
 
-use super::{parse::cpp_name_parts, type_helpers::unwrap_const};
+use super::{
+    api::{movable_statement, InsertedValue, MappedClass},
+    parse::cpp_name_parts,
+    type_helpers::unwrap_const,
+};
 use crate::types::QualifiedName;
 
 /// What autocxx made of the element of a container in the table. See
@@ -64,7 +68,8 @@ pub(crate) struct StdContainerFacts {
     pub(crate) destruction: Option<Result<(), Withheld>>,
 }
 
-/// The key the methods of a keyed container take, converted.
+/// The key the methods of a keyed container take, or the element or mapped
+/// value the methods adding one take, converted.
 #[derive(Debug, Clone)]
 pub(crate) struct LookupKey {
     pub(crate) ty: Box<crate::minisyn::Type>,
@@ -73,6 +78,38 @@ pub(crate) struct LookupKey {
     /// Every name its conversion met: built-in types, whose C typedefs the
     /// generated C++ may need.
     pub(crate) deps: HashSet<QualifiedName>,
+    /// For an element or mapped value which may be a class, what it allows;
+    /// `None` for anything else.
+    pub(crate) class: Option<Box<ClassValue>>,
+}
+
+impl LookupKey {
+    /// How the methods adding it take it, once they are generated.
+    pub(crate) fn form(&self) -> InsertedValue {
+        if self.class.is_some() {
+            InsertedValue::Moved
+        } else if self.string {
+            InsertedValue::ByReference
+        } else {
+            InsertedValue::ByValue
+        }
+    }
+}
+
+/// An element or mapped value of a class type, which the methods adding one
+/// move in from a `UniquePtr` where `movable!` names the class.
+#[derive(Debug, Clone)]
+pub(crate) struct ClassValue {
+    /// The class, as the conversion named it.
+    pub(crate) name: QualifiedName,
+    /// Its C++ spelling, for messages and `movable!`.
+    pub(crate) cpp: String,
+    /// Whether it is a sequence's element or a multimap's mapped type.
+    pub(crate) role: &'static str,
+    /// What `movable!` and its destructor allow, as for a map's mapped
+    /// class: settled before garbage collection, and
+    /// [`MappedClass::Unsettled`] until then.
+    pub(crate) insertion: MappedClass,
 }
 
 /// A container's element, converted.
@@ -227,6 +264,32 @@ pub(crate) enum Withheld {
     UnsupportedValue(String),
     /// A multimap's mapped type is not a type `insert` takes.
     UnsupportedMapped(String),
+    /// The element or mapped value, a `role`, is a class no `movable!`
+    /// names.
+    UnnamedClassValue {
+        role: &'static str,
+        class: String,
+    },
+    /// The element or mapped value is a class `movable!` names, which
+    /// autocxx cannot move in, for this reason.
+    UnmovableClassValue {
+        role: &'static str,
+        class: String,
+        why: String,
+    },
+    /// The element or mapped value is a class no `movable!` names, which
+    /// autocxx could not move in either, for this reason.
+    UninsertableClassValue {
+        role: &'static str,
+        class: String,
+        why: String,
+    },
+    /// The element or mapped value is a class `movable!` names, which
+    /// nothing else in the block binds.
+    UnboundClassValue {
+        role: &'static str,
+        class: String,
+    },
 }
 
 impl Withheld {
@@ -312,7 +375,11 @@ impl Withheld {
             | Self::Undestroyable(..)
             | Self::WrappedMutation
             | Self::UnsupportedValue(_)
-            | Self::UnsupportedMapped(_) => std::fmt::Display::fmt(self, f),
+            | Self::UnsupportedMapped(_)
+            | Self::UnnamedClassValue { .. }
+            | Self::UnmovableClassValue { .. }
+            | Self::UninsertableClassValue { .. }
+            | Self::UnboundClassValue { .. } => std::fmt::Display::fmt(self, f),
         }
     }
 }
@@ -438,6 +505,23 @@ impl std::fmt::Display for Withheld {
             Self::UnsupportedMapped(mapped) => write!(
                 f,
                 "its mapped type {mapped} is none of bool, float, double, std::string and the integer types other than char"
+            ),
+            Self::UnnamedClassValue { role, class } => write!(
+                f,
+                "its {role} `{class}` is a class, which autocxx moves into the container from a UniquePtr only where {}",
+                movable_statement(class, false)
+            ),
+            Self::UnmovableClassValue { role, class, why } => write!(
+                f,
+                "its {role} `{class}` is named by movable!, but autocxx cannot move it into the container: {why}"
+            ),
+            Self::UninsertableClassValue { role, class, why } => write!(
+                f,
+                "its {role} `{class}` is a class autocxx cannot move into the container: {why}"
+            ),
+            Self::UnboundClassValue { role, class } => write!(
+                f,
+                "its {role} `{class}` is named by movable!, but nothing else in this block binds the class, and a container never binds one by itself: name it in generate!"
             ),
         }
     }
@@ -839,16 +923,27 @@ pub(crate) fn lookup_key(
     Ok((key, kind == KeyKind::String))
 }
 
+/// What [`inserted_value`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InsertedKind {
+    /// `bool`, an integer but plain `char`, `float` or `double`.
+    Scalar,
+    String,
+    /// A path outside `std` which may name a class, spelled so in C++; what
+    /// it names is settled against the block's items.
+    Class(String),
+}
+
 /// The element of `rs_definition`, a sequence as autocxx named it, or its
 /// mapped type for a multimap, as the methods adding one take it: converted
-/// as iteration's element is, and whether it is `std::string`; or why they
-/// are withheld. It is `bool`, an integer but plain `char`, `float`, `double`
-/// or `std::string`.
+/// as iteration's element is, and what kind of type it is; or why they are
+/// withheld. It is `bool`, an integer but plain `char`, `float`, `double`,
+/// `std::string` or a path which may name a class.
 pub(crate) fn inserted_value(
     rs_definition: &Type,
     container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
-) -> Result<(Type, bool), Withheld> {
+) -> Result<(Type, InsertedKind), Withheld> {
     let (index, unsupported): (usize, fn(String) -> Withheld) = if container.has_mapped() {
         (1, Withheld::UnsupportedMapped)
     } else {
@@ -862,9 +957,15 @@ pub(crate) fn inserted_value(
     let value = convert(&value).map_err(|why| Withheld::ElementNotGenerated(cpp.clone(), why))?;
     let floating = matches!(&value, Type::Path(typ) if typ.path.leading_colon.is_none()
         && (typ.path.is_ident("f32") || typ.path.is_ident("f64")));
+    let outside_std = matches!(&value, Type::Path(typ) if typ.path.leading_colon.is_none()
+        && typ.path.segments.len() > 1
+        && typ.path.segments.first().is_some_and(|s| s.ident == "root" || s.ident == "output")
+        && typ.path.segments.iter().nth(1).is_some_and(|s| s.ident != "std"));
     match key_kind(&value) {
-        Some(kind) => Ok((value, kind == KeyKind::String)),
-        None if floating => Ok((value, false)),
+        Some(KeyKind::String) => Ok((value, InsertedKind::String)),
+        Some(_) => Ok((value, InsertedKind::Scalar)),
+        None if floating => Ok((value, InsertedKind::Scalar)),
+        None if outside_std => Ok((value, InsertedKind::Class(cpp))),
         None => Err(unsupported(cpp)),
     }
 }
@@ -1090,8 +1191,8 @@ pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> 
 #[cfg(test)]
 mod tests {
     use super::{
-        argument_of, check_allocator, inserted_value, lookup_key, multimap_element, Mutator,
-        StdContainer, Withheld,
+        argument_of, check_allocator, inserted_value, lookup_key, multimap_element, InsertedKind,
+        Mutator, StdContainer, Withheld,
     };
     use crate::types::QualifiedName;
     use quote::ToTokens;
@@ -1803,8 +1904,12 @@ mod tests {
     }
 
     fn value(ty: Type) -> Result<(String, bool), Withheld> {
-        inserted_value(&ty, StdContainer::List, &mut convert)
-            .map(|(value, string)| (value.to_token_stream().to_string(), string))
+        inserted_value(&ty, StdContainer::List, &mut convert).map(|(value, kind)| {
+            (
+                value.to_token_stream().to_string(),
+                kind == InsertedKind::String,
+            )
+        })
     }
 
     #[test]
@@ -1831,8 +1936,11 @@ mod tests {
         );
         for (ty, spelling) in [
             (quote::quote! { ::std::os::raw::c_char }, "char"),
-            (quote::quote! { root::Item }, "Item"),
             (quote::quote! { *mut ::std::os::raw::c_int }, "int *"),
+            (
+                quote::quote! { root::std::list<::std::os::raw::c_int> },
+                "std::list<int>",
+            ),
         ] {
             let spelling = syn::LitStr::new(spelling, proc_macro2::Span::call_site());
             assert_eq!(
@@ -1843,8 +1951,46 @@ mod tests {
     }
 
     fn mapped(ty: Type) -> Result<(String, bool), Withheld> {
-        inserted_value(&ty, StdContainer::Multimap, &mut convert)
-            .map(|(value, string)| (value.to_token_stream().to_string(), string))
+        inserted_value(&ty, StdContainer::Multimap, &mut convert).map(|(value, kind)| {
+            (
+                value.to_token_stream().to_string(),
+                kind == InsertedKind::String,
+            )
+        })
+    }
+
+    /// A path outside `std` may name a class, which the block's items settle.
+    #[test]
+    fn paths_outside_std_may_be_classes() {
+        let kind = |ty: Type, container| {
+            inserted_value(&ty, container, &mut convert)
+                .map(|(value, kind)| (value.to_token_stream().to_string(), kind))
+        };
+        assert_eq!(
+            kind(
+                parse_quote! { root::std::list<__bindgen_marker_CppName<root::ns::Item, "ns::Outer::Item">> },
+                StdContainer::List
+            ),
+            Ok((
+                "root :: ns :: Item".into(),
+                InsertedKind::Class("ns::Outer::Item".into())
+            ))
+        );
+        assert_eq!(
+            kind(
+                parse_quote! { root::std::unordered_multimap<::std::os::raw::c_int, root::Item> },
+                StdContainer::UnorderedMultimap
+            ),
+            Ok(("root :: Item".into(), InsertedKind::Class("Item".into())))
+        );
+        // `root::Key` names `int`.
+        assert_eq!(
+            kind(
+                parse_quote! { root::std::deque<root::Key> },
+                StdContainer::Deque
+            ),
+            Ok((INT.into(), InsertedKind::Scalar))
+        );
     }
 
     #[test]
@@ -1861,10 +2007,6 @@ mod tests {
         assert_eq!(
             mapped(parse_quote! { root::std::unordered_multimap<root::Key, root::std::string> }),
             Ok(("cxx :: CxxString".into(), true))
-        );
-        assert_eq!(
-            mapped(parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Item> }),
-            Err(Withheld::UnsupportedMapped("Item".into()))
         );
         assert_eq!(
             mapped(parse_quote! {
