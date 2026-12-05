@@ -14087,7 +14087,7 @@ fn test_map_insert_unmatched_movable_is_refused() {
                 &[],
                 Some(quote! { movable!(#request) }),
             ),
-            &format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, so it permitted nothing."),
+            &format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, the element of a std::list, std::deque or std::forward_list or the mapped type of a std::multimap or std::unordered_multimap, so it permitted nothing."),
         );
     }
 }
@@ -14122,7 +14122,7 @@ fn check_movable_blocked_enum_is_refused(container: &str, header: &str) {
                 movable!("mv::Shade")
             }),
         ),
-        "The 'movable' directive for 'mv::Shade' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, so it permitted nothing.",
+        "The 'movable' directive for 'mv::Shade' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, the element of a std::list, std::deque or std::forward_list or the mapped type of a std::multimap or std::unordered_multimap, so it permitted nothing.",
     );
 }
 
@@ -79023,7 +79023,7 @@ fn test_std_sequence_pushes_withheld() {
         None,
         Some(make_checks(vec![
             make_string_finder(vec![
-                "autocxx has not generated `push_back` for this type, because its element Item is none of bool, float, double, std::string and the integer types other than char.".to_string(),
+                "autocxx has not generated `push_back` for this type, because its element `Item` is a class, which autocxx moves into the container from a UniquePtr only where a movable!(\\\"Item\\\") directive states that it is nothrow move-constructible.".to_string(),
                 "autocxx has not generated `push_front` for this type, because its element Colour is none of".to_string(),
                 "autocxx has not generated `push_back` for this type, because its element char is none of".to_string(),
                 "autocxx has not generated `pop_back` for this type, because its allocator PlainAllocator".to_string(),
@@ -79328,5 +79328,525 @@ fn test_std_multimap_insert_blocked_while_entry_live() {
             let _ = entry.second();
         },
         "E0502",
+    );
+}
+
+/// A class counting its moves and live instances, standard sequences and
+/// multimaps of it, and functions reading them.
+const STD_CONTAINER_TRACKED: &str = indoc! {"
+    #include <deque>
+    #include <forward_list>
+    #include <list>
+    #include <map>
+    #include <memory>
+    #include <string>
+    #include <unordered_map>
+    inline int& live_count() { static int n = 0; return n; }
+    inline int& move_count() { static int n = 0; return n; }
+    class Tracked {
+    public:
+        explicit Tracked(int v) : v_(v) { ++live_count(); }
+        Tracked(Tracked&& other) noexcept : v_(other.v_) { other.v_ = -1; ++live_count(); ++move_count(); }
+        Tracked(const Tracked&) = delete;
+        Tracked& operator=(Tracked&&) = delete;
+        Tracked& operator=(const Tracked&) = delete;
+        ~Tracked() { --live_count(); }
+        int value() const { return v_; }
+    private:
+        int v_;
+    };
+    inline std::unique_ptr<Tracked> make_tracked(int v) { return std::unique_ptr<Tracked>(new Tracked(v)); }
+    inline int live() { return live_count(); }
+    inline int moves() { return move_count(); }
+    inline std::unique_ptr<std::list<Tracked>> make_list() { return std::unique_ptr<std::list<Tracked>>(new std::list<Tracked>()); }
+    inline std::unique_ptr<std::deque<Tracked>> make_deque() { return std::unique_ptr<std::deque<Tracked>>(new std::deque<Tracked>()); }
+    inline std::unique_ptr<std::forward_list<Tracked>> make_stack() { return std::unique_ptr<std::forward_list<Tracked>>(new std::forward_list<Tracked>()); }
+    inline std::unique_ptr<std::multimap<int, Tracked>> make_shelves() { return std::unique_ptr<std::multimap<int, Tracked>>(new std::multimap<int, Tracked>()); }
+    inline std::unique_ptr<std::unordered_multimap<std::string, Tracked>> make_named() { return std::unique_ptr<std::unordered_multimap<std::string, Tracked>>(new std::unordered_multimap<std::string, Tracked>()); }
+    inline int list_sum(const std::list<Tracked>& l) { int sum = 0; for (const auto& t : l) { sum += t.value(); } return sum; }
+"};
+
+/// The directives binding [`STD_CONTAINER_TRACKED`], `movable!("Tracked")`
+/// among them.
+fn std_container_tracked_directives() -> TokenStream {
+    directives_from_lists(
+        &[
+            "Tracked",
+            "make_tracked",
+            "live",
+            "moves",
+            "make_list",
+            "make_deque",
+            "make_stack",
+            "make_shelves",
+            "make_named",
+            "list_sum",
+        ],
+        &[],
+        Some(quote! { movable!("Tracked") }),
+    )
+}
+
+/// A class `movable!` names, though no map maps it, is moved into each
+/// sequence end and each multimap from a `UniquePtr`: one move each, the
+/// source destroyed at once, nothing left alive once the containers go. It
+/// needs no move assignment. C++ and Rust read back what went in.
+#[test]
+fn test_std_containers_move_classes_in() {
+    let rs = quote! {
+        use autocxx::c_int;
+        let mut list = ffi::make_list();
+        list.pin_mut().push_back(ffi::make_tracked(c_int(1)));
+        assert_eq!((ffi::moves().0, ffi::live().0), (1, 1));
+        list.pin_mut().push_front(ffi::make_tracked(c_int(0)));
+        assert_eq!((ffi::moves().0, ffi::live().0), (2, 2));
+        let values: Vec<i32> = list.iter().map(|t| t.value().0).collect();
+        assert_eq!(values, [0, 1]);
+        assert_eq!(ffi::list_sum(&list).0, 1);
+        assert!(list.pin_mut().pop_back());
+        assert_eq!(ffi::live().0, 1);
+        let mut deque = ffi::make_deque();
+        deque.pin_mut().push_back(ffi::make_tracked(c_int(3)));
+        deque.pin_mut().push_front(ffi::make_tracked(c_int(2)));
+        let values: Vec<i32> = deque.iter().map(|t| t.value().0).collect();
+        assert_eq!(values, [2, 3]);
+        let mut stack = ffi::make_stack();
+        stack.pin_mut().push_front(ffi::make_tracked(c_int(4)));
+        assert_eq!(stack.iter().next().unwrap().value().0, 4);
+        assert_eq!((ffi::moves().0, ffi::live().0), (5, 4));
+        let mut shelves = ffi::make_shelves();
+        shelves.pin_mut().insert(c_int(1), ffi::make_tracked(c_int(5)));
+        shelves.pin_mut().insert(c_int(1), ffi::make_tracked(c_int(6)));
+        let values: Vec<i32> = shelves.get_all(&c_int(1)).map(|e| e.second().value().0).collect();
+        assert_eq!(values, [5, 6]);
+        let mut named = ffi::make_named();
+        named.pin_mut().insert("a\0b", ffi::make_tracked(c_int(7)));
+        cxx::let_cxx_string!(key = "k");
+        named.pin_mut().insert(&key, ffi::make_tracked(c_int(8)));
+        let values: Vec<i32> = named.get_all("a\0b").map(|e| e.second().value().0).collect();
+        assert_eq!(values, [7]);
+        assert_eq!(named.count("k"), 1);
+        assert_eq!((ffi::moves().0, ffi::live().0), (9, 8));
+        drop(list);
+        drop(deque);
+        drop(stack);
+        drop(shelves);
+        drop(named);
+        assert_eq!((ffi::moves().0, ffi::live().0), (9, 0));
+    };
+    run_test_ex(
+        "",
+        STD_CONTAINER_TRACKED,
+        rs,
+        std_container_tracked_directives(),
+        None,
+        Some(make_checks(vec![
+            Box::new(RustTextCount("value : :: cxx :: UniquePtr <", 7)),
+            Box::new(CppLineCount(
+                &["autocxx: movable! names Tracked, which push_back and push_front move into the container, but its move constructor may throw or cannot be called"],
+                2,
+            )),
+            Box::new(CppLineCount(
+                &["autocxx: movable! names Tracked, which push_front move into the container"],
+                1,
+            )),
+            Box::new(CppLineCount(
+                &["autocxx: movable! names Tracked, which insert move into the container"],
+                2,
+            )),
+            Box::new(CppLineCount(&["is_nothrow_move_assignable"], 0)),
+            // Owned before anything else runs.
+            Box::new(CppLineCount(
+                &["noexcept { ::std::unique_ptr<", "> value(autocxx_value); "],
+                8,
+            )),
+        ])),
+        None,
+    );
+}
+
+/// A null `UniquePtr` panics in Rust, naming the method and the class,
+/// before anything reaches C++; a null string key panics before the value is
+/// released, so the value is destroyed on unwind.
+#[test]
+fn test_std_containers_move_in_null_panics() {
+    let rs = quote! {
+        use autocxx::c_int;
+        let message = |payload: Box<dyn ::core::any::Any + Send>| {
+            payload.downcast_ref::<String>().cloned()
+        };
+        let mut list = ffi::make_list();
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            list.pin_mut().push_back(cxx::UniquePtr::null());
+        }))
+        .expect_err("no panic");
+        assert_eq!(
+            message(payload).as_deref(),
+            Some("push_back was handed a null UniquePtr<Tracked>, so there is no value to move into the container")
+        );
+        let mut shelves = ffi::make_shelves();
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            shelves.pin_mut().insert(c_int(1), cxx::UniquePtr::null());
+        }))
+        .expect_err("no panic");
+        assert_eq!(
+            message(payload).as_deref(),
+            Some("insert was handed a null UniquePtr<Tracked>, so there is no value to move into the container")
+        );
+        assert!(list.is_empty());
+        assert!(shelves.is_empty());
+        let mut named = ffi::make_named();
+        let key = cxx::UniquePtr::<cxx::CxxString>::null();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            named.pin_mut().insert(&key, ffi::make_tracked(c_int(1)));
+        }));
+        assert!(unwound.is_err());
+        assert!(named.is_empty());
+        assert_eq!((ffi::moves().0, ffi::live().0), (0, 0));
+    };
+    run_test_ex(
+        "",
+        STD_CONTAINER_TRACKED,
+        rs,
+        std_container_tracked_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A class `movable!` names whose move constructor is not `noexcept` fails
+/// the C++ build at the assertion naming it and the methods moving it.
+#[test]
+fn test_std_containers_move_in_throwing_move_fails_the_build() {
+    let hdr = indoc! {"
+        #include <list>
+        #include <map>
+        #include <memory>
+        class ThrowingMove {
+        public:
+            ThrowingMove() : v(0) {}
+            ThrowingMove(ThrowingMove&& other) : v(other.v) {}
+            int v;
+        };
+        inline std::unique_ptr<std::list<ThrowingMove>> make_list() { return std::unique_ptr<std::list<ThrowingMove>>(new std::list<ThrowingMove>()); }
+        inline std::unique_ptr<std::multimap<int, ThrowingMove>> make_shelves() { return std::unique_ptr<std::multimap<int, ThrowingMove>>(new std::multimap<int, ThrowingMove>()); }
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(
+            &["ThrowingMove", "make_list", "make_shelves"],
+            &[],
+            Some(quote! { movable!("ThrowingMove") }),
+        ),
+        None,
+        &[
+            "autocxx: movable! names ThrowingMove, which push_back and push_front move into the container, but its move constructor may throw or cannot be called",
+            "autocxx: movable! names ThrowingMove, which insert move into the container, but its move constructor may throw or cannot be called",
+        ],
+    );
+}
+
+/// A class element or mapped value is moved in only where `movable!` names
+/// it and the block binds it, each note saying what is missing; an allocator
+/// of its own withholds the pushes still. A `movable!` naming a class held
+/// only where its insertion is then withheld matches.
+#[test]
+fn test_std_containers_move_in_withheld() {
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <list>
+        #include <map>
+        struct Plain {
+            explicit Plain(int v) : v(v) {}
+            int v;
+        };
+        struct Loose {
+            int v;
+        };
+        struct Pooled {
+            int v;
+        };
+        template <typename T> struct PlainAllocator {
+            using value_type = T;
+            PlainAllocator() {}
+            template <typename U> PlainAllocator(const PlainAllocator<U>&) {}
+            T* allocate(std::size_t n) { return static_cast<T*>(::operator new(n * sizeof(T))); }
+            void deallocate(T* p, std::size_t) { ::operator delete(p); }
+        };
+        template <typename T, typename U>
+        bool operator==(const PlainAllocator<T>&, const PlainAllocator<U>&) { return true; }
+        template <typename T, typename U>
+        bool operator!=(const PlainAllocator<T>&, const PlainAllocator<U>&) { return false; }
+        class Odd {
+        public:
+            Odd() {}
+            std::list<Plain>& plains() { return plains_; }
+            std::multimap<int, Plain>& mapped() { return mapped_; }
+            std::list<Loose>& looses() { return looses_; }
+            std::list<Pooled, PlainAllocator<Pooled>>& pooled() { return pooled_; }
+        private:
+            std::list<Plain> plains_;
+            std::multimap<int, Plain> mapped_;
+            std::list<Loose> looses_;
+            std::list<Pooled, PlainAllocator<Pooled>> pooled_;
+        };
+        inline int plain_value(const Plain& p) { return p.v; }
+        inline int pooled_value(const Pooled& p) { return p.v; }
+    "};
+    let rs = quote! {
+        let mut odd = ffi::Odd::new().within_unique_ptr();
+        assert!(!odd.pin_mut().plains().pop_back());
+        odd.pin_mut().mapped().clear();
+        assert!(odd.pin_mut().looses().is_empty());
+        assert!(odd.pin_mut().pooled().is_empty());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["Odd", "plain_value", "pooled_value"],
+            &[],
+            Some(quote! {
+                movable!("Loose")
+                movable!("Pooled")
+            }),
+        ),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `push_back` for this type, because its element `Plain` is a class, which autocxx moves into the container from a UniquePtr only where a movable!(\\\"Plain\\\") directive states that it is nothrow move-constructible.".to_string(),
+                "autocxx has not generated `insert` for this type, because its mapped type `Plain` is a class, which autocxx moves into the container from a UniquePtr only where a movable!(\\\"Plain\\\") directive".to_string(),
+                "autocxx has not generated `push_front` for this type, because its element `Loose` is named by movable!, but nothing else in this block binds the class, and a container never binds one by itself: name it in generate!.".to_string(),
+                "autocxx has not generated `push_back` for this type, because its allocator PlainAllocator".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn push_back", 0)),
+            Box::new(RustTextCount("pub fn push_front", 0)),
+            Box::new(RustTextCount("pub fn insert", 0)),
+            Box::new(CppLineCount(&["is_nothrow_move_constructible"], 0)),
+        ])),
+        None,
+    );
+}
+
+/// A `movable!` naming nothing a bound map maps or a sequence or multimap
+/// holds is refused, a class only a `std::set` holds included: a set's
+/// element is its key, which nothing moves in.
+#[test]
+fn test_std_containers_unmatched_movable_is_refused() {
+    let hdr = indoc! {"
+        #include <list>
+        #include <memory>
+        #include <set>
+        struct Held {
+            int v;
+            bool operator<(const Held& other) const { return v < other.v; }
+        };
+        struct Keyed {
+            int v;
+            bool operator<(const Keyed& other) const { return v < other.v; }
+        };
+        inline std::unique_ptr<std::list<Held>> make_list() { return std::unique_ptr<std::list<Held>>(new std::list<Held>()); }
+        inline std::unique_ptr<std::set<Keyed>> make_set() { return std::unique_ptr<std::set<Keyed>>(new std::set<Keyed>()); }
+    "};
+    for request in ["Mispelt", "Keyed"] {
+        run_test_expect_fail_with_error_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(
+                &["Held", "Keyed", "make_list", "make_set"],
+                &[],
+                Some(quote! {
+                    movable!("Held")
+                    movable!(#request)
+                }),
+            ),
+            &format!("The 'movable' directive for '{request}' named no class autocxx found as the mapped type of a bound std::map or std::unordered_map, the element of a std::list, std::deque or std::forward_list or the mapped type of a std::multimap or std::unordered_multimap, so it permitted nothing."),
+        );
+    }
+}
+
+/// A list of a class one block generates and moves in, and another imports
+/// with `extern_cpp_type!`, naming it `movable!` too: the importing block
+/// knows nothing of the class's moves, so its pushes are withheld saying so,
+/// while its directive matches; nothing is defined twice.
+#[test]
+fn test_std_containers_move_in_two_blocks() {
+    let hdr = format!(
+        "{STD_CONTAINER_ITEM}{}",
+        indoc! {"
+            #include <list>
+            #include <memory>
+            inline std::unique_ptr<Item> make_item(int v) { return std::unique_ptr<Item>(new Item(v)); }
+            inline std::list<Item>* the_items() { static std::list<Item> l; return &l; }
+            inline std::list<Item>* items_one() { return the_items(); }
+            inline std::list<Item>* items_two() { return the_items(); }
+        "}
+    );
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        // First, so that its generated code is the one examined.
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Item", crate::ffi::Item)
+            generate!("items_two")
+            movable!("Item")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("items_one")
+            generate!("make_item")
+            generate!("value_of")
+            movable!("Item")
+        }
+        /// # Safety
+        ///
+        /// `p` points at a live object which C++ never moves and nothing
+        /// else uses while the result lives.
+        unsafe fn pinned<'a, T>(p: *mut T) -> ::core::pin::Pin<&'a mut T> {
+            // SAFETY: valid and unaliased by the caller's promise; a C++
+            // object behind a pointer is never moved by Rust.
+            unsafe { ::core::pin::Pin::new_unchecked(&mut *p) }
+        }
+        fn main() {
+            // SAFETY: each pointer is to a static, which each call uses alone.
+            unsafe {
+                pinned(ffi::items_one()).push_back(ffi::make_item(c_int(5)));
+                assert_eq!(pinned(ffi2::items_two()).len(), 1);
+                let first = pinned(ffi2::items_two()).into_ref().get_ref().iter().next().map(|item| ffi::value_of(item).0);
+                assert_eq!(first, Some(5));
+            }
+        }
+    };
+    do_run_test_manual(
+        "",
+        &hdr,
+        rs,
+        None,
+        Some(make_checks(vec![
+            Box::new(NoBridgeSymbolTwice),
+            make_string_finder(vec![
+                "autocxx has not generated `push_back` for this type, because its element `Item` is named by movable!, but autocxx cannot move it into the container: this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one.".to_string(),
+            ]),
+            Box::new(RustTextCount("pub fn push_back", 0)),
+        ])),
+    )
+    .unwrap();
+}
+
+/// Runs `rust` against a `std::list` of a movable class from `make_list`,
+/// and wants rustc to refuse it with `code`.
+fn assert_class_container_borrow_refused(rust: TokenStream, code: &str) {
+    let err = do_run_test(
+        "",
+        STD_CONTAINER_TRACKED,
+        rust,
+        std_container_tracked_directives(),
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        None,
+    )
+    .expect_err("safe code changed a container while a reference into it was live");
+    match err {
+        TestError::RsBuild(diagnostics) => assert!(
+            diagnostics.contains(code),
+            "expected rustc's {code}, but it said:\n{diagnostics}"
+        ),
+        other => panic!("expected a generated-Rust build failure, got {other:?}"),
+    }
+}
+
+/// A class cannot be moved into a sequence while an item iteration handed
+/// out is live.
+#[test]
+fn test_std_container_move_in_blocked_while_item_live() {
+    assert_class_container_borrow_refused(
+        quote! {
+            let mut list = ffi::make_list();
+            list.pin_mut().push_back(ffi::make_tracked(autocxx::c_int(0)));
+            let first = list.iter().next().unwrap();
+            list.pin_mut().push_back(ffi::make_tracked(autocxx::c_int(1)));
+            let _ = first.value();
+        },
+        "E0502",
+    );
+}
+
+/// A class cannot be moved into a multimap while what `get_all` returned is
+/// live.
+#[test]
+fn test_std_multimap_move_in_blocked_while_get_all_live() {
+    assert_class_container_borrow_refused(
+        quote! {
+            let mut shelves = ffi::make_shelves();
+            let mut ones = shelves.get_all(&autocxx::c_int(1));
+            shelves.pin_mut().insert(autocxx::c_int(1), ffi::make_tracked(autocxx::c_int(1)));
+            let _ = ones.next();
+        },
+        "E0502",
+    );
+}
+
+/// A class reached through an alias is moved in under `movable!` of the
+/// class's own name, whether the instantiation arrives completed or written
+/// through the alias.
+#[test]
+fn test_std_containers_move_in_through_an_alias() {
+    let hdr = indoc! {"
+        #include <list>
+        #include <map>
+        #include <memory>
+        namespace ns {
+        struct Item {
+            explicit Item(int v) : v(v) {}
+            int v;
+        };
+        using Alias = Item;
+        inline std::unique_ptr<Item> make_item(int v) { return std::unique_ptr<Item>(new Item(v)); }
+        inline std::unique_ptr<std::list<Alias>> make_list() { return std::unique_ptr<std::list<Alias>>(new std::list<Alias>()); }
+        inline std::unique_ptr<std::multimap<int, Alias>> make_shelves() { return std::unique_ptr<std::multimap<int, Alias>>(new std::multimap<int, Alias>()); }
+        inline int front_value(const std::list<Alias>& l) { return l.front().v; }
+        }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        let mut list = ffi::ns::make_list();
+        list.pin_mut().push_back(ffi::ns::make_item(c_int(3)));
+        assert_eq!(ffi::ns::front_value(&list).0, 3);
+        let mut shelves = ffi::ns::make_shelves();
+        shelves.pin_mut().insert(c_int(1), ffi::ns::make_item(c_int(4)));
+        assert_eq!(shelves.len(), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "ns::Item",
+                "ns::make_item",
+                "ns::make_list",
+                "ns::make_shelves",
+                "ns::front_value",
+            ],
+            &[],
+            Some(quote! { movable!("ns::Item") }),
+        ),
+        None,
+        Some(make_checks(vec![Box::new(CppLineCount(
+            &["autocxx: movable! names ns::Item, which"],
+            2,
+        ))])),
+        None,
     );
 }
