@@ -542,6 +542,8 @@ impl MapLookup {
         match self {
             Self::Withheld(refusal) => Err(refusal.clone()),
             Self::KeyUnsettled { .. } => unreachable!("settle_map_lookups settles every map"),
+            // Every method taking a key, where the container table keeps
+            // `contains` and `count`, which take `&Key` too.
             Self::Typed { .. }
                 if matches!(policy, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) =>
             {

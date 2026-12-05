@@ -823,8 +823,9 @@ const KEY_PRIMITIVES: &[&str] = &[
     "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize", "usize",
 ];
 
-/// autocxx's own integers a converted key may be: every one but `c_char`.
-const KEY_INTEGERS: &[&str] = &[
+/// The integers `std::os::raw` and `autocxx` name by their C++ type, but
+/// `c_char`.
+pub(crate) const C_INTEGERS: &[&str] = &[
     "c_schar",
     "c_uchar",
     "c_short",
@@ -872,7 +873,7 @@ fn key_kind(key: &Type) -> Option<KeyKind> {
         [primitive] if typ.path.leading_colon.is_none() && KEY_PRIMITIVES.contains(primitive) => {
             Some(KeyKind::FixedWidth)
         }
-        ["autocxx", integer] if KEY_INTEGERS.contains(integer) => Some(KeyKind::CInteger),
+        ["autocxx", integer] if C_INTEGERS.contains(integer) => Some(KeyKind::CInteger),
         ["cxx", "CxxString"] => Some(KeyKind::String),
         _ => None,
     }
@@ -1050,7 +1051,7 @@ fn spelled(ty: &Type) -> (&Type, String) {
 
 /// The type arguments of `ty`, if it is `std::<template>` with or without
 /// any.
-fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
+pub(crate) fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
     let Type::Path(typ) = ty else {
         return None;
     };
@@ -1064,7 +1065,15 @@ fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
     {
         return None;
     }
-    Some(match &typ.path.segments.last().map(|s| &s.arguments) {
+    Some(template_arguments(ty))
+}
+
+/// The type arguments of the last segment of `ty`.
+pub(crate) fn template_arguments(ty: &Type) -> Vec<&Type> {
+    let Type::Path(typ) = ty else {
+        return Vec::new();
+    };
+    match typ.path.segments.last().map(|s| &s.arguments) {
         Some(PathArguments::AngleBracketed(args)) => args
             .args
             .iter()
@@ -1074,7 +1083,7 @@ fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
             })
             .collect(),
         _ => Vec::new(),
-    })
+    }
 }
 
 /// Whether the allocator of `rs_definition`, an instantiation of
@@ -1128,7 +1137,7 @@ pub(crate) fn check_allocator(
 }
 
 /// Whether `ty` is the builtin `void`, not a class named `c_void`.
-fn is_void(ty: &Type) -> bool {
+pub(crate) fn is_void(ty: &Type) -> bool {
     matches!(ty, Type::Path(typ) if typ.qself.is_none()
         && typ.path.segments.iter().map(|s| s.ident.to_string()).eq(["std", "os", "raw", "c_void"]))
 }
