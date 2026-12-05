@@ -1,0 +1,104 @@
+Subject: Write an instantiation as a blob where an argument is written narrower
+
+A field holding an instantiation of a class template is written as the struct
+bindgen wrote for the template definition, given the instantiation's
+arguments. Where the layout tracker cannot lay that definition out from its
+members - a base class is enough to stop it - it takes the layout clang
+measured for the instantiation instead, on the grounds that the definition is
+the one clang instantiated and its width follows the arguments.
+
+It follows the arguments as C++ declared them, though, and the struct written
+follows them as Rust writes them. Those differ wherever a `replaces=`
+annotation stands a narrower type in for an argument.
+
+    struct Real { void* a; void* b; void* c; };
+    /** <div rustbindgen replaces="Real"></div> */
+    struct Stand { void* p; };
+    template <typename T> struct Base {};
+    template <typename T> struct Wrap : Base<T> { T v; };
+    struct A { Wrap<Real> w; int tail; };
+
+clang measures `Wrap<Real>` at twenty-four bytes and the field is written as
+`Wrap<Stand>`, eight. The tracker is told the field covered twenty-four, puts
+`tail` straight after it with no padding and closes the struct at sixteen
+bytes for the thirty-two C++ gives `A`. Every `A` crossing the boundary is
+truncated, and a caller who asks C++ to construct one in storage Rust sized
+gets it built past the end. Without the base the members are laid out, the
+field is measured at eight and `A` is padded correctly.
+
+So keep the measured layout only where every argument the definition takes is
+written as wide as clang measured it, and otherwise write the field as a blob
+of the measured layout, which is what a substituted template in the same
+position already gets. An argument with no measured layout has nothing to
+disagree with and is left as it was.
+
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -1933,8 +1933,11 @@ fn array_width(
+ /// measured. And a definition which takes none of the arguments is one Rust
+ /// struct standing for every instantiation of the template, which cannot be the
+ /// width of more than one of them. Everything else is the definition clang
+-/// instantiated, whose width follows the arguments, and is left measured as
+-/// clang measured the instantiation.
++/// instantiated, whose width follows the arguments. That is the width clang
++/// measured only where each argument the definition takes is written as wide as
++/// clang measured it: one a `replaces=` annotation stands a narrower type in for
++/// makes the written struct narrower too, by however much the definition holds
++/// of it, so that instantiation is written as a blob as well.
+ ///
+ /// The substitution is read off the definition's own annotation rather than off
+ /// the type ref which reaches it, because a type ref is resolved for other
+@@ -1993,10 +1996,53 @@ fn instantiation_width(
+         MemberWidth::Unknown if substituted || !takes_an_argument => {
+             WrittenWidth::Unestablished
+         }
++        MemberWidth::Unknown
++            if !arguments_written_as_measured(
++                ctx,
++                written.id(),
++                &arguments,
++                measuring,
++            ) =>
++        {
++            WrittenWidth::Unestablished
++        }
+         MemberWidth::Unknown => WrittenWidth::AsMeasured,
+     }
+ }
+ 
++/// Whether each argument the definition `written` takes is written as wide as
++/// clang measured it.
++///
++/// An argument clang measured nothing for has no width to disagree with, and
++/// is left as it was.
++fn arguments_written_as_measured(
++    ctx: &BindgenContext,
++    written: ItemId,
++    arguments: &[(TypeId, TypeId)],
++    measuring: &mut HashSet<ItemId>,
++) -> bool {
++    arguments
++        .iter()
++        .filter(|(param, _)| ctx.uses_template_parameter(written, *param))
++        .all(|(_, argument)| {
++            let Some(measured) = ctx.resolve_type(*argument).layout(ctx)
++            else {
++                return true;
++            };
++            let representation = field_representation(ctx, *argument);
++            let width = match written_width(ctx, representation, measuring) {
++                WrittenWidth::OfItsOwn(layout) => Some(layout),
++                WrittenWidth::AsMeasured => {
++                    representation.as_type().and_then(|ty| ty.layout(ctx))
++                }
++                WrittenWidth::Unestablished => None,
++            };
++            width.is_some_and(|width| {
++                width.size == measured.size && width.align == measured.align
++            })
++        })
++}
++
+ /// `written`, held to what a packed class gives a member of it.
+ ///
+ /// A packed class aligns each of its members to the smaller of the member's own
