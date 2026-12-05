@@ -810,9 +810,11 @@ pub(crate) enum CppFunctionBody {
         method: CppEffectiveName,
         receiver_mutability: ReceiverMutability,
     },
-    /// A call of the receiver's conversion function to `target`, through a
-    /// pointer to member function whose type is that function's own: target,
-    /// receiver constness and ref-qualifier. A cast to the target would not
+    /// A call of the receiver's conversion function to `target`, written
+    /// `receiver.operator target()`. The conversion-function-id names the
+    /// conversion functions to exactly that type, and the receiver, typed with
+    /// the constness the declaration has, selects the declaration among them
+    /// as the call any C++ caller writes would. A cast to the target would not
     /// do: it may pick a constructor of the target instead, and never calls a
     /// conversion function to the receiver's own class or to a base of it.
     ///
@@ -820,10 +822,7 @@ pub(crate) enum CppFunctionBody {
     /// global namespace, so nothing the class declares can stand in for one;
     /// see `conversion_names::globally_qualified`.
     ConversionFunctionCall {
-        class: QualifiedName,
         target: String,
-        receiver_mutability: ReceiverMutability,
-        lvalue_ref_qualified: bool,
     },
     /// A call to one member of an overload set a base declares, inherited by
     /// the receiver's class: through a pointer to member whose type is that
