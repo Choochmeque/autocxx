@@ -79093,11 +79093,11 @@ fn test_std_multimaps_insert() {
             std::multimap<std::string, int> by_name_;
             std::unordered_multimap<long, std::string> labels_;
         };
-        inline std::size_t label_bytes(const std::unordered_multimap<long, std::string>& m, long key) {
+        inline int label_bytes(const std::unordered_multimap<long, std::string>& m, long key) {
             std::size_t total = 0;
             auto range = m.equal_range(key);
             for (auto it = range.first; it != range.second; ++it) { total += it->second.size(); }
-            return total;
+            return static_cast<int>(total);
         }
     "};
     let rs = quote! {
@@ -79129,7 +79129,7 @@ fn test_std_multimaps_insert() {
         assert_eq!(a.to_str().unwrap(), "a");
         shelves.pin_mut().labels().insert(c_long(1), "x\0y");
         shelves.pin_mut().labels().insert(c_long(1), &a);
-        assert_eq!(ffi::label_bytes(shelves.pin_mut().labels().as_ref().get_ref(), c_long(1)), 4);
+        assert_eq!(ffi::label_bytes(shelves.pin_mut().labels().as_ref().get_ref(), c_long(1)).0, 4);
         let mut labels: Vec<Vec<u8>> = shelves
             .pin_mut()
             .labels()
@@ -79173,10 +79173,10 @@ fn test_std_multimaps_insert_string_pairs() {
             Names() {}
             std::multimap<std::string, std::string>& sorted() { return sorted_; }
             std::unordered_multimap<std::string, std::string>& hashed() { return hashed_; }
-            std::size_t sorted_bytes() const {
+            int sorted_bytes() const {
                 std::size_t total = 0;
                 for (const auto& entry : sorted_) { total += entry.first.size() + entry.second.size(); }
-                return total;
+                return static_cast<int>(total);
             }
         private:
             std::multimap<std::string, std::string> sorted_;
@@ -79195,7 +79195,7 @@ fn test_std_multimaps_insert_string_pairs() {
         assert_eq!(value.as_bytes(), b"v\0w");
         assert_eq!(names.pin_mut().sorted().count("k\0"), 4);
         assert_eq!(names.pin_mut().sorted().count("k"), 0);
-        assert_eq!(names.sorted_bytes(), 2 * 4 + 2 + 3 + 1 + 3);
+        assert_eq!(names.sorted_bytes().0, 2 * 4 + 2 + 3 + 1 + 3);
         let mut values: Vec<Vec<u8>> = names
             .pin_mut()
             .sorted()
