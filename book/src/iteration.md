@@ -153,9 +153,10 @@ for entry in inventory.by_shelf() {
 }
 ```
 
-A multimap is not a map here: it has no `get`, no insertion and no erasure,
-and its items are pairs rather than `(&K, &V)`. Iteration does not depend on
-the value class being bound in the block. Where it is not, the items have
+A multimap is not a map here: it has `contains` and `count` but no `get`, no
+insertion and no erasure. Its items are pairs rather than `(&K, &V)`.
+Iteration does not depend on the value class being bound in the block. Where
+it is not, the items have
 `first()` alone and the pair's documentation says how to get `second()`.
 
 ### Withheld iteration
@@ -207,6 +208,87 @@ method of that name. `std::forward_list`'s documentation says why it has no
 `len`. A `size_type` wider than `std::size_t`, which an allocator of your own
 may declare, is clamped to `usize::MAX`: no address space holds more
 elements than that.
+
+### Looking up a key
+
+The sets and the multimaps take a key whose type is `bool`, an integer type
+other than `char` or `std::string`:
+
+| Container | `contains` | `count` |
+|---|---|---|
+| `std::set`, `std::unordered_set` | yes | no |
+| `std::multiset`, `std::unordered_multiset` | yes | yes |
+| `std::multimap`, `std::unordered_multimap` | yes | yes |
+
+`contains(&key)` says whether an element has that key, through one `find`.
+`count(&key)` says how many do, through one `count`, which walks each of
+them; it is clamped as `len` is. A container holding each key at most once has
+`contains` alone, which says as much. A `std::string` key is any
+`autocxx::StringParam`: a `&CxxString` is looked up as it is, while a `&str` or
+`&String` has a `std::string` built from its bytes on each call, NUL bytes
+included. If allocating that string fails the process aborts. The key type is
+the one iteration hands a key out as, so a key read from `iter()`, or from a
+multimap entry's `first()`, can be passed straight back.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <map>
+#include <set>
+#include <string>
+class Item {
+public:
+    explicit Item(int id) : id_(id) {}
+    int id() const { return id_; }
+private:
+    int id_;
+};
+class Inventory {
+public:
+    Inventory() : tags_{\"red\", \"round\"} {
+        by_shelf_.emplace(3, Item(1));
+        by_shelf_.emplace(3, Item(2));
+    }
+    const std::set<std::string>& tags() const { return tags_; }
+    const std::multimap<int, Item>& by_shelf() const { return by_shelf_; }
+private:
+    std::set<std::string> tags_;
+    std::multimap<int, Item> by_shelf_;
+};",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Inventory")
+}
+
+fn main() {
+    let inventory = ffi::Inventory::new().within_unique_ptr();
+    assert!(inventory.tags().contains("red"));
+    assert!(!inventory.tags().contains("blue"));
+    assert!(inventory.by_shelf().contains(&c_int(3)));
+    assert_eq!(inventory.by_shelf().count(&c_int(3)), 2);
+    assert_eq!(inventory.by_shelf().count(&c_int(4)), 0);
+}
+}
+)
+```
+
+Neither method hands out a reference or reads an element, so neither depends
+on the element: the multimap above has them though `Item` is not bound in the
+block, and `safety!(unsafe_references_wrapped)` keeps them. They are withheld,
+with a note in the container's documentation as for `iter`, where:
+
+* the key is a class, an enum, a floating-point type, a pointer or `char`;
+* the comparator is not `std::less` of the key type, the hasher not
+  `std::hash` of it or the key equality not `std::equal_to` of it. That
+  includes the transparent `std::less<>` and `std::equal_to<>`. A template
+  argument left out is that default, which cannot throw for these keys;
+* a template argument is only declared, or the container cannot hold its
+  element, as for size;
+* the container's binding already has a method of that name.
 
 A typedef of a container, `using ItemSet = std::set<Item>;`, is a Rust type of
 its own and gets nothing by itself: name it in `iterable!` to walk it. A
