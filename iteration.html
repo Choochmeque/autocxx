@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-25d40839.js";
+            window.path_to_searchindex_js = "searchindex-0de3371f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -693,6 +693,10 @@ after the headers you include: <code>iterable!("ns::Inventory")</code>,
 <li>an instantiation of a class template;</li>
 <li>a typedef of a standard library container.</li>
 </ul>
+<p>It may also be the name a
+<a href="cpp_types.html#naming-an-instantiation-concrete"><code>concrete!</code></a> directive gives an
+instantiation: with <code>concrete!("Ring&lt;int&gt;", IntRing)</code>, <code>iterable!("IntRing")</code>
+is <code>iterable!("Ring&lt;int&gt;")</code>.</p>
 <p><code>begin</code> and <code>end</code> are called on a <code>const</code> range. autocxx uses member functions
 where the class has them, else free functions found by argument-dependent
 lookup with <code>std::begin</code> and <code>std::end</code> in scope. <code>end</code> may return a sentinel

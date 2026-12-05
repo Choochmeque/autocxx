@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-25d40839.js";
+            window.path_to_searchindex_js = "searchindex-0de3371f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -953,9 +953,9 @@ one. Two exceptions:</p>
 container is a Rust type of its own beside the one a signature spelling
 <code>std::pair&lt;std::string, Item&gt;</code> gets. An item of the container cannot be
 passed to a function taking the other, though both have their accessors;</li>
-<li>a pair a <code>concrete!</code> directive names gets <code>first()</code> and <code>second()</code> only
-where a signature reaches it as well: the directive spells the type as text
-and autocxx reads no members from it.</li>
+<li>a pair a <code>concrete!</code> directive names by its text, as <a href="#naming-an-instantiation-concrete">Naming an
+instantiation</a> lists, gets <code>first()</code> and
+<code>second()</code> only where a signature reaches it as well.</li>
 </ul>
 <p>An accessor is left out, never refused, where it cannot be generated. The pair
 stays as usable as it was and its documentation says what is missing and why:</p>
@@ -1008,14 +1008,11 @@ to make these types more useful, you might have to add extra C++ functions to
 extract data or otherwise deal with them.</p>
 <p>An instantiation with <code>begin</code> and <code>end</code> can also be walked from Rust: see
 <a href="#iterating-c-ranges">Iterating C++ ranges</a>.</p>
-<p>Usually, such concrete types are synthesized automatically because they’re
-parameters or return values from functions. Very rarely, you may
-want to synthesize them yourself - you can do this using the
+<h3 id="naming-an-instantiation-concrete"><a class="header" href="#naming-an-instantiation-concrete">Naming an instantiation: <code>concrete!</code></a></h3>
+<p>autocxx names each instantiation it binds after its C++ spelling:
+<code>Tea&lt;Tapioca&gt;</code> is <code>ffi::Tea_Tapioca_AutocxxConcrete</code>. A
 <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a>
-directive. As noted, though, these types are currently opaque and fairly
-useless without passing them back and forth to C++, so this is not a commonly
-used facility. It does, however, allow you to give a more descriptive name
-to the type in Rust:</p>
+directive gives one instantiation a name of your choosing:</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;string&gt;
 struct Tapioca {
@@ -1051,6 +1048,66 @@ fn main() {
     ffi::drink(&amp;nicer_than_it_sounds);
 }
 </code></pre>
+<p>The directive names a C++ type, not a spelling of one. autocxx asks clang
+which type the text names, so every signature using that type gets <code>ffi::Boba</code>
+however the header spells it: through a typedef of an argument, with default
+arguments written out or left off, <code>uint32_t</code> where the directive says
+<code>unsigned int</code>. The text may be a typedef of the instantiation, through any
+number of typedefs. The text has to be a type C++ can name at global scope after
+the headers the block includes; one which is not fails the block with an error
+naming the directive.</p>
+<p>The type keeps everything autocxx generates for that instantiation under the
+new name. A standard container iterates and has <code>len()</code>; a set or map has its
+lookups; a map has its whole surface, <code>new()</code> included; a <code>std::pair</code> has
+<code>first()</code> and <code>second()</code>. What autocxx generates beside the type follows the
+name: the iterator of <code>concrete!("std::set&lt;Item&gt;", ItemSet)</code> is
+<code>ffi::ItemSet_autocxx_iterator</code>. The type is generated even where no signature
+uses it, and so may be owned: it gets its <code>UniquePtr</code> support, a standard
+container’s included.</p>
+<p>Other instantiations of the same template keep the names autocxx gives them.</p>
+<p>A directive whose text autocxx cannot read argument by argument names its text
+instead, as every <code>concrete!</code> did before: the C++ typedef is that text, and a
+signature gets the type only where it spells it the same way. That is a class
+nested in an instantiation, such as <code>Outer&lt;int&gt;::Inner</code>; an instantiation with
+a non-type or template template argument or a parameter pack; one with an
+argument the headers only declare, or declare inside a class, a function or an
+unnamed namespace; one with an argument of a kind autocxx does not tell from
+others, such as a reference, a function type, <code>wchar_t</code>, <code>long double</code> or
+anything <code>volatile</code>; and a type autocxx binds as a <code>cxx</code> type, such as
+<code>std::vector&lt;int&gt;</code>, or through a <a href="#your-own-smart-pointers"><code>smart_pointer!</code></a>
+template. A directive naming one
+over an argument the headers only declare still gets its <code>UniquePtr</code> support,
+which the C++ compiler refuses if destroying the type needs the argument
+complete.</p>
+<p>These are refused, each with an error naming the directive:</p>
+<ul>
+<li>two directives naming one type, whatever their texts;</li>
+<li>a name the headers this block includes give a class, an enum, a typedef of
+another type, a function, a variable or a namespace at global scope. A
+typedef of the very type by the chosen name satisfies the directive
+instead: the type is reached by that name, as a Rust alias of the type
+autocxx names, which a <code>#[cxx::bridge]</code> of your own cannot import by it;</li>
+<li>for a type autocxx generates an iterator beside, a name whose iterator,
+<code>&lt;name&gt;_autocxx_iterator</code> or <code>&lt;name&gt;_autocxx_get_all_iterator</code>, is a name
+the headers or another directive use;</li>
+<li>an instantiation written through an alias template autocxx cannot see
+through.</li>
+</ul>
+<p>Naming a <code>std::pair</code> gives it <code>first()</code> and <code>second()</code> where it had none
+before, when no signature reached it. Those are methods of the type itself, so
+a call such as <code>pair.first()</code> reaches them before a method of the same name
+from a trait of your own; the trait’s still compiles, and is reached by its
+path: <code>MyTrait::first(&amp;pair)</code>.</p>
+<p>What other directives take for such a type:</p>
+<ul>
+<li><code>instantiable!</code> takes the directive’s text or the chosen name. Another
+spelling of the type names nothing. It has no effect on a standard
+container or any other instantiation autocxx names by all of its arguments;</li>
+<li><code>iterable!</code> takes the C++ spelling or the chosen name;</li>
+<li><code>block!</code> and <code>movable!</code> take C++ names only: <code>block!</code> a template’s or a
+class’s, <code>movable!</code> a map’s mapped class, which an instantiation is not;</li>
+<li><code>exclude_impls!</code> and <code>exclude_utilities!</code> apply to the whole block.</li>
+</ul>
 <h3 id="in-several-include_cpp-blocks"><a class="header" href="#in-several-include_cpp-blocks">In several <code>include_cpp!</code> blocks</a></h3>
 <p>Several <code>include_cpp!</code> blocks may each bind the same instantiation, by value,
 by reference or in a <code>UniquePtr</code>. So may they each bind the same holder: a
@@ -1066,6 +1123,7 @@ over an imported class keeps.</p>
 <p>A <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a>
 type is the exception. Its bridge names it by the name the directive gives it,
 so a <code>#[cxx::bridge]</code> of your own can declare <code>type Boba = crate::ffi::Boba;</code>.
+That holds for a type a signature reaches by any spelling.
 Write the directive in one block only: the same <code>concrete!</code> in two blocks
 defines the type’s support twice, which GNU ld, lld and the MSVC linker reject.
 Another block which reaches that instantiation without the directive binds a
@@ -1187,8 +1245,8 @@ be refused for: one <code>block!</code> names, one named by a Rust keyword or
 <li>a member template of a class;</li>
 <li>a partial specialization the header instantiates, which bindgen gives only
 an opaque blob;</li>
-<li>an instantiation of a template a <code>smart_pointer!</code> or <code>concrete!</code> directive
-names, which keeps the route that directive gives it.</li>
+<li>an instantiation of a template a <code>smart_pointer!</code> directive names, which
+keeps the route that directive gives it.</li>
 </ul>
 <h2 id="your-own-smart-pointers"><a class="header" href="#your-own-smart-pointers">Your own smart pointers</a></h2>
 <p>A class template which holds a pointer to its argument - <code>scoped_refptr&lt;T&gt;</code>,
@@ -2685,10 +2743,24 @@ it needs the enum generated in the map’s block, as does comparing enum keys.</
 then generates no <code>UniquePtr</code> or <code>CxxVector</code> support for any type. Its map
 hands out <code>ffi2::V</code>, a Rust type distinct from <code>ffi::V</code>.</p>
 <h3 id="concrete"><a class="header" href="#concrete"><code>concrete!</code></a></h3>
-<p>autocxx names map specializations itself and does not read
-<a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a> for
-them. <code>concrete!("std::map&lt;int, int&gt;", MapIntInt)</code> is an error which says so.
-Use the generated type, or a C++ <code>typedef</code> for the name you want.</p>
+<p><a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a> gives
+a map specialization a name of your choosing, which keeps the whole surface
+above. <code>concrete!("std::map&lt;int, Item&gt;", ItemsById)</code> names the map whether a
+signature spells it <code>std::map&lt;int32_t, Item&gt;</code> or writes out its comparator and
+allocator:</p>
+<pre><code class="language-rust ignore">include_cpp! {
+    #include "store.h"
+    safety!(unsafe_ffi)
+    generate!("Store")
+    concrete!("std::map&lt;int, Item&gt;", ItemsById)
+}
+
+let by_id: &amp;ffi::ItemsById = store.by_id();
+let item = by_id.get(&amp;c_int(2));
+let empty: cxx::UniquePtr&lt;ffi::ItemsById&gt; = ffi::ItemsById::new();</code></pre>
+<p>The iterator <code>iter</code> returns is <code>ffi::ItemsById_autocxx_iterator</code>. See
+<a href="#naming-an-instantiation-concrete">Naming an instantiation</a> for
+what else the directive does and refuses.</p>
 <h3 id="unsafe_references_wrapped"><a class="header" href="#unsafe_references_wrapped"><code>unsafe_references_wrapped</code></a></h3>
 <p>Under <code>safety!(unsafe_references_wrapped)</code> C++ references pass between Rust and
 C++ as <code>CppRef</code>. The methods taking a key take the key as a plain Rust
@@ -3202,6 +3274,10 @@ after the headers you include: <code>iterable!("ns::Inventory")</code>,
 <li>an instantiation of a class template;</li>
 <li>a typedef of a standard library container.</li>
 </ul>
+<p>It may also be the name a
+<a href="#naming-an-instantiation-concrete"><code>concrete!</code></a> directive gives an
+instantiation: with <code>concrete!("Ring&lt;int&gt;", IntRing)</code>, <code>iterable!("IntRing")</code>
+is <code>iterable!("Ring&lt;int&gt;")</code>.</p>
 <p><code>begin</code> and <code>end</code> are called on a <code>const</code> range. autocxx uses member functions
 where the class has them, else free functions found by argument-dependent
 lookup with <code>std::begin</code> and <code>std::end</code> in scope. <code>end</code> may return a sentinel

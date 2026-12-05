@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-25d40839.js";
+            window.path_to_searchindex_js = "searchindex-0de3371f.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -995,10 +995,24 @@ it needs the enum generated in the map’s block, as does comparing enum keys.</
 then generates no <code>UniquePtr</code> or <code>CxxVector</code> support for any type. Its map
 hands out <code>ffi2::V</code>, a Rust type distinct from <code>ffi::V</code>.</p>
 <h3 id="concrete"><a class="header" href="#concrete"><code>concrete!</code></a></h3>
-<p>autocxx names map specializations itself and does not read
-<a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a> for
-them. <code>concrete!("std::map&lt;int, int&gt;", MapIntInt)</code> is an error which says so.
-Use the generated type, or a C++ <code>typedef</code> for the name you want.</p>
+<p><a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a> gives
+a map specialization a name of your choosing, which keeps the whole surface
+above. <code>concrete!("std::map&lt;int, Item&gt;", ItemsById)</code> names the map whether a
+signature spells it <code>std::map&lt;int32_t, Item&gt;</code> or writes out its comparator and
+allocator:</p>
+<pre><code class="language-rust ignore">include_cpp! {
+    #include "store.h"
+    safety!(unsafe_ffi)
+    generate!("Store")
+    concrete!("std::map&lt;int, Item&gt;", ItemsById)
+}
+
+let by_id: &amp;ffi::ItemsById = store.by_id();
+let item = by_id.get(&amp;c_int(2));
+let empty: cxx::UniquePtr&lt;ffi::ItemsById&gt; = ffi::ItemsById::new();</code></pre>
+<p>The iterator <code>iter</code> returns is <code>ffi::ItemsById_autocxx_iterator</code>. See
+<a href="cpp_types.html#naming-an-instantiation-concrete">Naming an instantiation</a> for
+what else the directive does and refuses.</p>
 <h3 id="unsafe_references_wrapped"><a class="header" href="#unsafe_references_wrapped"><code>unsafe_references_wrapped</code></a></h3>
 <p>Under <code>safety!(unsafe_references_wrapped)</code> C++ references pass between Rust and
 C++ as <code>CppRef</code>. The methods taking a key take the key as a plain Rust
