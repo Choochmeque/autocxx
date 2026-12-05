@@ -35606,6 +35606,147 @@ fn test_instantiation_of_substituted_argument_does_not_shrink_its_class() {
     );
 }
 
+/// A class holding an instantiation of a template with a base is sized in Rust
+/// the way C++ sizes it where the template's own members, rather than its
+/// arguments, are written narrower than C++ declares them.
+///
+/// The base stops the arithmetic and the instantiation was measured as clang
+/// measured it, although the struct written for the template holds the
+/// substitute where C++ holds the wider type. One row for a member of the
+/// template itself, one for a member of its base, one for an array of the
+/// wider type, one for an argument of a nested instantiation, one for an
+/// argument of an instantiation nested in that and two for a stand-in wider
+/// than the type it replaces; the plain row writes nothing narrower and stays a
+/// typed field.
+#[test]
+fn test_instantiation_with_narrower_member_does_not_shrink_its_class() {
+    struct PlainMembersStayTyped;
+    impl CodeCheckerFns for PlainMembersStayTyped {
+        fn check_rust(&self, rs: syn::File) -> Result<(), TestError> {
+            let text = quote::quote!(#rs).to_string();
+            if !text.contains("m : root :: fx_PlainWrap < u64 >") {
+                return Err(TestError::RsCodeExaminationFail(
+                    "an instantiation with no narrower member was not written as its own type"
+                        .into(),
+                ));
+            }
+            Ok(())
+        }
+    }
+    let hdr = indoc! {"
+        #include <cstddef>
+        #include <cstdint>
+        struct fx_Real { uint64_t a; uint64_t b; uint64_t c; };
+        /** <div rustbindgen replaces=\"fx_Real\"></div> */
+        struct fx_Stand { void* p; };
+        template <typename T> struct fx_NoMembers {};
+        template <typename T> struct fx_Wrap : fx_NoMembers<T> { fx_Real v; T t; };
+        template <typename T> struct fx_RealBase { fx_Real r; };
+        template <typename T> struct fx_BaseWrap : fx_RealBase<T> { T t; };
+        template <typename T> struct fx_ArrayWrap : fx_NoMembers<T> { fx_Real v[2]; T t; };
+        template <typename T> struct fx_PlainWrap : fx_NoMembers<T> { uint64_t v; T t; };
+        template <typename A, typename B> struct fx_Pair2 { A a; B b; };
+        template <typename T> struct fx_NestedWrap : fx_NoMembers<T> { fx_Pair2<T, fx_Real> v; };
+        template <typename T> struct fx_DeepWrap : fx_NoMembers<T> {
+            fx_Pair2<T, fx_Pair2<T, fx_Real>> v;
+        };
+        struct fx_Small { uint32_t s; };
+        /** <div rustbindgen replaces=\"fx_Small\"></div> */
+        struct fx_Large { uint64_t a; uint64_t b; uint64_t c; };
+        template <typename T> struct fx_WideWrap : fx_NoMembers<T> { fx_Small v; T t; };
+        template <typename T> struct fx_WideNestedWrap : fx_NoMembers<T> { fx_Pair2<T, fx_Small> v; };
+        // The member first, so the bytes to account for are in front of
+        // another member rather than at the end.
+        struct fx_HoldsWrap { fx_Wrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsBaseWrap { fx_BaseWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsArrayWrap { fx_ArrayWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsPlainWrap { uint32_t n; fx_PlainWrap<uint64_t> m; };
+        struct fx_HoldsNestedWrap { fx_NestedWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsDeepWrap { fx_DeepWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsWideWrap { fx_WideWrap<uint64_t> m; uint32_t n; };
+        struct fx_HoldsWideNestedWrap { fx_WideNestedWrap<uint64_t> m; uint32_t n; };
+        inline size_t fx_size(size_t which) {
+            switch (which) {
+                case 0: return sizeof(fx_HoldsWrap);
+                case 1: return sizeof(fx_HoldsBaseWrap);
+                case 2: return sizeof(fx_HoldsArrayWrap);
+                case 3: return sizeof(fx_HoldsPlainWrap);
+                case 4: return sizeof(fx_HoldsNestedWrap);
+                case 5: return sizeof(fx_HoldsDeepWrap);
+                case 6: return sizeof(fx_HoldsWideWrap);
+                default: return sizeof(fx_HoldsWideNestedWrap);
+            }
+        }
+        inline size_t fx_align(size_t which) {
+            switch (which) {
+                case 0: return alignof(fx_HoldsWrap);
+                case 1: return alignof(fx_HoldsBaseWrap);
+                case 2: return alignof(fx_HoldsArrayWrap);
+                case 3: return alignof(fx_HoldsPlainWrap);
+                case 4: return alignof(fx_HoldsNestedWrap);
+                case 5: return alignof(fx_HoldsDeepWrap);
+                case 6: return alignof(fx_HoldsWideWrap);
+                default: return alignof(fx_HoldsWideNestedWrap);
+            }
+        }
+    "};
+    let rs = quote! {
+        let mut report = String::new();
+        macro_rules! check {
+            ($which:expr, $class:ty, $name:literal) => {
+                let (rust_size, cpp_size) =
+                    (std::mem::size_of::<$class>(), ffi::fx_size($which));
+                let (rust_align, cpp_align) =
+                    (std::mem::align_of::<$class>(), ffi::fx_align($which));
+                if rust_size != cpp_size || rust_align != cpp_align {
+                    report.push_str(&format!(
+                        "\n{}: Rust {}/{}, C++ {}/{} (size/align)",
+                        $name, rust_size, rust_align, cpp_size, cpp_align
+                    ));
+                }
+            };
+        }
+        check!(0, ffi::fx_HoldsWrap, "a narrower member of the template");
+        check!(1, ffi::fx_HoldsBaseWrap, "a narrower member of its base");
+        check!(2, ffi::fx_HoldsArrayWrap, "an array of the narrower member");
+        check!(3, ffi::fx_HoldsPlainWrap, "no narrower member");
+        check!(4, ffi::fx_HoldsNestedWrap, "a narrower argument of a nested instantiation");
+        check!(5, ffi::fx_HoldsDeepWrap, "a narrower argument nested two deep");
+        check!(6, ffi::fx_HoldsWideWrap, "a wider member of the template");
+        check!(7, ffi::fx_HoldsWideNestedWrap, "a wider argument of a nested instantiation");
+        assert!(
+            report.is_empty(),
+            "Rust's idea of a class holding an instantiation with a narrower member disagrees with C++:{report}"
+        );
+        // Placement construction into Rust-provided storage of that size.
+        let _ = ffi::fx_HoldsWrap::new().within_box();
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "fx_HoldsWrap",
+                "fx_HoldsBaseWrap",
+                "fx_HoldsArrayWrap",
+                "fx_HoldsPlainWrap",
+                "fx_HoldsNestedWrap",
+                "fx_HoldsDeepWrap",
+                "fx_HoldsWideWrap",
+                "fx_HoldsWideNestedWrap",
+                "fx_size",
+                "fx_align",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(Box::new(PlainMembersStayTyped)),
+        None,
+    );
+}
+
 /// A class template whose nested class holds an array of a member typedef
 /// generates Rust which compiles, and a class holding an instantiation of it is
 /// sized as C++ sizes it.
@@ -58138,6 +58279,32 @@ fn test_c_long_and_c_ushort_vectors() {
     run_test("", hdr, rs, &["fx_give_longs", "fx_give_ushorts"], &[]);
 }
 
+/// The C integer newtypes returned from C++ compute and compare without
+/// reaching for the wrapped integer; a literal is compared through `into()`.
+#[test]
+fn test_c_integer_arithmetic_on_returned_values() {
+    let hdr = indoc! {"
+        inline int fx_f() { return 30; }
+        inline int fx_g() { return 12; }
+        inline long fx_big() { return 1000; }
+        inline unsigned int fx_mask() { return 0xF0u; }
+    "};
+    let rs = quote! {
+        let sum = ffi::fx_f() + ffi::fx_g();
+        assert_eq!(sum, 42.into());
+        assert!(ffi::fx_f() > ffi::fx_g());
+        assert!(ffi::fx_g() < 13.into());
+        assert_eq!(sum.0, 42);
+        let mut total = ffi::fx_big();
+        total -= autocxx::c_long::from(1);
+        assert_eq!(total * autocxx::c_long::from(2), 1998.into());
+        assert_eq!(-ffi::fx_g(), (-12).into());
+        assert_eq!(ffi::fx_mask() >> 4, 0xF.into());
+        assert_eq!(ffi::fx_mask() & autocxx::c_uint(0x30), 0x30.into());
+    };
+    run_test("", hdr, rs, &["fx_f", "fx_g", "fx_big", "fx_mask"], &[]);
+}
+
 /// The C++ used by the two `extern_cpp_type!`-with-a-nested-type tests below.
 const NESTED_EXTERN_TYPE_HDR: &str = indoc! {"
     #include <cstdint>
@@ -68231,8 +68398,8 @@ fn test_block_functions_leaves_no_subclass_items() {
 /// autocxx numbers overloads `get`, `get1`, `get2`, and the generated code
 /// says nothing about which C++ declaration each one came from - the book's
 /// own verdict is that this is "essentially awful without rust-analyzer IDE
-/// support", and an IDE shows doc comments. So each renamed function carries
-/// one naming the C++ declaration behind it.
+/// support", and an IDE shows doc comments. So each overload carries one
+/// giving the C++ signature behind it, and a numbered one its position too.
 #[test]
 fn test_numbered_overloads_say_which_cpp_declaration_they_are() {
     let hdr = indoc! {"
@@ -68257,23 +68424,23 @@ fn test_numbered_overloads_say_which_cpp_declaration_they_are() {
         None,
         Some(make_checks(vec![
             make_string_finder(vec![
-                "\" C++: `get`, declaration 2 of that name, counting in the order autocxx met them.\""
+                "\" C++: overload `get() const`.\"".to_string(),
+                "\" C++: overload `get(uint32_t) const`, declaration 2 of that name, counting in the order autocxx met them.\""
                     .to_string(),
-                "\" C++: `get`, declaration 3 of that name, counting in the order autocxx met them.\""
+                "\" C++: overload `get(uint32_t, uint32_t) const`, declaration 3 of that name, counting in the order autocxx met them.\""
                     .to_string(),
             ]),
-            // The first `get` keeps its C++ name, so there is nothing to say
-            // about it and nothing is said.
-            make_string_absence_finder(vec![
-                "\" C++: `get`, declaration 1 of that name".to_string()
-            ]),
+            // The first `get` keeps its C++ name, so it has no number to
+            // explain.
+            make_string_absence_finder(vec!["declaration 1 of that name".to_string()]),
         ])),
         None,
     );
 }
 
 /// Constructors are numbered in the same way and lose even the C++ name doing
-/// it: nothing in `new1` says which `Thing(..)` it calls.
+/// it: nothing in `new1` says which `Thing(..)` it calls. Each carries its
+/// signature.
 #[test]
 fn test_numbered_constructors_say_which_cpp_declaration_they_are() {
     let hdr = indoc! {"
@@ -68300,10 +68467,11 @@ fn test_numbered_constructors_say_which_cpp_declaration_they_are() {
         None,
         Some(make_checks(vec![
             make_string_finder(vec![
-                "\" C++: constructor 2 of `Thing`, counting in the order autocxx met them.\""
+                "\" C++: constructor `Thing()`.\"".to_string(),
+                "\" C++: constructor `Thing(uint32_t)`, constructor 2 of `Thing`, counting in the order autocxx met them.\""
                     .to_string(),
             ]),
-            // A lone `new` would be the only constructor there is, and the
+            // `new` keeps its name and has no number to explain, and the
             // implicit copy and move constructors autocxx synthesizes have no
             // C++ declaration to point at.
             make_string_absence_finder(vec!["\" C++: constructor 1 of".to_string()]),
@@ -68374,6 +68542,87 @@ fn test_keyword_rename_colliding_with_a_genuine_name_is_not_called_an_overload()
                 "of that name".to_string(),
                 "\" C++: constructor".to_string(),
             ]),
+        ])),
+        None,
+    );
+}
+
+/// Every member of an overload set says which C++ signature it binds, the one
+/// which kept its name included: free functions, methods, static methods and
+/// constructors, through a const and a mutable reference, a pointer and an
+/// rvalue reference.
+#[test]
+fn test_overloads_say_which_cpp_signature_they_bind() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Key { uint32_t k; };
+        class Finder {
+        public:
+            Finder() : a(0) {}
+            Finder(uint32_t x) : a(x) {}
+            uint32_t find(const Key& key) const { return key.k + a; }
+            uint32_t find(const Key& key, uint32_t extra) const { return key.k + extra; }
+            uint32_t find(Key* key) { return key->k; }
+            uint32_t find(Key&& key) { return key.k; }
+            static uint32_t make(uint32_t x) { return x; }
+            static uint32_t make(uint32_t x, int32_t y) { return x + static_cast<uint32_t>(y); }
+            uint32_t single() const { return a; }
+        private:
+            uint32_t a;
+        };
+        namespace ns {
+        inline uint32_t combine(uint32_t x) { return x; }
+        inline uint32_t combine(const Key& key, double scale) {
+            return static_cast<uint32_t>(key.k * scale);
+        }
+        }
+    "};
+    let doc = |text: &str| format!("\" C++: {text}\"");
+    let numbered = |text: &str, position: &str| {
+        format!("\" C++: {text}, {position}, counting in the order autocxx met them.\"")
+    };
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let f = ffi::Finder::new1(1).within_unique_ptr();
+            assert_eq!(f.single(), 1);
+            assert_eq!(ffi::Finder::make1(2, 3), 5);
+            assert_eq!(ffi::ns::combine(4), 4);
+        },
+        quote! {
+            generate!("Finder")
+            generate!("Key")
+            generate!("ns::combine")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                doc("constructor `Finder()`."),
+                numbered(
+                    "constructor `Finder(uint32_t)`",
+                    "constructor 2 of `Finder`",
+                ),
+                doc("overload `find(const Key&) const`."),
+                numbered(
+                    "overload `find(const Key&, uint32_t) const`",
+                    "declaration 2 of that name",
+                ),
+                numbered("overload `find(Key*)`", "declaration 3 of that name"),
+                numbered("overload `find(Key&&)`", "declaration 4 of that name"),
+                doc("overload `make(uint32_t)`."),
+                numbered(
+                    "overload `make(uint32_t, int32_t)`",
+                    "declaration 2 of that name",
+                ),
+                doc("overload `combine(uint32_t)`."),
+                numbered(
+                    "overload `combine(const Key&, double)`",
+                    "declaration 2 of that name",
+                ),
+            ]),
+            // A function C++ declares once has nothing to tell apart.
+            make_string_absence_finder(vec!["`single".to_string()]),
         ])),
         None,
     );

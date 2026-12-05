@@ -33,6 +33,15 @@ wraps, so `println!("{}", ffi::some_count())` works without reaching for `.0`.
 A character type such as `c_uchar` prints its value as a number, which is what
 the wrapped type is.
 
+The integer newtypes also compute and compare as the integer they wrap, so
+values returned from C++ need no `.0` there either: `ffi::f() + ffi::g()`,
+`count -= c_int(1)`, `flags & c_uint(0x30)`, `mask >> 4` and `-delta` all work,
+as do `==`, `<` and `sort()` between two of them. Comparing with a plain
+integer is written `ffi::count() > 3.into()` or `ffi::count().0 > 3`. An operator does exactly what the wrapped
+integer's does, so overflow panics in a debug build and wraps in a release one.
+Every integer newtype here has them, including the fixed-width ones below;
+`c_uchar` and the character types further down do not.
+
 ## Inside a `unique_ptr`
 
 `cxx` will not put one of its own integer types inside a `UniquePtr`, so a

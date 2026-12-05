@@ -1642,6 +1642,28 @@ impl<'a> TypeConverter<'a> {
         Ok(())
     }
 
+    /// How C++ spells a parameter declared as the type converted to
+    /// `annotated`, for documentation. `None` where the converted type no
+    /// longer says: a `volatile` Rust has no spelling for, or a subclass
+    /// holder.
+    pub(crate) fn parameter_spelling(&self, annotated: &Annotated<Box<Type>>) -> Option<String> {
+        if annotated.has_volatile_pointee
+            || annotated.unwritten_volatile != UnwrittenVolatile::Nowhere
+        {
+            return None;
+        }
+        match (&annotated.kind, annotated.ty.as_ref()) {
+            (TypeKind::SubclassHolder(_), _) => None,
+            (TypeKind::RValueReference, Type::Ptr(ptr)) => self
+                .original_name_map
+                .pointee_to_cpp(&ptr.elem, ptr_is_mut(&ptr.mutability))
+                .ok()
+                .map(|pointee| format!("{pointee}&&")),
+            (TypeKind::RValueReference, _) => None,
+            (_, ty) => self.original_name_map.type_to_cpp(ty).ok(),
+        }
+    }
+
     /// Whether `name` is a concrete type made for a completed specialization.
     pub(crate) fn is_canonical_specialization(&self, name: &QualifiedName) -> bool {
         self.canonical_specializations.contains_key(name)

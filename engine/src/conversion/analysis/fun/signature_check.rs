@@ -156,15 +156,22 @@ pub(super) fn bindgen_declaration_counts<'a>(
         let Some(cpp_name) = name.cpp_name_if_present() else {
             continue;
         };
-        let scope = match receiver_class(fun) {
-            Some(class) => DeclarationScope::Class(class),
-            None => DeclarationScope::Namespace(name.name.get_namespace().clone()),
-        };
         *counts
-            .entry((scope, cpp_name.for_validation().to_string()))
+            .entry((
+                declaration_scope(name, fun),
+                cpp_name.for_validation().to_string(),
+            ))
             .or_default() += 1;
     }
     counts
+}
+
+/// Where `fun` is declared, as [`bindgen_declaration_counts`] keys it.
+pub(super) fn declaration_scope(name: &ApiName, fun: &FuncToConvert) -> DeclarationScope {
+    match receiver_class(fun) {
+        Some(class) => DeclarationScope::Class(class),
+        None => DeclarationScope::Namespace(name.name.get_namespace().clone()),
+    }
 }
 
 /// The class a method is declared in: its `this`, or for a static method the
