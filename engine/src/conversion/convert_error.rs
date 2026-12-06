@@ -384,6 +384,12 @@ pub enum ConvertErrorFromCpp {
     DestructorInaccessible,
     #[error("This function {} {} by value. The destructor of {} is private, protected or deleted, and C++ destroys a value passed or returned in the code making the call, so it will not let the generated code make it. {} can still be reached through a reference or pointer obtained from C++.", if *.returned { "returns" } else { "takes" }, .ty, .ty, .ty)]
     ValueOfUndestroyable { ty: String, returned: bool },
+    #[error("This function {} {} by value. It holds {}, which C++ gives no destructor anyone may call, and C++ destroys a value passed or returned in the code making the call, so it will not let the generated code make it. {} can still be reached through a reference or pointer obtained from C++.", if *.returned { "returns" } else { "takes" }, .ty, .part, .ty)]
+    ValueHoldingUndestroyable {
+        ty: String,
+        part: String,
+        returned: bool,
+    },
     #[error("autocxx does not know how to generate bindings to operator=")]
     AssignmentOperator,
     #[error("This function was marked =delete")]
