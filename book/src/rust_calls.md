@@ -529,9 +529,9 @@ What a function pointer's signature may have is what a closure passed as a
 `std::function` may have, plus `noexcept`, with these refused, each with a
 note saying which part is the problem:
 
-* a `noexcept(expr)` autocxx cannot read the value of: any one before C++17,
-  and from C++17 one which evaluates to `false`, which cannot be told from
-  one before C++17. Write `noexcept`, or leave it out;
+* before C++17, a `noexcept(expr)` other than a literal `noexcept(true)` or
+  `noexcept(false)`, whose value autocxx cannot read there. From C++17 every
+  exception specification is read;
 * plain `char` by value: whether it is signed is a compiler option Rust
   cannot see, and the caller widens it to a register by that answer.
   `signed char`, `unsigned char` and pointers to `char` are fine;
