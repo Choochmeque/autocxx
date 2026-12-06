@@ -5071,11 +5071,13 @@ fn exception_enum_impl(
         let values: Vec<Expr> = copied
             .variants
             .iter()
-            .map(|variant| enumerator_value(&parse_quote! { Self::#variant }, copied.construction))
+            .map(|variant| {
+                enumerator_integer(&parse_quote! { Self::#variant }, copied.construction, &repr)
+            })
             .collect();
         let arms = copied.variants.iter().zip(&values).map(|(variant, value)| {
             quote! {
-                raw if raw == #value as ::core::primitive::#repr => {
+                raw if raw == #value => {
                     ::core::option::Option::Some(Self::#variant)
                 }
             }
@@ -5085,7 +5087,7 @@ fn exception_enum_impl(
                 // SAFETY: `copy` points at the thrown value, which the holder
                 // need not align as Rust would. Reading it changes nothing.
                 #read_raw
-                false #(|| raw == #values as ::core::primitive::#repr)*
+                false #(|| raw == #values)*
             },
             quote! {
                 // SAFETY: `copy` points at the thrown value, which the holder
@@ -5107,7 +5109,7 @@ fn exception_enum_impl(
                 // SAFETY: `copy` points at the thrown value, which the holder
                 // need not align as Rust would.
                 #read_raw
-                ::core::option::Option::Some(Self { 0: raw as _ })
+                ::core::option::Option::Some(Self { 0: ::core::convert::From::from(raw) })
             },
         )
     };
@@ -5152,10 +5154,10 @@ fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
     if copied.construction == EnumConstruction::Unchecked {
         // A struct expression, unlike a call, also reaches through an alias.
         return match ty_path {
-            Some(path) => parse_quote! { #path { 0: #raw as _ } },
+            Some(path) => parse_quote! { #path { 0: ::core::convert::From::from(#raw) } },
             None => parse_quote! {{
                 type Enum = #ty;
-                Enum { 0: #raw as _ }
+                Enum { 0: ::core::convert::From::from(#raw) }
             }},
         };
     }
@@ -5168,8 +5170,8 @@ fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
             }
             None => parse_quote! { <#ty>::#variant },
         };
-        let value = enumerator_value(&path, copied.construction);
-        quote! { #raw if #raw == #value as ::core::primitive::#repr => #path, }
+        let value = enumerator_integer(&path, copied.construction, &repr);
+        quote! { #raw if #raw == #value => #path, }
     });
     let message = format!(
         "C++ stored {{}} in a `{}`, which is not one of its enumerators",
@@ -5183,14 +5185,15 @@ fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
     }
 }
 
-/// The value of the enumerator `path` names, to be cast to an integer: a Rust
-/// enum's variant itself, a newtype's field.
-fn enumerator_value(path: &Expr, construction: EnumConstruction) -> Expr {
+/// The enumerator `path` names as the integer `repr`: a Rust enum's variant
+/// cast, a newtype's field converted, which a character type's newtype field
+/// cannot be cast from.
+fn enumerator_integer(path: &Expr, construction: EnumConstruction, repr: &Ident) -> Expr {
     match construction {
-        EnumConstruction::Variants => path.clone(),
-        EnumConstruction::CheckedConstants | EnumConstruction::Unchecked => {
-            parse_quote! { #path.0 }
-        }
+        EnumConstruction::Variants => parse_quote! { #path as ::core::primitive::#repr },
+        EnumConstruction::CheckedConstants | EnumConstruction::Unchecked => parse_quote! {
+            <::core::primitive::#repr as ::core::convert::From<_>>::from(#path.0)
+        },
     }
 }
 
