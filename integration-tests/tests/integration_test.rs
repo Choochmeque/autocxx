@@ -60588,9 +60588,9 @@ fn test_closure_unsupported_shapes_are_refused() {
 }
 
 /// A closure is handed only values valid for every bit pattern C++ can
-/// pass, or opaque classes: an enum, whose Rust type allows only its
-/// enumerators, is refused by value and by reference, and so is a type which
-/// is only named like a scalar.
+/// pass, or opaque classes: a native Rust enum, whose Rust type allows only
+/// its enumerators, is refused by value and by reference, as is an enum over
+/// `bool`, and so is a type which is only named like a scalar.
 #[test]
 fn test_closure_enum_and_lookalike_arguments_are_refused() {
     let hdr = indoc! {"
@@ -60599,9 +60599,12 @@ fn test_closure_enum_and_lookalike_arguments_are_refused() {
         namespace demo {
         enum class E : unsigned { A = 0 };
         enum class c_int : unsigned { A = 0 };
+        enum class Flag : bool { No = false };
         struct u32 { uint32_t v; };
         inline void enum_reference(std::function<void(const E&)> f) { f(static_cast<E>(1)); }
         inline void enum_value(std::function<void(E)> f) { (void)f; }
+        inline void bool_enum_value(std::function<void(Flag)> f) { (void)f; }
+        inline void bool_enum_reference(std::function<void(const Flag&)> f) { (void)f; }
         inline void enum_named_c_int(std::function<void(c_int)> f) { (void)f; }
         inline void enum_named_c_int_returned(std::function<c_int()> f) { (void)f; }
         inline void class_named_u32(std::function<void(u32)> f) { (void)f; }
@@ -60613,6 +60616,11 @@ fn test_closure_enum_and_lookalike_arguments_are_refused() {
     for (function, expected) in [
         ("enum_reference", "parameter 1 refers to an enum"),
         ("enum_value", "parameter 1 takes a class or enum by value"),
+        (
+            "bool_enum_value",
+            "parameter 1 takes a class or enum by value",
+        ),
+        ("bool_enum_reference", "parameter 1 refers to an enum"),
         (
             "enum_named_c_int",
             "parameter 1 takes a class or enum by value",
@@ -60639,40 +60647,53 @@ fn test_closure_enum_and_lookalike_arguments_are_refused() {
             "",
             hdr,
             quote! {},
-            directives_from_lists(&[&format!("demo::{function}")], &[], None),
+            directives_from_lists(
+                &[&format!("demo::{function}")],
+                &[],
+                Some(quote! { enum_style!(RustifiedEnum, "demo::E", "demo::c_int") }),
+            ),
             None,
             &[expected],
         );
     }
 }
 
-/// An enum styled as a newtype is still an enum to a closure: refused by
-/// reference and by value.
+/// A closure takes and returns an enum by value, and takes one by `const`
+/// reference, a value no enumerator names included; so does a `std::function`
+/// called from Rust.
 #[test]
-fn test_closure_newtype_styled_enum_arguments_are_refused() {
+fn test_closure_and_function_value_enum_arguments_and_returns() {
     let hdr = indoc! {"
+        #include <cstdint>
         #include <functional>
-        enum class E : unsigned { A = 0 };
-        inline void enum_reference(std::function<void(const E&)> f) { f(E::A); }
-        inline void enum_value(std::function<void(E)> f) { f(E::A); }
+        enum class Hue : int32_t { Red = 0, Blue = 1 };
+        inline int32_t by_value(std::function<Hue(Hue)> f) {
+            return static_cast<int32_t>(f(static_cast<Hue>(42)));
+        }
+        inline int32_t by_reference(std::function<int32_t(const Hue&)> f) {
+            Hue hue = static_cast<Hue>(43);
+            return f(hue);
+        }
+        inline std::function<Hue(Hue)> next_hue() {
+            return [](Hue hue) { return static_cast<Hue>(static_cast<int32_t>(hue) + 1); };
+        }
+        inline std::function<int32_t(const Hue&)> hue_value() {
+            return [](const Hue& hue) { return static_cast<int32_t>(hue); };
+        }
     "};
-    for (function, expected) in [
-        ("enum_reference", "parameter 1 refers to an enum"),
-        ("enum_value", "parameter 1 takes a class or enum by value"),
-    ] {
-        run_test_expect_fail_with_errors_ex(
-            "",
-            hdr,
-            quote! {},
-            directives_from_lists(
-                &[function],
-                &[],
-                Some(quote! { enum_style!(NewtypeEnum, "E") }),
-            ),
-            None,
-            &[expected],
-        );
-    }
+    let rs = quote! {
+        assert_eq!(ffi::by_value(|hue| ffi::Hue(hue.0 + 1)), 43);
+        assert_eq!(ffi::by_reference(|hue| hue.0), 43);
+        assert!(ffi::next_hue().call(ffi::Hue(7)).unwrap() == ffi::Hue(8));
+        assert_eq!(ffi::hue_value().call(&ffi::Hue(9)).unwrap(), 9);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["by_value", "by_reference", "next_hue", "hue_value"],
+        &[],
+    );
 }
 
 /// Under `unsafe_references_wrapped` a closure parameter is withheld: a
@@ -61596,7 +61617,11 @@ fn test_function_value_unsupported_shapes_are_refused() {
             "",
             hdr,
             quote! {},
-            quote! { generate!(#function) },
+            quote! {
+                generate!(#function)
+                // A native Rust enum, which a reference may not refer to.
+                enum_style!(RustifiedEnum, "E")
+            },
             None,
             &[expected],
         );
