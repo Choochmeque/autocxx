@@ -59,8 +59,10 @@ Both reports also say whether a function is `consteval`. An immediate
 function's address may be taken only in a constant expression, so `&f` in
 ordinary code is refused for it just as for those attributes, and `consteval`
 is a decl-specifier rather than an attribute. libclang has no query for it, so
-the declaration's tokens before the function's name are read, or its
-pretty-printed text where a macro defined elsewhere leaves no tokens.
+the declaration's tokens up to the function's name are read, from the file
+where it is written; nothing after the name, a body, is tokenized. A
+declaration with no such text, an implicit one, is reported as possibly
+`consteval`, which only ever stops something being done with its address.
 
 This is the namespace-scope counterpart of the reports a class's member
 function templates and using-declarations already have through
@@ -236,6 +238,68 @@ off nothing changes at all, and with it on nothing generated changes either.
          unsafe {
              let location = clang_getCursorLocation(self.x);
              let (spelling_file, spelling_offset) = spelling_location(location);
+@@ -984,6 +984,61 @@ impl Cursor {
+         }
+     }
+ 
++    /// The spellings of the tokens from where this cursor's extent begins up
++    /// to its location, the name a declaration declares, as the file shows
++    /// them where a macro was used; `None` unless both ends are in one file,
++    /// at most `max_bytes` apart. Bounded so that nothing a declaration holds
++    /// after its name - a function's body - is tokenized, and nothing libclang
++    /// produced without a file to read, an implicit declaration, is asked
++    /// about.
++    pub(crate) fn spellings_before_location(
++        &self,
++        max_bytes: c_uint,
++    ) -> Option<Vec<Vec<u8>>> {
++        // SAFETY: the file, locations, range and tokens are libclang's own for
++        // this cursor's translation unit, which outlives every cursor bindgen
++        // holds; the tokens are disposed of before returning.
++        unsafe {
++            let (start_file, start_offset) = expansion_location(
++                clang_getRangeStart(clang_getCursorExtent(self.x)),
++            );
++            let (end_file, end_offset) =
++                expansion_location(clang_getCursorLocation(self.x));
++            if start_file.is_null() ||
++                end_file.is_null() ||
++                clang_File_isEqual(start_file, end_file) == 0 ||
++                end_offset < start_offset ||
++                end_offset - start_offset > max_bytes
++            {
++                return None;
++            }
++            let tu = clang_Cursor_getTranslationUnit(self.x);
++            let range = clang_getRange(
++                clang_getLocationForOffset(tu, start_file, start_offset),
++                clang_getLocationForOffset(tu, end_file, end_offset),
++            );
++            let mut tokens = ptr::null_mut();
++            let mut token_count = 0;
++            clang_tokenize(tu, range, &mut tokens, &mut token_count);
++            if tokens.is_null() {
++                return Some(vec![]);
++            }
++            let spellings = slice::from_raw_parts(tokens, token_count as usize)
++                .iter()
++                .map(|token| {
++                    let spelling = clang_getTokenSpelling(tu, *token);
++                    let bytes = CStr::from_ptr(clang_getCString(spelling))
++                        .to_bytes()
++                        .to_vec();
++                    clang_disposeString(spelling);
++                    bytes
++                })
++                .collect();
++            clang_disposeTokens(tu, tokens, token_count);
++            Some(spellings)
++        }
++    }
++
+     /// Get the integer representation type used to hold this cursor's referent
+     /// enum type.
+     pub(crate) fn enum_type(&self) -> Option<Type> {
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
 @@ -3186,6 +3186,9 @@ impl CodeGenerator for CompInfo {
@@ -273,7 +337,7 @@ off nothing changes at all, and with it on nothing generated changes either.
      use crate::ir::comp::{CompInfo, Field, FieldMethods, Method, MethodKind};
      use crate::ir::context::BindgenContext;
      use crate::ir::context::{ItemId, TypeId};
-@@ -7953,6 +7962,225 @@ pub(crate) mod utils {
+@@ -7953,6 +7962,211 @@ pub(crate) mod utils {
          }
      }
  
@@ -384,32 +448,18 @@ off nothing changes at all, and with it on nothing generated changes either.
 +        }
 +    }
 +
-+    /// Whether `function` is declared `consteval`. libclang has no query for
-+    /// it, so the declaration is read: the keyword is a decl-specifier, before
-+    /// the function's name. Its tokens are read, or libclang's pretty-printed
-+    /// declaration where there are none, as for one a macro defined in
-+    /// another file wrote. Reading stops at the name, at `operator` or at
-+    /// `{`, so a body is read only where none of those is found, and then a
-+    /// `consteval` in it answers yes.
++    /// Whether `function` is declared `consteval`, or may be. libclang has no
++    /// query for it, so the declaration is read where it is written: the
++    /// keyword is a decl-specifier, before the function's name. A keyword a
++    /// macro writes is not seen. Where there is no such text to read, the
++    /// answer is yes.
 +    pub(crate) fn is_consteval(function: &Cursor) -> bool {
-+        let name = function.spelling();
-+        let tokens = function.tokens();
-+        let mut read_any = false;
-+        for token in tokens.iter() {
-+            read_any = true;
-+            match token.spelling() {
-+                b"consteval" => return true,
-+                b"operator" | b"{" => return false,
-+                spelling if spelling == name.as_bytes() => return false,
-+                _ => {}
-+            }
-+        }
-+        if read_any {
-+            return false;
-+        }
-+        let printed = function.pretty_printed();
-+        let before_name = printed.split(name.as_str()).next().unwrap_or("");
-+        before_name.split_whitespace().any(|word| word == "consteval")
++        const MAX_DECLARATION_BYTES: std::os::raw::c_uint = 4096;
++        function
++            .spellings_before_location(MAX_DECLARATION_BYTES)
++            .is_none_or(|spellings| {
++                spellings.iter().any(|spelling| spelling == b"consteval")
++            })
 +    }
 +
 +    /// The names of the attributes on `function` and on its parameters. See
