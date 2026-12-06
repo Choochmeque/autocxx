@@ -80382,6 +80382,78 @@ fn test_std_pair_of_an_incomplete_type_gets_no_accessors() {
     );
 }
 
+/// A pair over a class C++ may not destroy gets no `UniquePtr`, `SharedPtr`
+/// or `WeakPtr` support, whose C++ destroys one, and stays usable by
+/// pointer and reference. Not compiled for MSVC, whose /W4 warns C4624 that the pair's
+/// destructor is implicitly deleted.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_std_pair_of_an_undestroyable_class_gets_no_smart_pointers() {
+    // The standard library constructs no pair over such a class, so
+    // nothing is called through these.
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        struct NoDtor {
+            ~NoDtor() = delete;
+            uint32_t v;
+        };
+        inline const std::pair<uint32_t, NoDtor>* none() { return nullptr; }
+        inline uint32_t sum(const std::pair<uint32_t, NoDtor>& p) { return p.first + p.second.v; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::none().is_null());
+            let _ = ffi::sum;
+        },
+        directives_from_lists(&["none", "sum", "NoDtor"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx has not added its usual `UniquePtr`, `SharedPtr` and `WeakPtr` support for this type, because destroying one destroys a `NoDtor`".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A class whose destructor is private may let the pair destroy it, as a
+/// friend, so the pair keeps its `UniquePtr` support, whose C++ builds. The
+/// standard library constructs no such pair, so nothing is called through
+/// these.
+#[test]
+fn test_std_pair_of_a_class_with_a_private_destructor_keeps_smart_pointers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        class Sealed {
+        public:
+            Sealed() : v(4) {}
+            uint32_t v;
+        private:
+            ~Sealed() {}
+            friend struct std::pair<uint32_t, Sealed>;
+        };
+        inline const std::pair<uint32_t, Sealed>* none() { return nullptr; }
+        inline uint32_t sum(const std::pair<uint32_t, Sealed>& p) { return p.first + p.second.v; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::none().is_null());
+            let _ = ffi::sum;
+        },
+        directives_from_lists(&["none", "sum", "Sealed"], &[], None),
+        None,
+        Some(make_checks(vec![Box::new(RustTextCount(
+            "support for this type, because destroying one destroys",
+            0,
+        ))])),
+        None,
+    );
+}
+
 /// Under `unsafe_references_wrapped` a pair gets no accessors, which would
 /// hand out plain references, and its documentation says so. autocxx accepts
 /// the policy only on nightly Rust.
