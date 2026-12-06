@@ -7486,12 +7486,11 @@ fn test_map_identity_reference_constructor_beside_by_value_constructor_is_refuse
 }
 
 /// Overloads taking `std::string_view` by value and by `const&` beside a
-/// map: a call with a `std::string_view` argument ties between them, as it
-/// would beside any other first parameter, so both are refused.
+/// map, which a call by name would find ambiguous: each binding calls its own
+/// through a pointer typed with its declaration.
 #[test]
-fn test_map_identity_overloads_differing_in_string_view_spelling_are_refused() {
-    let hdr = indoc! {"
-        #include <map>
+fn test_map_identity_overloads_differing_in_string_view_spelling_reach_their_own() {
+    let hdr = with_map_factories(indoc! {"
         #include <string_view>
         #include <cstdint>
         inline uint32_t pick(const std::map<int, int>& m, std::string_view v) {
@@ -7500,14 +7499,19 @@ fn test_map_identity_overloads_differing_in_string_view_spelling_are_refused() {
         inline uint32_t pick(const std::map<int, int>& m, const std::string_view& v) {
             return static_cast<uint32_t>(m.size() + v.size()) + 100;
         }
-    "};
-    run_test_expect_fail_with_error_modified(
+    "});
+    run_test_ex(
         "",
-        hdr,
-        quote! {},
-        directives_from_lists(&["pick"], &[], None),
+        &hdr,
+        quote! {
+            let m = ffi::make_default();
+            assert_eq!(ffi::pick(&m, "ab"), 4);
+            assert_eq!(ffi::pick1(&m, "ab"), 103);
+        },
+        directives_from_lists(&with_factory_names(&["pick"]), &[], None),
         make_cpp17_adder(),
-        "except that one of the two takes v by value and the other by reference",
+        None,
+        None,
     );
 }
 
@@ -22036,6 +22040,397 @@ fn test_call_operators_with_overlapping_default_arguments() {
     );
 }
 
+/// Overloads a call by name could not tell apart, a default argument making
+/// the shorter one's call match the longer one too, or one taking by value
+/// what the other takes by `const&`.
+const OVERLAPPING_OVERLOADS: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    struct Point {
+        Point() : x(0) {}
+        uint32_t x;
+    };
+    class Named {
+    public:
+        Named() {}
+        std::string foo(uint32_t a) const { return \"one:\" + std::to_string(a); }
+        std::string foo(uint32_t a, uint32_t b = 0) const { return \"two:\" + std::to_string(a + b); }
+        uint32_t bar(uint32_t a) { return a + 1; }
+        uint32_t bar(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+        uint32_t bar(uint32_t a, uint32_t b, uint32_t c = 0) { return a + b + c + 1000; }
+        uint32_t get(uint32_t a) const { return a + 1; }
+        uint32_t get(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+        uint32_t pick(std::string s) const { return static_cast<uint32_t>(s.size()) + 1; }
+        uint32_t pick(const std::string& s) const { return static_cast<uint32_t>(s.size()) + 100; }
+        uint32_t take(const std::string& s) const { return static_cast<uint32_t>(s.size()) + 1; }
+        uint32_t take(const std::string& s, uint32_t n = 0) const { return static_cast<uint32_t>(s.size()) + n + 100; }
+        Point at(uint32_t a) const { Point p; p.x = a; return p; }
+        Point at(uint32_t a, uint32_t b = 0) const { Point p; p.x = a + b + 100; return p; }
+        static uint32_t make(uint32_t a) { return a + 1; }
+        static uint32_t make(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+    };
+    class Base {
+    public:
+        Base() {}
+        virtual ~Base() {}
+        virtual uint32_t vf(uint32_t a) const { return a + 1; }
+        virtual uint32_t vf(uint32_t a, uint32_t b = 0) const { return a + b + 100; }
+    };
+    class Derived : public Base {
+    public:
+        Derived() {}
+        uint32_t vf(uint32_t a) const override { return a + 2; }
+        uint32_t vf(uint32_t a, uint32_t b = 0) const override { return a + b + 200; }
+    };
+    inline const Base& as_base(const Derived& d) { return d; }
+    namespace ovl {
+    inline std::string label(uint32_t a) { return \"one:\" + std::to_string(a); }
+    inline std::string label(uint32_t a, uint32_t b = 0) { return \"two:\" + std::to_string(a + b); }
+    inline uint32_t count(uint32_t a) { return a + 1; }
+    inline uint32_t count(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+    }
+"};
+
+fn overlapping_overloads_reach_their_own_declarations(builder_modifier: Option<BuilderModifier>) {
+    run_test_ex(
+        "",
+        OVERLAPPING_OVERLOADS,
+        quote! {
+            let n = ffi::Named::new().within_unique_ptr();
+            assert_eq!(n.foo(1).to_str().unwrap(), "one:1");
+            assert_eq!(n.foo1(1, 2).to_str().unwrap(), "two:3");
+            let mut n = ffi::Named::new().within_box();
+            assert_eq!(n.as_mut().bar(1), 2);
+            assert_eq!(n.as_mut().bar1(1, 2), 103);
+            assert_eq!(n.as_mut().bar2(1, 2, 3), 1006);
+            assert_eq!(n.get(1), 2);
+            assert_eq!(n.as_mut().get1(1, 2), 103);
+            assert_eq!(n.pick("ab"), 3);
+            assert_eq!(n.pick1(&ffi::make_string("ab")), 102);
+            assert_eq!(n.take(&ffi::make_string("ab")), 3);
+            assert_eq!(n.take1(&ffi::make_string("ab"), 4), 106);
+            assert_eq!(n.at(1).within_unique_ptr().x(), 1);
+            assert_eq!(n.at1(1, 2).within_unique_ptr().x(), 103);
+            assert_eq!(ffi::Named::make(1), 2);
+            assert_eq!(ffi::Named::make1(1, 2), 103);
+            let d = ffi::Derived::new().within_unique_ptr();
+            assert_eq!(d.vf(1), 3);
+            assert_eq!(d.vf1(1, 2), 203);
+            let b = ffi::as_base(&d);
+            assert_eq!(b.vf(1), 3);
+            assert_eq!(b.vf1(1, 2), 203);
+            assert_eq!(ffi::ovl::label(1).to_str().unwrap(), "one:1");
+            assert_eq!(ffi::ovl::label1(1, 2).to_str().unwrap(), "two:3");
+            assert_eq!(ffi::ovl::count(1), 2);
+            assert_eq!(ffi::ovl::count1(1, 2), 103);
+        },
+        quote! {
+            generate!("Point")
+            generate!("Named")
+            generate!("Base")
+            generate!("Derived")
+            generate!("as_base")
+            generate!("ovl::label")
+            generate!("ovl::count")
+        },
+        builder_modifier,
+        None,
+        None,
+    );
+}
+
+/// Each binding of an overload set a call by name could confuse calls exactly
+/// its own declaration: instance, `const` and static members, virtual ones
+/// dispatching to an override, free functions, by value or by reference,
+/// returning a class or a `std::string`.
+#[test]
+fn test_overlapping_overloads_reach_their_own_declarations() {
+    overlapping_overloads_reach_their_own_declarations(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_overlapping_overloads_reach_their_own_declarations_forced() {
+    overlapping_overloads_reach_their_own_declarations(Some(Box::new(ForceWrapperGeneration)));
+}
+
+/// A wrapper which catches calls the overload it was made for.
+#[test]
+fn test_overlapping_overloads_which_throw_reach_their_own_declarations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class Checked {
+        public:
+            Checked() {}
+            uint32_t check(uint32_t a) const {
+                if (a == 0) {
+                    throw std::runtime_error(\"zero\");
+                }
+                return a + 1;
+            }
+            uint32_t check(uint32_t a, uint32_t b = 0) const { return a + b + 100; }
+        };
+        inline uint32_t verify(uint32_t a) {
+            if (a == 0) {
+                throw std::runtime_error(\"zero\");
+            }
+            return a + 1;
+        }
+        inline uint32_t verify(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::Checked::new().within_unique_ptr();
+            assert_eq!(c.check(1).unwrap(), 2);
+            assert!(c.check(0).is_err());
+            assert_eq!(c.check1(1, 2).unwrap(), 103);
+            assert_eq!(ffi::verify(1).unwrap(), 2);
+            assert!(ffi::verify(0).is_err());
+            assert_eq!(ffi::verify1(1, 2).unwrap(), 103);
+        },
+        quote! {
+            generate!("Checked")
+            generate!("verify")
+            throws!("Checked::check")
+            throws!("verify")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An overload whose address clang refuses to take, for `pass_object_size` on
+/// a parameter, is called by name beside an ordinary one, and so is that
+/// ordinary one: free functions, instance members and static members. All
+/// return by value, which is bound through a wrapper. A compiler without
+/// `pass_object_size` is given the plain declarations.
+#[test]
+fn test_overload_whose_address_may_not_be_taken_is_called_by_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #if defined(__clang__)
+        #define SIZED __attribute__((pass_object_size(0)))
+        #else
+        #define SIZED
+        #endif
+        inline std::string sized(const char* const d SIZED) { return std::string(\"one:\") + d; }
+        inline std::string sized(uint32_t k) { return \"two:\" + std::to_string(k); }
+        class Sizer {
+        public:
+            Sizer() {}
+            std::string sized(const char* const d SIZED) const { return std::string(\"one:\") + d; }
+            std::string sized(uint32_t k) const { return \"two:\" + std::to_string(k); }
+            static std::string made(const char* const d SIZED) { return std::string(\"one:\") + d; }
+            static std::string made(uint32_t k) { return \"two:\" + std::to_string(k); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let text = b"a\0";
+            assert_eq!(unsafe { ffi::sized(text.as_ptr().cast()) }.to_str().unwrap(), "one:a");
+            assert_eq!(ffi::sized1(5).to_str().unwrap(), "two:5");
+            let s = ffi::Sizer::new().within_unique_ptr();
+            assert_eq!(unsafe { s.sized(text.as_ptr().cast()) }.to_str().unwrap(), "one:a");
+            assert_eq!(s.sized1(5).to_str().unwrap(), "two:5");
+            assert_eq!(unsafe { ffi::Sizer::made(text.as_ptr().cast()) }.to_str().unwrap(), "one:a");
+            assert_eq!(ffi::Sizer::made1(5).to_str().unwrap(), "two:5");
+        },
+        directives_from_lists(&["sized", "Sizer"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+const CONSTEVAL_OVERLOADS: &str = indoc! {"
+    #include <cstdint>
+    struct S {
+        static consteval uint32_t f() { return 1; }
+        static uint32_t f(uint32_t x) { return x + 100; }
+    };
+    consteval uint32_t k() { return 2; }
+    inline uint32_t k(uint32_t x) { return x + 200; }
+"};
+
+/// An overload set holding a `consteval` function, whose address may not be
+/// taken outside a constant expression, is called by name: static members
+/// and, with every call wrapped, free functions, which cxx would otherwise
+/// call through their addresses itself.
+#[test]
+fn test_overloads_beside_consteval_are_called_by_name() {
+    run_test_ex(
+        "",
+        CONSTEVAL_OVERLOADS,
+        quote! {
+            assert_eq!(ffi::S::f(), 1);
+            assert_eq!(ffi::S::f1(5), 105);
+        },
+        directives_from_lists(&["S"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// C++20, with every call wrapped.
+struct Cpp20ForcingWrappers;
+
+impl autocxx_integration_tests::BuilderModifierFns for Cpp20ForcingWrappers {
+    fn modify_autocxx_builder<'a>(
+        &self,
+        builder: autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext>,
+    ) -> autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext> {
+        builder
+            .extra_clang_args(&["-std=c++20"])
+            .force_wrapper_generation(true)
+    }
+
+    fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
+        builder.std("c++20")
+    }
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_overloads_beside_consteval_are_called_by_name_forced() {
+    run_test_ex(
+        "",
+        CONSTEVAL_OVERLOADS,
+        quote! {
+            assert_eq!(ffi::S::f(), 1);
+            assert_eq!(ffi::S::f1(5), 105);
+            assert_eq!(ffi::k(), 2);
+            assert_eq!(ffi::k1(5), 205);
+        },
+        directives_from_lists(&["S", "k"], &[], None),
+        Some(Box::new(Cpp20ForcingWrappers)),
+        None,
+        None,
+    );
+}
+
+/// The stub left for a constructor which `other` makes ambiguous through its
+/// default arguments, under `name`.
+fn default_argument_constructor_stub(name: &str, other: &str) -> String {
+    format!("{other} can be called with every argument written out.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// The reason's naming of the overload whose default arguments tie with it.
+fn default_argument_tie(other: &str, defaulted: usize) -> String {
+    format!("bound as {other}, takes the same parameters followed by {defaulted} with default arguments")
+}
+
+const DEFAULT_ARGUMENT_CONSTRUCTORS: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    class Holder {
+    public:
+        Holder(uint32_t a) : which_(a + 1) {}
+        Holder(uint32_t a, uint32_t b = 0) : which_(a + b + 100) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+    class Triple {
+    public:
+        Triple(uint32_t a) : which_(a + 1) {}
+        Triple(uint32_t a, uint32_t b = 0) : which_(a + b + 100) {}
+        Triple(uint32_t a, uint32_t b, uint32_t c = 0) : which_(a + b + c + 1000) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+    class Distinct {
+    public:
+        Distinct(uint32_t a) : which_(a + 1) {}
+        Distinct(const std::string& s, uint32_t n = 0) : which_(static_cast<uint32_t>(s.size()) + n + 100) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+"};
+
+fn constructors_tied_by_default_arguments(builder_modifier: Option<BuilderModifier>) {
+    run_test_ex(
+        "",
+        DEFAULT_ARGUMENT_CONSTRUCTORS,
+        quote! {
+            assert_eq!(ffi::Holder::new1(1, 2).within_unique_ptr().which(), 103);
+            assert_eq!(ffi::Triple::new2(1, 2, 3).within_unique_ptr().which(), 1006);
+            assert_eq!(ffi::Distinct::new(1).within_unique_ptr().which(), 2);
+            assert_eq!(
+                ffi::Distinct::new1(&ffi::make_string("ab"), 3).within_unique_ptr().which(),
+                105
+            );
+        },
+        directives_from_lists(&["Holder", "Triple", "Distinct"], &[], None),
+        builder_modifier,
+        Some(make_string_finder(vec![
+            default_argument_constructor_stub("new", "new1"),
+            default_argument_tie("new1", 1),
+            default_argument_constructor_stub("new1", "new2"),
+        ])),
+        None,
+    );
+}
+
+/// A constructor whose call another one's default arguments make ambiguous,
+/// `Holder(uint32_t)` beside `Holder(uint32_t, uint32_t = 0)`, is left out
+/// with a note naming the other, which binds; so is each but the longest of
+/// three. Constructors differing in their first parameter both bind.
+#[test]
+fn test_constructors_tied_by_default_arguments() {
+    constructors_tied_by_default_arguments(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_constructors_tied_by_default_arguments_forced() {
+    constructors_tied_by_default_arguments(Some(Box::new(ForceWrapperGeneration)));
+}
+
+/// Overloads called by name, a sibling's address being one clang refuses to
+/// take: the one whose call another's default argument makes ambiguous is
+/// left out with a note, and the rest bind.
+#[test]
+fn test_overload_called_by_name_tied_by_default_arguments() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #if defined(__clang__)
+        #define SIZED __attribute__((pass_object_size(0)))
+        #else
+        #define SIZED
+        #endif
+        inline std::string pick(uint32_t a) { return \"one:\" + std::to_string(a); }
+        inline std::string pick(uint32_t a, uint32_t b = 0) { return \"two:\" + std::to_string(a + b); }
+        inline std::string pick(const char* const d SIZED) { return std::string(\"three:\") + d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let text = b"a\0";
+            assert_eq!(ffi::pick1(1, 2).to_str().unwrap(), "two:3");
+            assert_eq!(unsafe { ffi::pick2(text.as_ptr().cast()) }.to_str().unwrap(), "three:a");
+        },
+        directives_from_lists(&["pick"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("pick"),
+            make_string_finder(vec![default_argument_tie("pick1", 1)]),
+        ])),
+        None,
+    );
+}
+
 /// A method really named `operator_call`, which is what bindgen names a call
 /// operator, neither overrides a pure virtual call operator nor is overridden
 /// by one, so a class implementing only the other stays abstract. The same for
@@ -24305,136 +24700,103 @@ fn test_overloads_by_const_reference_and_by_rvalue_reference_both_bind() {
     );
 }
 
-/// Static member overloads by `&&` and by value: both are wrapped, and both
-/// wrappers' calls tie, so both are refused and the rest of the class binds.
-/// Two instance members are never refused: a `volatile` member function, which
-/// bindgen does not report as such, would rank them.
+/// Static member overloads by `&&` and by value, which a call by name would
+/// find ambiguous: each binding calls its own through a pointer typed with its
+/// declaration.
 #[test]
-fn test_static_member_overloads_by_reference_and_by_value_are_refused() {
+fn test_static_member_overloads_by_reference_and_by_value_reach_their_own() {
     let hdr = value_or_reference_header(indoc! {"
         class M {
         public:
             M() {}
             static uint32_t s(X&& x) { return x.n() + 1; }
             static uint32_t s(X x) { return x.n() + 100; }
-            uint32_t other() const { return 5; }
         };
     "});
     run_test_ex(
         "",
         &hdr,
         quote! {
-            let m = ffi::M::new().within_unique_ptr();
-            assert_eq!(m.other(), 5);
+            assert_eq!(ffi::M::s(ffi::X::new().within_unique_ptr()), 4);
+            assert_eq!(ffi::M::s1(ffi::X::new().within_unique_ptr()), 103);
         },
         directives_from_lists(&["M", "X"], &[], None),
         None,
-        Some(make_string_finder(vec![
-            ambiguous_call_stub("s"),
-            ambiguous_call_stub("s1"),
-            ambiguous_parameter("x"),
-        ])),
+        None,
         None,
     );
 }
 
-const AMBIGUOUS_FUNCTIONS: &str = indoc! {"
+const VALUE_OR_REFERENCE_FUNCTIONS: &str = indoc! {"
     inline uint32_t f(const X& x) { return x.n() + 1; }
     inline uint32_t f(X x) { return x.n() + 100; }
-    inline uint32_t other() { return 5; }
+    inline uint32_t f(uint32_t k) { return k + 1000; }
 "};
 
-/// Asserts that generating `refused` out of `hdr` fails for want of an
-/// overload C++ can select, at `parameter`.
-fn assert_ambiguous_function_refused(
-    hdr: &str,
-    builder_modifier: BuilderModifier,
-    refused: &str,
-    parameter: &str,
+fn function_overloads_by_reference_and_by_value_reach_their_own(
+    builder_modifier: Option<BuilderModifier>,
 ) {
-    let err = do_run_test(
-        "",
-        hdr,
-        quote! {},
-        directives_from_lists(&[refused], &[], None),
-        Some(builder_modifier),
-        None,
-        None,
-        "unsafe_ffi",
-        None,
-    )
-    .expect_err("Unexpected success");
-    let TestError::AutoCxx(err) = err else {
-        panic!("expected a code generation failure");
-    };
-    let reported = err.to_string();
-    for expected in [
-        format!("directive for '{refused}' did not result in any usable code"),
-        ambiguous_parameter(parameter),
-    ] {
-        assert!(
-            reported.contains(&expected),
-            "{expected:?} not in {reported}"
-        );
-    }
-}
-
-/// Free function overloads by `const&` and by value: the by-value one is
-/// refused for the reason its method counterpart is, and says so in a stub,
-/// and the build, which that wrapper used to break, goes on to bind an
-/// unrelated overload.
-#[test]
-fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
-    let hdr = value_or_reference_header(&format!(
-        "{AMBIGUOUS_FUNCTIONS}inline uint32_t f(uint32_t k) {{ return k + 1000; }}\n"
-    ));
     run_test_ex(
         "",
-        &hdr,
+        &value_or_reference_header(VALUE_OR_REFERENCE_FUNCTIONS),
         quote! {
+            let x = ffi::X::new().within_unique_ptr();
+            assert_eq!(ffi::f(&x), 4);
+            assert_eq!(ffi::f1(ffi::X::new().within_unique_ptr()), 103);
             assert_eq!(ffi::f2(5), 1005);
-            assert_eq!(ffi::other(), 5);
         },
-        directives_from_lists(&["f", "other", "X"], &[], None),
+        directives_from_lists(&["f", "X"], &[], None),
+        builder_modifier,
         None,
-        Some(make_checks(vec![
-            make_error_finder("f1"),
-            make_string_finder(vec![ambiguous_parameter("x")]),
-        ])),
         None,
     );
 }
 
-/// With every call wrapped the `const&` overload goes too, leaving nothing
-/// for the directive, whose failure gives the reason.
+/// Free function overloads by `const&` and by value, which a call by name
+/// would find ambiguous: each binding calls its own through a pointer typed
+/// with its declaration.
 #[test]
-fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call_forced() {
-    assert_ambiguous_function_refused(
-        &value_or_reference_header(AMBIGUOUS_FUNCTIONS),
-        Box::new(ForceWrapperGeneration),
-        "f",
-        "x",
-    );
+fn test_function_overloads_by_reference_and_by_value_reach_their_own() {
+    function_overloads_by_reference_and_by_value_reach_their_own(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_function_overloads_by_reference_and_by_value_reach_their_own_forced() {
+    function_overloads_by_reference_and_by_value_reach_their_own(Some(Box::new(
+        ForceWrapperGeneration,
+    )));
 }
 
 /// `rust::Str` is spelled as a Rust reference, by value as well as by
-/// `const&`, and the two overloads tie like any other value/reference pair
-/// once both calls are wrapped.
+/// `const&`, and once both calls are wrapped each calls its own overload.
 #[test]
-fn test_rust_str_overloads_by_value_and_by_reference_refuse_the_wrapped_call_forced() {
+fn test_rust_str_overloads_by_value_and_by_reference_reach_their_own_forced() {
     let hdr = indoc! {"
         #include \"cxx.h\"
         #include <cstdint>
         inline uint32_t measure(rust::Str s) { return static_cast<uint32_t>(s.size()) + 100; }
         inline uint32_t measure(const rust::Str& s) { return static_cast<uint32_t>(s.size()) + 1; }
     "};
-    assert_ambiguous_function_refused(hdr, Box::new(ForceWrapperGeneration), "measure", "s");
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::measure("ab"), 102);
+            assert_eq!(ffi::measure1(&"ab"), 3);
+        },
+        directives_from_lists(&["measure"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        None,
+        None,
+    );
 }
 
 /// `std::string_view` by value and by `const&`: both wrappers build a view
-/// and pass it, which binds both equally, so both are refused and say so.
+/// and pass it, which would bind both equally in a call by name; each calls
+/// its own through a pointer typed with its declaration.
 #[test]
-fn test_function_overloads_by_string_view_value_and_reference_are_refused() {
+fn test_function_overloads_by_string_view_value_and_reference_reach_their_own() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <string_view>
@@ -24446,15 +24808,13 @@ fn test_function_overloads_by_string_view_value_and_reference_are_refused() {
         "",
         hdr,
         quote! {
+            assert_eq!(ffi::pick("ab"), 3);
+            assert_eq!(ffi::pick1("ab"), 102);
             assert_eq!(ffi::pick2(5), 1005);
         },
         directives_from_lists(&["pick"], &[], None),
         make_cpp17_adder(),
-        Some(make_checks(vec![
-            make_error_finder("pick"),
-            make_error_finder("pick1"),
-            make_string_finder(vec![ambiguous_parameter("v")]),
-        ])),
+        None,
         None,
     );
 }
@@ -24659,45 +25019,38 @@ const STATIC_BESIDE_INSTANCE: &str = indoc! {"
     };
 "};
 
-/// A static member takes part in resolving a call on an object, and an
-/// instance member in resolving a call through the class, so a static and an
-/// instance overload tie like two of either. The static one is always
-/// wrapped, and refused.
-#[test]
-fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call() {
+fn static_overload_beside_instance_overload_reach_their_own(
+    builder_modifier: Option<BuilderModifier>,
+) {
     run_test_ex(
         "",
         STATIC_BESIDE_INSTANCE,
         quote! {
-            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+            assert_eq!(ffi::M::h(1), 101);
+            assert_eq!(ffi::M::new().within_unique_ptr().h1(&1), 2);
         },
         directives_from_lists(&["M"], &[], None),
+        builder_modifier,
         None,
-        Some(make_string_finder(vec![
-            ambiguous_call_stub("h"),
-            ambiguous_parameter("k"),
-        ])),
         None,
     );
 }
 
-/// The same with every call wrapped: the instance overload goes too.
+/// A static member takes part in resolving a call on an object, and an
+/// instance member in resolving a call through the class, so a call by name
+/// would find a static and an instance overload ambiguous: each binding calls
+/// its own through a pointer typed with its declaration.
 #[test]
-fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call_forced() {
-    run_test_ex(
-        "",
-        STATIC_BESIDE_INSTANCE,
-        quote! {
-            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
-        },
-        directives_from_lists(&["M"], &[], None),
-        Some(Box::new(ForceWrapperGeneration)),
-        Some(make_string_finder(vec![
-            ambiguous_call_stub("h"),
-            ambiguous_call_stub("h1"),
-        ])),
-        None,
-    );
+fn test_static_overload_beside_instance_overload_reach_their_own() {
+    static_overload_beside_instance_overload_reach_their_own(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_static_overload_beside_instance_overload_reach_their_own_forced() {
+    static_overload_beside_instance_overload_reach_their_own(Some(Box::new(
+        ForceWrapperGeneration,
+    )));
 }
 
 /// A Rust subclass's default implementation of a virtual method calls the
