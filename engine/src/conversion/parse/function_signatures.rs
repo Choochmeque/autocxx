@@ -1320,6 +1320,139 @@ mod tests {
     }
 
     #[test]
+    fn function_pointer_marker_is_read_and_written_back() {
+        let (module, found) = read(parse_quote! {
+            mod bindgen { pub mod root { pub mod fp {
+                extern "C" {
+                    pub fn f(cb: __bindgen_marker_FunctionPointer<
+                        root::fp::Transform, "pointer", "noexcept", "int (int) noexcept",
+                        unsafe extern "C" fn(arg1: ::std::os::raw::c_int) -> ::std::os::raw::c_int,
+                        "Transform", "int", "int"
+                    >);
+                }
+            } } }
+        });
+        let text = module.to_token_stream().to_string();
+        assert!(!text.contains(POINTER_MARKER), "{text}");
+        assert!(text.contains("cb : root :: fp :: Transform"), "{text}");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].position,
+            SignaturePosition::Parameter {
+                function: "f".into(),
+                index: 0,
+                passing: Passing::Value
+            }
+        );
+        let signature = &found[0].signature;
+        assert!(signature.is_function_pointer() && !signature.is_closure_target());
+        let pointer = signature.pointer.as_ref().unwrap();
+        assert!(pointer.noexcept);
+        assert_eq!(pointer.canonical, "int (int) noexcept");
+        assert_eq!(pointer.cpp_type().unwrap(), "int (*)(int) noexcept");
+        assert!(matches!(signature.shape, SignatureShape::Supported { .. }));
+    }
+
+    #[test]
+    fn function_pointer_kinds_and_unspellable_parts() {
+        let facts = |kind: &str, part: &str| {
+            let ty: Type = syn::parse_str(&format!(
+                "__bindgen_marker_FunctionPointer<T, \"{kind}\", \"\", \"void ({part})\", \
+                 unsafe extern \"C\" fn(arg1: *mut root::X), \"w\", \"void\", \"{part}\">"
+            ))
+            .unwrap();
+            marker_parts(&ty).unwrap().pointer.unwrap()
+        };
+        assert_eq!(
+            facts("reference", "X *").kind,
+            FunctionPointerKind::Reference
+        );
+        assert_eq!(
+            facts("member pointer", "X *").kind,
+            FunctionPointerKind::MemberPointer
+        );
+        assert_eq!(facts("pointer", "X *").cpp_type().unwrap(), "void (*)(X *)");
+        assert!(facts("pointer", "(anonymous namespace)::X *")
+            .cpp_type()
+            .is_none());
+    }
+
+    #[test]
+    fn function_pointer_shapes() {
+        use UnsupportedSignature::*;
+        let pointer_reason =
+            |qualifiers: &str, function: Type| match shape_of(qualifiers, &function, true) {
+                SignatureShape::Unsupported(reason) => reason,
+                other => panic!("{other:?}"),
+            };
+        assert!(matches!(
+            shape_of(
+                "noexcept",
+                &parse_quote!(unsafe extern "C" fn(a: i32) -> i32),
+                true
+            ),
+            SignatureShape::Supported { .. }
+        ));
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: ::std::os::raw::c_char))
+            ),
+            CharByValueParameter(0)
+        );
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(unsafe extern "C" fn() -> ::core::ffi::c_char)
+            ),
+            CharByValueReturn
+        );
+        assert!(matches!(
+            shape_of(
+                "",
+                &parse_quote!(unsafe extern "C" fn(a: *const ::std::os::raw::c_char)),
+                true
+            ),
+            SignatureShape::Supported { .. }
+        ));
+        assert_eq!(
+            pointer_reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
+            CallingConvention("stdcall".into())
+        );
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_Reference<*const i32>))
+            ),
+            ReferenceParameter(0)
+        );
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(
+                    unsafe extern "C" fn(
+                        a: *mut __bindgen_marker_FunctionPointer<
+                            root::F,
+                            "pointer",
+                            "",
+                            "void ()",
+                            unsafe extern "C" fn(),
+                            "F",
+                            "void",
+                        >,
+                    )
+                )
+            ),
+            NestedFunction
+        );
+        // The same calling convention rule holds for a `std::function`.
+        assert_eq!(
+            reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
+            CallingConvention("stdcall".into())
+        );
+    }
+
+    #[test]
     fn const_reference_to_a_named_instantiation() {
         let (_, found) = read(parse_quote! {
             mod bindgen { pub mod root {

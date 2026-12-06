@@ -65242,74 +65242,540 @@ fn test_pod_function_pointer_field_written_from_rust() {
     run_test("", hdr, rs, &["fx_call_callbacks"], &["fx_callbacks4"]);
 }
 
-/// A function pointer in a *signature* is a different matter: that type has to
-/// go into the `cxx::bridge`, and cxx has no function pointer type. So it stays
-/// refused - and the complaint says "function pointer" and points at the
-/// documented way to have C++ call into Rust, rather than naming
-/// `std::option::Option`, which is bindgen's Rust spelling of it and appears
-/// nowhere in the user's C++. See google/autocxx#1494.
+/// The C++ side of the function pointer parameter tests.
+const FNPTR_HDR: &str = indoc! {"
+    #include <atomic>
+    #include <cstdint>
+    #include <stdexcept>
+    #include <functional>
+    #include <thread>
+    namespace fp {
+    struct Node {
+        int32_t v;
+    };
+    enum class Mode : uint8_t { Off, On };
+    typedef int32_t (*Transform)(int32_t);
+    using UTransform = int32_t (*)(int32_t);
+    using Alias = UTransform;
+    using AliasAlias = Alias;
+    inline int32_t apply(Transform t, int32_t v) { return t ? t(v) : -1; }
+    inline int32_t apply_using(UTransform t, int32_t v) { return t ? t(v) : -1; }
+    inline int32_t apply_chain(AliasAlias t, int32_t v) { return t ? t(v) : -1; }
+    inline int32_t apply_written(int32_t (*t)(int32_t), int32_t v) { return t ? t(v) : -1; }
+    inline double kinds(double (*cb)(bool, int64_t, float, const char*, Node*), Node* n) {
+        return cb(true, -3, 0.5f, \"hi\", n);
+    }
+    inline Mode flip(Mode (*cb)(Mode), Mode m) { return cb(m); }
+    inline int32_t read_back(Node* (*cb)(int32_t)) { Node* n = cb(7); return n ? n->v : -1; }
+    inline void nothing(void (*cb)()) { cb(); }
+    // `Node` is named nowhere else the tests generate.
+    inline double kinds_only(double (*cb)(bool, int64_t, float, const char*, Node*)) {
+        Node n{5};
+        return cb(true, -3, 0.5f, \"hi\", &n);
+    }
+    inline int32_t cpp_double(int32_t v) { return v * 2; }
+    struct Holder {
+        Transform t;
+    };
+    inline Holder make_holder() { return Holder{&cpp_double}; }
+    inline int32_t configure(int32_t v, Transform t = &cpp_double) { return t(v); }
+    inline int32_t may_throw(Transform t, int32_t v) {
+        if (v < 0) {
+            throw std::runtime_error(\"negative\");
+        }
+        return t(v);
+    }
+    struct Widget {
+        explicit Widget(Transform t) : v(t(1)) {}
+        int32_t v;
+        int32_t run(Transform t) const { return t(v); }
+        static int32_t run_static(Transform t) { return t(5); }
+    };
+    // Calls `cb` on a new thread with 1 if that thread is not the caller's.
+    inline int32_t on_another_thread(int32_t (*cb)(int32_t)) {
+        std::atomic<int32_t> result(0);
+        std::thread::id caller = std::this_thread::get_id();
+        std::thread t([&result, cb, caller] { result = cb(std::this_thread::get_id() != caller ? 1 : 0); });
+        t.join();
+        return result.load();
+    }
+    }
+"};
+
+/// The argument and return kinds a callback's signature may have: `bool`,
+/// integers, floating point, raw pointers - to a class named nowhere else
+/// too - and an enum, which autocxx binds as an integer newtype. A callback
+/// returning a raw pointer makes the call `unsafe`, as a raw pointer
+/// argument does.
 #[test]
-fn test_function_pointer_parameter_still_refused() {
+fn test_function_pointer_argument_and_return_kinds() {
+    let rs = quote! {
+        let r = ffi::fp::kinds_only(|b, i, f, s, n| {
+            let text = unsafe { std::ffi::CStr::from_ptr(s.cast()) }.to_str().unwrap();
+            assert_eq!(text, "hi");
+            assert!(!n.is_null());
+            if b { i as f64 + f64::from(f) + 5.0 } else { 0.0 }
+        });
+        assert_eq!(r, 2.5);
+        let flipped = ffi::fp::flip(
+            |m| if m == ffi::fp::Mode::Off { ffi::fp::Mode::On } else { ffi::fp::Mode::Off },
+            ffi::fp::Mode::Off,
+        );
+        assert!(flipped == ffi::fp::Mode::On);
+        assert_eq!(unsafe { ffi::fp::read_back(|_| std::ptr::null_mut()) }, -1);
+    };
+    run_test_ex(
+        "",
+        FNPTR_HDR,
+        rs,
+        directives_from_lists(&["fp::kinds_only", "fp::flip", "fp::read_back"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+/// What C++ hands back, a struct field among it, is passed on through the
+/// `_fn` entry point as it is. A defaulted callback parameter is passed
+/// explicitly; methods, static methods and constructors take one as free
+/// functions do, and `throws!` catches what the call throws.
+#[test]
+fn test_function_pointer_fields_defaults_methods_and_throws() {
+    let rs = quote! {
+        let holder = ffi::fp::make_holder();
+        assert!(holder.t.is_some());
+        assert_eq!(unsafe { ffi::fp::apply_fn(holder.t, 4) }, 8);
+        assert_eq!(unsafe { holder.t.unwrap()(5) }, 10);
+        assert_eq!(ffi::fp::configure(3, |v| v + 1), 4);
+        assert_eq!(unsafe { ffi::fp::configure_fn(3, holder.t) }, 6);
+        assert_eq!(ffi::fp::may_throw(|v| v * 3, 2).unwrap(), 6);
+        assert!(ffi::fp::may_throw(|v| v * 3, -2).is_err());
+        let widget = ffi::fp::Widget::new(|v| v + 41).within_unique_ptr();
+        assert_eq!(widget.as_ref().unwrap().v(), 42);
+        assert_eq!(widget.run(|v| v * 2), 84);
+        assert_eq!(unsafe { widget.run_fn(holder.t) }, 84);
+        assert_eq!(ffi::fp::Widget::run_static(|v| v - 1), 4);
+    };
+    run_test_ex(
+        "",
+        FNPTR_HDR,
+        rs,
+        directives_from_lists(
+            &[
+                "fp::apply",
+                "fp::make_holder",
+                "fp::configure",
+                "fp::may_throw",
+                "fp::Widget",
+            ],
+            &["fp::Holder"],
+            Some(quote! { throws!("fp::may_throw") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// One C++ name overloaded on a function pointer, a `noexcept` one, a
+/// `std::function` and a function pointer with a defaulted parameter beside
+/// it: each binding calls its own declaration, under the names the overload
+/// numbering gives.
+#[test]
+fn test_function_pointer_overloads() {
     let hdr = indoc! {"
         #include <cstdint>
-        inline uint32_t fx_call_it(uint32_t (*fx_f)(uint32_t)) { return fx_f(1); }
+        #include <functional>
+        namespace ov {
+        using F = int32_t (*)(int32_t);
+        using N = int32_t (*)(int32_t) noexcept;
+        inline int32_t pick(F f) { return f(1) + 100; }
+        inline int32_t pick(N f) { return f(1) + 200; }
+        inline int32_t pick(std::function<int32_t(int32_t)> f) { return f(1) + 300; }
+        inline int32_t pick(F f, int32_t flags = 0) { return f(1) + 400 + flags; }
+        }
     "};
-    run_test_expect_fail_with_errors(
+    let rs = quote! {
+        assert_eq!(ffi::ov::pick(|v| v), 101);
+        assert_eq!(ffi::ov::pick1(|v| v), 201);
+        assert_eq!(ffi::ov::pick2(|v| v), 301);
+        assert_eq!(ffi::ov::pick3(|v| v, 5), 406);
+        unsafe extern "C" fn plain(v: i32) -> i32 {
+            v
+        }
+        assert_eq!(unsafe { ffi::ov::pick_fn(Some(plain)) }, 101);
+        assert_eq!(unsafe { ffi::ov::pick1_fn(Some(plain)) }, 201);
+        assert_eq!(unsafe { ffi::ov::pick3_fn(Some(plain), 5) }, 406);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["ov::pick"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// A `noexcept` function pointer parameter, whose qualifier is part of its
+/// type from C++17. Before C++17 both compilers warn under `-Wall` that such
+/// a function's mangled name changes, so the fixture is C++17 only.
+#[test]
+fn test_function_pointer_noexcept_parameter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t call_noexcept(int32_t (*f)(int32_t) noexcept) { return f(2); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::call_noexcept(|v| v * 5), 10);
+        unsafe extern "C" fn plain(v: i32) -> i32 {
+            v
+        }
+        assert_eq!(unsafe { ffi::call_noexcept_fn(Some(plain)) }, 2);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(&["call_noexcept"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// One closure body passed to a `std::function` parameter and to a
+/// function pointer parameter alike.
+#[test]
+fn test_function_pointer_and_std_function_take_one_closure() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        inline int32_t with_function(std::function<int32_t(int32_t)> f) { return f(3); }
+        inline int32_t with_pointer(int32_t (*f)(int32_t)) { return f(3); }
+    "};
+    let rs = quote! {
+        let body = |v: i32| v * 7;
+        assert_eq!(ffi::with_function(body), 21);
+        assert_eq!(ffi::with_pointer(body), 21);
+        fn named(v: i32) -> i32 {
+            v + 1
+        }
+        assert_eq!(ffi::with_function(named), 4);
+        assert_eq!(ffi::with_pointer(named), 4);
+    };
+    run_test("", hdr, rs, &["with_function", "with_pointer"], &[]);
+}
+
+/// A function pointer has no slot for captured state, so a closure which
+/// captures something does not compile; the raw entry point is `unsafe`, and
+/// so is a closure returning a raw pointer.
+#[test]
+fn test_function_pointer_compile_errors() {
+    for (rs, expected) in [
+        (
+            quote! {
+                let k = 3;
+                ffi::fp::apply(move |v| v + k, 1);
+            },
+            "a C++ function pointer cannot carry captured state",
+        ),
+        (
+            quote! {
+                ffi::fp::apply_fn(None, 1);
+            },
+            "call to unsafe function",
+        ),
+        (
+            quote! {
+                ffi::fp::read_back(|_| std::ptr::null_mut());
+            },
+            "call to unsafe function",
+        ),
+        (
+            quote! {
+                let shared = std::rc::Rc::new(3);
+                ffi::fp::apply(move |v| v + *shared, 1);
+            },
+            "cannot be sent between threads safely",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            FNPTR_HDR,
+            rs,
+            directives_from_lists(&["fp::apply", "fp::read_back"], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// A panic in a Rust callback C++ calls through a function pointer cannot
+/// unwind into C++: the process aborts. Run in a child process.
+#[test]
+fn test_function_pointer_panics_abort() {
+    let rs = quote! {
+        if std::env::var("AUTOCXX_FNPTR_CHILD").is_ok() {
+            ffi::fp::apply(|_| panic!("panicked in the callback"), 1);
+            unreachable!("the panic aborts the process");
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("AUTOCXX_FNPTR_CHILD", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("panicked in the callback"), "{stderr}");
+        assert!(stderr.contains("panic in a function that cannot unwind"), "{stderr}");
+    };
+    run_test("", FNPTR_HDR, rs, &["fp::apply"], &[]);
+}
+
+/// The shapes a function pointer parameter is refused for, each with its
+/// reason.
+#[test]
+fn test_function_pointer_refusals() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rf {
+        struct S { int32_t f(int32_t) { return 0; } };
+        struct Item { int32_t v; };
+        using F = int32_t (*)(int32_t);
+        using Fn = int32_t(int32_t);
+        inline void reference(Fn& f) { f(1); }
+        inline void member(int32_t (S::*m)(int32_t)) { (void)m; }
+        inline void storage(F* f) { (void)f; }
+        inline void array(F fs[4]) { (void)fs; }
+        inline void factory(F (*make)()) { (void)make; }
+        inline void observer(void (*see)(F)) { (void)see; }
+        void variadic(int32_t (*f)(int32_t, ...));
+        inline void plain_char(void (*f)(char)) { f('a'); }
+        inline void returns_char(char (*f)()) { (void)f; }
+        inline void class_by_value(void (*f)(Item)) { (void)f; }
+        inline void returns_class(Item (*f)()) { (void)f; }
+        inline void reference_inside(void (*f)(const Item&)) { (void)f; }
+        }
+    "};
+    for (function, expected) in [
+        (
+            "rf::reference",
+            "This parameter is a reference to a function",
+        ),
+        ("rf::member", "pointer to member function"),
+        (
+            "rf::storage",
+            "A function pointer appears in this signature",
+        ),
+        ("rf::array", "A function pointer appears in this signature"),
+        (
+            "rf::factory",
+            "takes or returns another instantiation over a function type or a function pointer",
+        ),
+        (
+            "rf::observer",
+            "takes or returns another instantiation over a function type or a function pointer",
+        ),
+        ("rf::variadic", "the function type is C-variadic"),
+        ("rf::plain_char", "parameter 1 is a plain `char` by value"),
+        ("rf::returns_char", "it returns a plain `char` by value"),
+        (
+            "rf::class_by_value",
+            "parameter 1 takes a class or enum by value",
+        ),
+        ("rf::returns_class", "it returns a class or enum by value"),
+        ("rf::reference_inside", "parameter 1 is a C++ reference"),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// A Rust subclass gets no override of a virtual method taking a function
+/// pointer, and inherits the superclass's; where such a method is pure
+/// virtual the subclass is refused, naming it.
+#[test]
+fn test_function_pointer_virtual_methods() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Observer {
+        public:
+            Observer() {}
+            virtual int32_t on(int32_t (*cb)(int32_t)) { return cb(1); }
+            virtual int32_t other() { return 7; }
+            virtual ~Observer() {}
+        };
+        class PureObserver {
+        public:
+            PureObserver() {}
+            virtual int32_t on(int32_t (*cb)(int32_t)) = 0;
+            virtual ~PureObserver() {}
+        };
+        inline void bar() {}
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            let mut obs = obs.borrow_mut();
+            assert_eq!(obs.pin_mut().on(|v| v + 1), 2);
+        },
+        quote! {
+            generate!("bar")
+            subclass!("Observer", MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl Observer_methods for MyObserver {
+                fn other(&mut self) -> i32 {
+                    8
+                }
+            }
+        }),
+    );
+    run_test_expect_fail_with_errors_ex(
         "",
         hdr,
         quote! {},
-        &["fx_call_it"],
-        &[],
+        quote! {
+            generate!("bar")
+            subclass!("PureObserver", MyPureObserver)
+        },
+        Some(quote! {
+            #[autocxx::subclass::subclass]
+            pub struct MyPureObserver {}
+        }),
         &[
-            "FunctionPointerInSignature",
-            "A function pointer appears in this signature",
-            "rust_calls.html",
+            "SubclassCannotOverridePureVirtual",
+            "PureObserver",
+            "because it takes a function pointer",
         ],
     );
 }
 
-/// A function pointer *returned*, which reaches the type converter by a
-/// different route from a parameter, and gets the same explanation.
+/// A class named only inside a callback's signature is a dependency of the
+/// function: `block!` of it refuses the function rather than leaving a
+/// dangling name.
 #[test]
-fn test_function_pointer_return_refused() {
-    let hdr = indoc! {"
-        #include <cstdint>
-        typedef uint32_t (*fx_getter)(uint32_t);
-        inline fx_getter fx_which_one(bool) { return nullptr; }
-    "};
-    run_test_expect_fail_with_errors(
+fn test_function_pointer_blocked_dependency() {
+    run_test_expect_fail_with_errors_ex(
         "",
-        hdr,
+        FNPTR_HDR,
         quote! {},
-        &["fx_which_one"],
-        &[],
-        &[
-            "FunctionPointerInSignature",
-            "A function pointer appears in this signature",
-        ],
+        quote! {
+            generate!("fp::kinds_only")
+            block!("fp::Node")
+        },
+        None,
+        &["kinds_only"],
     );
 }
 
-/// The same through a typedef, which is how C++ usually spells a callback
-/// parameter. The typedef itself is kept (a struct field may hold one), so the
-/// refusal has to happen where it is used rather than where it is declared.
+/// Under `safety!(unsafe_references_wrapped)` a function pointer parameter
+/// binds as under any other policy: no reference crosses with it.
 #[test]
-fn test_function_pointer_typedef_parameter_refused() {
+fn test_function_pointer_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    do_run_test(
+        "",
+        FNPTR_HDR,
+        quote! {
+            assert_eq!(ffi::fp::apply(|v| v + 2, 1), 3);
+        },
+        directives_from_lists(&["fp::apply"], &[], None),
+        None,
+        None,
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
+/// A closure passed as a `std::function` may return a raw pointer too, and
+/// that makes the call `unsafe` as it does for a function pointer.
+#[test]
+fn test_closure_returning_a_pointer() {
     let hdr = indoc! {"
         #include <cstdint>
-        typedef uint32_t (*fx_cb)(uint32_t);
-        inline uint32_t fx_call_cb(fx_cb f) { return f(1); }
+        #include <functional>
+        inline bool null_from(std::function<int32_t*(int32_t)> f) { return f(1) == nullptr; }
     "};
-    run_test_expect_fail_with_errors(
+    run_test(
         "",
         hdr,
-        quote! {},
-        &["fx_call_cb"],
+        quote! {
+            assert!(unsafe { ffi::null_from(|_| std::ptr::null_mut()) });
+        },
+        &["null_from"],
         &[],
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {
+            ffi::null_from(|_| std::ptr::null_mut());
+        },
+        directives_from_lists(&["null_from"], &[], None),
+        None,
+        &["call to unsafe function"],
+    );
+}
+
+/// A pointer to a function taken by value is passed a Rust function or a
+/// closure capturing nothing, and through the `_fn` entry point an
+/// `Option<unsafe extern \"C\" fn>`, `None` reaching C++ as null. A typedef,
+/// a `using` alias, a chain of them and the type written out all bind alike.
+#[test]
+fn test_function_pointer_parameters() {
+    let rs = quote! {
+        fn double(v: i32) -> i32 {
+            v * 2
+        }
+        assert_eq!(ffi::fp::apply(double, 21), 42);
+        assert_eq!(ffi::fp::apply(|v| v + 1, 1), 2);
+        assert_eq!(ffi::fp::apply_using(|v| v - 1, 1), 0);
+        assert_eq!(ffi::fp::apply_chain(double, 4), 8);
+        assert_eq!(ffi::fp::apply_written(double, 5), 10);
+        unsafe extern "C" fn triple(v: i32) -> i32 {
+            v * 3
+        }
+        assert_eq!(unsafe { ffi::fp::apply_fn(Some(triple), 2) }, 6);
+        assert_eq!(unsafe { ffi::fp::apply_fn(None, 2) }, -1);
+        assert_eq!(unsafe { ffi::fp::apply_written_fn(None, 2) }, -1);
+        assert_eq!(ffi::fp::on_another_thread(|elsewhere| elsewhere + 10), 11);
+        ffi::fp::nothing(|| {});
+    };
+    run_test(
+        "",
+        FNPTR_HDR,
+        rs,
         &[
-            "FunctionPointerInSignature",
-            "A function pointer appears in this signature",
+            "fp::apply",
+            "fp::apply_using",
+            "fp::apply_chain",
+            "fp::apply_written",
+            "fp::on_another_thread",
+            "fp::nothing",
         ],
+        &[],
     );
 }
 
