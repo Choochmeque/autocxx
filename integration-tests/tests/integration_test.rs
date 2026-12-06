@@ -87020,3 +87020,103 @@ fn test_reference_variable_refusal_names_the_cpp_type() {
         );
     }
 }
+
+/// A Rust subclass is offered no override of a virtual taking or returning a
+/// `std::function`, and no `_super` helper for one: the superclass's own
+/// implementation stays, callable from Rust, and the other virtuals are
+/// overridable.
+#[test]
+fn test_subclass_beside_virtuals_taking_std_function_builds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        class Obs {
+        public:
+            Obs() {}
+            virtual ~Obs() {}
+            virtual void on_value(std::function<void(int32_t)> cb) { cb(7); }
+            virtual void on_cref(const std::function<void(int32_t)>& cb) { cb(1); }
+            virtual std::function<int32_t(int32_t)> make() const { return [](int32_t x) { return x; }; }
+            virtual uint32_t plain() const { return 2; }
+            uint32_t call_plain() const { return plain(); }
+        };
+        class Seen {
+        public:
+            static int32_t& last() { static int32_t v = 0; return v; }
+        };
+        inline void drive(Obs& o) { o.on_value([](int32_t v) { Seen::last() = v; }); }
+        inline int32_t last_seen() { return Seen::last(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            ffi::drive(o.borrow_mut().pin_mut());
+            assert_eq!(ffi::last_seen(), 7);
+            assert_eq!(o.borrow().as_ref().call_plain(), 20);
+            o.borrow_mut().pin_mut().on_cref(|v| assert_eq!(v, 1));
+            assert_eq!(o.borrow().as_ref().make().call(5).unwrap(), 5);
+        },
+        quote! {
+            subclass!("Obs", MySub)
+            generate!("drive")
+            generate!("last_seen")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec!["plain_super".to_string()]),
+            make_string_absence_finder(vec![
+                "on_value_super".to_string(),
+                "on_cref_super".to_string(),
+                "make_super".to_string(),
+            ]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Obs_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Obs_methods for MySub {
+                fn plain(&self) -> u32 {
+                    20
+                }
+            }
+        }),
+    );
+}
+
+/// A pure virtual method taking a `std::function` cannot be overridden from
+/// Rust, so the `subclass!` directive is refused with the reason.
+#[test]
+fn test_subclass_of_a_pure_virtual_taking_std_function_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        class PureObs {
+        public:
+            PureObs() {}
+            virtual ~PureObs() {}
+            virtual void on_value(std::function<void(int32_t)> cb) = 0;
+            virtual uint32_t plain() const { return 2; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { subclass!("PureObs", MySub) },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::PureObs_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl PureObs_methods for MySub {}
+        }),
+        &[
+            "The 'subclass' directive for 'MySub' cannot be obeyed",
+            "declares the pure virtual method on_value",
+            "a Rust subclass cannot override a method which does",
+        ],
+    );
+}
