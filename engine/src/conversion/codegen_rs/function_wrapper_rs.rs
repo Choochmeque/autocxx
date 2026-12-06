@@ -225,6 +225,36 @@ impl TypeConversionPolicy {
                     conversion_requires_unsafe: false,
                 }
             }
+            // `None` for null; only a non-null address becomes a function
+            // pointer, by the same size equality the bridge relies on.
+            Self::Whole {
+                rust: WholeRustConversion::ToFunctionPointer(types),
+                ..
+            } => {
+                let (raw, function) = types.as_ref();
+                RustParamConversion::Param {
+                    ty: raw.clone().into(),
+                    local_variables: Vec::new(),
+                    conversion: quote! {
+                        {
+                            let address = #var;
+                            if address.is_null() {
+                                ::core::option::Option::None
+                            } else {
+                                // SAFETY: a non-null function pointer C++
+                                // returned, of this function type, cast to a
+                                // pointer of the same size.
+                                ::core::option::Option::Some(unsafe {
+                                    ::core::mem::transmute::<*const (), #function>(
+                                        address.cast_const().cast(),
+                                    )
+                                })
+                            }
+                        }
+                    },
+                    conversion_requires_unsafe: false,
+                }
+            }
             // Null for `None`; the `Option` is never transmuted whole.
             Self::Whole {
                 rust: WholeRustConversion::FromFunctionPointer(raw),

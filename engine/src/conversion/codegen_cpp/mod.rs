@@ -218,6 +218,13 @@ fn signature_traits_definition(name: &str) -> String {
     )
 }
 
+/// Whether `signature` returns a function pointer, whose type a typed
+/// pointer's declarator can only take as a trailing return type: written in
+/// front it would be a declarator of its own.
+fn returns_function_pointer(signature: &MemberSignature) -> bool {
+    matches!(signature.ret, Some(DeclaredCppType::Spelled(_)))
+}
+
 /// Adds `header` to `headers` unless it is there already.
 fn add_header(headers: &mut Vec<Header>, header: Header) {
     if !headers.contains(&header) {
@@ -2442,10 +2449,16 @@ impl<'a> CppCodeGenerator<'a> {
         } else {
             ""
         };
-        Ok(format!(
-            "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{}; ",
-            method.to_string_for_cpp_generation()
-        ))
+        let method = method.to_string_for_cpp_generation();
+        Ok(if returns_function_pointer(signature) {
+            format!(
+                "auto (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
+            )
+        } else {
+            format!(
+                "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
+            )
+        })
     }
 
     /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
@@ -2456,7 +2469,11 @@ impl<'a> CppCodeGenerator<'a> {
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<String, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
-        Ok(format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; "))
+        Ok(if returns_function_pointer(signature) {
+            format!("auto (*{TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+        } else {
+            format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; ")
+        })
     }
 
     /// The return type and the parameter list of `signature`, every name

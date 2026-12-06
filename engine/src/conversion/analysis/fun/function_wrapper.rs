@@ -290,6 +290,10 @@ pub(crate) enum WholeCppConversion {
     /// [`WholeRustConversion::FromFunctionPointer`] and
     /// [`WholeRustConversion::FromStatelessClosure`].
     FromVoidPtrToFunctionPointer(String),
+    /// `reinterpret_cast` a returned function pointer, of the type spelled
+    /// here, to the `void*` the bridge carries. Pairs with
+    /// [`WholeRustConversion::ToFunctionPointer`].
+    FromFunctionPointerToVoidPtr(String),
 }
 
 /// What one `std::function` signature needs in one bridge, shared by every
@@ -395,7 +399,9 @@ impl WholeCppConversion {
             // Likewise a function pointer handed to an override, which would
             // reach Rust as a raw pointer to a callback Rust has no signature
             // check on.
-            Self::FromVoidPtrToFunctionPointer(_) => return Option::None,
+            Self::FromVoidPtrToFunctionPointer(_) | Self::FromFunctionPointerToVoidPtr(_) => {
+                return Option::None
+            }
         })
     }
 }
@@ -425,6 +431,10 @@ pub(crate) enum WholeRustConversion {
     /// [`ClosureGlue::stateless_erase`]. Pairs with
     /// [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
     FromStatelessClosure(Box<ClosureGlue>),
+    /// Make the `Option<unsafe extern "C" fn(..)>` this holds, the second
+    /// type, of the returned address: `None` for null. Pairs with
+    /// [`WholeCppConversion::FromFunctionPointerToVoidPtr`].
+    ToFunctionPointer(Box<(crate::minisyn::Type, crate::minisyn::Type)>),
 }
 
 /// The pointer standing for a C++ reference which a function returns, out of
@@ -611,6 +621,22 @@ impl TypeConversionPolicy {
         )
     }
 
+    /// A function pointer returned: the bridge carries the `void*`
+    /// `carrier`, which Rust makes into `raw`, the
+    /// `Option<unsafe extern "C" fn(..)>` of the function type `function`.
+    pub(crate) fn function_pointer_return(
+        carrier: Type,
+        raw: Type,
+        function: Type,
+        cpp: String,
+    ) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromFunctionPointerToVoidPtr(cpp),
+            WholeRustConversion::ToFunctionPointer(Box::new((raw.into(), function.into()))),
+        )
+    }
+
     /// The glue this parameter needs, if it is a function pointer passed a
     /// closure capturing nothing.
     pub(crate) fn stateless_closure_glue(&self) -> Option<&ClosureGlue> {
@@ -623,12 +649,14 @@ impl TypeConversionPolicy {
         }
     }
 
-    /// Whether this parameter is a function pointer, by either entry point.
+    /// Whether this parameter is a function pointer, by either entry point,
+    /// or this return one.
     pub(crate) fn is_function_pointer(&self) -> bool {
         matches!(
             self,
             Self::Whole {
-                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(_),
+                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(_)
+                    | WholeCppConversion::FromFunctionPointerToVoidPtr(_),
                 ..
             }
         )

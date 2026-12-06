@@ -390,15 +390,17 @@ pub enum ConvertErrorFromCpp {
     DefaultedButDeleted,
     #[error("This structure has an rvalue reference field (&&) which is not yet supported.")]
     RValueReferenceField,
-    #[error("A function pointer appears in this signature where autocxx does not bind one: it binds a pointer to a function taken by value as a parameter, and holds one as struct field data, but not a pointer or reference to a function pointer, an array of them or one returned. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    #[error("A function pointer appears in this signature where autocxx does not bind one: it binds a pointer to a function taken or returned by value, and holds one as struct field data, but not a pointer or reference to a function pointer or an array of them. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     FunctionPointerInSignature,
-    #[error("A Rust subclass cannot override this virtual method, because it takes a {0}: the override would be handed a C++ callable which autocxx turns into nothing Rust can hold. The superclass's own implementation is inherited, and Rust can still call the method.")]
+    #[error("A Rust subclass cannot override this virtual method, because it {0}: the override would exchange a C++ callable which autocxx turns into nothing Rust can hold. The superclass's own implementation is inherited, and Rust can still call the method.")]
     OverrideTakesCallback(&'static str),
     #[error("This function pointer parameter has a signature autocxx cannot carry: {0}. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     UnsupportedFunctionPointerSignature(String),
     #[error("This parameter is a reference to a function ({0}). autocxx passes a function pointer as an Option, whose None a reference cannot take; declare the parameter as a pointer, or wrap the function in C++ which takes one. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     FunctionReferenceParameter(String),
-    #[error("This parameter is a pointer to member function ({0}). Calling one needs an object, and its size and representation depend on the class and the compiler, so it is not a plain function pointer and autocxx does not bind it. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    #[error("This function returns a reference to a function ({0}). autocxx hands back a function pointer as an Option, which says nothing of a reference never being null; return a pointer, or wrap the function in C++ which does. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    FunctionReferenceReturn(String),
+    #[error("This parameter or return is a pointer to member function ({0}). Calling one needs an object, and its size and representation depend on the class and the compiler, so it is not a plain function pointer and autocxx does not bind it. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     MemberFunctionPointer(String),
     #[error("This function pointer parameter is spelled with a type C++ cannot name from outside its scope ({0}), so autocxx cannot write the cast which hands it on.")]
     UnspellableFunctionPointer(String),

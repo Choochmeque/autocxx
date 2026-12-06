@@ -5918,7 +5918,7 @@ impl<'a> FnAnalyzer<'a> {
         deps.extend(carrier.types_encountered.iter().cloned());
         let carrier = *carrier.ty;
         let (conversion, requires_unsafe) = if function_type.function_value {
-            let raw = self.raw_function_pointer_type(signature, ns)?;
+            let (raw, _) = self.raw_function_pointer_type(signature, ns)?;
             (
                 TypeConversionPolicy::raw_function_pointer(carrier, raw, cpp.clone()),
                 UnsafetyNeeded::Always,
@@ -5969,14 +5969,15 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// `Option<unsafe extern "C" fn(..) -> R>` for a function pointer's
-    /// signature, as a struct field holding one shows it: each scalar as
-    /// bindgen wrote it, each class or enum by the name these bindings give
-    /// it. The signature has been checked already.
+    /// signature, as a struct field holding one shows it, and the function
+    /// type inside it: each scalar as bindgen wrote it, each class or enum by
+    /// the name these bindings give it. The signature has been checked
+    /// already.
     fn raw_function_pointer_type(
         &mut self,
         signature: &FunctionSignature,
         ns: &Namespace,
-    ) -> Result<Type, ConvertErrorFromCpp> {
+    ) -> Result<(Type, Type), ConvertErrorFromCpp> {
         let SignatureShape::Supported { params, ret } = &signature.shape else {
             unreachable!("an unsupported signature is refused before this")
         };
@@ -5991,8 +5992,61 @@ impl<'a> FnAnalyzer<'a> {
             }
             None => None,
         };
-        Ok(parse_quote! {
-            ::core::option::Option<unsafe extern "C" fn(#(#params),*) #ret>
+        let function: Type = parse_quote! { unsafe extern "C" fn(#(#params),*) #ret };
+        Ok((parse_quote! { ::core::option::Option<#function> }, function))
+    }
+
+    /// A pointer to a function returned by value, which reaches Rust as the
+    /// `Option<unsafe extern "C" fn(..)>` C++'s type is in Rust, `None` for
+    /// null. Calling it is the caller's `unsafe` call. The signature is
+    /// checked as a parameter's is.
+    fn convert_function_pointer_return(
+        &mut self,
+        function_type: &ParamSignature,
+        arrow: syn::token::RArrow,
+        ns: &Namespace,
+    ) -> Result<ReturnTypeAnalysis, ConvertErrorFromCpp> {
+        let signature = &function_type.signature;
+        let pointer = signature
+            .pointer
+            .as_ref()
+            .expect("a function pointer return has the pointer marker's facts");
+        match pointer.kind {
+            FunctionPointerKind::Pointer => {}
+            FunctionPointerKind::Reference | FunctionPointerKind::RValueReference => {
+                return Err(ConvertErrorFromCpp::FunctionReferenceReturn(
+                    pointer.written.clone(),
+                ))
+            }
+            FunctionPointerKind::MemberPointer => {
+                return Err(ConvertErrorFromCpp::MemberFunctionPointer(
+                    pointer.written.clone(),
+                ))
+            }
+        }
+        let ConvertedSignature { mut deps, .. } = self.convert_signature(
+            signature,
+            ns,
+            ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
+        )?;
+        let cpp = pointer.cpp_type().ok_or_else(|| {
+            ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
+        })?;
+        let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
+        deps.extend(carrier.types_encountered.iter().cloned());
+        let carrier = *carrier.ty;
+        let (raw, function) = self.raw_function_pointer_type(signature, ns)?;
+        Ok(ReturnTypeAnalysis {
+            rt: ReturnType::Type(arrow, Box::new(carrier.clone())),
+            conversion: Some(TypeConversionPolicy::function_pointer_return(
+                carrier,
+                raw,
+                function,
+                cpp.clone(),
+            )),
+            deps,
+            declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
+            ..Default::default()
         })
     }
 
@@ -6640,6 +6694,14 @@ impl<'a> FnAnalyzer<'a> {
         diagnostic_name: &QualifiedName,
         sophistication: TypeConversionSophistication,
     ) -> Result<ReturnTypeAnalysis, ConvertErrorFromCpp> {
+        if let (Some(function_type), ReturnType::Type(arrow, _)) = (
+            fun.function_type_return
+                .as_ref()
+                .filter(|f| f.signature.pointer.is_some() && f.passing == Passing::Value),
+            &*fun.output,
+        ) {
+            return self.convert_function_pointer_return(function_type, *arrow, ns);
+        }
         let converted = self.convert_return_type(&fun.output, ns, diagnostic_name, sophistication);
         let (Some(function_type), ReturnType::Type(arrow, _)) = (
             fun.function_type_return
@@ -7951,13 +8013,24 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
 /// override would be handed a `std::function` or a function pointer which
 /// nothing turns into a Rust value.
 fn callback_override_refusal(analysis: &FnAnalysis) -> Option<ConvertErrorFromCpp> {
+    if analysis
+        .ret_conversion
+        .as_ref()
+        .is_some_and(TypeConversionPolicy::is_function_pointer)
+    {
+        return Some(ConvertErrorFromCpp::OverrideTakesCallback(
+            "returns a function pointer",
+        ));
+    }
     analysis.param_details.iter().find_map(|param| {
         if param.conversion.is_function_pointer() {
             Some(ConvertErrorFromCpp::OverrideTakesCallback(
-                "function pointer",
+                "takes a function pointer",
             ))
         } else if param.conversion.closure_glue().is_some() {
-            Some(ConvertErrorFromCpp::OverrideTakesCallback("std::function"))
+            Some(ConvertErrorFromCpp::OverrideTakesCallback(
+                "takes a std::function",
+            ))
         } else {
             None
         }

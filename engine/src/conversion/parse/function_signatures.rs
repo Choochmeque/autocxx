@@ -238,6 +238,8 @@ pub(crate) enum UnsupportedSignature {
     CharByValueReturn,
     /// A reference parameter of a function pointer.
     ReferenceParameter(usize),
+    /// bindgen's Rust function type has parameters the C++ one does not.
+    MisreadParameters,
     QualifiedFunctionType(String),
     NestedFunction,
     ClassByValueParameter(usize),
@@ -267,6 +269,12 @@ impl Display for UnsupportedSignature {
                 i + 1
             ),
             Self::ReferenceParameter(i) => write!(f, "parameter {} is a C++ reference", i + 1),
+            Self::MisreadParameters => write!(
+                f,
+                "bindgen read the function type with the parameters of the function returning \
+                 it, as it may for one written out in a return type; name the function pointer \
+                 type with a typedef or using alias instead"
+            ),
             Self::CharByValueReturn => write!(
                 f,
                 "it returns a plain `char` by value, whose signedness is a compiler option \
@@ -601,9 +609,20 @@ struct MarkerParts {
 
 impl MarkerParts {
     fn signature(&self) -> FunctionSignature {
+        let shape = match (&self.pointer, &self.function) {
+            // bindgen may read a function type written out in a return type
+            // with the parameters of the function returning it, receiver and
+            // all.
+            (Some(pointer), Type::FnPtr(function))
+                if function.inputs.len() != pointer.cpp_params.len() =>
+            {
+                SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+            }
+            _ => shape_of(&self.qualifiers, &self.function, self.pointer.is_some()),
+        };
         FunctionSignature {
             template: self.template.clone(),
-            shape: shape_of(&self.qualifiers, &self.function, self.pointer.is_some()),
+            shape,
             pointer: self.pointer.clone(),
         }
     }
