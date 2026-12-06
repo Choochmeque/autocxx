@@ -86988,3 +86988,35 @@ fn test_function_value_one_type_for_one_canonical_signature() {
         None,
     );
 }
+
+/// A variable of reference type is refused with a message spelling the
+/// reference as C++ does.
+#[test]
+fn test_reference_variable_refusal_names_the_cpp_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace refs {
+        struct Thing { uint32_t v; };
+        extern Thing& thing_ref;
+        extern const Thing& const_thing_ref;
+        extern int& int_ref;
+        extern const std::string& name_ref;
+        }
+    "};
+    for (variable, spelling) in [
+        ("thing_ref", "refs::Thing&"),
+        ("const_thing_ref", "const refs::Thing&"),
+        ("int_ref", "int&"),
+        ("name_ref", "const std::string&"),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &["refs::Thing", &format!("refs::{variable}")],
+            &[],
+            &format!("The C++ variable {variable} is a reference, {spelling}, and autocxx binds no variable of reference type"),
+        );
+    }
+}
