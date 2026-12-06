@@ -2229,6 +2229,9 @@ pub(crate) enum Api<T: AnalysisPhase> {
         pod: bool,
         /// What this block's headers define it as.
         definition: ImportedDefinition,
+        /// The instantiation this block declares `name` a typedef of, where
+        /// the headers do not declare it.
+        instantiation_typedef: Option<String>,
     },
 }
 
@@ -2239,6 +2242,11 @@ pub(crate) enum ImportedDefinition {
     Class,
     /// An enum, as bindgen wrote it from this block's headers.
     Enum(Box<ItemEnum>),
+    /// An instantiation of a class template, which the importing block
+    /// recognises however a signature spells it. Its Rust type is the
+    /// defining block's, which may be owned only where that block made
+    /// ownership support for it.
+    Instantiation,
     /// Anything else, or nothing.
     Other,
 }

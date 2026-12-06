@@ -1480,7 +1480,7 @@ fn settle_value_class(
             return ValueSettlement::Class(mapped_class(movable, destructible(analysis)))
         }
         Some(Api::ExternCppType {
-            definition: ImportedDefinition::Class,
+            definition: ImportedDefinition::Class | ImportedDefinition::Instantiation,
             ..
         }) => return ValueSettlement::Class(mapped_class(movable, Err(IMPORTED.to_string()))),
         Some(Api::IgnoredItem { err, .. }) => err.to_string(),

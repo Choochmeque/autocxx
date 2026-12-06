@@ -17,6 +17,7 @@ use crate::{
         },
         apivec::ApiVec,
         check_for_fatal_attrs,
+        concrete_probe::ConcreteNames,
         convert_error::LocatedConvertErrorFromRust,
         type_helpers::type_is_reference,
         utilities::generate_utilities,
@@ -90,12 +91,14 @@ impl<'a> ParseBindgen<'a> {
     /// Parses items found in the `bindgen` output and returns a set of
     /// `Api`s, with the names of the enums `block!` kept out of them.
     /// `text_directives` are the `concrete!` directives which name their
-    /// text rather than a type the analysis reaches.
+    /// text rather than a type the analysis reaches; `concrete_names` says
+    /// which types `extern_cpp_type!` imports as instantiations.
     pub(crate) fn parse_items(
         mut self,
         items: &[Item],
         source_file_contents: &str,
         text_directives: &HashSet<String>,
+        concrete_names: &ConcreteNames,
     ) -> Result<(ApiVec<NullPhase>, HashSet<QualifiedName>), ConvertError> {
         let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
         if !self.config.exclude_utilities() {
@@ -107,7 +110,7 @@ impl<'a> ParseBindgen<'a> {
         self.parse_mod_items(items, root_ns);
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
-        self.replace_extern_cpp_types();
+        self.replace_extern_cpp_types(concrete_names);
         Ok((self.apis, self.blocked_enums))
     }
 
@@ -175,7 +178,7 @@ impl<'a> ParseBindgen<'a> {
 
     /// We do this last, _after_ we've parsed all the APIs, because we might want to actually
     /// replace some of the existing APIs (structs/enums/etc.) with replacements.
-    fn replace_extern_cpp_types(&mut self) {
+    fn replace_extern_cpp_types(&mut self, concrete_names: &ConcreteNames) {
         let pod_requests: HashSet<_> = self.config.get_pod_requests().collect();
         // Which API each spelling a user might have written names. A nested
         // type has two - see [`cpp_spellings`] - and the one C++ itself uses
@@ -200,29 +203,49 @@ impl<'a> ParseBindgen<'a> {
                 // we go on to generate spells the type the way C++ can find
                 // it: for a nested type the flat `Outer_Inner` which bindgen
                 // gave it names nothing at all. See google/autocxx#1422.
-                let name = apis_by_spelling
-                    .get(cpp_definition)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        ApiName::new_from_qualified_name(QualifiedName::new_from_cpp_name(
-                            cpp_definition,
-                        ))
-                    });
+                // An instantiation is declared by the name of its Rust type,
+                // which is the C++ name the defining block gave it.
+                let instantiation_typedef =
+                    cpp_definition.contains('<').then(|| cpp_definition.clone());
+                let name = match &instantiation_typedef {
+                    Some(_) => ApiName::new_in_root_namespace(
+                        details
+                            .rust_path
+                            .path
+                            .segments
+                            .last()
+                            .expect("a path has a segment")
+                            .ident
+                            .clone()
+                            .into(),
+                    ),
+                    None => apis_by_spelling
+                        .get(cpp_definition)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            ApiName::new_from_qualified_name(QualifiedName::new_from_cpp_name(
+                                cpp_definition,
+                            ))
+                        }),
+                };
                 let pod = name
                     .cpp_spellings()
                     .any(|spelling| pod_requests.contains(spelling.as_str()));
-                let definition = self
-                    .apis
-                    .iter()
-                    .filter(|api| api.name() == &name.name)
-                    .find_map(|api| match api {
-                        Api::Struct { .. } => Some(ImportedDefinition::Class),
-                        Api::Enum { item, .. } => {
-                            Some(ImportedDefinition::Enum(Box::new(item.clone())))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or(ImportedDefinition::Other);
+                let definition = if concrete_names.is_imported(&name.name) {
+                    ImportedDefinition::Instantiation
+                } else {
+                    self.apis
+                        .iter()
+                        .filter(|api| api.name() == &name.name)
+                        .find_map(|api| match api {
+                            Api::Struct { .. } => Some(ImportedDefinition::Class),
+                            Api::Enum { item, .. } => {
+                                Some(ImportedDefinition::Enum(Box::new(item.clone())))
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(ImportedDefinition::Other)
+                };
                 (
                     name.name.clone(),
                     Api::ExternCppType {
@@ -230,6 +253,7 @@ impl<'a> ParseBindgen<'a> {
                         details: details.clone(),
                         pod,
                         definition,
+                        instantiation_typedef,
                     },
                 )
             })

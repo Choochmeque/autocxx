@@ -514,6 +514,26 @@ pub enum ConvertErrorFromCpp {
         name: String,
         what: &'static str,
     },
+    /// An `extern_cpp_type!` or `extern_cpp_opaque_type!` directive naming an
+    /// instantiation which autocxx cannot tell apart from other types by its
+    /// template and arguments.
+    #[error("{0} names no instantiation autocxx can identify by its template and arguments, so nothing in this include_cpp! block can be found to be that type. An import takes an instantiation of a class template declared in a namespace, other than an inline namespace outside the standard library, written without an alias template, whose arguments are types each declared in such a namespace, or built-in types other than wchar_t, char8_t, char16_t, char32_t, __int128 and long double, or pointers to either, nothing volatile; and not a type autocxx binds as a cxx type, such as std::vector<int>.")]
+    ImportedTypeUnidentified(String),
+    /// Two directives giving one name to two types.
+    #[error("{first} and {second} give the name {name} to two different C++ types: each type takes its own name.")]
+    TwoTypesOneName {
+        first: String,
+        second: String,
+        name: String,
+    },
+    /// An import of an instantiation by a name the headers use for something
+    /// else.
+    #[error("{directive} declares the type as {name}, which the headers this include_cpp! block includes give {what} already.")]
+    ImportedNameTaken {
+        directive: String,
+        name: String,
+        what: &'static str,
+    },
     /// A name autocxx generates beside a `concrete!` type which something
     /// else has.
     #[error("{directive} gives the type the name {name}, beside which autocxx generates {companion}, and {by} has that name already: choose another name.")]

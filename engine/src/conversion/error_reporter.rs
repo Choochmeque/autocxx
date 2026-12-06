@@ -191,11 +191,13 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
                 details,
                 pod,
                 definition,
+                instantiation_typedef,
             } => Ok(Box::new(std::iter::once(Api::ExternCppType {
                 name,
                 details,
                 pod,
                 definition,
+                instantiation_typedef,
             }))),
             // Apply a mapping to the following
             Api::Enum { name, item } => enum_conversion(name, item),

@@ -1026,6 +1026,11 @@ impl<'a> CppCodeGenerator<'a> {
                         None => self.generate_cpp_function(cpp_wrapper)?,
                     }
                 }
+                // The defining block made everything else about the type.
+                Api::ExternCppType {
+                    instantiation_typedef: Some(instantiation),
+                    ..
+                } => self.generate_typedef(api.name(), instantiation),
                 Api::ConcreteType {
                     rs_definition,
                     cpp_definition,

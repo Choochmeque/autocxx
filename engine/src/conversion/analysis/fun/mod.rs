@@ -36,8 +36,9 @@ use crate::{
             },
         },
         api::{
-            ApiName, CanonicalTemplate, CastMutability, FuncToConvert, NestedCppNames, NullPhase,
-            Provenance, SubclassName, TraitImplSignature, TraitSynthesis, UnsafetyNeeded,
+            ApiName, CanonicalTemplate, CastMutability, FuncToConvert, ImportedDefinition,
+            NestedCppNames, NullPhase, Provenance, SubclassName, TraitImplSignature,
+            TraitSynthesis, UnsafetyNeeded,
         },
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
@@ -526,6 +527,8 @@ pub(crate) struct FnAnalyzer<'a> {
     bridge_name_tracker: BridgeNameTracker,
     pod_safe_types: HashSet<QualifiedName>,
     moveit_safe_types: HashSet<QualifiedName>,
+    /// Instantiations another block names, which this block imports.
+    imported_instantiations: HashSet<QualifiedName>,
     config: &'a IncludeCppConfig,
     overload_trackers_by_mod: HashMap<Namespace, OverloadTracker>,
     subclasses_by_superclass: HashMap<QualifiedName, Vec<SubclassName>>,
@@ -708,6 +711,19 @@ impl<'a> FnAnalyzer<'a> {
             overload_trackers_by_mod: HashMap::new(),
             pod_safe_types: pod_safe_types(&apis),
             moveit_safe_types: Self::build_correctly_sized_type_set(&apis),
+            imported_instantiations: apis
+                .iter()
+                .filter(|api| {
+                    matches!(
+                        api,
+                        Api::ExternCppType {
+                            definition: ImportedDefinition::Instantiation,
+                            ..
+                        }
+                    )
+                })
+                .map(|api| api.name().clone())
+                .collect(),
             subclasses_by_superclass: subclass::subclasses_by_superclass(&apis),
             nested_type_name_map: Self::build_nested_type_map(&apis),
             nested_cpp_names: NestedCppNames::new(config, apis.iter().map(|api| api.name_info())),
@@ -5795,7 +5811,11 @@ impl<'a> FnAnalyzer<'a> {
                 {
                     return Err(refusal);
                 }
-                let is_map_by_value = map_by_value.is_some();
+                // An imported instantiation is made straight into its
+                // `UniquePtr` too: whether it moves is the other block's to know.
+                let is_map_by_value = map_by_value.is_some()
+                    || matches!(&*annotated_type.ty, Type::Path(p)
+                        if self.imported_instantiations.contains(&QualifiedName::from_type_path(p)));
                 let boxed_type = annotated_type.ty;
                 let ty: &Type = boxed_type.as_ref();
                 // The wrapper `was_volatile` asks for has `return f();` for a
@@ -7290,6 +7310,10 @@ impl Api<FnPhase> {
                 ..
             } | Api::StringConstructor { .. }
                 | Api::ConcreteType { .. }
+                | Api::ExternCppType {
+                    instantiation_typedef: Some(_),
+                    ..
+                }
                 | Api::CType { .. }
                 | Api::RustSubclassFn { .. }
                 | Api::Subclass { .. }

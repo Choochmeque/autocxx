@@ -2829,6 +2829,17 @@ impl<'a> TypeConverter<'a> {
             .map(|directive| (directive.name.clone(), identity))
     }
 
+    /// The type an `extern_cpp_type!` directive imports as the instantiation
+    /// `rs_definition`, however it is spelled.
+    fn import_for(&self, rs_definition: &Type) -> Option<QualifiedName> {
+        if self.concrete_names.is_empty() {
+            return None;
+        }
+        self.concrete_names
+            .import_of(&self.identity(rs_definition))
+            .cloned()
+    }
+
     fn identity(&self, rs_definition: &Type) -> InstantiationIdentity {
         let facts = ConverterIdentityFacts {
             written: self.concrete_names.written(),
@@ -2937,6 +2948,13 @@ impl<'a> TypeConverter<'a> {
                 Ok((tn.clone(), None))
             }
             None => {
+                // Another block's type, which this one declares and makes
+                // nothing of.
+                if let Some(imported) = self.import_for(rs_definition) {
+                    self.concrete_templates
+                        .insert(cpp_definition, imported.clone());
+                    return Ok((imported, None));
+                }
                 let directive_name = self.directive_name_for(rs_definition);
                 // Another spelling of the type a directive named made it
                 // already, in this phase or an earlier one.

@@ -464,17 +464,20 @@ impl Directive for IterableDirective {
     }
 }
 
-/// The request is pasted into the header bindgen parses as a type, so it may
-/// hold nothing which ends a declaration, opens a comment or a string, or
-/// starts a preprocessor line.
+/// A character which ends a declaration, opens a comment or a string, or
+/// starts a preprocessor line: no type pasted into the header bindgen parses
+/// may hold one.
+fn char_outside_a_type(text: &str) -> Option<char> {
+    text.chars()
+        .find(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '#' | '"' | '\'' | '\\' | '/'))
+}
+
+/// The request is pasted into the header bindgen parses as a type.
 fn check_iterable_request(request: &str) -> Result<(), String> {
     if request.trim().is_empty() {
         return Err("iterable! names a C++ type, such as iterable!(\"ns::Inventory\")".into());
     }
-    if let Some(c) = request
-        .chars()
-        .find(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '#' | '"' | '\'' | '\\' | '/'))
-    {
+    if let Some(c) = char_outside_a_type(request) {
         return Err(format!(
             "iterable! names a C++ type, as C++ would write it at global scope, and {c:?} has no place in one"
         ));
@@ -483,7 +486,8 @@ fn check_iterable_request(request: &str) -> Result<(), String> {
 }
 
 /// The name becomes the identifier of the type in the bridge, so each segment
-/// between `::`s has to be one.
+/// between `::`s has to be one. An instantiation of a class template as C++
+/// spells it is taken too, which the engine resolves.
 fn check_extern_cpp_type_name(directive: &str, name: &str) -> Result<(), String> {
     let is_identifier = |segment: &str| {
         syn::parse::Parser::parse_str(<syn::Ident as syn::ext::IdentExt>::parse_any, segment)
@@ -497,16 +501,16 @@ fn check_extern_cpp_type_name(directive: &str, name: &str) -> Result<(), String>
     {
         return Ok(());
     }
-    let accepted = format!(
-        "{directive}! takes a C++ type by its name, qualified with `::` where it is declared in a namespace or class, such as {directive}!(\"ns::Widget\", crate::base::ns::Widget)"
-    );
     if name.contains('<') {
-        Err(format!(
-            "{directive}!(\"{name}\") names an instantiation of a class template, which {directive}! cannot take: bind the instantiation in each include_cpp! block which uses it. {accepted}"
-        ))
+        match char_outside_a_type(name) {
+            None => Ok(()),
+            Some(c) => Err(format!(
+                "{directive}!(\"{name}\") names an instantiation of a class template as C++ would write it at global scope, and {c:?} has no place in one"
+            )),
+        }
     } else {
         Err(format!(
-            "{directive}!(\"{name}\") is not a name {directive}! can take. {accepted}"
+            "{directive}!(\"{name}\") is not a name {directive}! can take. {directive}! takes a C++ type by its name, qualified with `::` where it is declared in a namespace or class, such as {directive}!(\"ns::Widget\", crate::base::ns::Widget)"
         ))
     }
 }
@@ -1073,13 +1077,19 @@ mod tests {
     }
 
     #[test]
-    fn extern_cpp_type_refuses_template_arguments() {
-        let err = check_extern_cpp_type_name("extern_cpp_type", "Interval<int>").unwrap_err();
-        assert!(
-            err.starts_with(
-                "extern_cpp_type!(\"Interval<int>\") names an instantiation of a class template"
-            ),
-            "{err}"
+    fn extern_cpp_type_takes_template_arguments() {
+        for name in [
+            "Interval<int>",
+            "std::set<Item, std::less<Item>>",
+            "ns::Pair<A*, const B>",
+        ] {
+            assert_eq!(check_extern_cpp_type_name("extern_cpp_type", name), Ok(()));
+        }
+        let err = check_extern_cpp_type_name("extern_cpp_type", "Interval<int>;").unwrap_err();
+        assert!(err.ends_with("';' has no place in one"), "{err}");
+        assert_eq!(
+            check_extern_cpp_type_name("extern_cpp_opaque_type", "Interval<int>"),
+            Ok(())
         );
     }
 
