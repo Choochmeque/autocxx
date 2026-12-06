@@ -491,9 +491,11 @@ one. Two exceptions:
 An accessor is left out, never refused, where it cannot be generated. The pair
 stays as usable as it was and its documentation says what is missing and why:
 
-* a member which is an enum, a pointer, an array, a character type or
-  `volatile` costs the pair that member's accessor alone: `std::pair<int,
-  Colour>` keeps `first()`. A typedef is seen through: a member whose type is
+* a member which is an enum that [keeps the checks](#enums-which-keep-the-checks)
+  (a native Rust enum, one over `bool` or `wchar_t`, or one imported from
+  another block), a pointer, an array, a character type or `volatile` costs
+  the pair that member's accessor alone: `std::pair<int, Colour>` with a
+  native Rust `Colour` keeps `first()`. A typedef is seen through: a member whose type is
   `using Register = volatile int;` is `volatile`;
 * so does a member class nothing else in the block binds, or a class or
   instantiation the member needs in turn. Name a class in `generate!` or take

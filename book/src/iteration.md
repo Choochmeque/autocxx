@@ -204,8 +204,8 @@ iterator counts down as items are taken, so `collect` allocates once.
 | `std::forward_list` | yes | no | yes | no |
 | `std::multimap`, `std::unordered_multimap` | yes | yes | yes | yes |
 
-Size does not depend on what the element is: a `std::set` of enums has `len`
-and `is_empty` but no `iter`. Size is withheld, with a note in the container's
+Size does not depend on what the element is: a `std::set` of native Rust enums
+has `len` and `is_empty` but no `iter`. Size is withheld, with a note in the container's
 documentation as for `iter`, where the container cannot hold its element, a
 template argument is only declared or the container's binding already has a
 method of that name. `std::forward_list`'s documentation says why it has no
