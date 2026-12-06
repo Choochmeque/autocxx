@@ -138,9 +138,15 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
             Api::StringConstructor { name } => {
                 Ok(Box::new(std::iter::once(Api::StringConstructor { name })))
             }
-            Api::Const { name, const_item } => {
-                Ok(Box::new(std::iter::once(Api::Const { name, const_item })))
-            }
+            Api::Const {
+                name,
+                const_item,
+                written,
+            } => Ok(Box::new(std::iter::once(Api::Const {
+                name,
+                const_item,
+                written,
+            }))),
             Api::Static {
                 name,
                 cpp_ty,

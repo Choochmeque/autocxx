@@ -440,6 +440,10 @@ pub(crate) struct CopiedEnum {
     /// constant.
     pub(crate) variants: Vec<syn::Ident>,
     pub(crate) construction: EnumConstruction,
+    /// Whether a reference to a stored value may be handed out: every bit
+    /// pattern of the Rust type is one of its values, and this block's type
+    /// is known to be that one.
+    pub(crate) by_reference: bool,
 }
 
 /// Why a newtype enum cannot be copied out.
@@ -538,22 +542,29 @@ impl EnumCharacter {
             Self::Char32 => "char32_t",
         }
     }
-
-    /// autocxx's newtype for this character type, which bindgen writes as
-    /// the field of a newtype enum over it; `None` for `char`, which is an
-    /// integer in Rust.
-    pub(crate) fn rust_wrapper(self) -> Option<&'static str> {
-        match self {
-            Self::Char(_) => None,
-            Self::WChar => Some("c_wchar_t"),
-            Self::Char8 => Some("c_char8_t"),
-            Self::Char16 => Some("c_char16_t"),
-            Self::Char32 => Some("c_char32_t"),
-        }
-    }
 }
 
 impl EnumUnderlying {
+    /// The Rust type a newtype over this holds, and whether an integer has to
+    /// be wrapped to be one: the fixed-width integer of its width and
+    /// signedness, `bool`, or autocxx's newtype of a character type other
+    /// than `char`.
+    pub(crate) fn rust_field(self) -> (syn::Type, bool) {
+        let wrapper = match self {
+            Self::Bool => return (syn::parse_quote! { bool }, false),
+            Self::Integer(repr) | Self::Character(EnumCharacter::Char(repr)) => {
+                let repr = make_ident(repr.rust_name());
+                return (syn::parse_quote! { ::core::primitive::#repr }, false);
+            }
+            Self::Character(EnumCharacter::WChar) => "c_wchar_t",
+            Self::Character(EnumCharacter::Char8) => "c_char8_t",
+            Self::Character(EnumCharacter::Char16) => "c_char16_t",
+            Self::Character(EnumCharacter::Char32) => "c_char32_t",
+        };
+        let wrapper = make_ident(wrapper);
+        (syn::parse_quote! { autocxx::#wrapper }, true)
+    }
+
     /// The integer a value is copied across as: `bool` as `u8`, a character
     /// type as the unsigned integer of its width. `None` for `wchar_t`, whose
     /// width and signedness differ by target while `autocxx::c_wchar_t`
@@ -609,6 +620,17 @@ impl EnumDefinition {
     /// restriction protecting that.
     pub(crate) fn has_validity_domain(&self) -> bool {
         self.is_rust_enum() || matches!(self.underlying, EnumUnderlying::Bool)
+    }
+
+    /// Whether Rust may refer to a value C++ stores: every bit pattern of the
+    /// Rust type is one of its values. An enum over `wchar_t` is held to the
+    /// enum restrictions with its copying.
+    pub(crate) fn holds_every_value(&self) -> bool {
+        !self.has_validity_domain()
+            && !matches!(
+                self.underlying,
+                EnumUnderlying::Character(EnumCharacter::WChar)
+            )
     }
 }
 
@@ -778,11 +800,10 @@ impl MapLookup {
                 ..
             } if !matches!(keyed, Err(MapLookupRefusal::WrappedReferences(_))) => {
                 let get = match value_enum {
-                    Some(copied) => keyed.and(Err(MapLookupRefusal::EnumValue(
-                        copied.cpp.clone(),
-                        copied.construction,
-                    ))),
-                    None => keyed,
+                    Some(copied) if !copied.by_reference => keyed.and(Err(
+                        MapLookupRefusal::EnumValue(copied.cpp.clone(), copied.construction),
+                    )),
+                    _ => keyed,
                 };
                 let iter = match enum_key.as_deref() {
                     Some(Err(refusal)) => Err(refusal.clone()),
@@ -2358,6 +2379,11 @@ pub(crate) enum Api<T: AnalysisPhase> {
     Const {
         name: ApiName,
         const_item: ItemConst,
+        /// Written into the output as `const_item` rather than re-exported
+        /// from the bindgen mod: an enumerator of an anonymous enum, retyped
+        /// as its integer, since nothing outside the bindgen mod names the
+        /// enum.
+        written: bool,
     },
     /// A variable with static storage duration: either a C++ variable at
     /// namespace scope, or a static data member of a class. `bindgen`

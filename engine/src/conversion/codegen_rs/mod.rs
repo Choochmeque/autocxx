@@ -67,10 +67,10 @@ use super::{
     api::{
         bridge_alias_name, holder_companion_base, is_named_by_directive, map_cursor_name,
         map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CopiedEnum, CustomPtrShim, EnumCharacter, EnumConstruction, EnumDefinition, EnumShape,
-        EnumUnderlying, HolderSurface, ImportedDefinition, InsertedValue, MapConstruction,
-        MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind,
-        UniquePtrShim, VectorShim, WeakPtrShim,
+        CopiedEnum, CustomPtrShim, EnumConstruction, EnumDefinition, EnumShape, HolderSurface,
+        ImportedDefinition, InsertedValue, MapConstruction, MapContainer, MapLookup, MapShim,
+        MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
+        WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -1625,6 +1625,14 @@ impl<'a> RsCodeGenerator<'a> {
                 },
                 self.exception_copies().as_ref(),
             ),
+            Api::Const {
+                const_item,
+                written: true,
+                ..
+            } => RsCodegenResult {
+                output_mod_items: vec![Item::Const(const_item.into())],
+                ..Default::default()
+            },
             Api::Const { .. } => RsCodegenResult {
                 output_mod_items: vec![Self::generate_bindgen_use_stmt(&name)],
                 ..Default::default()
@@ -5203,18 +5211,7 @@ fn newtype_enum_fields(
                         ..
                     },
             } => {
-                let (ty, wrapped): (Type, bool) = match underlying {
-                    EnumUnderlying::Bool => (parse_quote! { bool }, false),
-                    EnumUnderlying::Integer(repr)
-                    | EnumUnderlying::Character(EnumCharacter::Char(repr)) => {
-                        let repr = make_ident(repr.rust_name());
-                        (parse_quote! { ::core::primitive::#repr }, false)
-                    }
-                    EnumUnderlying::Character(character) => {
-                        let wrapper = make_ident(character.rust_wrapper()?);
-                        (parse_quote! { autocxx::#wrapper }, true)
-                    }
-                };
+                let (ty, wrapped) = underlying.rust_field();
                 Some((
                     name.name.clone(),
                     bindgen_sanitizer::NewtypeEnumField { ty, wrapped },
@@ -5572,6 +5569,7 @@ mod map_surface_tests {
             repr: EnumRepr::from_rust("u32").unwrap(),
             variants: Vec::new(),
             construction: EnumConstruction::Variants,
+            by_reference: false,
         })));
         let items = surface(&copied, UnsafePolicy::AllFunctionsSafe);
         let impls = into_iterator(&items);
@@ -5592,6 +5590,7 @@ mod map_surface_tests {
             repr: EnumRepr::from_rust("u32").unwrap(),
             variants: Vec::new(),
             construction: EnumConstruction::Variants,
+            by_reference: false,
         };
         let mut copied = int_lookup(Some(Ok(colour.clone())));
         if let MapLookup::Typed { value_enum, .. } = &mut copied {
@@ -5722,6 +5721,7 @@ mod map_surface_tests {
                     repr: EnumRepr::I16,
                     variants: vec![parse_quote! { first }, parse_quote! { second }],
                     construction: EnumConstruction::Variants,
+                    by_reference: false,
                 },
             ),
             ExceptionEntry::Class(QualifiedName::new_from_cpp_name("ParseError")),

@@ -1677,7 +1677,7 @@ character_bitwise_ops!(c_char16_t, c_wchar_t, c_char32_t, c_char8_t);
 /// A C++ `char16_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_char16_t(pub u16);
@@ -1795,7 +1795,7 @@ pub type wchar_t = i32;
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`]. That integer is
 /// [`wchar_t`], which is chosen per target.
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_wchar_t(pub wchar_t);
@@ -1830,7 +1830,7 @@ impl ::std::fmt::Display for c_wchar_t {
 /// A C++ `char32_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_char32_t(pub u32);
@@ -1865,7 +1865,7 @@ impl ::std::fmt::Display for c_char32_t {
 /// A C++20 `char8_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_char8_t(pub u8);

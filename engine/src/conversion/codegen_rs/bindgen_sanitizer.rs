@@ -209,7 +209,13 @@
 //! fixed-width integer of the signedness and width clang reported, or for a
 //! character type other than `char` autocxx's newtype of it
 //! (`autocxx::c_char16_t`), in which case bindgen's bare integer in each
-//! enumerator's constant is wrapped in that newtype too.
+//! enumerator's constant is wrapped in that newtype too. The enum also
+//! derives `Copy`, which bindgen leaves to `derive_copy` for every type.
+//! A variable C++ declares with the enum's name in the same scope is
+//! dropped: the tuple struct's constructor holds that name in Rust's value
+//! namespace, and the parse phase keeps the name for the enum. A bitfield of
+//! the enum's type is stored by the newtype's field, as bindgen's
+//! `val as _` casts only a Rust enum.
 
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -301,9 +307,15 @@ fn normalise_newtype_enums_in_mod(
                     if let Some(only) = unnamed.unnamed.first_mut() {
                         only.ty = field.ty.clone();
                     }
+                    s.attrs.push(parse_quote! { #[derive(Copy)] });
                 }
             }
             Item::Impl(imp) if imp.trait_.is_none() => {
+                for impl_item in &mut imp.items {
+                    if let ImplItem::Fn(f) = impl_item {
+                        cast_newtype_enum_bitfields(f, fields);
+                    }
+                }
                 let field = match &*imp.self_ty {
                     Type::Path(path) => path
                         .path
@@ -326,6 +338,13 @@ fn normalise_newtype_enums_in_mod(
                     }
                 }
             }
+            // A variable named as the enum is: the tuple struct's constructor
+            // takes its name in Rust's value namespace. No API is made for it
+            // either, as the enum holds the name.
+            Item::ForeignMod(foreign) => foreign.items.retain(|item| match item {
+                syn::ForeignItem::Static(s) => field_of(&s.ident).is_none(),
+                _ => true,
+            }),
             Item::Mod(m) => {
                 let inner = ns.push(m.ident.to_string());
                 normalise_newtype_enums_in_mod(m, &inner, fields)
@@ -333,6 +352,52 @@ fn normalise_newtype_enums_in_mod(
             _ => {}
         }
     }
+}
+
+/// In a bitfield setter or constructor, store a newtype enum by its field:
+/// bindgen writes `let val: u32 = val as _;`, which only a Rust enum casts.
+fn cast_newtype_enum_bitfields(
+    f: &mut ImplItemFn,
+    fields: &HashMap<QualifiedName, NewtypeEnumField>,
+) {
+    let params: HashMap<String, bool> = f
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(pat) => match (&*pat.pat, &*pat.ty) {
+                (Pat::Ident(ident), Type::Path(ty)) if ty.qself.is_none() => fields
+                    .get(&QualifiedName::from_type_path(ty))
+                    .map(|field| (ident.ident.to_string(), field.wrapped)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    if params.is_empty() {
+        return;
+    }
+    struct Casts(HashMap<String, bool>);
+    impl syn::visit_mut::VisitMut for Casts {
+        fn visit_expr_cast_mut(&mut self, cast: &mut syn::ExprCast) {
+            syn::visit_mut::visit_expr_cast_mut(self, cast);
+            if !matches!(*cast.ty, Type::Infer(_)) {
+                return;
+            }
+            let Expr::Path(path) = &*cast.expr else {
+                return;
+            };
+            let Some(ident) = path.path.get_ident() else {
+                return;
+            };
+            match self.0.get(&ident.to_string()) {
+                Some(false) => *cast.expr = parse_quote! { #ident.0 },
+                Some(true) => *cast.expr = parse_quote! { #ident.0.0 },
+                None => {}
+            }
+        }
+    }
+    syn::visit_mut::VisitMut::visit_block_mut(&mut Casts(params), &mut f.block);
 }
 
 pub(super) fn remove_zero_filling_defaults(bindgen_mod: &mut ItemMod) {

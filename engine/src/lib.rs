@@ -642,8 +642,11 @@ impl IncludeCppEngine {
             // the opaque allocation unit bindgen generates for them, which is
             // what `..Default::default()` is for. See google/autocxx#1478.
             .derive_default(true)
-            .default_enum_style(bindgen::EnumVariation::Rust {
-                non_exhaustive: false,
+            // A C++ enum object may hold values no enumerator names, which a
+            // Rust enum may not; `enum_style!` opts one back into a Rust enum.
+            .default_enum_style(bindgen::EnumVariation::NewType {
+                is_bitfield: false,
+                is_global: false,
             })
             .formatter(if log::log_enabled!(log::Level::Info) {
                 bindgen::Formatter::Rustfmt

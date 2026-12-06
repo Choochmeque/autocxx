@@ -360,6 +360,47 @@ impl<'a> ParseBindgen<'a> {
         ))
     }
 
+    /// `const_item`, an enumerator bindgen wrote for an anonymous newtype
+    /// enum as `pub const X: _bindgen_ty_N = _bindgen_ty_N(value)`, as a
+    /// constant of the enum's integer.
+    fn anonymous_enumerator(
+        &self,
+        ns: &Namespace,
+        const_item: &syn::ItemConst,
+    ) -> Option<syn::ItemConst> {
+        let Type::Path(ty) = &*const_item.ty else {
+            return None;
+        };
+        let enum_ident = &ty.path.segments.last()?.ident;
+        if !enum_ident.to_string().starts_with("_bindgen_ty_") {
+            return None;
+        }
+        let syn::Expr::Call(call) = &*const_item.expr else {
+            return None;
+        };
+        let [value] = call.args.iter().collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let enum_name = QualifiedName::new(ns, enum_ident.clone().into());
+        self.parse_callback_results
+            .enum_representation(&enum_name)?;
+        let underlying = self
+            .enum_underlying(&ApiName::new_from_qualified_name(enum_name))
+            .ok()?;
+        let (field, wrapped) = underlying.rust_field();
+        let value: syn::Expr = if wrapped {
+            parse_quote! { #field { 0: #value } }
+        } else {
+            value.clone()
+        };
+        let ident = &const_item.ident;
+        let attrs = &const_item.attrs;
+        Some(parse_quote! {
+            #(#attrs)*
+            pub const #ident: #field = #value;
+        })
+    }
+
     /// Record an enum, or keep a blocked one out.
     fn push_enum(&mut self, name: ApiName, item: EnumDefinition) {
         if self.config.is_on_blocklist(&name.name.to_cpp_name()) {
@@ -567,10 +608,18 @@ impl<'a> ParseBindgen<'a> {
                         }
                     }
                 }
+                let name = api_name(ns, const_item.ident.clone(), self.parse_callback_results);
                 if enum_type_name_valid {
                     self.apis.push(UnanalyzedApi::Const {
-                        name: api_name(ns, const_item.ident.clone(), self.parse_callback_results),
+                        name,
                         const_item: const_item.clone().into(),
+                        written: false,
+                    });
+                } else if let Some(const_item) = self.anonymous_enumerator(ns, const_item) {
+                    self.apis.push(UnanalyzedApi::Const {
+                        name,
+                        const_item: const_item.into(),
+                        written: true,
                     });
                 }
                 Ok(())

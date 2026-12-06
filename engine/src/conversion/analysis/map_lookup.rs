@@ -1224,6 +1224,7 @@ pub(crate) fn copied_enum(
                 repr,
                 variants: enumerators.iter().map(|id| id.0.clone()).collect(),
                 construction,
+                by_reference: !imported && definition.holds_every_value(),
             })
         }
     }
@@ -1275,6 +1276,7 @@ fn copied_rust_enum(
         repr,
         variants,
         construction: EnumConstruction::Variants,
+        by_reference: false,
     })
 }
 
@@ -1475,10 +1477,14 @@ fn settle_lookups(
                             if let MapLookup::Typed {
                                 value_class,
                                 value_enum,
+                                value_mut,
                                 ..
                             } = lookup
                             {
                                 *value_class = None;
+                                if copied.by_reference {
+                                    *value_mut = MutableValue::Plain;
+                                }
                                 *value_enum = Some(Box::new(copied.clone()));
                             }
                         }
@@ -3558,36 +3564,42 @@ mod tests {
     #[test]
     fn copied_newtype_enums_are_checked_only_where_their_type_has_a_validity_domain() {
         let u32_enum = EnumUnderlying::Integer(EnumRepr::U32);
-        for (definition, imported, construction) in [
+        for (definition, imported, construction, by_reference) in [
             (
                 newtype_enum(&["A", "B"], u32_enum, false),
                 false,
                 EnumConstruction::Unchecked,
+                true,
             ),
             (
                 newtype_enum(&[], u32_enum, false),
                 false,
                 EnumConstruction::Unchecked,
+                true,
             ),
             (
                 newtype_enum(&["A"], u32_enum, false),
                 true,
                 EnumConstruction::CheckedConstants,
+                false,
             ),
             (
                 newtype_enum(&["A"], u32_enum, true),
                 true,
                 EnumConstruction::Unchecked,
+                false,
             ),
             (
                 newtype_enum(&["No", "Yes"], EnumUnderlying::Bool, false),
                 false,
                 EnumConstruction::CheckedConstants,
+                false,
             ),
         ] {
             let copied =
                 copied_enum(&definition, imported, "E".to_string(), "mapped type").unwrap();
             assert_eq!(copied.construction, construction, "{definition:?}");
+            assert_eq!(copied.by_reference, by_reference, "{definition:?}");
             assert_eq!(Some(copied.repr), definition.underlying.repr());
             assert_eq!(copied.variants.len(), definition.enumerators().len());
         }
