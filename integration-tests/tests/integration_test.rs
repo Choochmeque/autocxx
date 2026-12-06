@@ -56750,10 +56750,8 @@ fn test_dropping_an_impl_new_is_diagnosed_with_instructions() {
 /// `std::function`, and a store which keeps one for later calls.
 const CLOSURE_HDR: &str = indoc! {"
     #include <atomic>
-    #include <condition_variable>
     #include <cstdint>
     #include <functional>
-    #include <mutex>
     #include <string>
     #include <thread>
     #include <utility>
@@ -56794,35 +56792,39 @@ const CLOSURE_HDR: &str = indoc! {"
     }
     inline void clear() { stored() = nullptr; }
     // Calls `first` on one thread and `second` on another, `times` times
-    // each. Both threads wait until both are ready, so the calls overlap.
-    // Everything shared is under `m`; both threads are joined before
-    // anything they use goes.
+    // each. Each thread waits until both have started, so the calls overlap.
+    // Only atomics are shared, each thread is handed pointers by value and
+    // both are joined before anything they point to goes.
     template <class F> void on_two_threads_at_once(const F& first, const F& second, int32_t times) {
-        std::mutex m;
-        std::condition_variable cv;
-        bool go = false;
-        int ready = 0;
-        auto run = [&m, &cv, &go, &ready, times](const F* call) {
-            {
-                std::unique_lock<std::mutex> lock(m);
-                ++ready;
-                cv.notify_all();
-                cv.wait(lock, [&go] { return go; });
+        std::atomic<int32_t> ready(0);
+        std::atomic<bool> go(false);
+        auto run = [](const F* call, std::atomic<int32_t>* ready, std::atomic<bool>* go, int32_t times) noexcept {
+            ready->fetch_add(1);
+            while (!go->load()) {
+                std::this_thread::yield();
             }
             for (int32_t i = 0; i < times; ++i) {
                 (*call)();
             }
         };
-        std::thread t1(run, &first);
-        std::thread t2(run, &second);
-        {
-            std::unique_lock<std::mutex> lock(m);
-            cv.wait(lock, [&ready] { return ready == 2; });
-            go = true;
+        std::thread t1(run, &first, &ready, &go, times);
+        std::thread t2(run, &second, &ready, &go, times);
+        while (ready.load() != 2) {
+            std::this_thread::yield();
         }
-        cv.notify_all();
+        go.store(true);
         t1.join();
         t2.join();
+    }
+    // Two threads which each increment one counter once, and nothing else.
+    inline int32_t two_threads_increment_once() {
+        std::atomic<int32_t> count(0);
+        auto increment = [](std::atomic<int32_t>* counter) noexcept { counter->fetch_add(1); };
+        std::thread t1(increment, &count);
+        std::thread t2(increment, &count);
+        t1.join();
+        t2.join();
+        return count.load();
     }
     // Two threads call two copies of the stored function at once.
     inline void fire_concurrently(int32_t times) {
@@ -57054,6 +57056,22 @@ fn test_closure_called_from_two_cpp_threads_at_once() {
         None,
         None,
         Some(closure_test_helpers()),
+    );
+}
+
+/// Two C++ threads with nothing on them but one atomic increment each: the
+/// floor under the concurrent closure tests.
+#[test]
+fn test_closure_two_cpp_threads_alone() {
+    let rs = quote! {
+        assert_eq!(ffi::cb::two_threads_increment_once(), 2);
+    };
+    run_test(
+        "",
+        CLOSURE_HDR,
+        rs,
+        &["cb::two_threads_increment_once"],
+        &[],
     );
 }
 
