@@ -57373,7 +57373,11 @@ fn test_closure_withheld_under_wrapped_references() {
         }),
     )
     .expect_err("Unexpected success");
-    let message = format!("{err:?}");
+    // `Debug` names the variant; the note's wording is in `Display`.
+    let TestError::AutoCxx(err) = err else {
+        panic!("expected autocxx to refuse the binding, got {err:?}");
+    };
+    let message = err.to_string();
     assert!(
         message.contains("only outside safety!(unsafe_references_wrapped)"),
         "{message}"
