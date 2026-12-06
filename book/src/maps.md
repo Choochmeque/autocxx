@@ -78,7 +78,7 @@ A map binds when every one of its template arguments is one of these:
 * as the mapped type, a `std::map` or `std::unordered_map` which binds by
   these same rules, at any depth (see [Maps of maps](#maps-of-maps));
 * the standard library's comparator, hasher, key equality and allocator, or a
-  comparator or hasher class of your own;
+  comparator, hasher, key equality or allocator class of your own;
 * as a `std::map`'s comparator, `std::greater`, `std::less_equal` or
   `std::greater_equal`, of the key type or transparent. C++ requires a map's
   comparator to be a strict weak ordering, which `std::less_equal` and
@@ -665,6 +665,7 @@ These are the reasons you will meet for the methods other than `new`:
 | A mapped class taken from another block with `extern_cpp_type!` | `try_insert`, `insert_or_assign` and `erase` |
 | A map as the mapped type | `try_insert` and `insert_or_assign` |
 | An inner map C++ cannot destroy | `erase` |
+| An allocator other than `std::allocator<std::pair<const Key, T>>`, such as a class of your own | `try_insert`, `insert_or_assign` and `erase` |
 | A `char`, pointer, `std::vector`, `std::pair` or `const` mapped type | the methods taking a key and `iter` |
 | A mapped class autocxx does not bind, or one you `block!` | the methods taking a key and `iter` |
 | The `unsafe_references_wrapped` safety policy | the methods taking a key; `iter` too, unless the key and mapped type are both enums |
@@ -694,6 +695,9 @@ A comparator or hasher of your own may throw, which a method taking a key
 cannot allow, so those methods are left out while `iter` stays. `new` is left
 out because autocxx cannot tell whether your comparator or hasher can be
 default-constructed.
+An allocator of your own runs your code each time an entry is inserted or
+erased. autocxx cannot see that code, so `try_insert`, `insert_or_assign` and
+`erase` are left out. Lookups and `iter` allocate nothing through it and stay.
 A map ordered by `std::greater`, `std::less_equal` or `std::greater_equal`
 has the same methods and the same stubs. Over `std::greater`, `iter` walks the
 entries in descending order.
