@@ -56776,9 +56776,12 @@ const CLOSURE_HDR: &str = indoc! {"
         a(v);
         b(v);
     }
-    inline void fire_on_thread(int32_t v) {
+    // Calls the stored function on a new thread with 1 if that thread is
+    // not the caller's, as C++ sees it, and 0 if it is.
+    inline void fire_on_another_thread() {
         std::function<void(int32_t)> f = stored();
-        std::thread t([f, v] { f(v); });
+        std::thread::id caller = std::this_thread::get_id();
+        std::thread t([f, caller] { f(std::this_thread::get_id() != caller ? 1 : 0); });
         t.join();
     }
     inline void release_on_thread() {
@@ -56940,35 +56943,30 @@ fn test_closure_as_std_function_stored_and_called() {
     );
 }
 
-/// A closure called on a C++ thread, then by two C++ threads at once through
-/// two copies of one `std::function`, and dropped once when the last copy is
-/// released.
+/// A closure called on a thread C++ started, and dropped once when C++
+/// releases it. The closure touches no thread-local state of Rust's: C++
+/// says which thread it is on.
 #[test]
-fn test_closure_called_from_cpp_threads() {
+fn test_closure_called_from_another_cpp_thread() {
     let rs = quote! {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
-        use std::sync::{Arc, Mutex};
+        use std::sync::Arc;
         let calls = Arc::new(AtomicUsize::new(0));
+        let elsewhere = Arc::new(AtomicUsize::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
-        let called_on = Arc::new(Mutex::new(None));
         {
             let calls = calls.clone();
+            let elsewhere = elsewhere.clone();
             let guard = DropCounter(drops.clone());
-            let called_on = called_on.clone();
             ffi::cb::store(move |v| {
                 let _ = &guard;
                 calls.fetch_add(1, SeqCst);
-                if v == 7 {
-                    *called_on.lock().unwrap() = Some(std::thread::current().id());
-                }
+                elsewhere.fetch_add(usize::try_from(v).unwrap(), SeqCst);
             });
         }
-        ffi::cb::fire_on_thread(7);
+        ffi::cb::fire_on_another_thread();
         assert_eq!(calls.load(SeqCst), 1);
-        let called_on = called_on.lock().unwrap().expect("called");
-        assert_ne!(called_on, std::thread::current().id());
-        ffi::cb::fire_concurrently(1000);
-        assert_eq!(calls.load(SeqCst), 2001);
+        assert_eq!(elsewhere.load(SeqCst), 1);
         assert_eq!(drops.load(SeqCst), 0);
         ffi::cb::clear();
         assert_eq!(drops.load(SeqCst), 1);
@@ -56978,12 +56976,45 @@ fn test_closure_called_from_cpp_threads() {
         CLOSURE_HDR,
         rs,
         directives_from_lists(
-            &[
-                "cb::store",
-                "cb::fire_on_thread",
-                "cb::fire_concurrently",
-                "cb::clear",
-            ],
+            &["cb::store", "cb::fire_on_another_thread", "cb::clear"],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        Some(closure_test_helpers()),
+    );
+}
+
+/// Two C++ threads calling two copies of one `std::function` at once share
+/// one closure, which is dropped once when the last copy is released.
+#[test]
+fn test_closure_called_from_two_cpp_threads_at_once() {
+    let rs = quote! {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        {
+            let calls = calls.clone();
+            let guard = DropCounter(drops.clone());
+            ffi::cb::store(move |_| {
+                let _ = &guard;
+                calls.fetch_add(1, SeqCst);
+            });
+        }
+        ffi::cb::fire_concurrently(1000);
+        assert_eq!(calls.load(SeqCst), 2000);
+        assert_eq!(drops.load(SeqCst), 0);
+        ffi::cb::clear();
+        assert_eq!(drops.load(SeqCst), 1);
+    };
+    run_test_ex(
+        "",
+        CLOSURE_HDR,
+        rs,
+        directives_from_lists(
+            &["cb::store", "cb::fire_concurrently", "cb::clear"],
             &[],
             None,
         ),
