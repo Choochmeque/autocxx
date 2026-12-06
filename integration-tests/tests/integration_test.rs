@@ -21852,6 +21852,121 @@ fn test_overloads_beside_consteval_are_called_by_name_forced() {
     );
 }
 
+/// The stub left for a constructor which `other` makes ambiguous through its
+/// default arguments, under `name`.
+fn default_argument_constructor_stub(name: &str, other: &str) -> String {
+    format!("{other} can be called with every argument written out.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// The reason's naming of the overload whose default arguments tie with it.
+fn default_argument_tie(other: &str, defaulted: usize) -> String {
+    format!("bound as {other}, takes the same parameters followed by {defaulted} with default arguments")
+}
+
+const DEFAULT_ARGUMENT_CONSTRUCTORS: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    class Holder {
+    public:
+        Holder(uint32_t a) : which_(a + 1) {}
+        Holder(uint32_t a, uint32_t b = 0) : which_(a + b + 100) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+    class Triple {
+    public:
+        Triple(uint32_t a) : which_(a + 1) {}
+        Triple(uint32_t a, uint32_t b = 0) : which_(a + b + 100) {}
+        Triple(uint32_t a, uint32_t b, uint32_t c = 0) : which_(a + b + c + 1000) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+    class Distinct {
+    public:
+        Distinct(uint32_t a) : which_(a + 1) {}
+        Distinct(const std::string& s, uint32_t n = 0) : which_(static_cast<uint32_t>(s.size()) + n + 100) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+"};
+
+fn constructors_tied_by_default_arguments(builder_modifier: Option<BuilderModifier>) {
+    run_test_ex(
+        "",
+        DEFAULT_ARGUMENT_CONSTRUCTORS,
+        quote! {
+            assert_eq!(ffi::Holder::new1(1, 2).within_unique_ptr().which(), 103);
+            assert_eq!(ffi::Triple::new2(1, 2, 3).within_unique_ptr().which(), 1006);
+            assert_eq!(ffi::Distinct::new(1).within_unique_ptr().which(), 2);
+            assert_eq!(
+                ffi::Distinct::new1(&ffi::make_string("ab"), 3).within_unique_ptr().which(),
+                105
+            );
+        },
+        directives_from_lists(&["Holder", "Triple", "Distinct"], &[], None),
+        builder_modifier,
+        Some(make_string_finder(vec![
+            default_argument_constructor_stub("new", "new1"),
+            default_argument_tie("new1", 1),
+            default_argument_constructor_stub("new1", "new2"),
+        ])),
+        None,
+    );
+}
+
+/// A constructor whose call another one's default arguments make ambiguous,
+/// `Holder(uint32_t)` beside `Holder(uint32_t, uint32_t = 0)`, is left out
+/// with a note naming the other, which binds; so is each but the longest of
+/// three. Constructors differing in their first parameter both bind.
+#[test]
+fn test_constructors_tied_by_default_arguments() {
+    constructors_tied_by_default_arguments(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_constructors_tied_by_default_arguments_forced() {
+    constructors_tied_by_default_arguments(Some(Box::new(ForceWrapperGeneration)));
+}
+
+/// Overloads called by name, a sibling's address being one clang refuses to
+/// take: the one whose call another's default argument makes ambiguous is
+/// left out with a note, and the rest bind.
+#[test]
+fn test_overload_called_by_name_tied_by_default_arguments() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #if defined(__clang__)
+        #define SIZED __attribute__((pass_object_size(0)))
+        #else
+        #define SIZED
+        #endif
+        inline std::string pick(uint32_t a) { return \"one:\" + std::to_string(a); }
+        inline std::string pick(uint32_t a, uint32_t b = 0) { return \"two:\" + std::to_string(a + b); }
+        inline std::string pick(const char* const d SIZED) { return std::string(\"three:\") + d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let text = b"a\0";
+            assert_eq!(ffi::pick1(1, 2).to_str().unwrap(), "two:3");
+            assert_eq!(unsafe { ffi::pick2(text.as_ptr().cast()) }.to_str().unwrap(), "three:a");
+        },
+        directives_from_lists(&["pick"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("pick"),
+            make_string_finder(vec![default_argument_tie("pick1", 1)]),
+        ])),
+        None,
+    );
+}
+
 /// A method really named `operator_call`, which is what bindgen names a call
 /// operator, neither overrides a pure virtual call operator nor is overridden
 /// by one, so a class implementing only the other stays abstract. The same for
