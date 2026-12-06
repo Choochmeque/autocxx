@@ -219,6 +219,9 @@ pub(crate) enum SignatureTypeKind {
     Pointer,
     /// A `const` lvalue reference.
     ConstReference,
+    /// A non-`const` lvalue reference, which only a function pointer's raw
+    /// form passes on, as a raw pointer.
+    MutableReference,
     /// A named type by value, which only an enum holding every value of its
     /// underlying type may be: the analysis, which knows the names, decides.
     Named,
@@ -236,8 +239,6 @@ pub(crate) enum UnsupportedSignature {
     /// caller widens it to a register by that answer.
     CharByValueParameter(usize),
     CharByValueReturn,
-    /// A reference parameter of a function pointer.
-    ReferenceParameter(usize),
     /// bindgen's Rust function type has parameters the C++ one does not.
     MisreadParameters,
     QualifiedFunctionType(String),
@@ -268,7 +269,6 @@ impl Display for UnsupportedSignature {
                  `char` are supported",
                 i + 1
             ),
-            Self::ReferenceParameter(i) => write!(f, "parameter {} is a C++ reference", i + 1),
             Self::MisreadParameters => write!(
                 f,
                 "bindgen read the function type with the parameters of the function returning \
@@ -934,21 +934,10 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
         if pointer && is_plain_char(ty) {
             return unsupported(CharByValueParameter(index));
         }
-        let classified = classify(ty);
-        if pointer
-            && matches!(
-                classified,
-                Classified::Supported(SignatureTypeKind::ConstReference)
-                    | Classified::MutableReference
-                    | Classified::RValueReference
-                    | Classified::ReferenceToOther
-            )
-        {
-            return unsupported(ReferenceParameter(index));
-        }
-        let kind = match classified {
+        let kind = match classify(ty) {
             Classified::Supported(kind) => kind,
             Classified::ClassByValue => SignatureTypeKind::Named,
+            Classified::MutableReference if pointer => SignatureTypeKind::MutableReference,
             Classified::MutableReference => return unsupported(MutableReferenceParameter(index)),
             Classified::RValueReference => return unsupported(RValueReferenceParameter(index)),
             Classified::Other => return unsupported(OtherParameter(index)),
@@ -973,7 +962,9 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
                 kind: SignatureTypeKind::Pointer,
                 ty: (**ty).clone(),
             })),
-            Classified::Supported(SignatureTypeKind::ConstReference)
+            Classified::Supported(
+                SignatureTypeKind::ConstReference | SignatureTypeKind::MutableReference,
+            )
             | Classified::MutableReference
             | Classified::RValueReference
             | Classified::ReferenceToOther => return unsupported(ReferenceReturn),
@@ -1455,12 +1446,25 @@ mod tests {
             pointer_reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
             CallingConvention("stdcall".into())
         );
+        assert!(matches!(
+            shape_of(
+                "",
+                &parse_quote!(
+                    unsafe extern "C" fn(
+                        a: __bindgen_marker_Reference<*const i32>,
+                        b: __bindgen_marker_Reference<*mut root::Item>,
+                    )
+                ),
+                true
+            ),
+            SignatureShape::Supported { .. }
+        ));
         assert_eq!(
             pointer_reason(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_Reference<*const i32>))
+                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_RValueReference<*mut i32>))
             ),
-            ReferenceParameter(0)
+            RValueReferenceParameter(0)
         );
         assert_eq!(
             pointer_reason(

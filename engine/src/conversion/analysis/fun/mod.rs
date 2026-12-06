@@ -931,7 +931,15 @@ impl<'a> FnAnalyzer<'a> {
             else {
                 continue;
             };
-            if analysis.ignore_reason.is_err()
+            // A function pointer whose signature only the raw form carries
+            // leaves the first entry point refused, saying so, and the second
+            // made all the same.
+            let raw_only = matches!(
+                &analysis.ignore_reason,
+                Err(ConvertErrorWithContext(ConvertErrorFromCpp::Argument { err, .. }, _))
+                    if matches!(**err, ConvertErrorFromCpp::FunctionPointerRawOnly(_))
+            );
+            if (analysis.ignore_reason.is_err() && !raw_only)
                 || !matches!(
                     analysis.kind,
                     FnKind::Function
@@ -946,14 +954,30 @@ impl<'a> FnAnalyzer<'a> {
             {
                 continue;
             }
-            let closures: Vec<bool> = analysis
-                .param_details
-                .iter()
-                .map(|param| {
-                    param.conversion.closure_glue().is_some()
-                        || param.conversion.stateless_closure_glue().is_some()
-                })
-                .collect();
+            let closures: Vec<bool> = if raw_only {
+                fun.function_type_params
+                    .iter()
+                    .map(|param| {
+                        param.as_ref().is_some_and(|param| {
+                            (param.signature.pointer.is_some() && param.passing == Passing::Value)
+                                || (param.signature.is_closure_target()
+                                    && matches!(
+                                        param.passing,
+                                        Passing::Value | Passing::ConstReference
+                                    ))
+                        })
+                    })
+                    .collect()
+            } else {
+                analysis
+                    .param_details
+                    .iter()
+                    .map(|param| {
+                        param.conversion.closure_glue().is_some()
+                            || param.conversion.stateless_closure_glue().is_some()
+                    })
+                    .collect()
+            };
             if !closures.contains(&true) || closures.len() != fun.inputs.len() {
                 continue;
             }
@@ -5900,6 +5924,18 @@ impl<'a> FnAnalyzer<'a> {
                 ))
             }
         }
+        if !function_type.function_value {
+            if let SignatureShape::Supported { params, .. } = &signature.shape {
+                if let Some(index) = params
+                    .iter()
+                    .position(|p| p.kind == SignatureTypeKind::MutableReference)
+                {
+                    return Err(ConvertErrorFromCpp::FunctionPointerRawOnly(
+                        UnsupportedSignature::MutableReferenceParameter(index).to_string(),
+                    ));
+                }
+            }
+        }
         let ConvertedSignature {
             params,
             ret,
@@ -6059,6 +6095,20 @@ impl<'a> FnAnalyzer<'a> {
         if is_signature_scalar(ty) {
             return Ok(ty.clone());
         }
+        // A reference is a raw pointer at the ABI, and C++ decides what it
+        // may alias and how long it lives.
+        if let Type::Path(typ) = ty {
+            if let Some(last) = typ.path.segments.last() {
+                if last.ident == "__bindgen_marker_Reference" {
+                    if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
+                        if let Some(syn::GenericArgument::Type(Type::Ptr(ptr))) = args.args.first()
+                        {
+                            return self.raw_signature_part(&Type::Ptr(ptr.clone()), ns);
+                        }
+                    }
+                }
+            }
+        }
         match ty {
             Type::Ptr(ptr) => {
                 let pointee = match &*ptr.elem {
@@ -6148,8 +6198,27 @@ impl<'a> FnAnalyzer<'a> {
                     index + 1
                 )));
             }
-            if param.kind == SignatureTypeKind::ConstReference {
+            if matches!(
+                param.kind,
+                SignatureTypeKind::ConstReference | SignatureTypeKind::MutableReference
+            ) {
                 self.check_closure_referent(&param.ty, index, refuse)?;
+            }
+            // Only a function pointer's raw form takes one, as the raw
+            // pointer it is at the ABI.
+            if param.kind == SignatureTypeKind::MutableReference {
+                let Some(referent) = closure_referent(&param.ty) else {
+                    return Err(refuse(format!(
+                        "parameter {} has an unsupported type",
+                        index + 1
+                    )));
+                };
+                let annotated =
+                    self.convert_boxed_type(Box::new(parse_quote! { *mut #referent }), ns)?;
+                deps.extend(annotated.types_encountered.iter().cloned());
+                spellings.push(None);
+                converted_params.push((*annotated.ty).clone().into());
+                continue;
             }
             if param.kind == SignatureTypeKind::Named
                 && !self.is_enum_holding_every_value(&param.ty)

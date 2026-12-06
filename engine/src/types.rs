@@ -302,7 +302,7 @@ pub(crate) const STD_FUNCTION_ADVICE: &str = "A std::function parameter taken by
 
 /// What autocxx does with a function pointer, for the refusals which name
 /// one.
-pub(crate) const FUNCTION_POINTER_ADVICE: &str = "A pointer to a function taken by value as a parameter is passed a Rust function or a closure which captures nothing, or, through the `_fn` entry point, an `Option<unsafe extern \"C\" fn(..)>`. Its signature may return void, bool, an integer, a floating-point number, a raw pointer or an enum autocxx binds as an integer newtype, and take any of those but plain char by value, all with the default calling convention. See https://autocxx.dev/rust_calls.html#callbacks and https://github.com/google/autocxx/issues/227.";
+pub(crate) const FUNCTION_POINTER_ADVICE: &str = "A pointer to a function taken by value as a parameter is passed a Rust function or a closure which captures nothing, or, through the `_fn` entry point, an `Option<unsafe extern \"C\" fn(..)>`. Its signature may return void, bool, an integer, a floating-point number, a raw pointer or an enum autocxx binds as an integer newtype, and take any of those but plain char by value, or a reference to one of them or to a class autocxx binds, all with the default calling convention; a non-const reference only through the `_fn` entry point. See https://autocxx.dev/rust_calls.html#callbacks and https://github.com/google/autocxx/issues/227.";
 
 /// Whether this is `std::function`, by name.
 ///

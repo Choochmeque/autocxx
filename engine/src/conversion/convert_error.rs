@@ -394,6 +394,8 @@ pub enum ConvertErrorFromCpp {
     FunctionPointerInSignature,
     #[error("A Rust subclass cannot override this virtual method, because it {0}: the override would exchange a C++ callable which autocxx turns into nothing Rust can hold. The superclass's own implementation is inherited, and Rust can still call the method.")]
     OverrideTakesCallback(&'static str),
+    #[error("A Rust closure cannot be passed as this function pointer, because {0}. Its `_fn` entry point takes the function as an Option<unsafe extern \"C\" fn(..)>, with the reference as a raw pointer, instead. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    FunctionPointerRawOnly(String),
     #[error("This function pointer parameter has a signature autocxx cannot carry: {0}. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     UnsupportedFunctionPointerSignature(String),
     #[error("This parameter is a reference to a function ({0}). autocxx passes a function pointer as an Option, whose None a reference cannot take; declare the parameter as a pointer, or wrap the function in C++ which takes one. {advice}", advice = FUNCTION_POINTER_ADVICE)]
