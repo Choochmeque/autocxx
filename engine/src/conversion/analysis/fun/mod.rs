@@ -43,7 +43,10 @@ use crate::{
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         error_reporter::{convert_apis, report_any_error},
-        parse::CppRefQualifier,
+        parse::{
+            closure_referent, is_signature_scalar, CppRefQualifier, FunctionSignature,
+            ParamSignature, Passing, SignatureShape, SignatureTypeKind,
+        },
         type_helpers::extract_pinned_mutable_reference_type,
         type_helpers::{
             cpp_array_element, denotes_cpp_array_behind_pointer, is_volatile_qualified, ptr_is_mut,
@@ -68,8 +71,8 @@ use autocxx_parser::{
     UnsafePolicy,
 };
 use function_wrapper::{
-    CppExceptionSpecification, CppFunction, CppFunctionBody, DeclaredCppType, InexactSignature,
-    MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
+    ClosureGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, DeclaredCppType,
+    InexactSignature, MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -83,7 +86,7 @@ use crate::{
         api::{AnalysisPhase, Api, TypeKind},
         ConvertErrorFromCpp,
     },
-    types::{make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
+    types::{is_std_function, make_ident, validate_ident_ok_for_cxx, Namespace, QualifiedName},
     ParseCallbackResults,
 };
 
@@ -524,6 +527,27 @@ enum TypeConversionSophistication {
     SimpleForSubclasses,
 }
 
+/// A `std::function` signature as Rust sees it. See
+/// [`FnAnalyzer::convert_signature`].
+struct ConvertedSignature {
+    params: Vec<crate::minisyn::Type>,
+    /// `None` for `void`.
+    ret: Option<crate::minisyn::Type>,
+    /// `std::function<R(Args...)>`, where C++ can spell every type.
+    cpp: Option<String>,
+    deps: HashSet<QualifiedName>,
+    /// The same for every spelling of one signature.
+    key: String,
+}
+
+/// What `call` on a function value type takes and returns, as bindgen wrote
+/// it: every type from the root.
+#[derive(Clone)]
+struct FunctionValueSignature {
+    params: Vec<crate::minisyn::Type>,
+    ret: Option<crate::minisyn::Type>,
+}
+
 pub(crate) struct FnAnalyzer<'a> {
     unsafe_policy: &'a UnsafePolicy,
     extra_apis: ApiVec<NullPhase>,
@@ -564,6 +588,15 @@ pub(crate) struct FnAnalyzer<'a> {
     specialization_by_rvalue_reference: Option<CanonicalTemplate>,
     /// The `_super` helpers made for each virtual method.
     super_helpers: HashMap<QualifiedName, Vec<QualifiedName>>,
+    /// The holder of each closure signature met so far, by the signature's
+    /// converted types. See [`ClosureGlue`].
+    closure_holders: HashMap<String, String>,
+    /// Each function value type made so far, with what its `call` takes and
+    /// returns. See [`Self::function_value_type`].
+    function_value_types: HashMap<QualifiedName, FunctionValueSignature>,
+    /// The type a `concrete!` directive names for a `std::function`
+    /// signature, by the signature's converted types.
+    function_type_directives: HashMap<String, QualifiedName>,
     /// For each subclass, the overrides it was given of pure virtual methods.
     pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
@@ -585,6 +618,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// Every enumeration, scoped or not. An enum is a scalar, which is what
     /// decides whether a `volatile` value of it can be copied out of C++.
     enums: HashSet<QualifiedName>,
+    /// The classes a closure may be handed a `const` reference to: see
+    /// [`Self::check_closure_referent`].
+    closure_referent_classes: HashSet<QualifiedName>,
     /// For each class template some concrete instantiation in these APIs
     /// instantiates, the member functions bindgen reported for it. Keyed on the
     /// template, because that is the only thing bindgen says anything about: it
@@ -690,6 +726,7 @@ impl<'a> FnAnalyzer<'a> {
         parse_callback_results: &'a ParseCallbackResults,
         concrete_names: &'a ConcreteNames,
         force_wrapper_generation: bool,
+        function_type_directives: Vec<(QualifiedName, FunctionSignature)>,
     ) -> ApiVec<FnPrePhase3> {
         let ancestry = Self::build_ancestry(&apis);
         let scoped_enums = apis
@@ -741,12 +778,22 @@ impl<'a> FnAnalyzer<'a> {
             specialization_by_value: None,
             specialization_by_rvalue_reference: None,
             super_helpers: HashMap::new(),
+            closure_holders: HashMap::new(),
+            function_value_types: HashMap::new(),
+            function_type_directives: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
             using_declarations_by_base: Self::build_using_declarations_by_base(&apis, &ancestry),
             using_declared_bases: HashMap::new(),
             ancestry,
             scoped_enums,
+            closure_referent_classes: apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::Struct { name, .. } => Some(name.name.clone()),
+                    _ => None,
+                })
+                .collect(),
             enums: apis
                 .iter()
                 .filter_map(|api| match api {
@@ -774,6 +821,7 @@ impl<'a> FnAnalyzer<'a> {
             ),
         };
         me.reserve_ideal_names(&apis);
+        me.read_named_function_types(function_type_directives);
         let mut results = ApiVec::new();
         convert_apis(
             apis,
@@ -799,6 +847,8 @@ impl<'a> FnAnalyzer<'a> {
         // Last of the methods, so that every name the importer had before is
         // taken before these are numbered.
         let results = me.add_imports_beside_own_members(results, beside_own_members);
+        let results = me.add_function_value_entry_points(results);
+        let results = me.add_function_value_members(results);
         let results = me.add_constructors_present(results);
         let mut results = me.add_subclass_constructors(results);
         results.extend(
@@ -810,6 +860,178 @@ impl<'a> FnAnalyzer<'a> {
         // Again, because the passes above convert types of their own and may
         // have worked out a surface for a holder since.
         attach_deferred_holder_surfaces(&mut me.type_converter, results)
+    }
+
+    /// Files each named function value type, from a `concrete!` directive or
+    /// an adopted typedef, by its signature for [`Self::function_value_type`]
+    /// and for [`Self::add_function_value_members`]. The first name of a
+    /// signature wins. A name for a signature beyond a function value leaves
+    /// an opaque type without members.
+    fn read_named_function_types(&mut self, named: Vec<(QualifiedName, FunctionSignature)>) {
+        for (name, signature) in named {
+            if !signature.is_closure_target() {
+                continue;
+            }
+            let SignatureShape::Supported { params, ret } = &signature.shape else {
+                continue;
+            };
+            let Ok(converted) = self.convert_signature(
+                &signature,
+                &Namespace::new(),
+                ConvertErrorFromCpp::UnsupportedFunctionValueSignature,
+            ) else {
+                continue;
+            };
+            if self.function_type_directives.contains_key(&converted.key) {
+                continue;
+            }
+            self.function_type_directives
+                .insert(converted.key, name.clone());
+            // Members whether or not anything else names the type.
+            self.function_value_types
+                .entry(name)
+                .or_insert_with(|| FunctionValueSignature {
+                    params: params.iter().map(|p| p.ty.clone().into()).collect(),
+                    ret: ret.as_ref().map(|r| r.ty.clone().into()),
+                });
+        }
+    }
+
+    /// A second entry point for each function and method a closure is passed
+    /// to, taking a function value C++ made in place of each closure: see
+    /// [`Self::convert_function_value_arg`]. It is called `<name>_fn`, or
+    /// numbered by the overload tracker where that is taken. Every name C++
+    /// declares is numbered before this runs, so none of them moves.
+    ///
+    /// A constructor gets none: its name is `new` and its overloads are
+    /// told apart by number, which a second entry point would join.
+    fn add_function_value_entry_points(
+        &mut self,
+        apis: ApiVec<FnPrePhase1>,
+    ) -> ApiVec<FnPrePhase1> {
+        let mut entry_points = Vec::new();
+        for api in apis.iter() {
+            let Api::Function {
+                name,
+                fun,
+                analysis,
+            } = api
+            else {
+                continue;
+            };
+            if analysis.ignore_reason.is_err()
+                || !matches!(
+                    analysis.kind,
+                    FnKind::Function
+                        | FnKind::Method {
+                            method_kind: MethodKind::Normal
+                                | MethodKind::Static
+                                | MethodKind::Virtual(_)
+                                | MethodKind::PureVirtual(_),
+                            ..
+                        }
+                )
+            {
+                continue;
+            }
+            let closures: Vec<bool> = analysis
+                .param_details
+                .iter()
+                .map(|param| param.conversion.closure_glue().is_some())
+                .collect();
+            if !closures.contains(&true) || closures.len() != fun.inputs.len() {
+                continue;
+            }
+            let mut entry_point = fun.clone();
+            entry_point.provenance = Provenance::SynthesizedOther;
+            for (param, closure) in entry_point.function_type_params.iter_mut().zip(&closures) {
+                if let (Some(param), true) = (param, closure) {
+                    param.function_value = true;
+                }
+            }
+            let ns = name.name.get_namespace();
+            let api_name = ApiName::new_with_cpp_name(
+                ns,
+                make_ident(generated_names::companion(
+                    name.name.get_final_item(),
+                    "function_value",
+                )),
+                name.cpp_name_if_present().cloned(),
+            );
+            let candidate = format!("{}_fn", analysis.rust_name);
+            let impl_for = match &analysis.kind {
+                FnKind::Method { impl_for, .. } => Some(impl_for.clone()),
+                _ => None,
+            };
+            entry_points.push((api_name, entry_point, impl_for, candidate));
+        }
+        let mut results = apis;
+        for (api_name, entry_point, impl_for, candidate) in entry_points {
+            let ns = api_name.name.get_namespace().clone();
+            let rust_name = match &impl_for {
+                Some(impl_for) => {
+                    self.get_overload_name(&ns, impl_for.get_final_item(), candidate, None)
+                        .0
+                }
+                None => self.get_function_overload_name(&ns, candidate, None).0,
+            };
+            let (analysis, api_name) = self.analyze_foreign_fn(
+                api_name,
+                &entry_point,
+                TypeConversionSophistication::Regular,
+                Some(rust_name),
+            );
+            // Nothing to say about one which cannot be made: the function
+            // it stands beside is bound.
+            if analysis.ignore_reason.is_ok() {
+                results.push(Api::Function {
+                    name: api_name,
+                    fun: entry_point,
+                    analysis,
+                });
+            }
+        }
+        results
+    }
+
+    /// `call`, `is_empty` and `copy` for each function value type made: see
+    /// [`Self::function_value_type`].
+    fn add_function_value_members(&mut self, apis: ApiVec<FnPrePhase1>) -> ApiVec<FnPrePhase1> {
+        let types: Vec<(QualifiedName, FunctionValueSignature)> = self
+            .function_value_types
+            .iter()
+            .map(|(name, signature)| (name.clone(), signature.clone()))
+            .collect();
+        let mut results = apis;
+        for (ty, signature) in types {
+            for member in FunctionValueMember::ALL {
+                let ident = make_ident(generated_names::member_item(
+                    ty.get_final_item(),
+                    member.name(),
+                ));
+                let cpp_name = CppOriginalName::from_function_value_member(member.name());
+                let api_name = ApiName::new_with_cpp_name(
+                    ty.get_namespace(),
+                    ident.clone(),
+                    Some(cpp_name.clone()),
+                );
+                let (rust_name, _) = self.get_overload_name(
+                    ty.get_namespace(),
+                    ty.get_final_item(),
+                    member.name().to_string(),
+                    None,
+                );
+                let fun = function_value_member(&ty, &signature, member, ident, cpp_name);
+                self.analyze_and_add(
+                    api_name,
+                    fun,
+                    &mut results,
+                    TypeConversionSophistication::Regular,
+                    Some(rust_name),
+                );
+            }
+        }
+        results
     }
 
     /// The C++ names of every virtual method we've been given.
@@ -3419,7 +3641,8 @@ impl<'a> FnAnalyzer<'a> {
         let (param_details, bads): (Vec<_>, Vec<_>) = fun
             .inputs
             .iter()
-            .map(|i| {
+            .enumerate()
+            .map(|(index, i)| {
                 self.convert_fn_arg(
                     i,
                     ns,
@@ -3430,6 +3653,7 @@ impl<'a> FnAnalyzer<'a> {
                     None,
                     sophistication,
                     false,
+                    fun.function_type_params.get(index).and_then(Option::as_ref),
                 )
                 .map_err(|err| ConvertErrorFromCpp::Argument {
                     arg: describe_arg(i),
@@ -3700,8 +3924,14 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             // Not a method.
             // What shall we call this function? It may be overloaded.
-            let (rust_name, index) =
-                self.get_function_overload_name(ns, ideal_rust_name, cpp_declared_name.as_deref());
+            let (rust_name, index) = match predetermined_rust_name {
+                Some(rust_name) => (rust_name, None),
+                None => self.get_function_overload_name(
+                    ns,
+                    ideal_rust_name,
+                    cpp_declared_name.as_deref(),
+                ),
+            };
             overload_index = index;
             (
                 FnKind::Function,
@@ -3996,7 +4226,8 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 FnKind::Method { ref impl_for, .. }
                     if !self.is_on_allowlist(impl_for)
-                        && !self.instantiable_concrete_types.contains(impl_for) =>
+                        && !self.instantiable_concrete_types.contains(impl_for)
+                        && !self.function_value_types.contains_key(impl_for) =>
                 {
                     // Bindgen will output methods for types which have been encountered
                     // virally as arguments on other allowlisted types. But we don't want
@@ -4012,7 +4243,8 @@ impl<'a> FnAnalyzer<'a> {
                     // can this let anything unasked-for through, since bindgen
                     // reports no members at all for a class template: every
                     // method such a type has is one autocxx synthesized for
-                    // it. See google/autocxx#723.
+                    // it. See google/autocxx#723. A function value type is
+                    // exempt likewise: its members are autocxx's own.
                     set_ignore_reason(ConvertErrorFromCpp::MethodOfNonAllowlistedType);
                 }
                 FnKind::Method { ref impl_for, .. } | FnKind::TraitMethod { ref impl_for, .. } => {
@@ -4088,7 +4320,7 @@ impl<'a> FnAnalyzer<'a> {
 
         let mut return_converted = true;
         let mut return_analysis = self
-            .convert_return_type(&fun.output, ns, &diagnostic_name, sophistication)
+            .convert_function_return(fun, ns, &diagnostic_name, sophistication)
             .unwrap_or_else(|err| {
                 return_converted = false;
                 set_ignore_reason(err);
@@ -4444,7 +4676,26 @@ impl<'a> FnAnalyzer<'a> {
         // `Drop` - and is implicitly `noexcept` in C++ anyway, so throwing from
         // one calls `std::terminate` before autocxx is involved at all.
         let designation_can_be_honoured = !matches!(kind, FnKind::TraitMethod { .. });
-        let may_throw = designated_as_throwing && designation_can_be_honoured;
+        // `std::function::operator()` throws `std::bad_function_call` when
+        // empty and passes on whatever its target throws. A copy may throw
+        // whatever copying its target throws or fail to allocate.
+        let calls_function_value = matches!(
+            fun.synthetic_cpp,
+            Some((
+                CppFunctionBody::FunctionValueCall | CppFunctionBody::FunctionValueCopy,
+                _
+            ))
+        );
+        // An entry point handed a function value for a `std::function` taken
+        // by value copies it before the call, which may throw likewise.
+        let copies_function_value = fun
+            .function_type_params
+            .iter()
+            .flatten()
+            .any(|param| param.function_value && param.passing == Passing::Value);
+        let may_throw = (designated_as_throwing && designation_can_be_honoured)
+            || calls_function_value
+            || copies_function_value;
 
         // If possible, we'll put knowledge of the C++ API directly into the cxx::bridge
         // mod. However, there are various circumstances where cxx can't work with the existing
@@ -4515,6 +4766,16 @@ impl<'a> FnAnalyzer<'a> {
             _ if fun.deprecation.is_some() => true,
             _ if cpp_name_incompatible_with_cxx => true,
             _ if fun.synthetic_cpp.is_some() => true,
+            // The function takes a `std::function`, which the wrapper copies
+            // from the function value it is handed where it is by value.
+            _ if fun
+                .function_type_params
+                .iter()
+                .flatten()
+                .any(|param| param.function_value) =>
+            {
+                true
+            }
             // cxx calls a function by name, and a conversion function's is
             // `operator` and a type.
             _ if fun.conversion_target.is_some() => true,
@@ -4950,6 +5211,9 @@ impl<'a> FnAnalyzer<'a> {
             force_rust_conversion,
             sophistication,
             construct_into_self,
+            fun.function_type_params
+                .get(param_idx)
+                .and_then(Option::as_ref),
         )
         .map(|(new_arg, new_analysis)| {
             param_details[param_idx] = new_analysis;
@@ -5297,7 +5561,52 @@ impl<'a> FnAnalyzer<'a> {
         force_rust_conversion: Option<ForcedRustConversion>,
         sophistication: TypeConversionSophistication,
         construct_into_self: bool,
+        function_type: Option<&ParamSignature>,
     ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        if let Some(function_type) = function_type.filter(|f| {
+            f.signature.is_closure_target()
+                && matches!(f.passing, Passing::Value | Passing::ConstReference)
+        }) {
+            if function_type.function_value {
+                return self.convert_function_value_arg(
+                    arg,
+                    ns,
+                    diagnostic_name,
+                    virtual_this,
+                    sophistication,
+                    function_type,
+                );
+            }
+            // A parameter bound some other way before keeps that binding: a
+            // `const` reference to a typedef of a `std::function` is one,
+            // as a reference to an opaque type, which is now that function
+            // value type. One naming `std::function` itself is not, being
+            // refused with that type, nor is such a typedef by value, which
+            // is a closure as it was before the typedef could be owned.
+            let by_value = function_type.passing == Passing::Value;
+            return match self.convert_fn_arg(
+                arg,
+                ns,
+                diagnostic_name,
+                virtual_this,
+                treat_this_as_reference,
+                is_move_constructor,
+                force_rust_conversion,
+                sophistication,
+                construct_into_self,
+                None,
+            ) {
+                Ok(converted)
+                    if !converted.1.deps.iter().any(|dep| {
+                        is_std_function(dep)
+                            || (by_value && self.function_value_types.contains_key(dep))
+                    }) =>
+                {
+                    Ok(converted)
+                }
+                _ => self.convert_closure_arg(arg, ns, function_type),
+            };
+        }
         Ok(match &arg.0 {
             syn::FnArg::Typed(pt) => {
                 let mut pt = pt.clone();
@@ -5450,6 +5759,270 @@ impl<'a> FnAnalyzer<'a> {
             }
             _ => panic!("Did not expect FnArg::Receiver to be generated by bindgen"),
         })
+    }
+
+    /// A `std::function` parameter, by value or by `const` reference, which
+    /// Rust passes a closure: see [`ClosureGlue`]. Every other way of taking
+    /// one, and every other template over a function type, is converted as
+    /// it always was and refused there.
+    fn convert_closure_arg(
+        &mut self,
+        arg: &FnArg,
+        ns: &Namespace,
+        function_type: &ParamSignature,
+    ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        let syn::FnArg::Typed(pt) = &arg.0 else {
+            panic!("Did not expect FnArg::Receiver to be generated by bindgen")
+        };
+        let mut pt = pt.clone();
+        if let syn::Pat::Ident(pp) = &*pt.pat {
+            validate_ident_ok_for_cxx(&pp.ident.to_string())
+                .map_err(ConvertErrorFromCpp::InvalidIdent)?;
+        }
+        // References reach Rust under this policy as `CppRef`s, which carry no
+        // lifetime: one handed to a closure could be kept past the call.
+        if matches!(
+            self.unsafe_policy,
+            UnsafePolicy::ReferencesWrappedAllFunctionsSafe
+        ) {
+            return Err(ConvertErrorFromCpp::ClosureUnderWrappedReferences);
+        }
+        let ConvertedSignature {
+            params,
+            ret,
+            cpp,
+            deps,
+            key,
+        } = self.convert_signature(
+            &function_type.signature,
+            ns,
+            ConvertErrorFromCpp::UnsupportedClosureSignature,
+        )?;
+        let next = self.closure_holders.len();
+        let holder = self
+            .closure_holders
+            .entry(key.clone())
+            .or_insert_with(|| generated_names::closure_holder(self.config, next))
+            .clone();
+        let glue = ClosureGlue {
+            holder,
+            params,
+            ret,
+        };
+        let conversion = TypeConversionPolicy::closure(glue);
+        let cpp_spelling = cpp.map(|function| match function_type.passing {
+            Passing::ConstReference => format!("const {function}&"),
+            _ => function,
+        });
+        let name: crate::minisyn::Pat = (*pt.pat).clone().into();
+        pt.ty = Box::new(conversion.cxxbridge_type());
+        Ok((
+            syn::FnArg::Typed(pt).into(),
+            ArgumentAnalysis {
+                self_type: None,
+                name,
+                conversion,
+                has_lifetime: false,
+                is_mutable_reference: false,
+                is_borrow_source: false,
+                deps,
+                requires_unsafe: UnsafetyNeeded::None,
+                is_placement_return_destination: false,
+                has_buried_volatile: false,
+                passing: ParamPassing::Other(format!("closure {key}")),
+                cpp_spelling,
+                declared: None,
+                // No type C++ declares names the bridge's `Box` of a closure.
+                declared_cpp: None,
+            },
+        ))
+    }
+
+    /// The parameter of a function's second entry point which a closure
+    /// parameter becomes: a reference to the function value C++ made, which
+    /// the C++ side copies where the function takes its `std::function` by
+    /// value. See [`Self::add_function_value_entry_points`].
+    fn convert_function_value_arg(
+        &mut self,
+        arg: &FnArg,
+        ns: &Namespace,
+        diagnostic_name: &QualifiedName,
+        virtual_this: &Option<QualifiedName>,
+        sophistication: TypeConversionSophistication,
+        function_type: &ParamSignature,
+    ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        let syn::FnArg::Typed(pt) = &arg.0 else {
+            panic!("Did not expect FnArg::Receiver to be generated by bindgen")
+        };
+        let function_value = self.function_value_type(&function_type.signature, ns)?;
+        let path = function_value.to_type_path();
+        let mut pt = pt.clone();
+        pt.ty = parse_quote! { __bindgen_marker_Reference<*const #path> };
+        let arg: FnArg = syn::FnArg::Typed(pt).into();
+        let (arg, mut analysis) = self.convert_fn_arg(
+            &arg,
+            ns,
+            diagnostic_name,
+            virtual_this,
+            true,
+            false,
+            None,
+            sophistication,
+            false,
+            None,
+        )?;
+        // C++ declares a `std::function`, which this reference is not.
+        analysis.declared = None;
+        analysis.declared_cpp = None;
+        Ok((arg, analysis))
+    }
+
+    /// A `std::function` signature as Rust sees it. A refusal says why in
+    /// the words `refuse` makes into an error. The same rules hold for a
+    /// closure passed as one and for a function value C++ made: each
+    /// argument and return value crosses between the two languages.
+    fn convert_signature(
+        &mut self,
+        signature: &FunctionSignature,
+        ns: &Namespace,
+        refuse: fn(String) -> ConvertErrorFromCpp,
+    ) -> Result<ConvertedSignature, ConvertErrorFromCpp> {
+        let (params, ret) = match &signature.shape {
+            SignatureShape::Supported { params, ret } => (params, ret),
+            SignatureShape::Unsupported(reason) => return Err(refuse(reason.to_string())),
+        };
+        let mut deps = HashSet::new();
+        let mut spellings = Vec::new();
+        let mut converted_params = Vec::new();
+        for (index, param) in params.iter().enumerate() {
+            // Its markers are resolved only where the bindgen mod uses them.
+            if param
+                .ty
+                .to_token_stream()
+                .to_string()
+                .contains("__bindgen_marker_Specialization")
+            {
+                return Err(refuse(format!(
+                    "parameter {} names a class template specialization",
+                    index + 1
+                )));
+            }
+            if param.kind == SignatureTypeKind::ConstReference {
+                self.check_closure_referent(&param.ty, index, refuse)?;
+            }
+            let annotated = self.convert_boxed_type(Box::new(param.ty.clone()), ns)?;
+            let fits = match (param.kind, annotated.ty.as_ref()) {
+                (SignatureTypeKind::Scalar, Type::Path(_))
+                | (SignatureTypeKind::Pointer, Type::Ptr(_)) => true,
+                (SignatureTypeKind::ConstReference, Type::Reference(r)) => r.mutability.is_none(),
+                _ => false,
+            };
+            if !fits {
+                return Err(refuse(format!(
+                    "parameter {} has an unsupported type",
+                    index + 1
+                )));
+            }
+            spellings.push(self.type_converter.parameter_spelling(&annotated));
+            deps.extend(annotated.types_encountered.iter().cloned());
+            converted_params.push((*annotated.ty).clone().into());
+        }
+        let converted_ret = match ret {
+            None => None,
+            Some(ret) => {
+                let annotated = self.convert_boxed_type(Box::new(ret.ty.clone()), ns)?;
+                if !matches!(
+                    (ret.kind, annotated.ty.as_ref()),
+                    (SignatureTypeKind::Scalar, Type::Path(_))
+                ) {
+                    return Err(refuse("it returns an unsupported type".to_string()));
+                }
+                spellings.push(self.type_converter.parameter_spelling(&annotated));
+                deps.extend(annotated.types_encountered.iter().cloned());
+                Some((*annotated.ty).clone().into())
+            }
+        };
+        let key = quote! { (#(#converted_params),*) -> #converted_ret }.to_string();
+        let cpp = spellings
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .map(|mut spellings| {
+                let ret_spelling = if ret.is_some() {
+                    spellings.pop().unwrap_or_default()
+                } else {
+                    "void".to_string()
+                };
+                format!("std::function<{ret_spelling}({})>", spellings.join(", "))
+            });
+        Ok(ConvertedSignature {
+            params: converted_params,
+            ret: converted_ret,
+            cpp,
+            deps,
+            key,
+        })
+    }
+
+    /// The opaque type a `std::function` of this signature is in Rust,
+    /// wherever C++ hands one over or takes one back: one per signature,
+    /// which gets its members from [`Self::add_function_value_members`].
+    fn function_value_type(
+        &mut self,
+        signature: &FunctionSignature,
+        ns: &Namespace,
+    ) -> Result<QualifiedName, ConvertErrorFromCpp> {
+        let refuse = ConvertErrorFromCpp::UnsupportedFunctionValueSignature;
+        let converted = self.convert_signature(signature, ns, refuse)?;
+        let SignatureShape::Supported { params, ret } = &signature.shape else {
+            unreachable!("an unsupported signature is refused above")
+        };
+        let cpp = converted
+            .cpp
+            .ok_or_else(|| refuse("autocxx cannot spell one of its types in C++".to_string()))?;
+        let directive = self.function_type_directives.get(&converted.key).cloned();
+        let (name, api) = self.type_converter.function_type(cpp, directive.as_ref());
+        if let Some(api) = api {
+            self.extra_apis.push(api);
+        }
+        self.function_value_types
+            .entry(name.clone())
+            .or_insert_with(|| FunctionValueSignature {
+                params: params.iter().map(|p| p.ty.clone().into()).collect(),
+                ret: ret.as_ref().map(|r| r.ty.clone().into()),
+            });
+        Ok(name)
+    }
+
+    /// Refuses a `const` reference crossing between a `std::function` and
+    /// Rust unless every object C++ may refer to is a valid value of the Rust
+    /// type: a scalar, which `function_signatures` recognises by its path,
+    /// `std::string` and a class these bindings declare. An enum is refused:
+    /// C++ may hold any value of its underlying type in one while its Rust
+    /// type allows only the enumerators. So is anything else, a typedef among
+    /// them.
+    fn check_closure_referent(
+        &self,
+        ty: &Type,
+        index: usize,
+        refuse: fn(String) -> ConvertErrorFromCpp,
+    ) -> Result<(), ConvertErrorFromCpp> {
+        let refused = |what: &str| Err(refuse(format!("parameter {} refers to {what}", index + 1)));
+        let Some(Type::Path(referent)) = closure_referent(ty) else {
+            return refused("an unsupported type");
+        };
+        if is_signature_scalar(&Type::Path(referent.clone())) {
+            return Ok(());
+        }
+        let name = QualifiedName::from_type_path(referent);
+        if self.enums.contains(&name) {
+            refused("an enum, whose values C++ may pass outside its enumerators")
+        } else if self.closure_referent_classes.contains(&name)
+            || name == QualifiedName::new_from_cpp_name("std::string")
+        {
+            Ok(())
+        } else {
+            refused("an unsupported type")
+        }
     }
 
     /// Whether C++ can copy an object of this type out of `volatile` storage by
@@ -5841,6 +6414,62 @@ impl<'a> FnAnalyzer<'a> {
         })
     }
 
+    /// The return type, as [`Self::convert_return_type`] has it unless it is
+    /// a `std::function` which converts no other way: then the function value
+    /// type of its signature, by value or by `const` reference. See
+    /// [`Self::function_value_type`].
+    fn convert_function_return(
+        &mut self,
+        fun: &FuncToConvert,
+        ns: &Namespace,
+        diagnostic_name: &QualifiedName,
+        sophistication: TypeConversionSophistication,
+    ) -> Result<ReturnTypeAnalysis, ConvertErrorFromCpp> {
+        let converted = self.convert_return_type(&fun.output, ns, diagnostic_name, sophistication);
+        let (Some(function_type), ReturnType::Type(arrow, _)) = (
+            fun.function_type_return
+                .as_ref()
+                .filter(|f| f.signature.is_closure_target()),
+            &*fun.output,
+        ) else {
+            return converted;
+        };
+        // Returned any other way, a `std::function` is refused. bindgen names
+        // MSVC's, which converts, so it is refused by name here as it is
+        // wherever else that library's one is met.
+        if !matches!(
+            function_type.passing,
+            Passing::Value | Passing::ConstReference
+        ) {
+            return match converted {
+                Ok(analysis) if analysis.deps.iter().any(is_std_function) => {
+                    Err(ConvertErrorFromCpp::UnsupportedStdFunction)
+                }
+                other => other,
+            };
+        }
+        // As for a parameter: a return bound some other way before keeps that
+        // binding.
+        if let Ok(analysis) = &converted {
+            if !analysis.deps.iter().any(is_std_function) {
+                return converted;
+            }
+        }
+        let path = self
+            .function_value_type(&function_type.signature, ns)?
+            .to_type_path();
+        let ty: Type = match function_type.passing {
+            Passing::ConstReference => parse_quote! { __bindgen_marker_Reference<*const #path> },
+            _ => parse_quote! { #path },
+        };
+        self.convert_return_type(
+            &ReturnType::Type(*arrow, Box::new(ty)),
+            ns,
+            diagnostic_name,
+            sophistication,
+        )
+    }
+
     fn convert_return_type(
         &mut self,
         rt: &ReturnType,
@@ -6007,6 +6636,7 @@ impl<'a> FnAnalyzer<'a> {
                                 )),
                                 TypeConversionSophistication::Regular,
                                 false,
+                                None,
                             )?;
                             ReturnTypeAnalysis {
                                 rt: ReturnType::Default,
@@ -6332,6 +6962,8 @@ impl<'a> FnAnalyzer<'a> {
                         is_call_operator: false,
                         default_calling_convention: true,
                         defaulted_parameters: 0,
+                        function_type_params: Vec::new(),
+                        function_type_return: None,
                     }),
                 )
             })
@@ -6506,6 +7138,61 @@ fn look_up_member(
     )
 }
 
+/// Each function value type with members: see
+/// [`FnAnalyzer::function_value_type`].
+pub(crate) fn function_value_types<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
+    apis: &ApiVec<P>,
+) -> HashMap<QualifiedName, Vec<QualifiedName>> {
+    let mut types: HashMap<QualifiedName, Vec<QualifiedName>> = HashMap::new();
+    for api in apis.iter() {
+        if let Api::Function {
+            name,
+            fun,
+            analysis:
+                FnAnalysis {
+                    kind: FnKind::Method { impl_for, .. },
+                    ignore_reason: Ok(_),
+                    ..
+                },
+        } = api
+        {
+            if matches!(
+                fun.synthetic_cpp,
+                Some((
+                    CppFunctionBody::FunctionValueCall
+                        | CppFunctionBody::FunctionValueIsEmpty
+                        | CppFunctionBody::FunctionValueCopy,
+                    _
+                ))
+            ) {
+                types
+                    .entry(impl_for.clone())
+                    .or_default()
+                    .push(name.name.clone());
+            }
+        }
+    }
+    types
+}
+
+/// The closure glue each bound function's parameters need, once per holder,
+/// in the order the functions come. See [`ClosureGlue`].
+pub(crate) fn closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ClosureGlue> {
+    let mut seen = HashSet::new();
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(analysis.param_details.iter())
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|param| param.conversion.closure_glue())
+        .filter(|glue| seen.insert(glue.holder.clone()))
+        .cloned()
+        .collect()
+}
+
 /// The class template a concrete type instantiates, where it instantiates one
 /// outright.
 ///
@@ -6548,6 +7235,114 @@ pub(crate) fn instantiated_template(
         }
     }
     None
+}
+
+/// A member of the function value type `self_ty`, whose `std::function` has
+/// `signature`. Each is a `const` member.
+///
+/// SAFETY: `call` is analyzed as any C++ method with these parameter and
+/// return types, so it gets the reference, pointer and `unsafe` rules every
+/// binding does: a `&T` argument is valid for the whole call and a raw
+/// pointer makes `call` an `unsafe fn`. `convert_signature` let through only
+/// returns which are valid Rust values whatever C++ hands back, scalars other
+/// than enums, and no reference return, so nothing `call` yields borrows from
+/// the target. The receiver is shared: `operator()` is `const` and Rust holds
+/// no `&mut` to the object while calling. A target which is a Rust closure is
+/// reached through its own trampoline, which takes the holder by shared
+/// reference, so a call re-entering Rust aliases nothing mutably. The type
+/// is an opaque cxx type, neither `Send` nor `Sync`.
+fn function_value_member(
+    self_ty: &QualifiedName,
+    signature: &FunctionValueSignature,
+    member: FunctionValueMember,
+    ident: crate::minisyn::Ident,
+    cpp_name: CppOriginalName,
+) -> Box<FuncToConvert> {
+    let path = self_ty.to_type_path();
+    let mut inputs: Punctuated<syn::FnArg, Comma> = Punctuated::new();
+    inputs.push(parse_quote! { this: *const #path });
+    let (body, output) = match member {
+        FunctionValueMember::Call => {
+            for (index, ty) in signature.params.iter().enumerate() {
+                let arg = make_ident(format!("arg{index}"));
+                inputs.push(parse_quote! { #arg: #ty });
+            }
+            let output: ReturnType = match &signature.ret {
+                Some(ty) => parse_quote! { -> #ty },
+                None => ReturnType::Default,
+            };
+            (CppFunctionBody::FunctionValueCall, output)
+        }
+        FunctionValueMember::IsEmpty => (
+            CppFunctionBody::FunctionValueIsEmpty,
+            parse_quote! { -> bool },
+        ),
+        FunctionValueMember::Copy => (
+            CppFunctionBody::FunctionValueCopy,
+            parse_quote! { -> #path },
+        ),
+    };
+    Box::new(FuncToConvert {
+        provenance: Provenance::SynthesizedOther,
+        ident,
+        doc_attrs: make_doc_attrs(member.doc().to_string())
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        inputs: minisynize_punctuated(inputs),
+        variadic: false,
+        output: output.into(),
+        vis: parse_quote! { pub },
+        virtualness: None,
+        cpp_vis: CppVisibility::Public,
+        special_member: None,
+        method_kind: Some(CppMethodKind::Normal),
+        original_name: Some(cpp_name),
+        self_ty: Some(self_ty.clone()),
+        synthesized_this_type: None,
+        add_to_trait: None,
+        synthetic_cpp: Some((body, CppFunctionKind::Method)),
+        is_deleted: None,
+        deprecation: None,
+        exception_specification: ExceptionSpecification::None,
+        explicit_object: false,
+        is_volatile: false,
+        conversion_target: None,
+        is_call_operator: false,
+        default_calling_convention: true,
+        defaulted_parameters: 0,
+        function_type_params: Vec::new(),
+        function_type_return: None,
+        ref_qualifier: CppRefQualifier::None,
+    })
+}
+
+/// The members a function value type gets.
+#[derive(Clone, Copy)]
+enum FunctionValueMember {
+    Call,
+    IsEmpty,
+    Copy,
+}
+
+impl FunctionValueMember {
+    const ALL: [Self; 3] = [Self::Call, Self::IsEmpty, Self::Copy];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::IsEmpty => "is_empty",
+            Self::Copy => "copy",
+        }
+    }
+
+    fn doc(self) -> &'static str {
+        match self {
+            Self::Call => " Calls the `std::function` with these arguments. An empty one throws `std::bad_function_call`, which arrives as an `Err`, as does anything else its target throws.",
+            Self::IsEmpty => " Whether the `std::function` holds no target, so that calling it fails.",
+            Self::Copy => " A copy of the `std::function`, made by its copy constructor, which copies its target. Anything the copy throws arrives as an `Err`.",
+        }
+    }
 }
 
 /// One member function of a class template, as a method of a concrete
@@ -6650,6 +7445,8 @@ fn template_member_function(
         is_call_operator: false,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        function_type_params: Vec::new(),
+        function_type_return: None,
         // A class may declare both qualifications of one name, and the shim
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),

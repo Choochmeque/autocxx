@@ -22,7 +22,10 @@ use super::{
     apivec::ApiVec,
     convert_error::ConvertErrorFromCpp,
     generated_names,
-    parse::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities},
+    parse::{
+        identity_of, FunctionSignature, FunctionSignatures, IdentityFacts, InstantiationIdentity,
+        WrittenIdentities,
+    },
     std_containers::StdContainer,
 };
 use crate::known_types::known_types;
@@ -136,6 +139,27 @@ impl ConcreteProbes {
 
     pub(crate) fn all_aliases(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|probe| probe.alias.as_str())
+    }
+
+    /// The name each directive chose for the `std::function` its text
+    /// names, with the signature bindgen marked its alias with.
+    pub(crate) fn function_types(
+        &self,
+        signatures: &FunctionSignatures,
+    ) -> Vec<(QualifiedName, FunctionSignature)> {
+        self.0
+            .iter()
+            .filter_map(|probe| {
+                signatures
+                    .at_typedef(&Namespace::new(), &probe.alias)
+                    .map(|signature| {
+                        (
+                            QualifiedName::new_from_cpp_name(&probe.name),
+                            signature.clone(),
+                        )
+                    })
+            })
+            .collect()
     }
 
     pub(crate) fn is_alias(&self, name: &str) -> bool {

@@ -10,7 +10,7 @@ use syn::{Type, TypeReference};
 
 use crate::conversion::{
     analysis::fun::function_wrapper::{
-        BridgePointer, PointerCppConversion, TypeConversionPolicy, WholeCppConversion,
+        BridgePointer, ClosureGlue, PointerCppConversion, TypeConversionPolicy, WholeCppConversion,
     },
     ConvertErrorFromCpp,
 };
@@ -22,6 +22,34 @@ use super::type_to_cpp::CppNameMap;
 /// has to be this exact type: cxx checks its own shim against ours by
 /// assigning it to a function pointer.
 const RUST_BYTE_SLICE: &str = "::rust::Slice<::std::uint8_t const>";
+
+/// `std::function<R(Args...)>` for the signature of `glue`, each type as the
+/// C++ autocxx generates spells it.
+pub(super) fn std_function_type(
+    glue: &ClosureGlue,
+    cpp_name_map: &CppNameMap,
+) -> Result<String, ConvertErrorFromCpp> {
+    let (ret, params) = closure_signature(glue, cpp_name_map)?;
+    Ok(format!("::std::function<{ret}({})>", params.join(", ")))
+}
+
+/// The C++ spelling of what the closure of `glue` returns, and of each of
+/// its parameters.
+pub(super) fn closure_signature(
+    glue: &ClosureGlue,
+    cpp_name_map: &CppNameMap,
+) -> Result<(String, Vec<String>), ConvertErrorFromCpp> {
+    let ret = match &glue.ret {
+        Some(ty) => cpp_name_map.type_to_cpp(ty)?,
+        None => "void".to_string(),
+    };
+    let params = glue
+        .params
+        .iter()
+        .map(|ty| cpp_name_map.type_to_cpp(ty))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((ret, params))
+}
 
 impl TypeConversionPolicy {
     pub(super) fn unconverted_type(
@@ -46,6 +74,11 @@ impl TypeConversionPolicy {
                 cpp: WholeCppConversion::FromRustBytesToStringView { .. },
                 ..
             } => Ok(RUST_BYTE_SLICE.to_string()),
+            // The boxed closure; the `std::function` is what it becomes.
+            Self::Whole {
+                cpp: WholeCppConversion::FromBoxToCallable(glue),
+                ..
+            } => Ok(format!("::rust::Box<::{}>", glue.holder)),
             // `&var`. What this conversion is handed is the C++ reference;
             // the pointer in `cxxbridge_type` is what it produces.
             Self::Pointer {
@@ -234,6 +267,17 @@ impl TypeConversionPolicy {
                 cpp: PointerCppConversion::IgnoredPlacementPtrParameter,
                 ..
             } => None,
+            // Named in full rather than left to an implicit conversion, which
+            // between overloads taking `std::function`s of different
+            // signatures the callable might fit more than one of.
+            Self::Whole {
+                cpp: WholeCppConversion::FromBoxToCallable(glue),
+                ..
+            } => Some(format!(
+                "{}(::{}::from(std::move({var_name})))",
+                std_function_type(glue, cpp_name_map)?,
+                glue.callable()
+            )),
             // `addressof` rather than `&`, because a class may overload
             // `operator&` and one which does hands back whatever it likes -
             // the address of the referent is then not what `&` produces. The

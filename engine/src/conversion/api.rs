@@ -39,7 +39,7 @@ use super::{
     },
     convert_error::{ConvertErrorWithContext, ErrorContext},
     generated_names,
-    parse::CppRefQualifier,
+    parse::{CppRefQualifier, ParamSignature},
     std_containers::StdContainerFacts,
     ConvertErrorFromCpp, CppEffectiveName,
 };
@@ -1768,6 +1768,13 @@ pub(crate) struct FuncToConvert {
     /// How many of its parameters, counting back from the last, have a
     /// default argument.
     pub(crate) defaulted_parameters: usize,
+    /// For each parameter, by position, the signature carried by its type if
+    /// that is an instantiation over a function type, such as `std::function`,
+    /// taken directly or through a typedef. Empty where there is none, and for
+    /// a function we synthesize ourselves.
+    pub(crate) function_type_params: Vec<Option<ParamSignature>>,
+    /// The same for the return type.
+    pub(crate) function_type_return: Option<ParamSignature>,
 }
 
 /// The type a conversion function converts to, as C++ spells it.

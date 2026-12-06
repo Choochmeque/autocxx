@@ -33,6 +33,24 @@ pub(super) enum RustParamConversion {
     },
 }
 
+/// `impl Fn(params) -> ret + Send + Sync + 'static`: what a closure passed as
+/// a `std::function` has to be.
+///
+/// C++ owns the closure once it has it and may copy the `std::function`,
+/// call the copies from several threads at once and release the last copy on
+/// any thread at any time: `Sync` because calls share it, `Send` because the
+/// drop may happen on another thread, `'static` because nothing bounds how
+/// long C++ keeps it. `Fn` because calls may overlap. Reference parameters
+/// are elided, so the bound is higher-ranked over their lifetimes and the
+/// closure cannot keep one past the call it was handed it for.
+pub(super) fn closure_bound(
+    params: &[crate::minisyn::Type],
+    ret: Option<&crate::minisyn::Type>,
+) -> Type {
+    let ret = ret.map(|ret| quote! { -> #ret });
+    parse_quote! { impl Fn(#(#params),*) #ret + Send + Sync + 'static }
+}
+
 impl TypeConversionPolicy {
     /// How this parameter crosses in the direction opposite to the one
     /// [`Self::rust_conversion`] describes - from C++ into Rust, which is what
@@ -172,6 +190,20 @@ impl TypeConversionPolicy {
                     local_variables: Vec::new(),
                     conversion: quote! {
                         Box::new(#holder_type(#var))
+                    },
+                    conversion_requires_unsafe: false,
+                }
+            }
+            Self::Whole {
+                rust: WholeRustConversion::FromClosure(glue),
+                ..
+            } => {
+                let holder = make_ident(&glue.holder);
+                RustParamConversion::Param {
+                    ty: closure_bound(&glue.params, glue.ret.as_ref()),
+                    local_variables: Vec::new(),
+                    conversion: quote! {
+                        Box::new(output::#holder(Box::new(#var)))
                     },
                     conversion_requires_unsafe: false,
                 }

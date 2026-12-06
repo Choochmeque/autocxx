@@ -321,6 +321,12 @@ pub enum ConvertErrorFromCpp {
     UnsupportedVaList,
     #[error("{}", STD_FUNCTION_ADVICE)]
     UnsupportedStdFunction,
+    #[error("This std::function parameter has a signature no Rust closure can be passed as: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
+    UnsupportedClosureSignature(String),
+    #[error("A std::function parameter is passed a Rust closure only outside safety!(unsafe_references_wrapped): under that policy a reference handed to the closure would reach it as a CppRef, which carries no lifetime and so could be kept after the call. {advice}", advice = STD_FUNCTION_ADVICE)]
+    ClosureUnderWrappedReferences,
+    #[error("This std::function has a signature autocxx cannot call from Rust: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
+    UnsupportedFunctionValueSignature(String),
     #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. The usual two causes are a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it, and std::function; any other type bindgen could not name arrives the same way. {advice}", advice = STD_FUNCTION_ADVICE)]
     BindgenOpaqueBlob(String),
     #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name())]
@@ -807,6 +813,7 @@ impl ErrorContext {
         let qn = QualifiedName::new(&Namespace::new(), id.clone());
         if known_types().conflicts_with_built_in_type(&qn)
             || generated_names::is_reserved_for_holder_companions(qn.get_final_item())
+            || generated_names::is_reserved_for_closures(qn.get_final_item())
         {
             Some(make_ident(generated_names::companion(
                 qn.get_final_item(),

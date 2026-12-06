@@ -181,6 +181,9 @@ impl<'a> BridgeConverter<'a> {
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
     ) -> Result<CodegenResults, ConvertError> {
+        // Read off and stripped before anything else sees the bindgen mod:
+        // see `parse::function_signatures`.
+        let function_signatures = parse::read_and_strip_function_signatures(&mut bindgen_mod);
         let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
         let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
         let raw_iterable_items =
@@ -242,6 +245,7 @@ impl<'a> BridgeConverter<'a> {
                     &text_directives,
                     &concrete_names,
                 )?;
+                let apis = function_signatures.annotate(apis);
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
@@ -315,6 +319,13 @@ impl<'a> BridgeConverter<'a> {
                 // part of `autocxx`. Again, this returns a new set of `Api`s, but
                 // parameterized by a richer set of metadata.
                 Self::dump_apis("adding casts", &analyzed_apis);
+                // Typedefs of `std::function` become the function value
+                // types of their signatures before anything converts a type
+                // they name.
+                let (analyzed_apis, named_function_types) = function_signatures.adopt_typedefs(
+                    analyzed_apis,
+                    concrete_probes.function_types(&function_signatures),
+                );
                 let analyzed_apis = FnAnalyzer::analyze_functions(
                     analyzed_apis,
                     &unsafe_policy,
@@ -322,6 +333,7 @@ impl<'a> BridgeConverter<'a> {
                     &parse_callback_results,
                     &concrete_names,
                     codegen_options.force_wrapper_gen,
+                    named_function_types,
                 );
                 // A pure virtual method a Rust subclass cannot be given an
                 // override for leaves no subclass to generate, so that is

@@ -170,6 +170,11 @@ fn refuse_names_reserved_for_generated_ones(name: &ApiName) -> Result<(), Conver
             InvalidIdentError::ReservedForGeneratedName(last.to_string()),
         ));
     }
+    if generated_names::is_reserved_for_closures(last) {
+        return Err(ConvertErrorFromCpp::InvalidIdent(
+            InvalidIdentError::ReservedForClosureGlue(last.to_string()),
+        ));
+    }
     Ok(())
 }
 

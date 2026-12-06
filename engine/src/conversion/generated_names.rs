@@ -75,6 +75,22 @@ pub(crate) fn is_reserved_for_holder_companions(name: &str) -> bool {
         .is_some_and(|at| name[at..].contains("_autocxx_"))
 }
 
+/// `AutocxxClosure<n>_0x<hash>`: the holder of a bridge's `n`th closure
+/// signature, whose trampoline and C++ callable are its [`companion`]s.
+/// Cannot meet a name from C++, which [`is_reserved_for_closures`] refuses.
+pub(crate) fn closure_holder(config: &IncludeCppConfig, n: usize) -> String {
+    per_bridge(config, &format!("AutocxxClosure{n}"))
+}
+
+/// Whether `name`, from C++, lies where [`closure_holder`] names things:
+/// `AutocxxClosure`, digits, then `_0x`.
+pub(crate) fn is_reserved_for_closures(name: &str) -> bool {
+    name.strip_prefix("AutocxxClosure").is_some_and(|rest| {
+        let after_digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        after_digits.len() < rest.len() && after_digits.starts_with("_0x")
+    })
+}
+
 /// `name` with this `include_cpp!`'s configuration hash appended,
 /// `<name>_0x<hash>`, for C++ symbols two bridges in one binary would
 /// otherwise share. Two bridges with an identical configuration still
@@ -298,10 +314,10 @@ pub(crate) fn subclass_as_unique_ptr(peer: &str, superclass: &str) -> (String, S
 #[cfg(test)]
 mod tests {
     use super::{
-        companion, concrete_type, concrete_type_hashed, concrete_type_is_hashed_for_length,
-        holder_companion, is_reserved_for_holder_companions, join_without_double_underscores,
-        numbered_bridge_name, subclass_as, subclass_as_unique_ptr, super_fn,
-        CONCRETE_TYPE_NAME_CAP,
+        closure_holder, companion, concrete_type, concrete_type_hashed,
+        concrete_type_is_hashed_for_length, holder_companion, is_reserved_for_closures,
+        is_reserved_for_holder_companions, join_without_double_underscores, numbered_bridge_name,
+        subclass_as, subclass_as_unique_ptr, super_fn, CONCRETE_TYPE_NAME_CAP,
     };
 
     #[test]
@@ -407,5 +423,15 @@ mod tests {
         assert!(!is_reserved_for_holder_companions(&holder));
         assert!(!is_reserved_for_holder_companions("foo_autocxx_hidden"));
         assert!(!is_reserved_for_holder_companions("AutocxxConcrete"));
+    }
+
+    #[test]
+    fn closure_holders_are_reserved() {
+        let holder = closure_holder(&autocxx_parser::IncludeCppConfig::default(), 3);
+        assert!(is_reserved_for_closures(&holder), "{holder}");
+        assert!(is_reserved_for_closures(&companion(&holder, "call")));
+        assert!(!is_reserved_for_closures("AutocxxClosure"));
+        assert!(!is_reserved_for_closures("AutocxxClosureSet"));
+        assert!(!is_reserved_for_closures("AutocxxClosure3"));
     }
 }

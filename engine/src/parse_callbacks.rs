@@ -138,6 +138,12 @@ impl CppOriginalName {
         Self(name.to_string())
     }
 
+    /// The name autocxx gives a member it generates for a `std::function`,
+    /// which C++ calls nothing: the shim spells the operation itself.
+    pub(crate) fn from_function_value_member(name: &str) -> Self {
+        Self(name.to_string())
+    }
+
     /// The C++ name of a member function template, which bindgen reports
     /// through `denote_member_function_template` and generates no function
     /// for. Its own spelling, with no rename to take off: bindgen makes no item

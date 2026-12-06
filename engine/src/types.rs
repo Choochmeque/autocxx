@@ -298,7 +298,7 @@ impl std::fmt::Debug for QualifiedName {
 /// shared rather than written twice. See
 /// [`crate::conversion::ConvertErrorFromCpp::UnsupportedStdFunction`] and
 /// [`InvalidIdentError::BindgenOpaqueType`].
-pub(crate) const STD_FUNCTION_ADVICE: &str = "std::function is not supported by bindgen or cxx, so autocxx cannot bind it. For C++ to call back into Rust, subclass a C++ observer class from Rust or use extern_rust_function - a C++ shim taking a plain function pointer will not work either. See https://github.com/google/autocxx/issues/1279.";
+pub(crate) const STD_FUNCTION_ADVICE: &str = "A std::function parameter taken by value or by const reference is passed a Rust closure or a std::function C++ handed to Rust. One returned by value or by const reference reaches Rust as a type with a call method. Both hold where its signature returns void or a scalar and takes only bool, integers, floating-point numbers, raw pointers and const references to classes autocxx binds or to std::string. Beyond that, std::function is not supported by bindgen or cxx, so autocxx cannot bind it. For C++ to call back into Rust otherwise, subclass a C++ observer class from Rust or use extern_rust_function - a C++ shim taking a plain function pointer will not work either. See https://github.com/google/autocxx/issues/1279.";
 
 /// Whether this is `std::function`, by name.
 ///
@@ -382,6 +382,8 @@ pub enum InvalidIdentError {
     ReservedName(String),
     #[error("The name '{0}' is reserved: autocxx names what it generates beside a type it manufactures '<type>_autocxx_<role>', where '<type>' contains 'AutocxxConcrete'")]
     ReservedForGeneratedName(String),
+    #[error("The name '{0}' is reserved: autocxx names the glue it generates for a closure passed as a std::function 'AutocxxClosure<n>_0x<hash>'")]
+    ReservedForClosureGlue(String),
     #[error("This item is in the namespace autocxx calls '{namespace}', which is one Rust module for the C++ namespaces {}: Rust names a namespace after a keyword with a trailing underscore, so the two cannot be told apart. Rename one of the namespaces, or generate nothing from either.", .cpp_spellings.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(" and "))]
     AmbiguousNamespace {
         namespace: String,
