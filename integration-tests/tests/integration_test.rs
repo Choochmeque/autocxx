@@ -877,6 +877,40 @@ fn test_cycle_string_by_mut_ref() {
     run_test(cxx, hdr, rs, generate, &[]);
 }
 
+/// `std::basic_string<char>` spelled out is `std::string`, by value, in a
+/// `std::unique_ptr` and by reference.
+#[test]
+fn test_basic_string_of_char_is_std_string() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        inline std::basic_string<char> give_str() { return \"Bob\"; }
+        inline std::unique_ptr<std::basic_string<char>> give_owned() {
+            return std::make_unique<std::basic_string<char>>(\"Alice\");
+        }
+        inline uint32_t take_str(const std::basic_string<char>& a) {
+            return static_cast<uint32_t>(a.length());
+        }
+        inline void append(std::basic_string<char>& a) { a += \"!\"; }
+    "};
+    let rs = quote! {
+        let mut s = ffi::give_str();
+        assert_eq!(ffi::take_str(s.as_ref().unwrap()), 3);
+        ffi::append(s.pin_mut());
+        assert_eq!(s.to_str().unwrap(), "Bob!");
+        let owned: cxx::UniquePtr<cxx::CxxString> = ffi::give_owned();
+        assert_eq!(ffi::take_str(&owned), 5);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["give_str", "give_owned", "take_str", "append"],
+        &[],
+    );
+}
+
 #[test]
 fn test_give_pod_by_value() {
     let cxx = indoc! {"
@@ -5086,13 +5120,13 @@ fn test_map_identity_map_of_maps_by_value_return_binds() {
                     "() -> UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
                 ]),
                 Box::new(CppLineCount(
-                    &[">(new std_map_int_std_map_", "(nested()))"],
+                    &[">(new std_map_int_std_map_", "(::nested()))"],
                     1,
                 )),
                 Box::new(CppLineCount(
                     &[
                         ">(new std_unordered_map_int_std_map_",
-                        "(unordered_nested()))",
+                        "(::unordered_nested()))",
                     ],
                     1,
                 )),
@@ -5147,13 +5181,13 @@ fn test_map_identity_map_of_maps_by_value_return_under_throws() {
             "-> Result < UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
         ]));
         checks.push(Box::new(CppLineCount(
-            &[">(new std_map_int_std_map_", "(build(arg0)))"],
+            &[">(new std_map_int_std_map_", "(::build(arg0)))"],
             1,
         )));
         checks.push(Box::new(CppLineCount(
             &[
                 ">(new std_unordered_map_int_std_map_",
-                "(build_unordered(arg0)))",
+                "(::build_unordered(arg0)))",
             ],
             1,
         )));
@@ -6526,7 +6560,7 @@ fn test_map_identity_by_value_return_binds() {
                 make_string_finder(vec![
                     "() -> UniquePtr < std_map_std_basic_string_char".to_string(),
                 ]),
-                Box::new(CppLineCount(&["std::unique_ptr<std_map_", ">(new std_map_", "(settings()))"], 1)),
+                Box::new(CppLineCount(&["std::unique_ptr<std_map_", ">(new std_map_", "(::settings()))"], 1)),
                 Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
             ]
         },
@@ -6591,7 +6625,7 @@ fn test_map_identity_by_value_return_from_function_and_method_is_usable() {
                     format!("pub fn snapshot (self : & output :: Holder) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
                     format!("pub fn take (self : :: core :: pin :: Pin < & mut output :: Holder >) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
                 ]),
-                Box::new(CppLineCount(&[">(new std_map_", "(make_pairs()))"], 1)),
+                Box::new(CppLineCount(&[">(new std_map_", "(::make_pairs()))"], 1)),
                 Box::new(CppLineCount(&[">(new std_map_", "snapshot()))"], 1)),
                 Box::new(CppLineCount(&[">(new std_map_", "take()))"], 1)),
                 Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
@@ -6715,7 +6749,7 @@ fn test_map_identity_by_value_return_under_throws() {
             "-> Result < UniquePtr < std_map_int_Tracked".to_string(),
         ]));
         checks.push(Box::new(CppLineCount(
-            &[">(new std_map_int_Tracked", "(build(arg0)))"],
+            &[">(new std_map_int_Tracked", "(::build(arg0)))"],
             1,
         )));
         run_test_ex(
@@ -6802,11 +6836,11 @@ fn test_map_identity_by_value_return_leaves_other_unique_ptr_returns_alone() {
         || {
             vec![
                 Box::new(CppLineCount(
-                    &["return std::make_unique<std::string>(name());"],
+                    &["return std::make_unique<std::string>(::name());"],
                     1,
                 )),
-                Box::new(CppLineCount(&["std::make_unique<", "(boxed());"], 1)),
-                Box::new(CppLineCount(&[">(new std_map_", "(pairs()))"], 1)),
+                Box::new(CppLineCount(&["std::make_unique<", "(::boxed());"], 1)),
+                Box::new(CppLineCount(&[">(new std_map_", "(::pairs()))"], 1)),
                 Box::new(CppLineCount(&["(new ", "name()"], 0)),
                 Box::new(CppLineCount(&["(new ", "boxed()"], 0)),
             ]
@@ -16638,7 +16672,7 @@ fn test_unordered_map_identity_by_value_return_binds() {
                 make_string_finder(vec![
                     "() -> UniquePtr < std_unordered_map_std_basic_string_char".to_string(),
                 ]),
-                Box::new(CppLineCount(&["std::unique_ptr<std_unordered_map_", ">(new std_unordered_map_", "(settings()))"], 1)),
+                Box::new(CppLineCount(&["std::unique_ptr<std_unordered_map_", ">(new std_unordered_map_", "(::settings()))"], 1)),
                 Box::new(CppMatcher::new(&[], &["std::make_unique<std_unordered_map_"])),
             ]
         },
@@ -16698,7 +16732,7 @@ fn test_unordered_map_identity_by_value_return_from_function_and_method_is_usabl
         || {
             vec![
                 Box::new(CppLineCount(
-                    &[">(new std_unordered_map_", "(make_pairs()))"],
+                    &[">(new std_unordered_map_", "(::make_pairs()))"],
                     1,
                 )),
                 Box::new(CppLineCount(
@@ -26825,6 +26859,30 @@ fn test_non_pod_typed_static() {
     run_test(cxx, hdr, rs, &["FRED", "Fred", "change_fred"], &[]);
 }
 
+/// A `std::string` variable, whose symbol libstdc++ gives an ABI tag, at
+/// global and at namespace scope.
+#[test]
+fn test_string_typed_statics() {
+    let cxx = indoc! {"
+        const std::string GREETING(\"hello\");
+        namespace words { const std::string FAREWELL(\"goodbye\"); }
+    "};
+    let hdr = indoc! {"
+        #include <string>
+        extern const std::string GREETING;
+        namespace words { extern const std::string FAREWELL; }
+    "};
+    let rs = quote! {
+        let greeting = ffi::GREETING();
+        let greeting = unsafe { &*greeting.as_ref().unwrap().get() };
+        assert_eq!(greeting.to_str().unwrap(), "hello");
+        let farewell = ffi::words::FAREWELL();
+        let farewell = unsafe { &*farewell.as_ref().unwrap().get() };
+        assert_eq!(farewell.to_str().unwrap(), "goodbye");
+    };
+    run_test(cxx, hdr, rs, &["GREETING", "words::FAREWELL"], &[]);
+}
+
 /// A variable of a type which `bindgen` writes directly in Rust needs no help
 /// from us beyond the re-export.
 #[test]
@@ -32985,6 +33043,54 @@ fn test_volatile_class_member_with_const_volatile_copy_constructor_keeps_the_cop
         assert_eq!(copied.plain(), 2);
     };
     run_test("", hdr, rs, &["Outer", "Inner"], &[]);
+}
+
+/// A member whose type autocxx cannot convert - `std::vector` of
+/// `std::unique_ptr`, which `CxxVector` cannot hold - is still a member, and
+/// `std::vector` has no copy constructor autocxx may rely on: its copy is
+/// declared whatever the element, so the C++ copy assertion cannot catch it.
+#[test]
+fn test_unconverted_vector_member_withholds_the_copy() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <vector>
+        struct Owner {
+            std::vector<std::unique_ptr<uint32_t>> items;
+            uint32_t n = 7;
+        };
+    "};
+    let rs = quote! {
+        static_assertions::assert_not_impl_any!(ffi::Owner: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::Owner: moveit::MoveNew);
+        let owner = ffi::Owner::new().within_unique_ptr();
+        assert_eq!(owner.n(), 7);
+    };
+    run_test("", hdr, rs, &["Owner"], &[]);
+}
+
+/// `std::vector<std::shared_ptr<T>>` does not convert either, and is
+/// copyable: the class holding one keeps its copy constructor.
+#[test]
+fn test_unconverted_vector_of_shared_ptr_member_keeps_the_copy() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <vector>
+        struct Owner {
+            Owner() : shared(2, std::make_shared<uint32_t>(1)) {}
+            ~Owner() {}
+            std::vector<std::shared_ptr<uint32_t>> shared;
+            uint32_t n = 7;
+        };
+    "};
+    let rs = quote! {
+        static_assertions::assert_impl_all!(ffi::Owner: moveit::CopyNew);
+        let owner = ffi::Owner::new().within_unique_ptr();
+        moveit! { let copied = autocxx::moveit::new::copy(&*owner); }
+        assert_eq!(copied.n(), 7);
+    };
+    run_test("", hdr, rs, &["Owner"], &[]);
 }
 
 /// Why the move goes even where the copy is rescued, which is not obvious: C++
@@ -44819,11 +44925,12 @@ fn test_alias_template_naming_its_own_specialization_binds() {
 }
 
 /// Through such an alias template, `std::string` is the
-/// `std::basic_string<char>` specialization clang resolves it to, refused as
-/// that spelling is. A scalar stays an instantiation of the alias template
-/// itself, which is refused, although the scalar binds spelled directly.
+/// `std::basic_string<char>` specialization clang resolves it to, which is
+/// `std::string` as that spelling is. A scalar stays an instantiation of the
+/// alias template itself, which is refused, although the scalar binds spelled
+/// directly.
 #[test]
-fn test_alias_template_naming_a_string_or_scalar_is_refused() {
+fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <string>
@@ -44843,6 +44950,9 @@ fn test_alias_template_naming_a_string_or_scalar_is_refused() {
     "};
     let rs = quote! {
         assert_eq!(ffi::ar::const_int_value(autocxx::c_int(2)), 2);
+        cxx::let_cxx_string!(s = "four");
+        assert_eq!(ffi::ar::string_size(&s), 4);
+        assert_eq!(ffi::ar::basic_string_size(&s), 4);
     };
     for builder_modifier in [
         None,
@@ -44855,11 +44965,7 @@ fn test_alias_template_naming_a_string_or_scalar_is_refused() {
             quote! { generate_ns!("ar") },
             builder_modifier,
             Some(make_checks(vec![
-                make_error_finder("string_size"),
                 make_error_finder("int_value"),
-                make_error_finder("basic_string_size"),
-                // The reason given for std::basic_string differs between
-                // standard libraries, so only the alias's is looked for.
                 make_string_finder(vec![
                     "std::remove_reference_t could not be generated because".to_string(),
                 ]),
@@ -44867,6 +44973,74 @@ fn test_alias_template_naming_a_string_or_scalar_is_refused() {
             None,
         );
     }
+}
+
+/// A function at global scope is called by its qualified name from the
+/// wrapper autocxx writes around it, as cxx calls one it binds directly, so
+/// argument-dependent lookup does not add a template from the argument's
+/// namespace whose signature does not compile for it.
+#[test]
+fn test_wrapper_call_of_a_global_function_is_qualified() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace lib {
+        struct Thing { uint32_t v; };
+        template <typename T> struct Rejects {
+            static_assert(sizeof(T) == 0, \"lib::process is not for this type\");
+            using type = int;
+        };
+        template <typename T, typename = typename Rejects<T>::type>
+        uint32_t process(T&) { return 0; }
+        }
+        inline uint32_t process(lib::Thing& t) { return t.v; }
+        inline lib::Thing make() { return lib::Thing{5}; }
+    "};
+    let rs = quote! {
+        let mut thing = ffi::make();
+        assert_eq!(ffi::process(std::pin::Pin::new(&mut thing)), 5);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            directives_from_lists(&["process", "make"], &["lib::Thing"], None),
+            builder_modifier,
+            None,
+            None,
+        );
+    }
+}
+
+/// A directive names a namespace called after a Rust keyword as bindgen
+/// renames it, `type_`; one spelling it as C++ does is told so.
+#[test]
+fn test_directive_in_a_keyword_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace type { struct Thing { uint32_t x; }; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let thing = ffi::type_::Thing { x: 3 };
+            assert_eq!(thing.x, 3);
+        },
+        &[],
+        &["type_::Thing"],
+    );
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["type::Thing"],
+        &[],
+        "if 'type::Thing' is spelled correctly, write 'type_::Thing' instead",
+    );
 }
 
 #[test]
@@ -78290,6 +78464,9 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
         quote! {
             assert_eq!(ffi::kn::unique_with_defaults().v, 3);
             assert_eq!(ffi::kn::shared().v, 4);
+            cxx::let_cxx_string!(s = "four");
+            assert_eq!(ffi::kn::string_through_template(&s), 4);
+            assert_eq!(ffi::kn::string_with_defaults(&s), 4);
         },
         quote! {
             generate_ns!("kn")
@@ -78297,8 +78474,6 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
         },
         make_cpp17_adder(),
         Some(make_checks(vec![
-            make_error_finder("string_through_template"),
-            make_error_finder("string_with_defaults"),
             make_error_finder("view_through_template"),
             make_string_finder(vec![
                 "(v : & CxxVector < c_int >)".to_string(),
@@ -78703,7 +78878,7 @@ fn test_instantiation_returned_by_value_is_owned() {
         ),
         None,
         Some(Box::new(CppMatcher::new(
-            &["return std::unique_ptr<std_list_Item_std_allocator_Item_AutocxxConcrete>(new std_list_Item_std_allocator_Item_AutocxxConcrete(make_list()))"],
+            &["return std::unique_ptr<std_list_Item_std_allocator_Item_AutocxxConcrete>(new std_list_Item_std_allocator_Item_AutocxxConcrete(::make_list()))"],
             &["make_unique<std_list_Item"],
         ))),
         None,
@@ -80687,6 +80862,78 @@ fn test_std_pair_of_an_incomplete_type_gets_no_accessors() {
     );
 }
 
+/// A pair over a class C++ may not destroy gets no `UniquePtr`, `SharedPtr`
+/// or `WeakPtr` support, whose C++ destroys one, and stays usable by
+/// pointer and reference. Not compiled for MSVC, whose /W4 warns C4624 that the pair's
+/// destructor is implicitly deleted.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_std_pair_of_an_undestroyable_class_gets_no_smart_pointers() {
+    // The standard library constructs no pair over such a class, so
+    // nothing is called through these.
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        struct NoDtor {
+            ~NoDtor() = delete;
+            uint32_t v;
+        };
+        inline const std::pair<uint32_t, NoDtor>* none() { return nullptr; }
+        inline uint32_t sum(const std::pair<uint32_t, NoDtor>& p) { return p.first + p.second.v; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::none().is_null());
+            let _ = ffi::sum;
+        },
+        directives_from_lists(&["none", "sum", "NoDtor"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "autocxx has not added its usual `UniquePtr`, `SharedPtr` and `WeakPtr` support for this type, because destroying one destroys a `NoDtor`".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A class whose destructor is private may let the pair destroy it, as a
+/// friend, so the pair keeps its `UniquePtr` support, whose C++ builds. The
+/// standard library constructs no such pair, so nothing is called through
+/// these.
+#[test]
+fn test_std_pair_of_a_class_with_a_private_destructor_keeps_smart_pointers() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        class Sealed {
+        public:
+            Sealed() : v(4) {}
+            uint32_t v;
+        private:
+            ~Sealed() {}
+            friend struct std::pair<uint32_t, Sealed>;
+        };
+        inline const std::pair<uint32_t, Sealed>* none() { return nullptr; }
+        inline uint32_t sum(const std::pair<uint32_t, Sealed>& p) { return p.first + p.second.v; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::none().is_null());
+            let _ = ffi::sum;
+        },
+        directives_from_lists(&["none", "sum", "Sealed"], &[], None),
+        None,
+        Some(make_checks(vec![Box::new(RustTextCount(
+            "support for this type, because destroying one destroys",
+            0,
+        ))])),
+        None,
+    );
+}
+
 /// Under `unsafe_references_wrapped` a pair gets no accessors, which would
 /// hand out plain references, and its documentation says so. autocxx accepts
 /// the policy only on nightly Rust.
@@ -80935,6 +81182,45 @@ fn test_std_pair_const_string_members() {
         directives_from_lists(&["firsts", "seconds"], &[], None),
         None,
         None,
+        None,
+    );
+}
+
+/// A pair of references spelled directly gets no accessors and is usable
+/// by reference and, returned by value, in a `UniquePtr`.
+#[test]
+fn test_std_pair_of_references_spelled_directly() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        struct A { uint32_t a; };
+        struct B { uint32_t b; };
+        struct Holder {
+            Holder() : x{1}, y{2} {}
+            A x;
+            B y;
+            std::pair<A&, B&> both() { return {x, y}; }
+        };
+        inline uint32_t sum(const std::pair<A&, const B&>& p) { return p.first.a + p.second.b; }
+        inline uint32_t sum_mut(const std::pair<A&, B&>& p) { return p.first.a + p.second.b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut holder = ffi::Holder::new().within_unique_ptr();
+            let both = holder.pin_mut().both();
+            assert_eq!(ffi::sum_mut(&both), 3);
+            let _ = ffi::sum;
+        },
+        directives_from_lists(&["A", "B", "Holder", "sum", "sum_mut"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `first` for this type, because its member first is a reference".to_string(),
+            ]),
+            Box::new(CppLineCount(&["addressof(pair."], 0)),
+        ])),
         None,
     );
 }

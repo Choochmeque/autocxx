@@ -449,6 +449,9 @@ pub(crate) struct PublicConstructors {
     /// so it is safe to use it to *remove* API surface.
     /// See <https://github.com/google/autocxx/issues/829>.
     pub(crate) destructor_inaccessible: bool,
+    /// Whether the destructor is deleted, explicitly or implicitly, so that
+    /// nobody may call it: unlike an inaccessible one, not even a friend.
+    pub(crate) destructor_deleted: bool,
     /// Why C++'s rules withheld each of the constructors we'd otherwise have
     /// offered, where we know and it's worth saying. Purely for documenting
     /// the absence to whoever reads the bindings; nothing is generated from
@@ -496,6 +499,7 @@ impl PublicConstructors {
             move_constructor: items_found.move_constructor.callable_any(),
             destructor: items_found.destructor.callable_any(),
             destructor_inaccessible: !items_found.destructor.callable_any(),
+            destructor_deleted: items_found.destructor.is_deleted(),
             why_no_constructors: items_found.why_no_constructors.clone(),
             destructor_omitted_as_trivial,
             abstract_without_virtual_destructor: false,

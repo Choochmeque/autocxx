@@ -20,8 +20,7 @@ use syn::Type;
 use super::{
     analysis::{
         bridge_type_names::BridgeTypeNames,
-        fun::FnKind,
-        fun::FnPhase,
+        fun::{FnKind, FnPhase},
         map_lookup::{destructible, is_enum, mapped_class, IMPORTED},
     },
     api::{Api, HolderSurface, ImportedDefinition, InsertedValue, MappedClass, TypeKind},
@@ -483,10 +482,20 @@ pub(crate) fn automatic_operations(
 fn destruction(facts: &StdContainerFacts, apis: &ApiVec<FnPhase>) -> Result<(), Withheld> {
     match &facts.destruction {
         Some(settled) => settled.clone(),
-        None => facts
-            .parts
-            .iter()
-            .try_for_each(|part| part_destruction(part, apis)),
+        None => {
+            let outcomes: Vec<_> = facts
+                .parts
+                .iter()
+                .map(|part| part_destruction(part, apis))
+                .collect();
+            // A part known to have no destructor is the answer whatever the
+            // others are.
+            outcomes
+                .iter()
+                .find(|outcome| matches!(outcome, Err(Withheld::NoDestructor(..))))
+                .cloned()
+                .unwrap_or_else(|| outcomes.into_iter().collect())
+        }
     }
 }
 
@@ -510,7 +519,15 @@ fn part_destruction(
     };
     if let Some(api) = apis.iter().find(|api| api.name() == &name) {
         return match api {
-            Api::Struct { analysis, .. } => destructible(analysis).map_err(|why| undestroyable(&why)),
+            // Only a deleted destructor is one nobody may call: a private
+            // one may be the container's to call, as a friend.
+            Api::Struct { analysis, .. } => destructible(analysis).map_err(|why| {
+                if analysis.constructors.destructor_deleted {
+                    Withheld::NoDestructor(part.cpp.clone(), "its destructor is deleted".to_string())
+                } else {
+                    undestroyable(&why)
+                }
+            }),
             Api::Enum { .. } => Ok(()),
             Api::ConcreteType {
                 std_container: Some(facts),
