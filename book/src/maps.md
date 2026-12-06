@@ -79,6 +79,11 @@ A map binds when every one of its template arguments is one of these:
   these same rules, at any depth (see [Maps of maps](#maps-of-maps));
 * the standard library's comparator, hasher, key equality and allocator, or a
   comparator, hasher, key equality or allocator class of your own;
+* as the comparator, hasher, key equality or allocator, a specialization of a
+  class template of your own declared in a namespace, such as `MyHash<int>` or
+  `PoolAlloc<std::pair<const int, Item>>`, whose arguments are types by these
+  same rules or further such specializations. It binds as a class of your own
+  in that place does;
 * as a `std::map`'s comparator, `std::greater`, `std::less_equal` or
   `std::greater_equal`, of the key type or transparent. C++ requires a map's
   comparator to be a strict weak ordering, which `std::less_equal` and
@@ -87,8 +92,9 @@ A map binds when every one of its template arguments is one of these:
 
 Anything else - `wchar_t`, `char16_t`, `char32_t`, `long double`, `__int128`,
 `std::nullptr_t`, `void*`, a function pointer, a pointer to a member, a smart
-pointer, a specialization of a class template of your own (an allocator
-template, for example), `std::hash<void>` or a map anywhere but the mapped
+pointer, a specialization of a class template of your own as the key or
+mapped type, one of a member template or of a template with a non-type or
+template template parameter, `std::hash<void>` or a map anywhere but the mapped
 type - leaves the map unbound. A function which uses such a map is refused with
 the message `std::map could not be generated because: bindgen did not write all
 of the template parameters`. The message names `std::unordered_map` for one of
