@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-24072854.js";
+            window.path_to_searchindex_js = "searchindex-bf922203.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -678,15 +678,18 @@ anything <code>volatile</code>; and a type autocxx binds as a <code>cxx</code> t
 template. A directive naming one
 over an argument the headers only declare still gets its <code>UniquePtr</code> support,
 which the C++ compiler refuses if destroying the type needs the argument
-complete.</p>
+complete. An instantiation with a non-type or template template argument, such
+as <code>concrete!("Buffer&lt;16&gt;", Buf16)</code>, is generated under the chosen name and
+can be owned, but a signature using it stays unbound: bindgen cannot name such
+an instantiation in a signature.</p>
 <p>These are refused, each with an error naming the directive:</p>
 <ul>
 <li>two directives naming one type, whatever their texts;</li>
 <li>a name the headers this block includes give a class, an enum, a typedef of
 another type, a function, a variable or a namespace at global scope. A
 typedef of the very type by the chosen name satisfies the directive
-instead: the type is reached by that name, as a Rust alias of the type
-autocxx names, which a <code>#[cxx::bridge]</code> of your own cannot import by it;</li>
+instead: the type takes the typedef’s place under that name, and a
+<code>#[cxx::bridge]</code> of your own or another block imports it by it;</li>
 <li>for a type autocxx generates an iterator beside, a name whose iterator,
 <code>&lt;name&gt;_autocxx_iterator</code> or <code>&lt;name&gt;_autocxx_get_all_iterator</code>, is a name
 the headers or another directive use;</li>
@@ -709,39 +712,111 @@ class’s, <code>movable!</code> a map’s mapped class, which an instantiation 
 <li><code>exclude_impls!</code> and <code>exclude_utilities!</code> apply to the whole block.</li>
 </ul>
 <h3 id="in-several-include_cpp-blocks"><a class="header" href="#in-several-include_cpp-blocks">In several <code>include_cpp!</code> blocks</a></h3>
-<p>Several <code>include_cpp!</code> blocks may each bind the same instantiation, by value,
-by reference or in a <code>UniquePtr</code>. So may they each bind the same holder: a
-<code>std::unique_ptr</code>, <code>std::shared_ptr</code> or <code>std::weak_ptr</code> of a <code>const</code> type, a
-<code>std::vector</code> of pointers or a <a href="#your-own-smart-pointers"><code>smart_pointer!</code></a>
-template. Each block names its own copy of the type’s <code>UniquePtr</code>, <code>SharedPtr</code>
-and <code>WeakPtr</code> support and of a holder’s helpers, so the crate links. Each block
-also declares a Rust type of its own:
-<code>ffi::IntRange</code> and <code>ffi2::IntRange</code> are distinct types for one C++ type.</p>
-<p>A class is different: generate it in one block and import it into the others
-with <code>extern_cpp_type!</code>. <a href="maps.html#two-include_cpp-blocks">Maps</a> says what a map
-over an imported class keeps.</p>
-<p>A <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a>
-type is the exception. Its bridge names it by the name the directive gives it,
-so a <code>#[cxx::bridge]</code> of your own can declare <code>type Boba = crate::ffi::Boba;</code>.
-That holds for a type a signature reaches by any spelling.
-Write the directive in one block only: the same <code>concrete!</code> in two blocks
-defines the type’s support twice, which GNU ld, lld and the MSVC linker reject.
-Another block which reaches that instantiation without the directive binds a
-copy of its own under autocxx’s name.</p>
-<p>To name an instantiation from a bridge of your own, give it a name with
-<code>concrete!</code>. The name autocxx generates for one, such as
-<code>Interval_int_AutocxxConcrete</code>, is not the name its bridge declares it by,
-so <code>type Interval_int_AutocxxConcrete = crate::ffi::Interval_int_AutocxxConcrete;</code>
-in your own <code>#[cxx::bridge]</code> fails to compile with a type mismatch on
-<code>ExternType::Id</code>.</p>
-<p>Blocks with identical contents, <code>name!</code> included, still name their copies alike
-and collide; that can only happen in two modules or two crates.</p>
-<p><code>extern_cpp_type!</code> cannot take a typedef of an instantiation from another
-block: <code>using IntRange = Range&lt;int&gt;;</code> is a Rust alias of the instantiation’s
-type, whose bridge names it after the instantiation, so the second block’s
-declaration fails to compile with a type mismatch on <code>ExternType::Id</code>. Bind
-the instantiation in each block instead. A typedef named in
-<a href="iteration.html"><code>iterable!</code></a> is a type of its own and may be taken this way.</p>
+<p>Name an instantiation with <code>concrete!</code> in one block and import it into the
+others with <code>extern_cpp_opaque_type!</code>, giving the instantiation as C++ spells
+it and the Rust path of the named type:</p>
+<pre><code class="language-rust ignore">include_cpp! {
+    #include "store.h"
+    safety!(unsafe_ffi)
+    generate!("Item")
+    concrete!("std::set&lt;Item&gt;", ItemSet)
+    generate!("make_set")
+}
+include_cpp! {
+    #include "store.h"
+    name!(ffi2)
+    safety!(unsafe_ffi)
+    extern_cpp_type!("Item", crate::ffi::Item)
+    extern_cpp_opaque_type!("std::set&lt;Item&gt;", crate::ffi::ItemSet)
+    generate!("set_size") // takes a const std::set&lt;Item, std::less&lt;Item&gt;&gt;&amp;
+}</code></pre>
+<p>The text names a C++ type, as <code>concrete!</code>’s does, so it need not be spelled as
+the defining block spells it. Every use of that type in the importing block is
+<code>ffi::ItemSet</code>, however the header spells it: in a signature, through a typedef
+of an instantiation, as a member of a <code>std::pair</code> the block binds, or as the
+mapped map of a map it binds. The last segment of the Rust path is the name the
+importing block declares the type by, a C++ typedef of the instantiation, so it
+has to be the name the defining block’s directive chose. That holds where the
+defining block’s name is a header’s typedef too: beside
+<code>typedef Interval&lt;int&gt; IntInterval;</code> and a defining block’s
+<code>concrete!("Interval&lt;int&gt;", IntInterval)</code>, import it with
+<code>extern_cpp_opaque_type!("Interval&lt;int&gt;", crate::ffi::IntInterval)</code>, and the
+header’s <code>IntInterval</code> is that type in the importing block as well.</p>
+<p>Only the instantiation’s text does this. A directive naming a typedef,
+<code>extern_cpp_type!("IntInterval", ...)</code>, imports what it always did: the
+typedef’s own spelling is the imported type, and every other spelling of the
+instantiation stays the block’s own type, with its own methods. Beside a
+<code>concrete!("Interval&lt;int&gt;", Own)</code> in the same block, the typedef is the
+imported type and every other spelling is <code>Own</code>: two Rust types, each for
+its own spellings.</p>
+<p>The importing block makes nothing of the type: no methods, no iterator, no
+smart-pointer support. What the type can do is what the defining block gave
+it, and nothing else: its iteration, lookups, map methods, pair accessors and
+its ownership support. A function of the importing block returning the type by
+value constructs it straight into a <code>UniquePtr</code>, as
+<code>std::unique_ptr&lt;T&gt;(new T(f()))</code>, which needs the defining block’s
+<code>UniquePtr</code> support. From C++17 that moves nothing; before C++17 the type
+still needs an accessible copy or move constructor, though the compiler may
+elide the call. Where that block made none, under
+<code>exclude_impls!</code>, the importing block fails to compile with an error that the
+type is not a <code>UniquePtrTarget</code>, pointing at the defining block’s declaration
+of it.</p>
+<p>The directive asserts that both blocks see the same C++ type, compiled
+compatibly: the same definitions, the same macros, the same ABI. autocxx checks,
+through <code>cxx</code>, that the importing block names the type as the defining block
+does, but it cannot check its layout. Two blocks compiled against different
+definitions of the type, or one with libstdc++’s old <code>std::string</code> ABI and one
+with the new, are undefined behavior rather than an error.</p>
+<p><code>extern_cpp_type!</code> takes an instantiation the same way, with what it promises
+for any type: a Rust type of your own, laid out as the C++ type is, which
+by-value returns are constructed into. That suits a <code>#[repr(C)]</code> struct of your
+own for a trivial instantiation, such as <code>fx_Vec2&lt;double&gt;</code>. An instantiation
+another block names is opaque and zero-sized in Rust, so where a function of
+the importing block returns one by value, <code>extern_cpp_type!</code> of it fails to
+compile with a message pointing to <code>extern_cpp_opaque_type!</code>.</p>
+<p>These are refused, each with an error naming the directive:</p>
+<ul>
+<li>text which is not a type C++ can name at global scope after the headers the
+block includes;</li>
+<li>an instantiation autocxx cannot identify by its template and arguments: what
+<code>concrete!</code> would name by its text, a type autocxx binds as a <code>cxx</code> type such
+as <code>std::vector&lt;int&gt;</code>, and an instantiation written through an alias
+template;</li>
+<li>a <code>concrete!</code> directive and an import naming one type by its text, or two
+imports naming one type by their texts;</li>
+<li>a name a <code>concrete!</code> directive of the block gives another type, a name the
+headers give anything but a typedef of the type, and a name autocxx gives
+the iterator beside a type a <code>concrete!</code> directive of the block names.</li>
+</ul>
+<p>What cannot be imported this way:</p>
+<ul>
+<li>an instantiation the defining block does not name with <code>concrete!</code>: the name
+autocxx generates for one, such as <code>Interval_int_AutocxxConcrete</code>, is not the
+name its bridge declares it by, so the importing block fails to compile with
+a type mismatch on <code>ExternType::Id</code>;</li>
+<li>an instantiation by a typedef’s name, or by a name the importing block’s
+headers do not declare: give the instantiation’s text instead.</li>
+</ul>
+<p>In the importing block, a typedef of a standard container which bindgen writes
+without its arguments, such as <code>using Items = std::set&lt;Item&gt;;</code>, is a type of
+its own, not the import.</p>
+<p>Several blocks may also each bind the same instantiation without naming it,
+by value, by reference or in a <code>UniquePtr</code>. So may they each bind the same
+holder: a <code>std::unique_ptr</code>, <code>std::shared_ptr</code> or <code>std::weak_ptr</code> of a <code>const</code>
+type, a <code>std::vector</code> of pointers or a
+<a href="#your-own-smart-pointers"><code>smart_pointer!</code></a> template. Each block names its own
+copy of the type’s <code>UniquePtr</code>, <code>SharedPtr</code> and <code>WeakPtr</code> support and of a
+holder’s helpers, so the crate links. Each block also declares a Rust type of
+its own: <code>ffi::IntRange</code> and <code>ffi2::IntRange</code> are distinct types for one C++
+type. Blocks with identical contents, <code>name!</code> included, still name their copies
+alike and collide; that can only happen in two modules or two crates.</p>
+<p>Write a <code>concrete!</code> directive in one block only: the same <code>concrete!</code> in two
+blocks defines the type’s support twice, which GNU ld, lld and the MSVC linker
+reject. A class is the same: generate it in one block and import it into the
+others with <code>extern_cpp_type!</code>. <a href="maps.html#two-include_cpp-blocks">Maps</a> says
+what a map over an imported class keeps.</p>
+<p>A <code>#[cxx::bridge]</code> of your own names a <code>concrete!</code> type the same way:
+<code>type Boba = crate::ffi::Boba;</code>.</p>
 <h3 id="templates-bindgen-writes-without-some-of-their-parameters"><a class="header" href="#templates-bindgen-writes-without-some-of-their-parameters">Templates bindgen writes without some of their parameters</a></h3>
 <p>bindgen writes a class template instantiation with only the template
 parameters it found used. For a template where it drops some, autocxx names a

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-24072854.js";
+            window.path_to_searchindex_js = "searchindex-bf922203.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -263,12 +263,23 @@ which is not a template;</li>
 <li>as the mapped type, a <code>std::map</code> or <code>std::unordered_map</code> which binds by
 these same rules, at any depth (see <a href="#maps-of-maps">Maps of maps</a>);</li>
 <li>the standard library’s comparator, hasher, key equality and allocator, or a
-comparator or hasher class of your own.</li>
+comparator, hasher, key equality or allocator class of your own;</li>
+<li>as the comparator, hasher, key equality or allocator, a specialization of a
+class template of your own declared in a namespace, such as <code>MyHash&lt;int&gt;</code> or
+<code>PoolAlloc&lt;std::pair&lt;const int, Item&gt;&gt;</code>, whose arguments are types by these
+same rules or further such specializations. It binds as a class of your own
+in that place does;</li>
+<li>as a <code>std::map</code>’s comparator, <code>std::greater</code>, <code>std::less_equal</code> or
+<code>std::greater_equal</code>, of the key type or transparent. C++ requires a map’s
+comparator to be a strict weak ordering, which <code>std::less_equal</code> and
+<code>std::greater_equal</code> are not: a map ordered by one binds, but filling it is
+undefined behaviour.</li>
 </ul>
 <p>Anything else - <code>wchar_t</code>, <code>char16_t</code>, <code>char32_t</code>, <code>long double</code>, <code>__int128</code>,
 <code>std::nullptr_t</code>, <code>void*</code>, a function pointer, a pointer to a member, a smart
-pointer, a specialization of a class template of your own (an allocator
-template, for example), <code>std::hash&lt;void&gt;</code> or a map anywhere but the mapped
+pointer, a specialization of a class template of your own as the key or
+mapped type, one of a member template or of a template with a non-type or
+template template parameter, <code>std::hash&lt;void&gt;</code> or a map anywhere but the mapped
 type - leaves the map unbound. A function which uses such a map is refused with
 the message <code>std::map could not be generated because: bindgen did not write all of the template parameters</code>. The message names <code>std::unordered_map</code> for one of
 those.</p>
@@ -792,7 +803,7 @@ only for an enum mapped type.</p>
 <tr><th>Reason</th><th>What it withholds</th></tr>
 </thead>
 <tbody>
-<tr><td>A comparator other than <code>std::less&lt;Key&gt;</code>, or the transparent <code>std::less&lt;&gt;</code></td><td>the methods taking a key</td></tr>
+<tr><td>A comparator other than <code>std::less&lt;Key&gt;</code>, such as <code>std::greater&lt;Key&gt;</code>, or the transparent <code>std::less&lt;&gt;</code></td><td>the methods taking a key</td></tr>
 <tr><td>A hasher other than <code>std::hash&lt;Key&gt;</code>, including <code>std::hash</code> of another type</td><td>the methods taking a key</td></tr>
 <tr><td>A key equality other than <code>std::equal_to&lt;Key&gt;</code>, or the transparent <code>std::equal_to&lt;&gt;</code></td><td>the methods taking a key</td></tr>
 <tr><td>An enum key of a <code>std::map</code> with an <code>operator&lt;</code> or <code>operator&lt;=&gt;</code> of its own, or a <code>std::less</code> specialization the program declares for it</td><td>the methods taking a key</td></tr>
@@ -805,6 +816,7 @@ only for an enum mapped type.</p>
 <tr><td>A mapped class taken from another block with <code>extern_cpp_type!</code></td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
 <tr><td>A map as the mapped type</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
 <tr><td>An inner map C++ cannot destroy</td><td><code>erase</code></td></tr>
+<tr><td>An allocator other than <code>std::allocator&lt;std::pair&lt;const Key, T&gt;&gt;</code>, such as a class of your own</td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
 <tr><td>A <code>char</code>, pointer, <code>std::vector</code>, <code>std::pair</code> or <code>const</code> mapped type</td><td>the methods taking a key and <code>iter</code></td></tr>
 <tr><td>A mapped class autocxx does not bind, or one you <code>block!</code></td><td>the methods taking a key and <code>iter</code></td></tr>
 <tr><td>The <code>unsafe_references_wrapped</code> safety policy</td><td>the methods taking a key; <code>iter</code> too, unless the key and mapped type are both enums</td></tr>
@@ -834,7 +846,13 @@ inside it.</p>
 <p>A comparator or hasher of your own may throw, which a method taking a key
 cannot allow, so those methods are left out while <code>iter</code> stays. <code>new</code> is left
 out because autocxx cannot tell whether your comparator or hasher can be
-default-constructed.</p>
+default-constructed.
+An allocator of your own runs your code each time an entry is inserted or
+erased. autocxx cannot see that code, so <code>try_insert</code>, <code>insert_or_assign</code> and
+<code>erase</code> are left out. Lookups and <code>iter</code> allocate nothing through it and stay.
+A map ordered by <code>std::greater</code>, <code>std::less_equal</code> or <code>std::greater_equal</code>
+has the same methods and the same stubs. Over <code>std::greater</code>, <code>iter</code> walks the
+entries in descending order.</p>
 <p>A <code>std::map</code> orders an enum key with the built-in <code>&lt;</code>. A <code>std::unordered_map</code>
 hashes it with the standard library’s <code>std::hash</code> and compares it with the
 built-in <code>==</code>. The built-in operators never throw. The program can replace them
@@ -959,9 +977,14 @@ the generated C++.</p>
 <p>Two <code>include_cpp!</code> blocks may bind the same map specialization, each owning
 it in a <code>UniquePtr</code> if it likes. Each block declares its own Rust type for it,
 so <code>ffi::Map</code> and <code>ffi2::Map</code> are distinct types, each with methods of its own.
-The same holds for any other instantiation and for a holder of one, as
+The same holds for any other instantiation and for a holder of one.</p>
+<p>To share one map type instead, name it with <code>concrete!</code> in one block and
+import it into the others with <code>extern_cpp_opaque_type!("std::map&lt;int, V&gt;", crate::ffi::Map)</code>. Every block then hands out <code>ffi::Map</code>, with the methods
+and the ownership support the defining block generates and no others, as
 <a href="cpp_types.html#in-several-include_cpp-blocks">Generic types</a> describes, along
-with what two blocks still cannot share.</p>
+with what two blocks still cannot share. A map the importing block binds may
+hold the imported map as its mapped type, and <code>get</code> hands it out as
+<code>ffi::Map</code>.</p>
 <p>A class generated in two blocks is another matter. Its smart-pointer support is
 then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
 one C++ function bound in two blocks. A map over a class generates the class in
