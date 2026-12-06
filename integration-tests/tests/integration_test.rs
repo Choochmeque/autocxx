@@ -65682,6 +65682,157 @@ fn test_function_pointer_reference_refusals() {
     }
 }
 
+/// The C++ side of the tests of function pointers held in variables and in
+/// fields of opaque classes.
+const FNPTR_VALUES_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    namespace fv {
+    typedef int32_t (*Transform)(int32_t);
+    inline int32_t cpp_double(int32_t v) { return v * 2; }
+    extern Transform current;
+    extern int32_t (*const fixed)(int32_t);
+    struct Registry {
+        static Transform registered;
+        Transform t = &cpp_double;
+        std::string name;
+    };
+    inline int32_t call_current(int32_t v) { return current ? current(v) : -1; }
+    }
+"};
+
+const FNPTR_VALUES_CPP: &str = indoc! {"
+    fv::Transform fv::current = nullptr;
+    int32_t (*const fv::fixed)(int32_t) = &fv::cpp_double;
+    fv::Transform fv::Registry::registered = &fv::cpp_double;
+"};
+
+/// A variable of function pointer type is read through a getter of its own
+/// name and, where C++ may write it, written through an `unsafe` setter;
+/// reading one C++ may write is `unsafe` as well. A field of an opaque class
+/// is read through its accessor.
+#[test]
+fn test_function_pointer_variables_and_fields() {
+    let rs = quote! {
+        assert!(unsafe { ffi::fv::current() }.is_none());
+        unsafe extern "C" fn plus(v: i32) -> i32 {
+            v + 1
+        }
+        unsafe { ffi::fv::set_current(Some(plus)) };
+        assert_eq!(ffi::fv::call_current(1), 2);
+        unsafe { ffi::fv::set_current(None) };
+        assert_eq!(ffi::fv::call_current(1), -1);
+        assert_eq!(unsafe { ffi::fv::fixed().unwrap()(3) }, 6);
+        let registry = ffi::fv::Registry::new().within_unique_ptr();
+        assert_eq!(unsafe { registry.as_ref().unwrap().t().unwrap()(4) }, 8);
+    };
+    run_test(
+        FNPTR_VALUES_CPP,
+        FNPTR_VALUES_HDR,
+        rs,
+        &[
+            "fv::current",
+            "fv::fixed",
+            "fv::call_current",
+            "fv::Registry",
+        ],
+        &[],
+    );
+}
+
+/// Reading a function pointer variable C++ may write, or writing one, is
+/// `unsafe`; reading a `const` one is not, and has no setter.
+#[test]
+fn test_function_pointer_variable_safety() {
+    for (rs, expected) in [
+        (
+            quote! { let _ = ffi::fv::current(); },
+            "call to unsafe function",
+        ),
+        (
+            quote! { ffi::fv::set_current(None); },
+            "call to unsafe function",
+        ),
+        (
+            quote! { unsafe { ffi::fv::set_fixed(None) }; },
+            "cannot find function `set_fixed`",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            FNPTR_VALUES_CPP,
+            FNPTR_VALUES_HDR,
+            rs,
+            directives_from_lists(&["fv::current", "fv::fixed"], &[], None),
+            None,
+            &[expected],
+        );
+    }
+    run_test(
+        FNPTR_VALUES_CPP,
+        FNPTR_VALUES_HDR,
+        quote! {
+            assert!(ffi::fv::fixed().is_some());
+        },
+        &["fv::fixed"],
+        &[],
+    );
+}
+
+/// A static data member of function pointer type is refused as one of any
+/// other type reached through a getter is: autocxx cannot say what C++ calls
+/// it.
+#[test]
+fn test_function_pointer_static_data_member_is_refused() {
+    run_test_expect_fail_with_errors_ex(
+        FNPTR_VALUES_CPP,
+        FNPTR_VALUES_HDR,
+        quote! {},
+        directives_from_lists(&["fv::Registry_registered"], &[], None),
+        None,
+        &["StaticDataWithUnknownCppName"],
+    );
+}
+
+/// A function pointer field of a POD struct whose signature autocxx does not
+/// bind keeps its place and size as an `autocxx::UnboundFunctionPointer`,
+/// which cannot be called; one it binds stays callable.
+#[test]
+fn test_pod_function_pointer_fields_are_checked() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace pf {
+        struct Item {
+            int32_t v;
+        };
+        inline int32_t cpp_double(int32_t v) { return v * 2; }
+        inline void cpp_take_item(Item) {}
+        struct Callbacks {
+            int32_t (*good)(int32_t);
+            void (*by_class)(Item);
+            void (*by_char)(char);
+        };
+        inline Callbacks make() { return Callbacks{&cpp_double, &cpp_take_item, nullptr}; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::pf::make();
+            assert_eq!(unsafe { c.good.unwrap()(2) }, 4);
+            let by_class: autocxx::UnboundFunctionPointer = c.by_class;
+            assert!(!by_class.is_null());
+            assert!(c.by_char.is_null());
+            assert_eq!(
+                std::mem::size_of::<ffi::pf::Callbacks>(),
+                3 * std::mem::size_of::<*const ()>()
+            );
+        },
+        &["pf::make"],
+        &["pf::Callbacks"],
+    );
+}
+
 /// The C++ side of the function pointer return tests.
 const FNPTR_RETURN_HDR: &str = indoc! {"
     #include <cstdint>
