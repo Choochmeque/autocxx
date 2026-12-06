@@ -355,9 +355,8 @@ of these:
   concrete!("std::function<int32_t(int32_t, int32_t)>", Adder)
   ```
 
-* with libc++ and libstdc++, the name of the first typedef of a
-  `std::function` with the same types the headers declare at namespace scope,
-  such as `using Callback =
+* the name of the first typedef of a `std::function` with the same types the
+  headers declare at namespace scope, such as `using Callback =
   std::function<void(int32_t)>;`. A function returning or taking a
   `Callback` then hands over or takes the same type as one spelling
   `std::function<void(int32_t)>` out. Another typedef of that signature stays
