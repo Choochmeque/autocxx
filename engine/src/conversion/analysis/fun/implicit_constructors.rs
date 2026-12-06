@@ -281,6 +281,17 @@ fn describe_field(field: &FieldInfo, ty: Option<&QualifiedName>) -> String {
     }
 }
 
+/// The first type argument of the last segment of `typ`.
+fn first_type_argument(typ: &syn::TypePath) -> Option<&Type> {
+    match &typ.path.segments.last()?.arguments {
+        syn::PathArguments::AngleBracketed(args) => args.args.iter().find_map(|arg| match arg {
+            syn::GenericArgument::Type(ty) => Some(ty),
+            _ => None,
+        }),
+        _ => None,
+    }
+}
+
 /// Describes the bases and fields whose own special member functions autocxx
 /// couldn't work out. Those are what stop it running C++'s rules for the class
 /// which has them, and so what the user would have to name in a `generate!`
@@ -552,6 +563,7 @@ pub(super) fn find_constructors_present(
                     bases,
                     has_unnamed_base,
                     field_info,
+                    unconverted_fields,
                     bitfields,
                     num_generics: 0usize,
                     in_anonymous_namespace: false,
@@ -630,8 +642,35 @@ pub(super) fn find_constructors_present(
                 .iter()
                 .map_while(|base| Some((describe_base(base), get_base_items_found(base)?)))
                 .collect();
+            // A `std::vector` field whose type did not convert, such as one of
+            // `std::unique_ptr`, is asked about as a vector where its element
+            // is known to have no copy constructor: `std::vector` declares a
+            // copy whatever the element, so C++'s own check cannot see that.
+            // Any other is left out, as it always was: what its type allows
+            // is then checked in the generated C++.
+            let understood_unconverted: Vec<&FieldInfo> = unconverted_fields
+                .iter()
+                .filter(|field| {
+                    let Type::Path(vector) = array_element_type(&field.ty) else {
+                        return false;
+                    };
+                    QualifiedName::from_type_path(vector).to_cpp_name() == "std::vector"
+                        && first_type_argument(vector)
+                            .and_then(|element| match element {
+                                Type::Path(element) => {
+                                    get_items_found(&QualifiedName::from_type_path(element))
+                                }
+                                _ => None,
+                            })
+                            .is_some_and(|element| {
+                                !element.const_copy_constructor.callable_any()
+                                    && !element.non_const_copy_constructor.callable_any()
+                            })
+                })
+                .collect();
             let fields_items_found: Vec<(String, ItemsFound)> = field_info
                 .iter()
+                .chain(understood_unconverted.iter().copied())
                 .filter_map(|field_info| {
                     let ty = field_type_name(field_info);
                     let mut items_found = match field_info.type_kind {
@@ -870,7 +909,9 @@ pub(super) fn find_constructors_present(
                 // set was short of an ancestor.
                 || *has_unnamed_base
                 || bases_items_found.len() != bases.len()
-                || fields_items_found.len() != field_info.len()
+                || fields_items_found.len() != field_info.len() + understood_unconverted.len()
+                // The `const` rules below read `field_info` alone.
+                || understood_unconverted.iter().any(|field| field.is_const)
                 || unknown_types.contains(&name.name)
             {
                 let is_explicit = |kind: ExplicitKind| -> SpecialMemberFound {
