@@ -58688,6 +58688,84 @@ fn test_closure_glue_names_are_reserved() {
     );
 }
 
+/// A call operator taking a `std::function` is called as `call` with a
+/// closure, alone and beside another call operator, whose numbering it
+/// keeps, and under `throws!`. A private pure virtual one still makes its
+/// class abstract, and a class implementing it is constructible.
+#[test]
+fn test_closure_through_call_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <stdexcept>
+        class Emitter {
+        public:
+            Emitter() {}
+            int32_t operator()(std::function<int32_t(int32_t)> cb) const { return cb(4); }
+        };
+        class Several {
+        public:
+            Several() {}
+            int32_t operator()(int32_t v) const { return v; }
+            int32_t operator()(std::function<int32_t(int32_t)> cb) const { return cb(5) + 100; }
+        };
+        class Thrower {
+        public:
+            Thrower() {}
+            int32_t operator()(std::function<int32_t()> cb) const {
+                int32_t v = cb();
+                if (v < 0) {
+                    throw std::runtime_error(\"negative\");
+                }
+                return v;
+            }
+        };
+        class AbstractEmitter {
+        public:
+            AbstractEmitter() {}
+            virtual ~AbstractEmitter() {}
+            int32_t plain() const { return 1; }
+        private:
+            virtual int32_t operator()(std::function<int32_t()> cb) const = 0;
+        };
+        class ImplementsEmitter : public AbstractEmitter {
+        public:
+            ImplementsEmitter() {}
+        private:
+            int32_t operator()(std::function<int32_t()> cb) const override { return cb(); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let e = ffi::Emitter::new().within_unique_ptr();
+            assert_eq!(e.call(|v| v * 2), 8);
+            let s = ffi::Several::new().within_unique_ptr();
+            assert_eq!(s.call(7), 7);
+            assert_eq!(s.call1(|v| v + 1), 106);
+            let t = ffi::Thrower::new().within_unique_ptr();
+            assert_eq!(t.call(|| 3).unwrap(), 3);
+            assert!(t.call(|| -1).is_err());
+            let i = ffi::ImplementsEmitter::new().within_unique_ptr();
+            assert_eq!(i.plain(), 1);
+        },
+        quote! {
+            generate!("Emitter")
+            generate!("Several")
+            generate!("Thrower")
+            throws!("Thrower::operator()")
+            generate!("AbstractEmitter")
+            generate!("ImplementsEmitter")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "AbstractEmitter_new".to_string()
+        ])),
+        None,
+    );
+}
+
 /// Helpers the closure tests share.
 fn closure_test_helpers() -> TokenStream {
     quote! {
