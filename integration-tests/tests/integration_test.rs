@@ -21367,23 +21367,29 @@ fn test_cpp23_call_operators() {
     );
 }
 
-/// A closure type gets neither a method nor a note for its call operator,
-/// stored in a variable or in a data member: it has no name for either to be
-/// filed under.
+/// A closure type gets neither a method nor a note for its call operator when
+/// a data member stores one: it has no name for either to be filed under. The
+/// lambda is made in an inline function so that its closure type has external
+/// linkage, which a member of a class defined in a header needs (GCC's
+/// `-Wsubobject-linkage`).
 #[test]
 fn test_lambda_call_operators_are_not_bound() {
     let hdr = indoc! {"
         #include <cstdint>
-        static auto increment = [](uint32_t x) { return x + 1; };
+        inline auto make_increment() {
+            return [](uint32_t x) { return x + 1; };
+        }
         struct HoldsLambda {
-            decltype(increment) f = increment;
+            decltype(make_increment()) f = make_increment();
             uint32_t plain() const { return 12; }
         };
     "};
     run_test_ex(
         "",
         hdr,
-        quote! {},
+        quote! {
+            assert_eq!(ffi::HoldsLambda::new().within_unique_ptr().plain(), 12);
+        },
         quote! {
             generate!("HoldsLambda")
         },
