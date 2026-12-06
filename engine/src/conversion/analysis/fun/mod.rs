@@ -536,8 +536,11 @@ struct ConvertedSignature {
     /// `std::function<R(Args...)>`, where C++ can spell every type.
     cpp: Option<String>,
     deps: HashSet<QualifiedName>,
-    /// The same for every spelling of one signature.
+    /// The same for every spelling of one signature in Rust.
     key: String,
+    /// The same for every spelling of one signature in C++: `int(int)` and
+    /// `int32_t(int32_t)` where `int32_t` is `int`, which Rust spells apart.
+    identity: String,
 }
 
 /// What `call` on a function value type takes and returns, as bindgen wrote
@@ -595,8 +598,11 @@ pub(crate) struct FnAnalyzer<'a> {
     /// returns. See [`Self::function_value_type`].
     function_value_types: HashMap<QualifiedName, FunctionValueSignature>,
     /// The type a `concrete!` directive names for a `std::function`
-    /// signature, by the signature's converted types.
+    /// signature, by [`ConvertedSignature::identity`].
     function_type_directives: HashMap<String, QualifiedName>,
+    /// Each function value type made so far, by
+    /// [`ConvertedSignature::identity`].
+    function_types_by_identity: HashMap<String, QualifiedName>,
     /// For each subclass, the overrides it was given of pure virtual methods.
     pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
@@ -780,6 +786,7 @@ impl<'a> FnAnalyzer<'a> {
             super_helpers: HashMap::new(),
             closure_holders: HashMap::new(),
             function_value_types: HashMap::new(),
+            function_types_by_identity: HashMap::new(),
             function_type_directives: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
@@ -882,11 +889,14 @@ impl<'a> FnAnalyzer<'a> {
             ) else {
                 continue;
             };
-            if self.function_type_directives.contains_key(&converted.key) {
+            if self
+                .function_type_directives
+                .contains_key(&converted.identity)
+            {
                 continue;
             }
             self.function_type_directives
-                .insert(converted.key, name.clone());
+                .insert(converted.identity, name.clone());
             // Members whether or not anything else names the type.
             self.function_value_types
                 .entry(name)
@@ -5793,6 +5803,7 @@ impl<'a> FnAnalyzer<'a> {
             cpp,
             deps,
             key,
+            identity: _,
         } = self.convert_signature(
             &function_type.signature,
             ns,
@@ -5943,6 +5954,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
         let key = quote! { (#(#converted_params),*) -> #converted_ret }.to_string();
+        let identity = signature.identity().unwrap_or_else(|| key.clone());
         let cpp = spellings
             .into_iter()
             .collect::<Option<Vec<_>>>()
@@ -5960,6 +5972,7 @@ impl<'a> FnAnalyzer<'a> {
             cpp,
             deps,
             key,
+            identity,
         })
     }
 
@@ -5973,17 +5986,25 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Result<QualifiedName, ConvertErrorFromCpp> {
         let refuse = ConvertErrorFromCpp::UnsupportedFunctionValueSignature;
         let converted = self.convert_signature(signature, ns, refuse)?;
+        if let Some(name) = self.function_types_by_identity.get(&converted.identity) {
+            return Ok(name.clone());
+        }
         let SignatureShape::Supported { params, ret } = &signature.shape else {
             unreachable!("an unsupported signature is refused above")
         };
         let cpp = converted
             .cpp
             .ok_or_else(|| refuse("autocxx cannot spell one of its types in C++".to_string()))?;
-        let directive = self.function_type_directives.get(&converted.key).cloned();
+        let directive = self
+            .function_type_directives
+            .get(&converted.identity)
+            .cloned();
         let (name, api) = self.type_converter.function_type(cpp, directive.as_ref());
         if let Some(api) = api {
             self.extra_apis.push(api);
         }
+        self.function_types_by_identity
+            .insert(converted.identity, name.clone());
         self.function_value_types
             .entry(name.clone())
             .or_insert_with(|| FunctionValueSignature {

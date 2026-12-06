@@ -347,16 +347,16 @@ function with no reference parameter to borrow from is not generated.
 The type is one per signature in each `include_cpp!`. Its name is the first
 of these:
 
-* the name a `concrete!` directive naming a `std::function` with the same
-  types gives it, which gets the methods below whether or not anything else
+* the name a `concrete!` directive naming a `std::function` of the same
+  function type gives it, which gets the methods below whether or not anything else
   in the block uses the signature:
 
   ```rust,ignore
   concrete!("std::function<int32_t(int32_t, int32_t)>", Adder)
   ```
 
-* the name of the first typedef of a `std::function` with the same types the
-  headers declare at namespace scope, such as `using Callback =
+* the name of the first typedef of a `std::function` of the same function
+  type the headers declare at namespace scope, such as `using Callback =
   std::function<void(int32_t)>;`. A function returning or taking a
   `Callback` then hands over or takes the same type as one spelling
   `std::function<void(int32_t)>` out. Another typedef of that signature stays
@@ -364,11 +364,12 @@ of these:
 * its C++ spelling, as other template instantiations autocxx makes are named:
   `std_function_int32_t_int32_t_int32_t_AutocxxConcrete` here.
 
-A signature is identified by its types as the header writes them, so
-`std::function<int(int)>` and `std::function<int32_t(int32_t)>` are two
-types, taking `autocxx::c_int` and `i32`, even where `int32_t` is `int`: what
-autocxx reads of a `std::function` names each type as written and carries no
-canonical spelling to tell that they are one.
+A signature is identified by the C++ type it names, so
+`std::function<int(int)>` and `std::function<int32_t(int32_t)>` are one type
+where `int32_t` is `int`. Its `call` takes and returns the types of the
+spelling which named it: a typedef's or a `concrete!` directive's, or else
+the first the headers use, here `autocxx::c_int` or `i32`. A closure passed
+in place of either keeps the types of the parameter it is passed to.
 
 It has three methods:
 
