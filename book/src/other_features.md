@@ -332,9 +332,9 @@ which captures nothing, and one returned arrives as an
 [function pointers](rust_calls.md#function-pointers).
 A *struct field* of function pointer type is data whose layout `autocxx`
 copies, so a struct holding one can be POD, and Rust can put one of its own
-`extern "C"` functions there for C++ to call, where its signature is one a
-function pointer parameter may have; see
-[function pointers](rust_calls.md#function-pointers) for one which is not.
+`extern "C"` functions there for C++ to call; see
+[function pointers](rust_calls.md#function-pointers) for the few signatures
+which make it an `autocxx::UnboundFunctionPointer` instead.
 
 For anything a closure cannot cover, either subclass a C++ observer class from
 Rust or hand C++ a named Rust function; both are described under

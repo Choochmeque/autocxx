@@ -892,11 +892,13 @@ impl<'a> FnAnalyzer<'a> {
         attach_deferred_holder_surfaces(&mut me.type_converter, results)
     }
 
-    /// Checks each function pointer field of a POD class by the rules a
-    /// function pointer parameter's raw form is: one whose signature they
-    /// refuse is recorded on the class, which keeps the field as an opaque
-    /// value of the same size rather than as a function Rust could call with
-    /// the wrong types.
+    /// Checks each function pointer field of a POD class for a signature
+    /// Rust would call wrongly at the ABI: a class not known to be plain
+    /// data by value, a pointer to member function, or a function type
+    /// bindgen misread. One is recorded on the class, which keeps the field as
+    /// an opaque value of the same size rather than as a function Rust could
+    /// call with the wrong types; every other field keeps the type bindgen
+    /// gave it.
     fn check_pod_function_pointer_fields(
         &mut self,
         apis: ApiVec<PodPhase>,
@@ -908,24 +910,20 @@ impl<'a> FnAnalyzer<'a> {
                 .pointer
                 .as_ref()
                 .expect("a function pointer field has the pointer marker's facts");
+            // Only where Rust calling through the field would be wrong at
+            // the ABI: anything else keeps the type it always had.
             let refusal = match pointer.kind {
-                FunctionPointerKind::Pointer => self
-                    .convert_signature(
-                        &signature,
-                        class.get_namespace(),
-                        ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
-                    )
-                    .err()
-                    .map(|err| match err {
-                        ConvertErrorFromCpp::UnsupportedFunctionPointerSignature(reason) => reason,
-                        other => other.to_string(),
-                    }),
-                FunctionPointerKind::Reference | FunctionPointerKind::RValueReference => {
-                    Some("it is a reference to a function".to_string())
-                }
                 FunctionPointerKind::MemberPointer => {
                     Some("it is a pointer to member function".to_string())
                 }
+                _ if matches!(
+                    signature.shape,
+                    SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+                ) =>
+                {
+                    Some(UnsupportedSignature::MisreadParameters.to_string())
+                }
+                _ => self.class_by_value_in(&pointer.function),
             };
             if let Some(refusal) = refusal {
                 unbound.entry(class).or_default().push((field, refusal));
@@ -953,6 +951,48 @@ impl<'a> FnAnalyzer<'a> {
                 other => other,
             })
             .collect()
+    }
+
+    /// Which part of the function type `function` is a class passed by
+    /// value which these bindings do not know to be plain data, and so may
+    /// be passed by invisible reference, as `std::string` is.
+    fn class_by_value_in(&self, function: &Type) -> Option<String> {
+        let Type::FnPtr(function) = function else {
+            return None;
+        };
+        let not_plain = |ty: &Type| match ty {
+            Type::Path(path) if path.qself.is_none() && !is_signature_scalar(ty) => {
+                let first = path.path.segments.first().map(|s| s.ident.to_string());
+                let last = path.path.segments.last().map(|s| s.ident.to_string());
+                match (first.as_deref(), last.as_deref()) {
+                    (_, Some("__bindgen_marker_Opaque")) => true,
+                    (Some("root"), _) => !self
+                        .pod_safe_types
+                        .contains(&QualifiedName::from_type_path(path)),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if let Some(index) = function
+            .inputs
+            .iter()
+            .position(|input| not_plain(&input.ty))
+        {
+            return Some(format!(
+                "parameter {} takes a class by value which is not known to be plain data, \
+                 which C++ may pass by invisible reference",
+                index + 1
+            ));
+        }
+        match &function.output {
+            ReturnType::Type(_, ty) if not_plain(ty) => Some(
+                "it returns a class by value which is not known to be plain data, which C++ \
+                 may return through a hidden pointer"
+                    .to_string(),
+            ),
+            _ => None,
+        }
     }
 
     /// Files each named function value type, from a `concrete!` directive or

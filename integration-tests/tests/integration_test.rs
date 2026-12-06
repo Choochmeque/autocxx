@@ -65793,25 +65793,55 @@ fn test_function_pointer_static_data_member_is_refused() {
     );
 }
 
-/// A function pointer field of a POD struct whose signature autocxx does not
-/// bind keeps its place and size as an `autocxx::UnboundFunctionPointer`,
-/// which cannot be called; one it binds stays callable.
+/// A function pointer field of a POD struct through which Rust would call
+/// wrongly at the ABI - taking or returning a class not known to be plain
+/// data by value - keeps its place and size as an
+/// `autocxx::UnboundFunctionPointer`, which cannot be called. Every other
+/// field keeps the type it always had and still works: one autocxx binds,
+/// a variadic one, plain `char` by value, a POD struct by value and a
+/// callback taking a callback.
 #[test]
 fn test_pod_function_pointer_fields_are_checked() {
     let hdr = indoc! {"
+        #include <cstdarg>
         #include <cstdint>
+        #include <string>
         namespace pf {
         struct Item {
             int32_t v;
         };
+        struct Plain {
+            int32_t v;
+        };
         inline int32_t cpp_double(int32_t v) { return v * 2; }
         inline void cpp_take_item(Item) {}
+        inline void cpp_take_string(std::string) {}
+        inline int32_t cpp_sum(int32_t count, ...) {
+            va_list args;
+            va_start(args, count);
+            int32_t total = 0;
+            for (int32_t i = 0; i < count; ++i) {
+                total += va_arg(args, int32_t);
+            }
+            va_end(args);
+            return total;
+        }
+        inline char cpp_next(char c) { return static_cast<char>(c + 1); }
+        inline int32_t cpp_plain(Plain p) { return p.v; }
+        inline int32_t cpp_apply(int32_t (*f)(int32_t)) { return f(5); }
         struct Callbacks {
             int32_t (*good)(int32_t);
             void (*by_class)(Item);
-            void (*by_char)(char);
+            void (*by_string)(std::string);
+            int32_t (*sum)(int32_t, ...);
+            char (*next)(char);
+            int32_t (*plain)(Plain);
+            int32_t (*nested)(int32_t (*)(int32_t));
         };
-        inline Callbacks make() { return Callbacks{&cpp_double, &cpp_take_item, nullptr}; }
+        inline Callbacks make() {
+            return Callbacks{&cpp_double, &cpp_take_item, &cpp_take_string, &cpp_sum,
+                             &cpp_next, &cpp_plain, &cpp_apply};
+        }
         }
     "};
     run_test(
@@ -65822,14 +65852,22 @@ fn test_pod_function_pointer_fields_are_checked() {
             assert_eq!(unsafe { c.good.unwrap()(2) }, 4);
             let by_class: autocxx::UnboundFunctionPointer = c.by_class;
             assert!(!by_class.is_null());
-            assert!(c.by_char.is_null());
+            let by_string: autocxx::UnboundFunctionPointer = c.by_string;
+            assert!(!by_string.as_ptr().is_null());
+            assert_eq!(unsafe { c.sum.unwrap()(3, 1i32, 2i32, 3i32) }, 6);
+            assert_eq!(unsafe { c.next.unwrap()(b'a' as std::os::raw::c_char) }, b'b' as std::os::raw::c_char);
+            assert_eq!(unsafe { c.plain.unwrap()(ffi::pf::Plain { v: 7 }) }, 7);
+            unsafe extern "C" fn triple(v: i32) -> i32 {
+                v * 3
+            }
+            assert_eq!(unsafe { c.nested.unwrap()(Some(triple)) }, 15);
             assert_eq!(
                 std::mem::size_of::<ffi::pf::Callbacks>(),
-                3 * std::mem::size_of::<*const ()>()
+                7 * std::mem::size_of::<*const ()>()
             );
         },
         &["pf::make"],
-        &["pf::Callbacks"],
+        &["pf::Callbacks", "pf::Plain"],
     );
 }
 
@@ -65997,7 +66035,8 @@ fn test_function_pointer_noexcept_return() {
 }
 
 /// A returned function pointer's signature sees through aliases, and its
-/// exception specification is read as a parameter's is.
+/// exception specification is read as a parameter's is: `noexcept(false)`
+/// binds as the plain type it is, beside a `noexcept` overload.
 #[test]
 fn test_function_pointer_returns_aliases_and_exception_specifications() {
     let hdr = indoc! {"
@@ -66014,6 +66053,9 @@ fn test_function_pointer_returns_aliases_and_exception_specifications() {
         inline Plain get_plain() { return &cpp_one; }
         inline True get_true() { return &cpp_one; }
         inline False get_false() { return &cpp_one; }
+        inline int32_t cpp_two() { return 2; }
+        inline False select(int32_t) { return &cpp_two; }
+        inline Plain select(int32_t, int32_t) { return &cpp_one; }
         }
     "};
     run_test_ex(
@@ -66024,19 +66066,24 @@ fn test_function_pointer_returns_aliases_and_exception_specifications() {
             assert_eq!(unsafe { inc(autocxx::c_ulong(1).0) }, 2);
             assert_eq!(unsafe { ffi::rx::get_plain().unwrap()() }, 1);
             assert_eq!(unsafe { ffi::rx::get_true().unwrap()() }, 1);
+            assert_eq!(unsafe { ffi::rx::get_false().unwrap()() }, 1);
+            assert_eq!(unsafe { ffi::rx::select(0).unwrap()() }, 2);
+            assert_eq!(unsafe { ffi::rx::select1(0, 0).unwrap()() }, 1);
         },
-        directives_from_lists(&["rx::obtain", "rx::get_plain", "rx::get_true"], &[], None),
+        directives_from_lists(
+            &[
+                "rx::obtain",
+                "rx::get_plain",
+                "rx::get_true",
+                "rx::get_false",
+                "rx::select",
+            ],
+            &[],
+            None,
+        ),
         make_cpp17_adder(),
         None,
         None,
-    );
-    run_test_expect_fail_with_error_modified(
-        "",
-        hdr,
-        quote! {},
-        directives_from_lists(&["rx::get_false"], &[], None),
-        make_cpp17_adder(),
-        "the function type's exception specification is a noexcept(expr)",
     );
 }
 
@@ -66323,10 +66370,10 @@ fn test_closure_returning_a_pointer() {
     );
 }
 
-/// An exception specification decides which overload a callback reaches:
-/// `noexcept` and an evaluated `noexcept(true)` are the non-throwing type,
-/// and a `noexcept(expr)` whose value autocxx cannot read is refused rather
-/// than guessed at.
+/// An exception specification decides which overload a callback reaches.
+/// From C++17 every one which does not depend on a template parameter is
+/// read: `noexcept(false)` is the plain type, `noexcept(true)` and an
+/// evaluated condition the non-throwing one. Before C++17 only a literal is.
 #[test]
 fn test_function_pointer_exception_specifications() {
     let hdr = indoc! {"
@@ -66336,18 +66383,26 @@ fn test_function_pointer_exception_specifications() {
         inline int32_t pick(int32_t (*cb)() noexcept) { return cb() + 200; }
         inline int32_t constant_true(int32_t (*cb)() noexcept(true)) { return cb(); }
         inline int32_t evaluated(int32_t (*cb)() noexcept(sizeof(int) >= 2)) { return cb(); }
+        inline int32_t evaluated_false(int32_t (*cb)() noexcept(sizeof(int) < 2)) { return cb(); }
         }
     "};
     run_test_ex(
         "",
         hdr,
         quote! {
+            assert_eq!(ffi::ex::pick(|| 1), 101);
             assert_eq!(ffi::ex::pick1(|| 1), 201);
             assert_eq!(ffi::ex::constant_true(|| 3), 3);
             assert_eq!(ffi::ex::evaluated(|| 4), 4);
+            assert_eq!(ffi::ex::evaluated_false(|| 5), 5);
         },
         directives_from_lists(
-            &["ex::pick", "ex::constant_true", "ex::evaluated"],
+            &[
+                "ex::pick",
+                "ex::constant_true",
+                "ex::evaluated",
+                "ex::evaluated_false",
+            ],
             &[],
             None,
         ),
@@ -66355,15 +66410,34 @@ fn test_function_pointer_exception_specifications() {
         None,
         None,
     );
+    // Before C++17 an exception specification is no part of the type, and
+    // neither the literal `noexcept(false)` nor a computed one changes how a
+    // fixture's names are mangled.
+    let hdr14 = indoc! {"
+        #include <cstdint>
+        namespace ex {
+        inline int32_t literal_false(int32_t (*cb)() noexcept(false)) { return cb(); }
+        inline int32_t computed(int32_t (*cb)() noexcept(sizeof(int) < 2)) { return cb(); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr14,
+        quote! {
+            assert_eq!(ffi::ex::literal_false(|| 6), 6);
+        },
+        directives_from_lists(&["ex::literal_false"], &[], None),
+        make_cpp14_adder(),
+        None,
+        None,
+    );
     run_test_expect_fail_with_error_modified(
         "",
-        hdr,
-        quote! {
-            ffi::ex::pick(|| 1);
-        },
-        directives_from_lists(&["ex::pick"], &[], None),
-        make_cpp17_adder(),
-        "expected function, found `pick`",
+        hdr14,
+        quote! {},
+        directives_from_lists(&["ex::computed"], &[], None),
+        make_cpp14_adder(),
+        "the function type's exception specification is a noexcept(expr)",
     );
 }
 

@@ -123,10 +123,14 @@ pub(crate) struct FunctionPointerFacts {
     /// Whether the function type is `noexcept`, which from C++17 is part of
     /// the pointer's type.
     pub(crate) noexcept: bool,
+    /// Whether it is written `noexcept(false)`, the same type as none.
+    pub(crate) noexcept_false: bool,
     /// clang's spelling of the canonical function type.
     pub(crate) canonical: String,
     /// The type as written, for messages and documentation.
     pub(crate) written: String,
+    /// bindgen's function type, with every alias resolved.
+    pub(crate) function: Type,
     /// The canonical C++ spelling of the return type and of each parameter
     /// type.
     pub(crate) cpp_return: String,
@@ -146,7 +150,13 @@ impl FunctionPointerFacts {
                 return None;
             }
         }
-        let noexcept = if self.noexcept { " noexcept" } else { "" };
+        let noexcept = if self.noexcept {
+            " noexcept"
+        } else if self.noexcept_false {
+            " noexcept(false)"
+        } else {
+            ""
+        };
         Some(format!(
             "{} (*)({}){noexcept}",
             self.cpp_return,
@@ -300,10 +310,21 @@ impl Display for UnsupportedSignature {
                 "the function type takes or returns another instantiation over a function \
                  type or a function pointer, or a pointer to either"
             ),
-            Self::ClassByValueParameter(i) => {
-                write!(f, "parameter {} takes a class or enum by value", i + 1)
-            }
-            Self::ClassByValueReturn => write!(f, "it returns a class or enum by value"),
+            Self::ClassByValueParameter(i) => write!(
+                f,
+                "parameter {} takes a class or enum by value, and only an enum which holds \
+                 every value of its type crosses that way: a class may be passed differently \
+                 by a C caller and a C++ one, by invisible reference where it is not trivially \
+                 copyable and on Windows even where it is, if it has a constructor or a base",
+                i + 1
+            ),
+            Self::ClassByValueReturn => write!(
+                f,
+                "it returns a class or enum by value, and only an enum which holds every value \
+                 of its type crosses that way: a class may be returned differently to a C \
+                 caller and a C++ one, through a hidden pointer where it is not trivially \
+                 copyable and on Windows even where it is, if it has a constructor or a base"
+            ),
             Self::ReferenceReturn => write!(f, "it returns a reference"),
             Self::MutableReferenceParameter(i) => {
                 write!(f, "parameter {} is a non-const reference", i + 1)
@@ -663,7 +684,12 @@ impl FunctionSignatures {
 }
 
 /// Every marker in `module`, each replaced by what bindgen emits without it.
-pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> FunctionSignatures {
+/// `noexcept_in_type` says whether the headers were parsed as C++17 or later,
+/// where an exception specification is part of a function's type.
+pub(crate) fn read_and_strip_function_signatures(
+    module: &mut ItemMod,
+    noexcept_in_type: bool,
+) -> FunctionSignatures {
     let mut strip = Strip {
         mods: Vec::new(),
         position: Vec::new(),
@@ -675,8 +701,23 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Functi
     // Shaped once every alias is known: bindgen names an alias in a function
     // type as it was written, and its target is what decides the part's kind.
     for (found, (qualifiers, function)) in strip.found.iter_mut().zip(&strip.functions) {
+        let qualifiers = match &mut found.signature.pointer {
+            Some(pointer) => {
+                let qualifiers = settle_noexcept(qualifiers, &pointer.written, noexcept_in_type);
+                pointer.noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
+                pointer.noexcept_false = qualifiers
+                    .split_whitespace()
+                    .any(|q| q == "noexcept(false)");
+                qualifiers
+            }
+            None => qualifiers.clone(),
+        };
+        let qualifiers = &qualifiers;
         let mut function = function.clone();
         ResolveAliases(&strip.aliases).visit_type_mut(&mut function);
+        if let Some(pointer) = &mut found.signature.pointer {
+            pointer.function = function.clone();
+        }
         found.signature.shape =
             shape_with_facts(qualifiers, &function, found.signature.pointer.as_ref());
     }
@@ -705,6 +746,36 @@ impl MarkerParts {
             pointer: self.pointer.clone(),
         }
     }
+}
+
+/// `qualifiers` with a `noexcept(computed)` settled where it can be. From
+/// C++17 bindgen reads the canonical type, which carries an evaluated
+/// specification, so one it could not read is a `noexcept(false)`. Before
+/// C++17 only a literal `noexcept(true)` or `noexcept(false)` in `written`,
+/// the function pointer type as written, says.
+fn settle_noexcept(qualifiers: &str, written: &str, noexcept_in_type: bool) -> String {
+    let words: Vec<&str> = qualifiers.split_whitespace().collect();
+    if !words.contains(&"noexcept(computed)") {
+        return qualifiers.to_string();
+    }
+    let written: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+    // Spelled `noexcept(false)`, not left out: the two are one type, and
+    // clang warns where a declaration and a pointer to it differ in how
+    // they wrote it.
+    let settled = if noexcept_in_type || written.ends_with("noexcept(false)") {
+        Some("noexcept(false)")
+    } else if written.ends_with("noexcept(true)") {
+        Some("noexcept")
+    } else {
+        return qualifiers.to_string();
+    };
+    words
+        .into_iter()
+        .filter_map(|word| match word {
+            "noexcept(computed)" => settled,
+            other => Some(other),
+        })
+        .join(" ")
 }
 
 /// [`shape_of`], for a function pointer only where bindgen's function type
@@ -820,6 +891,8 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         pointer: Some(FunctionPointerFacts {
             kind,
             noexcept,
+            noexcept_false: false,
+            function: function.clone(),
             canonical,
             written,
             cpp_return,
@@ -1036,7 +1109,10 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
     if words.contains(&"noexcept") && !pointer {
         return unsupported(Noexcept);
     }
-    let words: Vec<&str> = words.into_iter().filter(|w| *w != "noexcept").collect();
+    let words: Vec<&str> = words
+        .into_iter()
+        .filter(|w| *w != "noexcept" && !(pointer && *w == "noexcept(false)"))
+        .collect();
     if !words.is_empty() {
         return unsupported(QualifiedFunctionType(words.join(" ")));
     }
@@ -1306,7 +1382,7 @@ mod tests {
 
     fn read(module: ItemMod) -> (ItemMod, Vec<FoundSignature>) {
         let mut module = module;
-        let found = read_and_strip_function_signatures(&mut module);
+        let found = read_and_strip_function_signatures(&mut module, true);
         (module, found.0)
     }
 
@@ -1728,6 +1804,27 @@ mod tests {
             ]
         );
         assert_eq!(params[2].ty.to_token_stream().to_string(), "root :: Level");
+    }
+
+    #[test]
+    fn computed_noexcept_is_settled_where_it_can_be() {
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept(x)", true),
+            "noexcept(false)"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept(false)", false),
+            "noexcept(false)"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept( true )", false),
+            "noexcept"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "Callback", false),
+            "noexcept(computed)"
+        );
+        assert_eq!(settle_noexcept("noexcept", "Callback", false), "noexcept");
     }
 
     #[test]
