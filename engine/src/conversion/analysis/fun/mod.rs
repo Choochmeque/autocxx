@@ -44,13 +44,14 @@ use crate::{
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         error_reporter::{convert_apis, report_any_error},
         parse::{
-            closure_referent, is_signature_scalar, CppRefQualifier, FunctionSignature,
-            ParamSignature, Passing, SignatureShape, SignatureTypeKind, UnsupportedSignature,
+            closure_referent, is_signature_scalar, CppRefQualifier, FunctionPointerKind,
+            FunctionSignature, ParamSignature, Passing, SignatureShape, SignatureTypeKind,
+            UnsupportedSignature,
         },
         type_helpers::extract_pinned_mutable_reference_type,
         type_helpers::{
             cpp_array_element, denotes_cpp_array_behind_pointer, is_volatile_qualified, ptr_is_mut,
-            type_is_reference, unwrap_has_opaque,
+            type_is_reference, unwrap_const, unwrap_has_opaque,
         },
         CppEffectiveName, CppOriginalName,
     },
@@ -948,7 +949,10 @@ impl<'a> FnAnalyzer<'a> {
             let closures: Vec<bool> = analysis
                 .param_details
                 .iter()
-                .map(|param| param.conversion.closure_glue().is_some())
+                .map(|param| {
+                    param.conversion.closure_glue().is_some()
+                        || param.conversion.stateless_closure_glue().is_some()
+                })
                 .collect();
             if !closures.contains(&true) || closures.len() != fun.inputs.len() {
                 continue;
@@ -1880,7 +1884,7 @@ impl<'a> FnAnalyzer<'a> {
                 .clone()
                 .or(analysis.passes_specialization_by_rvalue_reference.clone()),
             fun.is_volatile,
-            operator_override_refusal(&fun),
+            operator_override_refusal(&fun).or_else(|| callback_override_refusal(&analysis)),
         );
         if let (
             FnKind::Method {
@@ -4699,11 +4703,11 @@ impl<'a> FnAnalyzer<'a> {
         );
         // An entry point handed a function value for a `std::function` taken
         // by value copies it before the call, which may throw likewise.
-        let copies_function_value = fun
-            .function_type_params
-            .iter()
-            .flatten()
-            .any(|param| param.function_value && param.passing == Passing::Value);
+        let copies_function_value = fun.function_type_params.iter().flatten().any(|param| {
+            param.function_value
+                && param.passing == Passing::Value
+                && param.signature.pointer.is_none()
+        });
         let may_throw = (designated_as_throwing && designation_can_be_honoured)
             || calls_function_value
             || copies_function_value;
@@ -5574,6 +5578,11 @@ impl<'a> FnAnalyzer<'a> {
         construct_into_self: bool,
         function_type: Option<&ParamSignature>,
     ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        if let Some(function_type) =
+            function_type.filter(|f| f.signature.pointer.is_some() && f.passing == Passing::Value)
+        {
+            return self.convert_function_pointer_arg(arg, ns, function_type);
+        }
         if let Some(function_type) = function_type.filter(|f| {
             f.signature.is_closure_target()
                 && matches!(f.passing, Passing::Value | Passing::ConstReference)
@@ -5820,6 +5829,7 @@ impl<'a> FnAnalyzer<'a> {
             params,
             ret,
         };
+        let requires_unsafe = closure_unsafety(&glue);
         let conversion = TypeConversionPolicy::closure(glue);
         let cpp_spelling = cpp.map(|function| match function_type.passing {
             Passing::ConstReference => format!("const {function}&"),
@@ -5837,7 +5847,7 @@ impl<'a> FnAnalyzer<'a> {
                 is_mutable_reference: false,
                 is_borrow_source: false,
                 deps,
-                requires_unsafe: UnsafetyNeeded::None,
+                requires_unsafe,
                 is_placement_return_destination: false,
                 has_buried_volatile: false,
                 passing: ParamPassing::Other(format!("closure {key}")),
@@ -5847,6 +5857,172 @@ impl<'a> FnAnalyzer<'a> {
                 declared_cpp: None,
             },
         ))
+    }
+
+    /// A pointer to a function taken by value. The entry point named after
+    /// the function takes a Rust function or a closure capturing nothing,
+    /// whose trampoline C++ is handed; the second, `_fn`, entry point takes
+    /// the `Option<unsafe extern "C" fn(..)>` C++'s type is in Rust and is
+    /// always `unsafe`: that the signature matches says nothing of what the
+    /// function does with any argument, on any thread, at any later time C++
+    /// calls it. The bridge carries either as a `void*`, which the C++
+    /// wrapper casts to the exact type the parameter declares. The signature
+    /// is checked by the rules a closure passed as a `std::function` is.
+    fn convert_function_pointer_arg(
+        &mut self,
+        arg: &FnArg,
+        ns: &Namespace,
+        function_type: &ParamSignature,
+    ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        let syn::FnArg::Typed(pt) = &arg.0 else {
+            panic!("Did not expect FnArg::Receiver to be generated by bindgen")
+        };
+        let mut pt = pt.clone();
+        if let syn::Pat::Ident(pp) = &*pt.pat {
+            validate_ident_ok_for_cxx(&pp.ident.to_string())
+                .map_err(ConvertErrorFromCpp::InvalidIdent)?;
+        }
+        let signature = &function_type.signature;
+        let pointer = signature
+            .pointer
+            .as_ref()
+            .expect("a function pointer parameter has the pointer marker's facts");
+        match pointer.kind {
+            FunctionPointerKind::Pointer => {}
+            FunctionPointerKind::Reference | FunctionPointerKind::RValueReference => {
+                return Err(ConvertErrorFromCpp::FunctionReferenceParameter(
+                    pointer.written.clone(),
+                ))
+            }
+            FunctionPointerKind::MemberPointer => {
+                return Err(ConvertErrorFromCpp::MemberFunctionPointer(
+                    pointer.written.clone(),
+                ))
+            }
+        }
+        let ConvertedSignature {
+            params,
+            ret,
+            mut deps,
+            key,
+            ..
+        } = self.convert_signature(
+            signature,
+            ns,
+            ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
+        )?;
+        let cpp = pointer.cpp_type().ok_or_else(|| {
+            ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
+        })?;
+        let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
+        deps.extend(carrier.types_encountered.iter().cloned());
+        let carrier = *carrier.ty;
+        let (conversion, requires_unsafe) = if function_type.function_value {
+            let raw = self.raw_function_pointer_type(signature, ns)?;
+            (
+                TypeConversionPolicy::raw_function_pointer(carrier, raw, cpp.clone()),
+                UnsafetyNeeded::Always,
+            )
+        } else {
+            let next = self.closure_holders.len();
+            let holder = self
+                .closure_holders
+                .entry(key)
+                .or_insert_with(|| generated_names::closure_holder(self.config, next))
+                .clone();
+            let glue = ClosureGlue {
+                holder,
+                params,
+                ret,
+            };
+            // The bridge's pointer parameter makes its declaration `unsafe`.
+            let requires_unsafe = match closure_unsafety(&glue) {
+                UnsafetyNeeded::None => UnsafetyNeeded::JustBridge,
+                other => other,
+            };
+            (
+                TypeConversionPolicy::stateless_closure(carrier, glue, cpp.clone()),
+                requires_unsafe,
+            )
+        };
+        let name: crate::minisyn::Pat = (*pt.pat).clone().into();
+        pt.ty = Box::new(conversion.cxxbridge_type());
+        Ok((
+            syn::FnArg::Typed(pt).into(),
+            ArgumentAnalysis {
+                self_type: None,
+                name,
+                conversion,
+                has_lifetime: false,
+                is_mutable_reference: false,
+                is_borrow_source: false,
+                deps,
+                requires_unsafe,
+                is_placement_return_destination: false,
+                has_buried_volatile: false,
+                passing: ParamPassing::Other(format!("function pointer {cpp}")),
+                cpp_spelling: Some(pointer.written.clone()),
+                declared: None,
+                declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
+            },
+        ))
+    }
+
+    /// `Option<unsafe extern "C" fn(..) -> R>` for a function pointer's
+    /// signature, as a struct field holding one shows it: each scalar as
+    /// bindgen wrote it, each class or enum by the name these bindings give
+    /// it. The signature has been checked already.
+    fn raw_function_pointer_type(
+        &mut self,
+        signature: &FunctionSignature,
+        ns: &Namespace,
+    ) -> Result<Type, ConvertErrorFromCpp> {
+        let SignatureShape::Supported { params, ret } = &signature.shape else {
+            unreachable!("an unsupported signature is refused before this")
+        };
+        let params = params
+            .iter()
+            .map(|param| self.raw_signature_part(&param.ty, ns))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ret = match ret {
+            Some(ret) => {
+                let ret = self.raw_signature_part(&ret.ty, ns)?;
+                Some(quote! { -> #ret })
+            }
+            None => None,
+        };
+        Ok(parse_quote! {
+            ::core::option::Option<unsafe extern "C" fn(#(#params),*) #ret>
+        })
+    }
+
+    /// One part of [`Self::raw_function_pointer_type`].
+    fn raw_signature_part(
+        &mut self,
+        ty: &Type,
+        ns: &Namespace,
+    ) -> Result<Type, ConvertErrorFromCpp> {
+        if is_signature_scalar(ty) {
+            return Ok(ty.clone());
+        }
+        match ty {
+            Type::Ptr(ptr) => {
+                let pointee = match &*ptr.elem {
+                    Type::Path(typ) => unwrap_const(typ).unwrap_or(&ptr.elem),
+                    other => other,
+                };
+                let pointee = if is_c_void(pointee) {
+                    pointee.clone()
+                } else {
+                    self.raw_signature_part(pointee, ns)?
+                };
+                Ok(Type::Ptr(TypePtr {
+                    elem: Box::new(pointee),
+                    ..ptr.clone()
+                }))
+            }
+            _ => Ok(*self.convert_boxed_type(Box::new(ty.clone()), ns)?.ty),
+        }
     }
 
     /// The parameter of a function's second entry point which a closure
@@ -5959,7 +6135,7 @@ impl<'a> FnAnalyzer<'a> {
                     (
                         SignatureTypeKind::Scalar | SignatureTypeKind::Named,
                         Type::Path(_)
-                    )
+                    ) | (SignatureTypeKind::Pointer, Type::Ptr(_))
                 ) {
                     return Err(refuse("it returns an unsupported type".to_string()));
                 }
@@ -7216,6 +7392,49 @@ pub(crate) fn closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ClosureGlue> {
         .collect()
 }
 
+/// What passing a closure of `glue`'s signature needs: none of its own,
+/// unless the closure returns a raw pointer, which C++ goes on to use as it
+/// would a raw pointer argument Rust passed it.
+fn closure_unsafety(glue: &ClosureGlue) -> UnsafetyNeeded {
+    if glue.returns_pointer() {
+        UnsafetyNeeded::Always
+    } else {
+        UnsafetyNeeded::None
+    }
+}
+
+/// Whether `ty` is `c_void` as bindgen writes it.
+fn is_c_void(ty: &Type) -> bool {
+    let Type::Path(typ) = ty else { return false };
+    typ.path
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "c_void")
+}
+
+/// The glue of each signature a function pointer parameter is passed a
+/// closure capturing nothing for, once per signature, and whether any
+/// function pointer crosses at all.
+pub(crate) fn function_pointer_glue(apis: &ApiVec<FnPhase>) -> (Vec<ClosureGlue>, bool) {
+    let mut seen = HashSet::new();
+    let mut any = false;
+    let glue = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(analysis.param_details.iter())
+            }
+            _ => None,
+        })
+        .flatten()
+        .inspect(|param| any |= param.conversion.is_function_pointer())
+        .filter_map(|param| param.conversion.stateless_closure_glue())
+        .filter(|glue| seen.insert(glue.holder.clone()))
+        .cloned()
+        .collect();
+    (glue, any)
+}
+
 /// The class template a concrete type instantiates, where it instantiates one
 /// outright.
 ///
@@ -7728,6 +7947,23 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
     }
 }
 
+/// Why a Rust subclass cannot override a method taking a callback: the
+/// override would be handed a `std::function` or a function pointer which
+/// nothing turns into a Rust value.
+fn callback_override_refusal(analysis: &FnAnalysis) -> Option<ConvertErrorFromCpp> {
+    analysis.param_details.iter().find_map(|param| {
+        if param.conversion.is_function_pointer() {
+            Some(ConvertErrorFromCpp::OverrideTakesCallback(
+                "function pointer",
+            ))
+        } else if param.conversion.closure_glue().is_some() {
+            Some(ConvertErrorFromCpp::OverrideTakesCallback("std::function"))
+        } else {
+            None
+        }
+    })
+}
+
 /// `stem`, or its first numbered form not in `taken`, which it then joins.
 fn free_name(stem: &str, taken: &mut HashSet<String>) -> String {
     let name = (0..)
@@ -8023,7 +8259,10 @@ fn exact_signature(
     }
     let exact = |ty: Option<&DeclaredCppType>, what: String| {
         ty.and_then(|ty| {
-            let spelled = conversion_names::globally_qualified(&spell(ty)?)?;
+            let spelled = match ty {
+                DeclaredCppType::Spelled(spelled) => spelled.clone(),
+                _ => conversion_names::globally_qualified(&spell(ty)?)?,
+            };
             Some((ty.clone(), spelled))
         })
         .ok_or(InexactSignature::Unspellable(what))

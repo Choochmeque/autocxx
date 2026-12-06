@@ -6,14 +6,21 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! bindgen's `__bindgen_marker_FunctionSignature<T, "template", "qualifiers", F>`.
+//! bindgen's `__bindgen_marker_FunctionSignature<T, "template", "qualifiers", F>`
+//! and `__bindgen_marker_FunctionPointer<T, "kind", "qualifiers", "canonical",
+//! F, "written", "return", "parameter"...>`.
 //!
-//! bindgen puts it on an instantiation of a class template whose only template
-//! argument is a function type: `T` is what it emits for the instantiation
-//! without the marker, `template` the qualified name of the class template,
-//! `qualifiers` what the function type has beyond `R(Args...)` and `F` the
-//! function type as `unsafe extern "C" fn(..) -> R`. Each marker is recorded
-//! against the place it was found and written back as `T`, so nothing after
+//! bindgen puts the first on an instantiation of a class template whose only
+//! template argument is a function type: `T` is what it emits for the
+//! instantiation without the marker, `template` the qualified name of the class
+//! template, `qualifiers` what the function type has beyond `R(Args...)` and
+//! `F` the function type as `unsafe extern "C" fn(..) -> R`. It puts the second
+//! on a pointer or reference to a function and on a pointer to member
+//! function, wherever one is written: `kind` says which, `canonical` is
+//! clang's spelling of the canonical function type, `written` is the type as
+//! written and the rest are the canonical C++ spellings of the function
+//! type's return and parameter types. Each marker is recorded against the
+//! place it was found and written back as `T`, so nothing after
 //! [`read_and_strip_function_signatures`] sees one.
 
 use std::fmt::{self, Display};
@@ -37,8 +44,9 @@ use crate::{
 };
 use indexmap::set::IndexSet as HashSet;
 
-/// The marker's name.
+/// The markers' names.
 const MARKER: &str = "__bindgen_marker_FunctionSignature";
+const POINTER_MARKER: &str = "__bindgen_marker_FunctionPointer";
 
 /// The class template whose instantiations a Rust closure can stand in for.
 const STD_FUNCTION: &str = "std::function";
@@ -87,16 +95,75 @@ pub(crate) struct FoundSignature {
 #[derive(Debug, Clone)]
 pub(crate) struct FunctionSignature {
     /// The qualified name of the class template, empty where bindgen could
-    /// not establish one.
+    /// not establish one, and for a function pointer.
     pub(crate) template: String,
+    /// What the function pointer marker says beyond the signature; `None`
+    /// for an instantiation.
+    pub(crate) pointer: Option<FunctionPointerFacts>,
     pub(crate) shape: SignatureShape,
+}
+
+/// A pointer or reference to a function, or a pointer to member function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FunctionPointerKind {
+    Pointer,
+    Reference,
+    RValueReference,
+    MemberPointer,
+}
+
+/// What the function pointer marker says of the pointer.
+#[derive(Debug, Clone)]
+pub(crate) struct FunctionPointerFacts {
+    pub(crate) kind: FunctionPointerKind,
+    /// Whether the function type is `noexcept`, which from C++17 is part of
+    /// the pointer's type.
+    pub(crate) noexcept: bool,
+    /// clang's spelling of the canonical function type.
+    pub(crate) canonical: String,
+    /// The type as written, for messages and documentation.
+    pub(crate) written: String,
+    /// The canonical C++ spelling of the return type and of each parameter
+    /// type.
+    pub(crate) cpp_return: String,
+    pub(crate) cpp_params: Vec<String>,
+}
+
+impl FunctionPointerFacts {
+    /// `R (*)(Args...)`, with `noexcept` where the function type has it:
+    /// before C++17 an exception specification is allowed there and
+    /// ignored by the type system, from C++17 it is part of the type. `None`
+    /// where a part has no spelling C++ accepts outside its scope.
+    pub(crate) fn cpp_type(&self) -> Option<String> {
+        let parts = std::iter::once(&self.cpp_return).chain(&self.cpp_params);
+        for part in parts {
+            if part.contains("(anonymous") || part.contains("(unnamed") || part.contains("(lambda")
+            {
+                return None;
+            }
+        }
+        let noexcept = if self.noexcept { " noexcept" } else { "" };
+        Some(format!(
+            "{} (*)({}){noexcept}",
+            self.cpp_return,
+            self.cpp_params.join(", ")
+        ))
+    }
 }
 
 impl FunctionSignature {
     /// Whether this instantiation is one a Rust closure can stand in for:
     /// `std::function`, and no other template over a function type.
     pub(crate) fn is_closure_target(&self) -> bool {
-        self.template == STD_FUNCTION
+        self.template == STD_FUNCTION && self.pointer.is_none()
+    }
+
+    /// Whether this is a pointer to a function, the one kind of
+    /// [`FunctionPointerKind`] a Rust function or closure can stand in for.
+    pub(crate) fn is_function_pointer(&self) -> bool {
+        self.pointer
+            .as_ref()
+            .is_some_and(|p| p.kind == FunctionPointerKind::Pointer)
     }
 
     /// The same for two `std::function`s whose function types bindgen wrote
@@ -162,6 +229,15 @@ pub(crate) enum SignatureTypeKind {
 pub(crate) enum UnsupportedSignature {
     CVariadic,
     Noexcept,
+    /// The calling convention bindgen wrote, other than the default `C` one.
+    CallingConvention(String),
+    /// Plain `char` by value, which a function pointer cannot take or return:
+    /// whether it is signed is a compiler option Rust cannot see, and the
+    /// caller widens it to a register by that answer.
+    CharByValueParameter(usize),
+    CharByValueReturn,
+    /// A reference parameter of a function pointer.
+    ReferenceParameter(usize),
     QualifiedFunctionType(String),
     NestedFunction,
     ClassByValueParameter(usize),
@@ -179,12 +255,30 @@ impl Display for UnsupportedSignature {
         match self {
             Self::CVariadic => write!(f, "the function type is C-variadic"),
             Self::Noexcept => write!(f, "the function type is noexcept"),
+            Self::CallingConvention(abi) => write!(
+                f,
+                "the function type has the calling convention `{abi}`, not the default one"
+            ),
+            Self::CharByValueParameter(i) => write!(
+                f,
+                "parameter {} is a plain `char` by value, whose signedness is a compiler \
+                 option Rust cannot see; `signed char`, `unsigned char` and pointers to \
+                 `char` are supported",
+                i + 1
+            ),
+            Self::ReferenceParameter(i) => write!(f, "parameter {} is a C++ reference", i + 1),
+            Self::CharByValueReturn => write!(
+                f,
+                "it returns a plain `char` by value, whose signedness is a compiler option \
+                 Rust cannot see; `signed char` and `unsigned char` are supported"
+            ),
             Self::QualifiedFunctionType(q) => {
                 write!(f, "the function type is qualified ({q})")
             }
             Self::NestedFunction => write!(
                 f,
-                "the function type takes or returns another instantiation over a function type"
+                "the function type takes or returns another instantiation over a function \
+                 type or a function pointer, or a pointer to either"
             ),
             Self::ClassByValueParameter(i) => {
                 write!(f, "parameter {} takes a class or enum by value", i + 1)
@@ -208,10 +302,14 @@ impl Display for UnsupportedSignature {
 
 impl Display for FoundSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let template = if self.signature.template.is_empty() {
-            "an unnamed template"
-        } else {
-            &self.signature.template
+        let canonical;
+        let template = match &self.signature.pointer {
+            Some(pointer) => {
+                canonical = format!("{} ({})", pointer.written, pointer.canonical);
+                &canonical
+            }
+            None if self.signature.template.is_empty() => "an unnamed template",
+            None => &self.signature.template,
         };
         write!(f, "{template} at ")?;
         let ns = self.ns.to_cpp_path();
@@ -229,7 +327,7 @@ impl Display for FoundSignature {
             SignaturePosition::Field { class, field } => write!(f, "field {ns}{class}::{field}")?,
             SignaturePosition::Other => write!(f, "another position in {}", self.ns)?,
         }
-        if !self.signature.is_closure_target() {
+        if !self.signature.is_closure_target() && !self.signature.is_function_pointer() {
             write!(f, ", not a closure target")?;
         }
         match &self.signature.shape {
@@ -491,12 +589,24 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Functi
 }
 
 /// The parts of a marker: the type it stands for, the template and
-/// qualifiers, and the function type.
+/// qualifiers, and the function type, and for a function pointer what its
+/// marker says beyond those.
 struct MarkerParts {
     inner: Type,
     template: String,
     qualifiers: String,
     function: Type,
+    pointer: Option<FunctionPointerFacts>,
+}
+
+impl MarkerParts {
+    fn signature(&self) -> FunctionSignature {
+        FunctionSignature {
+            template: self.template.clone(),
+            shape: shape_of(&self.qualifiers, &self.function, self.pointer.is_some()),
+            pointer: self.pointer.clone(),
+        }
+    }
 }
 
 fn marker_parts(ty: &Type) -> Option<MarkerParts> {
@@ -505,7 +615,8 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         return None;
     }
     let seg = typ.path.segments.last()?;
-    if seg.ident != MARKER {
+    let is_pointer = seg.ident == POINTER_MARKER;
+    if seg.ident != MARKER && !is_pointer {
         return None;
     }
     let PathArguments::AngleBracketed(args) = &seg.arguments else {
@@ -519,21 +630,53 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         _ => None,
     };
     let mut it = args.args.iter();
-    let (
-        Some(GenericArgument::Type(inner)),
-        Some(template),
-        Some(qualifiers),
-        Some(GenericArgument::Type(function)),
-        None,
-    ) = (it.next(), it.next(), it.next(), it.next(), it.next())
+    let (Some(GenericArgument::Type(inner)), Some(second), Some(qualifiers)) =
+        (it.next(), it.next(), it.next())
     else {
         return None;
     };
+    let qualifiers = string(qualifiers)?;
+    let canonical = if is_pointer {
+        Some(string(it.next()?)?)
+    } else {
+        None
+    };
+    let Some(GenericArgument::Type(function)) = it.next() else {
+        return None;
+    };
+    let Some(canonical) = canonical else {
+        return it.next().is_none().then(|| MarkerParts {
+            inner: inner.clone(),
+            template: string(second).unwrap_or_default(),
+            qualifiers,
+            function: function.clone(),
+            pointer: None,
+        });
+    };
+    let kind = match string(second)?.as_str() {
+        "pointer" => FunctionPointerKind::Pointer,
+        "reference" => FunctionPointerKind::Reference,
+        "rvalue reference" => FunctionPointerKind::RValueReference,
+        "member pointer" => FunctionPointerKind::MemberPointer,
+        _ => return None,
+    };
+    let written = string(it.next()?)?;
+    let cpp_return = string(it.next()?)?;
+    let cpp_params = it.map(string).collect::<Option<Vec<_>>>()?;
+    let noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
     Some(MarkerParts {
         inner: inner.clone(),
-        template: string(template)?,
-        qualifiers: string(qualifiers)?,
+        template: String::new(),
+        qualifiers,
         function: function.clone(),
+        pointer: Some(FunctionPointerFacts {
+            kind,
+            noexcept,
+            canonical,
+            written,
+            cpp_return,
+            cpp_params,
+        }),
     })
 }
 
@@ -603,7 +746,28 @@ fn passing_of(ty: &Type) -> Passing {
 
 /// Whether a marker appears anywhere in `ty`.
 fn contains_marker(ty: &Type) -> bool {
-    ty.to_token_stream().to_string().contains(MARKER)
+    let text = ty.to_token_stream().to_string();
+    text.contains(MARKER) || text.contains(POINTER_MARKER)
+}
+
+/// Whether `ty` is plain `char` as bindgen renders it.
+fn is_plain_char(ty: &Type) -> bool {
+    let Type::Path(typ) = ty else { return false };
+    let segments: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    typ.path.leading_colon.is_some()
+        && matches!(
+            segments
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["std", "os", "raw", "c_char"] | ["core", "ffi", "c_char"]
+        )
 }
 
 /// The C and fixed-width integer, floating-point and `bool` types as bindgen
@@ -702,16 +866,22 @@ fn classify(ty: &Type) -> Classified {
     }
 }
 
-fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
+/// The shape of the function type `function` with `qualifiers`, for a
+/// `std::function` or, where `pointer`, a function pointer. The rules are
+/// one set; a function pointer differs in taking `noexcept`, which is part
+/// of its type, and in refusing plain `char` by value, which a
+/// `std::function` reaches through C++ compiled with the same signedness.
+fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape {
     use UnsupportedSignature::*;
     let unsupported = |reason| SignatureShape::Unsupported(reason);
     let words: Vec<&str> = qualifiers.split_whitespace().collect();
     if words.contains(&"variadic") {
         return unsupported(CVariadic);
     }
-    if words.contains(&"noexcept") {
+    if words.contains(&"noexcept") && !pointer {
         return unsupported(Noexcept);
     }
+    let words: Vec<&str> = words.into_iter().filter(|w| *w != "noexcept").collect();
     if !words.is_empty() {
         return unsupported(QualifiedFunctionType(words.join(" ")));
     }
@@ -719,6 +889,7 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
         inputs,
         output,
         variadic,
+        abi,
         ..
     }) = function
     else {
@@ -727,13 +898,36 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
     if variadic.is_some() {
         return unsupported(CVariadic);
     }
+    let abi = abi
+        .as_ref()
+        .and_then(|abi| abi.name.as_ref())
+        .map(|name| name.value())
+        .unwrap_or_else(|| "Rust".to_string());
+    if abi != "C" {
+        return unsupported(CallingConvention(abi));
+    }
     if contains_marker(function) {
         return unsupported(NestedFunction);
     }
     let mut params = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
         let ty = &input.ty;
-        let kind = match classify(ty) {
+        if pointer && is_plain_char(ty) {
+            return unsupported(CharByValueParameter(index));
+        }
+        let classified = classify(ty);
+        if pointer
+            && matches!(
+                classified,
+                Classified::Supported(SignatureTypeKind::ConstReference)
+                    | Classified::MutableReference
+                    | Classified::RValueReference
+                    | Classified::ReferenceToOther
+            )
+        {
+            return unsupported(ReferenceParameter(index));
+        }
+        let kind = match classified {
             Classified::Supported(kind) => kind,
             Classified::ClassByValue => SignatureTypeKind::Named,
             Classified::MutableReference => return unsupported(MutableReferenceParameter(index)),
@@ -748,6 +942,9 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
     }
     let ret = match output {
         ReturnType::Default => None,
+        ReturnType::Type(_, ty) if pointer && is_plain_char(ty) => {
+            return unsupported(CharByValueReturn)
+        }
         ReturnType::Type(_, ty) => match classify(ty) {
             Classified::Supported(SignatureTypeKind::Scalar) => Some(Box::new(SignatureType {
                 kind: SignatureTypeKind::Scalar,
@@ -809,10 +1006,7 @@ impl VisitMut for Strip {
             self.found.push(FoundSignature {
                 ns: self.ns(),
                 position,
-                signature: FunctionSignature {
-                    template: parts.template,
-                    shape: shape_of(&parts.qualifiers, &parts.function),
-                },
+                signature: parts.signature(),
             });
             *ty = parts.inner;
             // Whatever is inside is somewhere other than the position this
@@ -998,7 +1192,7 @@ mod tests {
     }
 
     fn shape(qualifiers: &str, function: Type) -> SignatureShape {
-        shape_of(qualifiers, &function)
+        shape_of(qualifiers, &function, false)
     }
 
     /// The kinds of a supported signature's parameters and return type.

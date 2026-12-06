@@ -208,6 +208,38 @@ impl TypeConversionPolicy {
                     conversion_requires_unsafe: false,
                 }
             }
+            // The address of a trampoline calling the closure, which C++
+            // keeps and calls as a plain function pointer: see
+            // `RsCodeGenerator::generate_stateless_closure`.
+            Self::Whole {
+                rust: WholeRustConversion::FromStatelessClosure(glue),
+                ..
+            } => {
+                let erase = make_ident(glue.stateless_erase());
+                RustParamConversion::Param {
+                    ty: closure_bound(&glue.params, glue.ret.as_ref()),
+                    local_variables: Vec::new(),
+                    conversion: quote! {
+                        output::#erase(#var).cast_mut().cast()
+                    },
+                    conversion_requires_unsafe: false,
+                }
+            }
+            // Null for `None`; the `Option` is never transmuted whole.
+            Self::Whole {
+                rust: WholeRustConversion::FromFunctionPointer(raw),
+                ..
+            } => RustParamConversion::Param {
+                ty: raw.as_ref().clone().into(),
+                local_variables: Vec::new(),
+                conversion: quote! {
+                    match #var {
+                        ::core::option::Option::None => ::core::ptr::null_mut(),
+                        ::core::option::Option::Some(f) => (f as *const ()).cast_mut().cast(),
+                    }
+                },
+                conversion_requires_unsafe: false,
+            },
             Self::Pointer {
                 pointer,
                 rust: PointerRustConversion::FromPinMaybeUninitToPtr,

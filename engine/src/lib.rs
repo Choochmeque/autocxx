@@ -667,6 +667,7 @@ impl IncludeCppEngine {
             .use_specialization_newtype_wrapper(true)
             // Likewise: see `conversion::parse::function_signatures`.
             .use_function_signature_marker(true)
+            .use_function_pointer_marker(true)
             .use_long_double_newtype_wrapper(true)
             .use_float128_newtype_wrapper(true)
             .use_nullptr_newtype_wrapper(true)

@@ -58,7 +58,7 @@ use super::{
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
-            closure_glue, function_value_types,
+            closure_glue, function_pointer_glue, function_value_types,
             function_wrapper::{ClosureGlue, TypeConversionPolicy},
             FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
@@ -383,6 +383,7 @@ impl<'a> RsCodeGenerator<'a> {
         let layout_assertions = layout_assertions(&all_apis);
         let newtype_enum_fields = newtype_enum_fields(self.newtype_enums);
         let closures = closure_glue(&all_apis);
+        let (stateless_closures, uses_function_pointers) = function_pointer_glue(&all_apis);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
             .into_iter()
@@ -492,6 +493,19 @@ impl<'a> RsCodeGenerator<'a> {
             let (bridge_items, items) = self.generate_closure(glue);
             extern_rust_mod_items.extend(bridge_items);
             all_items.extend(items);
+        }
+        for glue in &stateless_closures {
+            all_items.extend(Self::generate_stateless_closure(glue));
+        }
+        if uses_function_pointers {
+            // The bridge carries a function pointer as a `*mut c_void`.
+            all_items.push(parse_quote! {
+                const _: () = assert!(
+                    ::core::mem::size_of::<*const ()>()
+                        == ::core::mem::size_of::<unsafe extern "C" fn()>(),
+                    "autocxx passes a function pointer as a pointer, which is a different size on this target"
+                );
+            });
         }
         // We will always create an extern "C" mod even if bindgen
         // didn't generate one, e.g. because it only generated types.
@@ -2442,6 +2456,64 @@ impl<'a> RsCodeGenerator<'a> {
             },
         ];
         (bridge_items, items)
+    }
+
+    /// The Rust half of a function pointer parameter passed a closure: a
+    /// generic `extern "C"` trampoline per signature, which C++ calls as the
+    /// function pointer, and the generic function which hands C++ its
+    /// address for one closure type. A function pointer has no slot for
+    /// state, so the closure must capture nothing; the trampoline calls a
+    /// value of its type parameter it conjures. A panic in the closure aborts
+    /// the process: it may not unwind out of an `extern "C"` function.
+    ///
+    /// The trampoline takes the types the closure does, which have the ABI
+    /// of the C++ types the function pointer declares: a C integer newtype
+    /// or an enum newtype is `#[repr(transparent)]` over the integer, and
+    /// the rest are the same types. Each is valid whatever C++ passes, by
+    /// the same argument as [`Self::generate_closure`]'s.
+    ///
+    /// SAFETY of the reference the trampoline conjures: `F` is zero-sized,
+    /// which the erasing function asserts at compile time before handing out
+    /// the trampoline's address, so a dangling, aligned pointer is a valid
+    /// reference to a value of it. A value of `F` was moved into that
+    /// function and forgotten, never dropped, so the reference stands for a
+    /// value which exists for the rest of the program, as a leaked one does.
+    /// `F: Fn + Sync` permits any number of calls through shared references,
+    /// from any thread.
+    fn generate_stateless_closure(glue: &ClosureGlue) -> Vec<Item> {
+        let erase = make_ident(glue.stateless_erase());
+        let trampoline = make_ident(glue.stateless_trampoline());
+        let params = &glue.params;
+        let ret = glue.ret.as_ref().map(|ret| quote! { -> #ret });
+        let args: Vec<_> = (0..params.len())
+            .map(|i| make_ident(format!("arg{i}")))
+            .collect();
+        let bound = quote! { Fn(#(#params),*) #ret + Send + Sync + 'static };
+        vec![
+            parse_quote! {
+                #[doc(hidden)]
+                pub fn #erase<F: #bound>(f: F) -> *const () {
+                    const {
+                        assert!(
+                            ::core::mem::size_of::<F>() == 0,
+                            "a C++ function pointer cannot carry captured state: pass a function, or a closure which captures nothing"
+                        )
+                    };
+                    // Never dropped: the trampoline stands for it from now on.
+                    ::core::mem::forget(f);
+                    let trampoline: unsafe extern "C" fn(#(#params),*) #ret = #trampoline::<F>;
+                    trampoline as *const ()
+                }
+            },
+            parse_quote! {
+                #[doc(hidden)]
+                unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #params),*) #ret {
+                    // SAFETY: see `generate_stateless_closure`.
+                    let f: &F = unsafe { ::core::ptr::NonNull::<F>::dangling().as_ref() };
+                    f(#(#args),*)
+                }
+            },
+        ]
     }
 
     fn args_from_sig(params: &Punctuated<FnArg, Comma>) -> impl Iterator<Item = Expr> + '_ {

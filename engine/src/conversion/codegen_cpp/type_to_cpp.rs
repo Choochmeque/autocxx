@@ -387,6 +387,7 @@ impl CppNameMap {
     ) -> Result<String, ConvertErrorFromCpp> {
         match ty {
             DeclaredCppType::Plain(ty) => self.type_to_cpp(ty),
+            DeclaredCppType::Spelled(spelled) => Ok(spelled.clone()),
             DeclaredCppType::RValueReference { pointee, mutable } => self
                 .pointee_to_cpp(pointee, *mutable)
                 .map(|pointee| format!("{pointee}&&")),

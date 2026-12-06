@@ -19,7 +19,7 @@ use crate::{
     known_types, proc_macro_span_to_miette_span,
     types::{
         make_ident, validate_str_ok_for_rust, InvalidIdentError, Namespace, QualifiedName,
-        STD_FUNCTION_ADVICE, VA_LIST_ADVICE,
+        FUNCTION_POINTER_ADVICE, STD_FUNCTION_ADVICE, VA_LIST_ADVICE,
     },
 };
 
@@ -390,8 +390,18 @@ pub enum ConvertErrorFromCpp {
     DefaultedButDeleted,
     #[error("This structure has an rvalue reference field (&&) which is not yet supported.")]
     RValueReferenceField,
-    #[error("A function pointer appears in this signature. cxx has no function pointer type, so autocxx has no way to declare one to it; a function pointer can only be held as struct field data, where it is copied about rather than crossing the language boundary. For C++ to call back into Rust, subclass a C++ observer class from Rust or hand C++ a named Rust function with extern_rust_function - both are described at https://autocxx.dev/rust_calls.html. See https://github.com/google/autocxx/issues/1494.")]
+    #[error("A function pointer appears in this signature where autocxx does not bind one: it binds a pointer to a function taken by value as a parameter, and holds one as struct field data, but not a pointer or reference to a function pointer, an array of them or one returned. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     FunctionPointerInSignature,
+    #[error("A Rust subclass cannot override this virtual method, because it takes a {0}: the override would be handed a C++ callable which autocxx turns into nothing Rust can hold. The superclass's own implementation is inherited, and Rust can still call the method.")]
+    OverrideTakesCallback(&'static str),
+    #[error("This function pointer parameter has a signature autocxx cannot carry: {0}. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    UnsupportedFunctionPointerSignature(String),
+    #[error("This parameter is a reference to a function ({0}). autocxx passes a function pointer as an Option, whose None a reference cannot take; declare the parameter as a pointer, or wrap the function in C++ which takes one. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    FunctionReferenceParameter(String),
+    #[error("This parameter is a pointer to member function ({0}). Calling one needs an object, and its size and representation depend on the class and the compiler, so it is not a plain function pointer and autocxx does not bind it. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    MemberFunctionPointer(String),
+    #[error("This function pointer parameter is spelled with a type C++ cannot name from outside its scope ({0}), so autocxx cannot write the cast which hands it on.")]
+    UnspellableFunctionPointer(String),
     #[error("This type was not on the allowlist, so we are not generating methods for it.")]
     MethodOfNonAllowlistedType,
     #[error("This type is templated, so we can't generate bindings. We will instead generate bindings for each instantiation.")]

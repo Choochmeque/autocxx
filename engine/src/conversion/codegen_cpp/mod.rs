@@ -8,6 +8,7 @@
 
 mod construct_if_prelude;
 mod destroy_prelude;
+mod function_pointer_prelude;
 mod function_wrapper_cpp;
 mod move_or_copy_prelude;
 mod new_and_delete_prelude;
@@ -34,7 +35,7 @@ use std::borrow::Cow;
 use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
-use crate::conversion::analysis::fun::function_wrapper::MemberSignature;
+use crate::conversion::analysis::fun::function_wrapper::{DeclaredCppType, MemberSignature};
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
@@ -234,6 +235,7 @@ enum Header {
     ConstructIfPrelude,
     DestroyPrelude,
     StringViewPrelude,
+    FunctionPointerPrelude,
 }
 
 impl Header {
@@ -261,6 +263,9 @@ impl Header {
             Header::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
             Header::DestroyPrelude => destroy_prelude::destroy_prelude(),
             Header::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
+            Header::FunctionPointerPrelude => {
+                function_pointer_prelude::FUNCTION_POINTER_PRELUDE.to_string()
+            }
         }
     }
 
@@ -2403,6 +2408,14 @@ impl<'a> CppCodeGenerator<'a> {
             headers.push(Header::System("cstdint"));
             headers.push(Header::StringViewPrelude);
         }
+        if details
+            .argument_conversion
+            .iter()
+            .chain(details.return_conversion.iter())
+            .any(|conv| conv.uses_function_pointer_prelude())
+        {
+            headers.push(Header::FunctionPointerPrelude);
+        }
         Ok(ExtraCpp {
             declaration,
             definition,
@@ -2455,6 +2468,9 @@ impl<'a> CppCodeGenerator<'a> {
     ) -> Result<(String, String), ConvertErrorFromCpp> {
         let spell = |ty| {
             let spelled = self.original_name_map.declared_type_to_cpp(ty)?;
+            if matches!(ty, DeclaredCppType::Spelled(_)) {
+                return Ok(spelled);
+            }
             globally_qualified(&spelled)
                 .ok_or_else(|| inexact(format!("autocxx cannot write `{spelled}` exactly")))
         };

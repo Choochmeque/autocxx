@@ -17,8 +17,8 @@ mod specializations;
 
 pub(crate) use function_signatures::{
     closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
-    FunctionSignature, FunctionSignatures, ParamSignature, Passing, SignatureShape,
-    SignatureTypeKind, UnsupportedSignature,
+    FunctionPointerKind, FunctionSignature, FunctionSignatures, ParamSignature, Passing,
+    SignatureShape, SignatureTypeKind, UnsupportedSignature,
 };
 pub(crate) use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
 pub(crate) use parse_bindgen::{ParseBindgen, ParsedItems};

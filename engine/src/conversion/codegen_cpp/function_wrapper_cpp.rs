@@ -109,6 +109,10 @@ impl TypeConversionPolicy {
                 cpp: WholeCppConversion::FromValueToUniquePtr { .. },
                 ..
             } => self.unique_ptr_wrapped_type(cpp_name_map),
+            Self::Whole {
+                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+                ..
+            } => Ok(cpp.clone()),
             Self::Pointer {
                 pointer,
                 cpp:
@@ -278,6 +282,14 @@ impl TypeConversionPolicy {
                 std_function_type(glue, cpp_name_map)?,
                 glue.callable()
             )),
+            // To the exact type the parameter declares, so that the call
+            // selects that declaration among overloads. A function pointer
+            // and `void*` are the same size wherever the prelude's
+            // `static_assert` holds.
+            Self::Whole {
+                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+                ..
+            } => Some(format!("reinterpret_cast<{cpp}>({var_name})")),
             // `addressof` rather than `&`, because a class may overload
             // `operator&` and one which does hands back whatever it likes -
             // the address of the referent is then not what `&` produces. The
@@ -375,6 +387,18 @@ impl TypeConversionPolicy {
             self,
             Self::Whole {
                 cpp: WholeCppConversion::FromRustBytesToStringView { .. },
+                ..
+            }
+        )
+    }
+
+    /// Whether [`Self::cpp_conversion`] casts to a function pointer, whose
+    /// prelude checks it may.
+    pub(super) fn uses_function_pointer_prelude(&self) -> bool {
+        matches!(
+            self,
+            Self::Whole {
+                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(_),
                 ..
             }
         )
