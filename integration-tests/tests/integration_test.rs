@@ -86882,6 +86882,139 @@ fn test_value_of_class_with_private_destructor() {
     }
 }
 
+/// A Rust subclass's override of a virtual taking by value a class whose
+/// destructor is private is not generated: a pure virtual one refuses the
+/// subclass with the reason, and a non-pure one is left to the superclass.
+#[test]
+fn test_subclass_of_virtual_taking_class_with_private_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Sealed {
+        public:
+            Sealed() {}
+        private:
+            ~Sealed() {}
+        };
+        struct Consumer {
+            Consumer() {}
+            virtual ~Consumer() {}
+            virtual void consume(Sealed) = 0;
+        };
+        struct Taker {
+            Taker() {}
+            virtual ~Taker() {}
+            virtual void consume(Sealed) {}
+            virtual uint32_t plain() const { return 2; }
+            uint32_t call_plain() const { return plain(); }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Sealed")
+            subclass!("Consumer", RustConsumer)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Consumer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustConsumer {}
+            impl Consumer_methods for RustConsumer {}
+        }),
+        &[
+            "The 'subclass' directive for 'RustConsumer' cannot be obeyed",
+            "declares the pure virtual method consume",
+            "This function takes Sealed by value",
+        ],
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = RustTaker::new_rust_owned(RustTaker { cpp_peer: Default::default() });
+            assert_eq!(o.borrow().as_ref().call_plain(), 20);
+        },
+        quote! {
+            generate!("Sealed")
+            subclass!("Taker", RustTaker)
+        },
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "fn consume (& mut self".to_string(),
+            "fn consume_super (& mut self".to_string(),
+        ])])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Taker_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustTaker {}
+            impl Taker_methods for RustTaker {
+                fn plain(&self) -> u32 {
+                    20
+                }
+            }
+        }),
+    );
+}
+
+/// A pair, a standard container or a map holding by value a class whose
+/// destructor is deleted cannot be returned by value: each such function is
+/// left out with a note naming what it holds. A pair of references to one
+/// and a pair taken by `const` reference still bind.
+#[test]
+fn test_value_holding_class_with_deleted_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <set>
+        #include <utility>
+        struct Gone {
+            Gone() {}
+            ~Gone() = delete;
+            bool operator<(const Gone&) const { return false; }
+            uint32_t v = 3;
+        };
+        std::pair<Gone, int> make_pair();
+        std::set<Gone> make_set();
+        std::map<int, Gone> make_map();
+        std::pair<std::pair<Gone, int>, int> make_nested();
+        inline const std::pair<Gone, int>* none() { return nullptr; }
+        inline uint32_t first_of(const std::pair<Gone&, int>& p) { return p.first.v; }
+        inline Gone& the_gone() { static Gone* g = new Gone(); return *g; }
+        inline std::pair<Gone&, int> refs() { return {the_gone(), 1}; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::none().is_null());
+            assert_eq!(ffi::first_of(&ffi::refs()), 3);
+        },
+        &["Gone", "none", "first_of", "refs"],
+        &[],
+    );
+    for (function, held) in [
+        ("make_pair", "std::pair<Gone, int>"),
+        ("make_set", "std::set<Gone"),
+        ("make_map", "std::map<int, Gone"),
+        ("make_nested", "std::pair<std::pair<Gone, int>, int>"),
+    ] {
+        run_test_expect_fail_with_errors(
+            "",
+            hdr,
+            quote! {},
+            &["Gone", function],
+            &[],
+            &[
+                &format!("This function returns {held}"),
+                "It holds Gone, which C++ gives no destructor anyone may call",
+            ],
+        );
+    }
+}
+
 /// A class whose destructor is deleted, returned by value from a static
 /// member function declared only.
 #[test]
