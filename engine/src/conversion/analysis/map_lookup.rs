@@ -1271,7 +1271,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             enum_key: _,
             value_enum,
             mapped_class,
-            user_allocator,
+            allocator_refusal,
         } => {
             let ordering = key_comparison(&key_cpp, container, operators, specializations);
             MapLookup::Typed {
@@ -1287,7 +1287,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
                 enum_key: Some(Box::new(spelled_as(copied, &key_cpp))),
                 value_enum,
                 mapped_class,
-                user_allocator,
+                allocator_refusal,
             }
         }
         lookup => lookup,
@@ -1718,7 +1718,9 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
-            user_allocator: Some("Pool".to_string()),
+            allocator_refusal: Some(Box::new(MapLookupRefusal::UserAllocator(
+                "Pool".to_string(),
+            ))),
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         let (get, iter) = lookup.operations(&safe);
@@ -1889,7 +1891,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
-            user_allocator: None,
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -1929,7 +1931,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
-            user_allocator: None,
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(lookup.get_str(&safe).is_none());
@@ -1962,7 +1964,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
-            user_allocator: None,
+            allocator_refusal: None,
         }
     }
 
@@ -2215,7 +2217,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
-            user_allocator: None,
+            allocator_refusal: None,
         };
         assert!(matches!(
             insertion(&withheld),
@@ -2760,7 +2762,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(mapped_class),
-            user_allocator: None,
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         let destructible = lookup(MappedClass::Unstated);
@@ -3219,7 +3221,7 @@ mod tests {
                 enum_key: None,
                 value_enum: None,
                 mapped_class: Box::new(MappedClass::Unstated),
-                user_allocator: None,
+                allocator_refusal: None,
             }),
         }
     }
@@ -3654,7 +3656,7 @@ mod tests {
             enum_key: None,
             value_enum: Some(Box::new(colour_enum())),
             mapped_class: Box::new(MappedClass::Unstated),
-            user_allocator: None,
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -3694,7 +3696,7 @@ mod tests {
                 enum_key: None,
                 value_enum: Some(Box::new(colour_enum())),
                 mapped_class: Box::new(MappedClass::Unstated),
-                user_allocator: None,
+                allocator_refusal: None,
             }),
         };
         let settled = settle_key(unsettled, &enum_with(&[]));

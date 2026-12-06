@@ -395,9 +395,9 @@ pub(crate) enum MapLookup {
         /// Where the mapped type is a class: what `movable!` and its destructor
         /// allow.
         mapped_class: Box<MappedClass>,
-        /// The allocator's spelling, where it is not `std::allocator` of the
-        /// map's value type, which withholds inserting and erasing.
-        user_allocator: Option<String>,
+        /// Why the allocator withholds inserting and erasing: where it is not
+        /// `std::allocator` of the map's value type.
+        allocator_refusal: Option<Box<MapLookupRefusal>>,
     },
     Withheld(MapLookupRefusal),
     /// A map keyed by a class or enum, which `settle_map_lookups` decides:
@@ -674,9 +674,9 @@ impl MapLookup {
     fn allocator(&self) -> Result<(), MapLookupRefusal> {
         match self {
             Self::Typed {
-                user_allocator: Some(allocator),
+                allocator_refusal: Some(refusal),
                 ..
-            } => Err(MapLookupRefusal::UserAllocator(allocator.clone())),
+            } => Err(refusal.as_ref().clone()),
             _ => Ok(()),
         }
     }

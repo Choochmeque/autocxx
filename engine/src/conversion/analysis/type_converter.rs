@@ -3095,7 +3095,8 @@ impl<'a> TypeConverter<'a> {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unsettled),
-            user_allocator,
+            allocator_refusal: user_allocator
+                .map(|allocator| Box::new(MapLookupRefusal::UserAllocator(allocator))),
         }
     }
 
