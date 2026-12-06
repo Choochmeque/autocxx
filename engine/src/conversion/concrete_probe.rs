@@ -6,12 +6,14 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! How a `concrete!` directive learns which C++ type its text names: an alias
-//! per directive appended to the header bindgen parses, read back as the
+//! How a `concrete!` directive, or an `extern_cpp_type!` one naming an
+//! instantiation, learns which C++ type its text names: an alias per
+//! directive appended to the header bindgen parses, read back as the
 //! analysis reads a signature, then removed.
 
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
+use quote::ToTokens;
 use syn::{ForeignItem, Item, ItemMod, PathArguments, Type, TypePath};
 
 use super::{
@@ -30,12 +32,16 @@ use crate::known_types::known_types;
 use crate::types::{strip_bindgen_original_suffix, Namespace, QualifiedName};
 use autocxx_parser::IncludeCppConfig;
 
-/// One `concrete!` directive and the alias which asks about it.
+/// One `concrete!` directive, or `extern_cpp_type!` one naming an
+/// instantiation, and the alias which asks about it.
 #[derive(Debug, Clone)]
 struct Probe {
     alias: String,
     text: String,
+    /// The chosen name, or the name an import declares the type by: the
+    /// final segment of its Rust path.
     name: String,
+    imported_from: Option<Import>,
 }
 
 impl Probe {
@@ -43,13 +49,20 @@ impl Probe {
         DirectiveName {
             text: self.text.clone(),
             name: self.name.clone(),
+            imported_from: self.imported_from.clone(),
         }
+    }
+
+    fn is_import(&self) -> bool {
+        self.imported_from.is_some()
     }
 }
 
 /// The aliases for one block's `concrete!` directives, in the order of
-/// their chosen names, each made per-bridge so that a header is unlikely to
-/// declare one too.
+/// their chosen names, then for its `extern_cpp_type!` directives naming an
+/// instantiation, in the order of their names, each made per-bridge so that
+/// a header is unlikely to declare one too. An import naming anything else,
+/// a typedef included, is the import it always was.
 pub(crate) struct ConcreteProbes(Vec<Probe>);
 
 /// What the probe found a directive's text to name.
@@ -83,20 +96,45 @@ impl ConcreteProbes {
             .map(|(text, name)| (text, name.to_string()))
             .collect();
         directives.sort_by(|a, b| a.1.cmp(&b.1));
-        Self(
-            directives
+        let mut probes: Vec<Probe> = directives
+            .into_iter()
+            .enumerate()
+            .map(|(index, (text, name))| Probe {
+                alias: generated_names::per_bridge(
+                    config,
+                    &format!("autocxx_concrete_probe_{index}"),
+                ),
+                text: text.clone(),
+                name,
+                imported_from: None,
+            })
+            .collect();
+        let mut imports: Vec<(&String, String, Import)> = config
+            .externs
+            .0
+            .iter()
+            .filter(|(text, _)| text.contains('<'))
+            .filter_map(|(text, details)| {
+                let name = details.rust_path.path.segments.last()?.ident.to_string();
+                Some((text, name, Import::of(details)))
+            })
+            .collect();
+        imports.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
+        probes.extend(
+            imports
                 .into_iter()
                 .enumerate()
-                .map(|(index, (text, name))| Probe {
+                .map(|(index, (text, name, import))| Probe {
                     alias: generated_names::per_bridge(
                         config,
-                        &format!("autocxx_concrete_probe_{index}"),
+                        &format!("autocxx_import_probe_{index}"),
                     ),
                     text: text.clone(),
                     name,
-                })
-                .collect(),
-        )
+                    imported_from: Some(import),
+                }),
+        );
+        Self(probes)
     }
 
     pub(crate) fn all_aliases(&self) -> impl Iterator<Item = &str> {
@@ -128,10 +166,9 @@ impl ConcreteProbes {
         self.all_aliases().any(|alias| alias == name)
     }
 
-    /// The text and chosen name of the `index`th directive.
-    pub(crate) fn directive(&self, index: usize) -> (&str, &str) {
-        let probe = &self.0[index];
-        (&probe.text, &probe.name)
+    /// The `index`th directive.
+    pub(crate) fn directive(&self, index: usize) -> DirectiveName {
+        self.0[index].directive()
     }
 
     /// What to append to the header bindgen parses: one line per directive,
@@ -218,72 +255,104 @@ impl ConcreteProbes {
     }
 
     /// The name each resolved directive gives the type it names, by that
-    /// type's identity, read from the aliases as the analysis receives them.
+    /// type's identity, read from the aliases as the analysis receives them:
+    /// a `concrete!` directive's, then an import's, which is the name of the
+    /// type the import declares.
     pub(crate) fn names(
         &self,
         outcomes: &[ProbeOutcome],
         analysis_items: &[Item],
         written: &WrittenIdentities,
-    ) -> Result<HashMap<InstantiationIdentity, DirectiveName>, ConvertErrorFromCpp> {
+    ) -> Result<ProbedNames, ConvertErrorFromCpp> {
         let items = root_items_of(analysis_items);
         let facts = ItemFacts {
             written,
             aliases: plain_aliases(items),
         };
         let mut names: HashMap<InstantiationIdentity, DirectiveName> = HashMap::new();
-        for (probe, outcome) in self.0.iter().zip(outcomes) {
-            match outcome {
-                ProbeOutcome::Text => continue,
-                ProbeOutcome::AliasTemplate => {
+        let mut imports: HashMap<InstantiationIdentity, DirectiveName> = HashMap::new();
+        let probed = self.0.iter().zip(outcomes).map(|(probe, outcome)| {
+            let target = items.iter().find_map(|item| match item {
+                Item::Type(alias) if alias.ident == probe.alias => Some((*alias.ty).clone()),
+                _ => None,
+            });
+            (probe.directive(), outcome, target)
+        });
+        for (directive, outcome, target) in probed {
+            match (outcome, directive.is_import()) {
+                (ProbeOutcome::Resolved, _) => {}
+                (ProbeOutcome::Text, false) => continue,
+                (ProbeOutcome::AliasTemplate, false) => {
                     return Err(ConvertErrorFromCpp::ConcreteDirectiveForAliasTemplate {
-                        text: probe.text.clone(),
-                        name: probe.name.clone(),
+                        text: directive.text,
+                        name: directive.name,
                     })
                 }
-                ProbeOutcome::Resolved => {}
+                (_, true) => {
+                    return Err(ConvertErrorFromCpp::ImportedTypeUnidentified(
+                        directive.describe(),
+                    ))
+                }
             }
-            let Some(target) = items.iter().find_map(|item| match item {
-                Item::Type(alias) if alias.ident == probe.alias => Some(&*alias.ty),
-                _ => None,
-            }) else {
+            let Some(target) = target else {
+                if directive.is_import() {
+                    return Err(ConvertErrorFromCpp::ImportedTypeUnidentified(
+                        directive.describe(),
+                    ));
+                }
                 continue;
             };
-            let identity = identity_of(target, &facts);
-            log::info!(
-                "concrete!(\"{}\", {}) names {identity:?}",
-                probe.text,
-                probe.name
-            );
-            let directive = probe.directive();
-            if let Some(earlier) = names.get(&identity) {
+            let identity = identity_of(&target, &facts);
+            log::info!("{} names {identity:?}", directive.describe());
+            if let Some(earlier) = names.get(&identity).or_else(|| imports.get(&identity)) {
                 return Err(ConvertErrorFromCpp::ConcreteDirectivesForOneType {
                     first: earlier.describe(),
                     second: directive.describe(),
                 });
             }
-            names.insert(identity, directive);
+            if directive.is_import() {
+                if let Some(other) = names
+                    .values()
+                    .chain(imports.values())
+                    .find(|other| other.name == directive.name)
+                {
+                    return Err(ConvertErrorFromCpp::TwoTypesOneName {
+                        first: other.describe(),
+                        second: directive.describe(),
+                        name: directive.name,
+                    });
+                }
+                imports.insert(identity, directive);
+            } else {
+                names.insert(identity, directive);
+            }
         }
-        Ok(names)
+        Ok(ProbedNames {
+            names,
+            imports,
+            adopted: Vec::new(),
+        })
     }
 
-    /// The text of each directive which names its text.
+    /// The text of each `concrete!` directive which names its text.
     pub(crate) fn text_directives(&self, outcomes: &[ProbeOutcome]) -> HashSet<String> {
         self.0
             .iter()
             .zip(outcomes)
-            .filter(|(_, outcome)| **outcome == ProbeOutcome::Text)
+            .filter(|(probe, outcome)| **outcome == ProbeOutcome::Text && !probe.is_import())
             .map(|(probe, _)| probe.text.clone())
             .collect()
     }
 
-    /// Takes out of `items` every alias but those of resolved directives,
-    /// which the analysis converts as it would a signature.
+    /// Takes out of `items` every alias but those of resolved `concrete!`
+    /// directives, which the analysis converts as it would a signature. An
+    /// import makes nothing of its own.
     pub(crate) fn keep_resolved_aliases(&self, outcomes: &[ProbeOutcome], items: &mut [Item]) {
         let unresolved: Vec<&str> = self
             .0
             .iter()
             .zip(outcomes)
-            .filter(|(_, outcome)| **outcome != ProbeOutcome::Resolved)
+            .filter(|(probe, outcome)| **outcome != ProbeOutcome::Resolved || probe.is_import())
             .map(|(probe, _)| probe.alias.as_str())
             .collect();
         if unresolved.is_empty() {
@@ -303,11 +372,12 @@ impl ConcreteProbes {
     }
 
     /// Refuses a chosen name the headers already use, unless for a typedef of
-    /// the very type: that typedef satisfies the directive, which is taken
-    /// out of `names`, so that the type is reached by the header's name.
+    /// the very type: the directive's type takes the typedef's place, under
+    /// the same name. The name an import declares a type by may likewise be a
+    /// typedef of it.
     pub(crate) fn confirm_names_free(
         &self,
-        names: &mut HashMap<InstantiationIdentity, DirectiveName>,
+        probed: &mut ProbedNames,
         analysis_items: &[Item],
         written: &WrittenIdentities,
     ) -> Result<(), ConvertErrorFromCpp> {
@@ -316,16 +386,37 @@ impl ConcreteProbes {
             written,
             aliases: plain_aliases(items),
         };
-        for probe in &self.0 {
+        for probe in self.0.iter().filter(|probe| probe.is_import()) {
+            let Some(item) = header_item_named(items, &probe.name, self) else {
+                continue;
+            };
+            let identity = probed
+                .imports
+                .iter()
+                .find(|(_, imported)| imported.name == probe.name)
+                .map(|(identity, _)| identity);
+            if let (Item::Type(alias), Some(identity)) = (item, identity) {
+                if identity_of(&alias.ty, &facts) == *identity {
+                    continue;
+                }
+            }
+            return Err(ConvertErrorFromCpp::ImportedNameTaken {
+                directive: probe.directive().describe(),
+                name: probe.name.clone(),
+                what: HeaderItem::of(item).with_article(),
+            });
+        }
+        for probe in self.0.iter().filter(|probe| !probe.is_import()) {
             let directive = probe.directive();
             if let Some(item) = header_item_named(items, &probe.name, self) {
-                let identity = names
+                let identity = probed
+                    .names
                     .iter()
                     .find(|(_, named)| named.name == probe.name)
                     .map(|(identity, _)| identity.clone());
                 if let (Item::Type(alias), Some(identity)) = (item, identity) {
                     if identity_of(&alias.ty, &facts) == identity {
-                        names.swap_remove(&identity);
+                        probed.adopted.push(probe.name.clone());
                         continue;
                     }
                 }
@@ -452,37 +543,92 @@ fn api_noun(api: &Api<FnPhase>) -> &'static str {
     }
 }
 
+/// The directives which resolved, by the identity of the type each names.
+#[derive(Debug, Default)]
+pub(crate) struct ProbedNames {
+    names: HashMap<InstantiationIdentity, DirectiveName>,
+    imports: HashMap<InstantiationIdentity, DirectiveName>,
+    /// The chosen names the headers give the very type in a typedef.
+    adopted: Vec<String>,
+}
+
+impl ProbedNames {
+    /// Takes out of `items` each typedef a directive's type replaces.
+    pub(crate) fn drop_adopted_typedefs(&self, items: &mut [Item]) {
+        if self.adopted.is_empty() {
+            return;
+        }
+        for item in items.iter_mut() {
+            if let Item::Mod(root) = item {
+                if root.ident == "root" {
+                    if let Some((_, items)) = root.content.as_mut() {
+                        items.retain(|item| {
+                            !matches!(item, Item::Type(alias) if self.adopted.iter().any(|name| alias.ident == name))
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What the type converter reads to give a type the name a `concrete!`
-/// directive chose for it: the identity of each instantiation the analysis
+/// directive chose for it, or to reach the type an `extern_cpp_type!`
+/// directive imports instead: the identity of each instantiation the analysis
 /// receives written back, and the directive naming each identity.
 #[derive(Debug, Default)]
 pub(crate) struct ConcreteNames {
     written: WrittenIdentities,
     names: HashMap<InstantiationIdentity, DirectiveName>,
-    /// Every name a directive chose, which autocxx gives nothing else.
+    imports: HashMap<InstantiationIdentity, QualifiedName>,
+    /// Every name a directive chose or an import declares, which autocxx
+    /// gives nothing else.
     chosen: Vec<String>,
 }
 
 impl ConcreteNames {
     pub(crate) fn new(
         written: WrittenIdentities,
-        names: HashMap<InstantiationIdentity, DirectiveName>,
+        probed: ProbedNames,
         config: &IncludeCppConfig,
     ) -> Self {
+        let imports: HashMap<InstantiationIdentity, QualifiedName> = probed
+            .imports
+            .into_iter()
+            .map(|(identity, import)| (identity, QualifiedName::new_from_cpp_name(&import.name)))
+            .collect();
+        let chosen = config
+            .concretes
+            .0
+            .values()
+            .map(ToString::to_string)
+            .chain(
+                imports
+                    .values()
+                    .filter(|name| name.get_namespace().is_empty())
+                    .map(|name| name.get_final_item().to_string()),
+            )
+            .collect();
         Self {
             written,
-            names,
-            chosen: config
-                .concretes
-                .0
-                .values()
-                .map(ToString::to_string)
-                .collect(),
+            names: probed.names,
+            imports,
+            chosen,
         }
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.names.is_empty()
+        self.names.is_empty() && self.imports.is_empty()
+    }
+
+    /// The type an import declares the instantiation `identity` as.
+    pub(crate) fn import_of(&self, identity: &InstantiationIdentity) -> Option<&QualifiedName> {
+        self.imports.get(identity)
+    }
+
+    /// Whether `name` is a type an import declares as an instantiation.
+    pub(crate) fn is_imported(&self, name: &QualifiedName) -> bool {
+        self.imports.values().any(|imported| imported == name)
     }
 
     pub(crate) fn written(&self) -> &WrittenIdentities {
@@ -499,16 +645,60 @@ impl ConcreteNames {
     }
 }
 
-/// A `concrete!` directive, for messages and for the name it gives.
+/// Where an `extern_cpp_type!` or `extern_cpp_opaque_type!` directive takes
+/// its type from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Import {
+    /// The Rust path, as a user writes it.
+    pub(crate) path: String,
+    pub(crate) opaque: bool,
+}
+
+impl Import {
+    fn of(details: &autocxx_parser::ExternCppType) -> Self {
+        Self {
+            path: details
+                .rust_path
+                .to_token_stream()
+                .to_string()
+                .replace(' ', ""),
+            opaque: details.opaque,
+        }
+    }
+
+    fn directive(&self) -> &'static str {
+        if self.opaque {
+            "extern_cpp_opaque_type"
+        } else {
+            "extern_cpp_type"
+        }
+    }
+}
+
+/// A `concrete!`, `extern_cpp_type!` or `extern_cpp_opaque_type!` directive,
+/// for messages and for the name it gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DirectiveName {
     pub(crate) text: String,
     pub(crate) name: String,
+    pub(crate) imported_from: Option<Import>,
 }
 
 impl DirectiveName {
     pub(crate) fn describe(&self) -> String {
-        format!("concrete!(\"{}\", {})", self.text, self.name)
+        match &self.imported_from {
+            Some(import) => format!(
+                "{}!(\"{}\", {})",
+                import.directive(),
+                self.text,
+                import.path
+            ),
+            None => format!("concrete!(\"{}\", {})", self.text, self.name),
+        }
+    }
+
+    pub(crate) fn is_import(&self) -> bool {
+        self.imported_from.is_some()
     }
 }
 
@@ -815,7 +1005,10 @@ mod tests {
         );
         assert!(lines[0].ends_with(" = Interval<int>;"), "{}", lines[0]);
         assert!(lines[1].ends_with(" = std::set<Item>;"), "{}", lines[1]);
-        assert_eq!(probes.directive(1), ("std::set<Item>", "B"));
+        assert_eq!(
+            probes.directive(1).describe(),
+            "concrete!(\"std::set<Item>\", B)"
+        );
     }
 
     #[test]
@@ -842,6 +1035,52 @@ mod tests {
         assert_eq!(
             failed("example.hpp:40:7: error: redefinition of 'autocxx_concrete_probe_0_0x1'\n"),
             Some(ConcreteProbeFailure::NameTaken)
+        );
+    }
+
+    /// An import of an instantiation is probed after every `concrete!`
+    /// directive, and describes itself by its Rust path.
+    #[test]
+    fn imports_are_probed_after_concrete_directives() {
+        let config: IncludeCppConfig = parse_quote! {
+            extern_cpp_type!("std::set<Item>", crate::ffi::ItemSet)
+            extern_cpp_type!("Widget", crate::w::Widget)
+            concrete!("Interval<int>", A)
+        };
+        let probes = ConcreteProbes::new(&config);
+        let text = probes.probe_text();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].ends_with(" = Interval<int>;"), "{}", lines[0]);
+        assert!(
+            lines[1].starts_with("using autocxx_import_probe_0_0x"),
+            "{}",
+            lines[1]
+        );
+        assert!(lines[1].ends_with(" = std::set<Item>;"), "{}", lines[1]);
+        assert_eq!(
+            probes.directive(1).describe(),
+            "extern_cpp_type!(\"std::set<Item>\", crate::ffi::ItemSet)"
+        );
+        assert_eq!(
+            probes.directive(0).describe(),
+            "concrete!(\"Interval<int>\", A)"
+        );
+    }
+
+    /// Only an import whose text names an instantiation is probed: one
+    /// naming a class or a typedef is the import it always was.
+    #[test]
+    fn only_instantiation_imports_are_probed() {
+        let config: IncludeCppConfig = parse_quote! {
+            extern_cpp_type!("ns::IntInterval", crate::ffi::IntInterval)
+            extern_cpp_opaque_type!("Interval<int>", crate::ffi::Other)
+        };
+        let probes = ConcreteProbes::new(&config);
+        assert_eq!(probes.probe_text().lines().count(), 1);
+        assert_eq!(
+            probes.directive(0).describe(),
+            "extern_cpp_opaque_type!(\"Interval<int>\", crate::ffi::Other)"
         );
     }
 

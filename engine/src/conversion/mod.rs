@@ -222,6 +222,7 @@ impl<'a> BridgeConverter<'a> {
         concrete_probes
             .confirm_names_free(&mut directive_names, &analysis_items, &written_identities)
             .map_err(ConvertError::Cpp)?;
+        directive_names.drop_adopted_typedefs(&mut analysis_items);
         concrete_probes.keep_resolved_aliases(&concrete_outcomes, &mut analysis_items);
         let text_directives = concrete_probes.text_directives(&concrete_outcomes);
         let concrete_names = ConcreteNames::new(written_identities, directive_names, self.config);
@@ -238,8 +239,12 @@ impl<'a> BridgeConverter<'a> {
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
-                let (apis, blocked_enums) =
-                    parser.parse_items(&analysis_items, source_file_contents, &text_directives)?;
+                let (apis, blocked_enums) = parser.parse_items(
+                    &analysis_items,
+                    source_file_contents,
+                    &text_directives,
+                    &concrete_names,
+                )?;
                 let apis = function_signatures.annotate(apis);
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the

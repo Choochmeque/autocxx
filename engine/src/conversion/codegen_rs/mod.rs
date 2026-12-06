@@ -58,8 +58,9 @@ use super::{
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
-            closure_glue, function_value_types, function_wrapper::ClosureGlue, FnKind, FnPhase,
-            PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
+            closure_glue, function_value_types,
+            function_wrapper::{ClosureGlue, TypeConversionPolicy},
+            FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
         pod::PodAnalysis,
         tdef::{resolve_typedefs, typedef_targets},
@@ -67,9 +68,9 @@ use super::{
     api::{
         bridge_alias_name, holder_companion_base, is_named_by_directive, map_cursor_name,
         map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CopiedEnum, CustomPtrShim, HolderSurface, InsertedValue, MapConstruction, MapContainer,
-        MapLookup, MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim,
+        CopiedEnum, CustomPtrShim, HolderSurface, ImportedDefinition, InsertedValue,
+        MapConstruction, MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim,
+        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -163,6 +164,26 @@ pub(crate) fn emitted_method_names(
         }
     }
     results
+}
+
+/// The types a function's by-value return is constructed into Rust storage
+/// for, by placement.
+fn constructed_into_rust_storage(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => Some(analysis),
+            _ => None,
+        })
+        .flat_map(|analysis| analysis.param_details.iter())
+        .filter(|param| param.is_placement_return_destination)
+        .filter_map(|param| match &param.conversion {
+            TypeConversionPolicy::Pointer { pointer, .. } => match pointer.pointee() {
+                Type::Path(typ) => Some(QualifiedName::from_type_path(typ)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 fn get_string_items() -> Vec<Item> {
@@ -305,6 +326,8 @@ pub(crate) struct RsCodeGenerator<'a> {
     named_per_bridge: HashSet<QualifiedName>,
     /// See [`function_value_types`].
     function_value_types: HashSet<QualifiedName>,
+    /// See [`constructed_into_rust_storage`].
+    constructed_into_rust_storage: HashSet<QualifiedName>,
 }
 
 impl<'a> RsCodeGenerator<'a> {
@@ -338,6 +361,7 @@ impl<'a> RsCodeGenerator<'a> {
             iterables: inputs.iterables,
             named_per_bridge,
             function_value_types: function_value_types(&all_apis).into_keys().collect(),
+            constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
         };
         c.rs_codegen(all_apis)
     }
@@ -1971,9 +1995,15 @@ impl<'a> RsCodeGenerator<'a> {
                 )
             }
             Api::ExternCppType {
-                details: ExternCppType { rust_path, .. },
+                details: ExternCppType { rust_path, opaque },
+                definition,
                 ..
-            } => self.generate_extern_cpp_type(&name, rust_path),
+            } => {
+                let stored_in_rust = !opaque
+                    && definition == ImportedDefinition::Instantiation
+                    && self.constructed_into_rust_storage.contains(&name);
+                self.generate_extern_cpp_type(&name, rust_path, stored_in_rust)
+            }
             Api::IgnoredItem {
                 err,
                 ctx: Some(ctx),
@@ -3928,15 +3958,32 @@ impl<'a> RsCodeGenerator<'a> {
         });
     }
 
+    /// `stored_in_rust` for an instantiation `extern_cpp_type!` takes, which
+    /// promises a Rust type laid out as the C++ one is, where a by-value
+    /// return is constructed into Rust storage. A C++ type is never
+    /// zero-sized, and cxx's opaque type, which a type another block names
+    /// is, always is.
     fn generate_extern_cpp_type(
         &self,
         name: &QualifiedName,
         rust_path: TypePath,
+        stored_in_rust: bool,
     ) -> RsCodegenResult {
         let name_final = name.get_final_ident();
+        let mut output_mod_items: Vec<Item> =
+            vec![parse_quote! { pub use #rust_path as #name_final; }];
+        if stored_in_rust {
+            let message = format!(
+                "extern_cpp_type! promises that {} is laid out as the C++ type is, and it is zero-sized: an instantiation another include_cpp! block names is an opaque type, which extern_cpp_opaque_type! imports",
+                quote! { #rust_path }.to_string().replace(' ', "")
+            );
+            output_mod_items.push(parse_quote! {
+                const _: () = assert!(::core::mem::size_of::<#rust_path>() != 0, #message);
+            });
+        }
         RsCodegenResult {
             extern_c_mod_items: vec![self.generate_cxxbridge_type(name, true, Vec::new())],
-            output_mod_items: vec![parse_quote! { pub use #rust_path as #name_final; }],
+            output_mod_items,
             ..Default::default()
         }
     }
@@ -5388,6 +5435,7 @@ mod map_surface_tests {
             enum_key: enum_key.map(Box::new),
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
+            allocator_refusal: None,
         }
     }
 
@@ -5412,6 +5460,7 @@ mod map_surface_tests {
             iterables: &Iterables::default(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
+            constructed_into_rust_storage: HashSet::new(),
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
         let mut result = RsCodegenResult::default();
@@ -5553,6 +5602,7 @@ mod map_surface_tests {
             iterables: &no_iterables,
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
+            constructed_into_rust_storage: HashSet::new(),
         };
         let none = ExceptionClasses::default();
         let (bridge, items) = generator(&none).generate_exception_classes();
@@ -5646,6 +5696,7 @@ mod map_surface_tests {
             iterables: &Iterables::default(),
             named_per_bridge: HashSet::new(),
             function_value_types: HashSet::new(),
+            constructed_into_rust_storage: HashSet::new(),
         };
         let (_, items) = generator.generate_exception_classes();
         let items: Vec<String> = items

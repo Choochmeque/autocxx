@@ -798,7 +798,8 @@ pub(crate) enum DeclaredCppType {
 /// A member function's type as C++ declares it, but for its class: return
 /// type (`None` for `void`), parameter types, `const` and an `&`
 /// ref-qualifier. Made only for a member every part of whose type has an
-/// exact spelling; see `FnAnalysis::member_signature`.
+/// exact spelling; see `FnAnalysis::member_signature`. A free or static
+/// function's has neither qualifier.
 #[derive(Clone, Debug)]
 pub(crate) struct MemberSignature {
     pub(crate) ret: Option<DeclaredCppType>,
@@ -919,6 +920,14 @@ pub(crate) enum CppFunctionBody {
     ExactMemberCall {
         class: QualifiedName,
         method: CppEffectiveName,
+        signature: Box<MemberSignature>,
+    },
+    /// As [`Self::ExactMemberCall`], for a free function, or a static member
+    /// of `class`, through a pointer to function.
+    ExactFunctionCall {
+        ns: Namespace,
+        class: Option<QualifiedName>,
+        function: CppEffectiveName,
         signature: Box<MemberSignature>,
     },
     /// Read a data member off the receiver, by the name C++ gives it. This is

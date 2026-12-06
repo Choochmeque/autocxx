@@ -143,6 +143,8 @@ pub(super) fn create_subclass_fn_wrapper(
         is_volatile: false,
         conversion_target: None,
         is_call_operator: false,
+        default_calling_convention: true,
+        defaulted_parameters: 0,
         function_type_params: Vec::new(),
         function_type_return: None,
     })
@@ -423,6 +425,8 @@ pub(super) fn create_subclass_constructor(
         is_volatile: false,
         conversion_target: None,
         is_call_operator: false,
+        default_calling_convention: true,
+        defaulted_parameters: 0,
         function_type_params: Vec::new(),
         function_type_return: None,
     });
