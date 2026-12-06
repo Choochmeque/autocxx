@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-579d97a9.js";
+            window.path_to_searchindex_js = "searchindex-f147111c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -464,11 +464,14 @@ fn main() {
 </code></pre>
 <p><code>contains</code> and <code>count</code> hand out no reference and read no element, so neither
 depends on the element: a multimap whose mapped class the block does not bind
-has them, and <code>safety!(unsafe_references_wrapped)</code> keeps them. <code>get_all</code> hands
-out what <code>iter</code> does and is withheld wherever <code>iter</code> is, its note saying why
-<code>iter</code> is. All three are
-withheld, with a note in the container’s documentation as for <code>iter</code>, where:</p>
+has them. <code>get_all</code> hands out what <code>iter</code> does and is withheld wherever <code>iter</code>
+is, its note saying why <code>iter</code> is. All three are withheld, with a note in the
+container’s documentation as for <code>iter</code>, where:</p>
 <ul>
+<li>the policy is <code>safety!(unsafe_references_wrapped)</code>: each takes its key as a
+plain Rust reference, <code>&amp;K</code> or, for a <code>std::string</code> key, an
+<code>autocxx::StringParam</code>, which only references implement. So they are
+withheld, as a map’s methods taking a key are. <code>len</code> and <code>is_empty</code> stay;</li>
 <li>the key is a class, an enum, a floating-point type, a pointer or <code>char</code>;</li>
 <li>the comparator is not <code>std::less</code> of the key type, the hasher not
 <code>std::hash</code> of it or the key equality not <code>std::equal_to</code> of it. That

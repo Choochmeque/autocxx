@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-579d97a9.js";
+            window.path_to_searchindex_js = "searchindex-f147111c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -803,7 +803,6 @@ only for an enum mapped type.</p>
 <tr><td>A class mapped type no <code>movable!</code> names</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
 <tr><td>An abstract mapped class, or one with no destructor autocxx may call</td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
 <tr><td>A mapped class taken from another block with <code>extern_cpp_type!</code></td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
-<tr><td>An enum key or mapped type taken from another block with <code>extern_cpp_type!</code></td><td>the methods taking a key and <code>iter</code></td></tr>
 <tr><td>A map as the mapped type</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
 <tr><td>An inner map C++ cannot destroy</td><td><code>erase</code></td></tr>
 <tr><td>A <code>char</code>, pointer, <code>std::vector</code>, <code>std::pair</code> or <code>const</code> mapped type</td><td>the methods taking a key and <code>iter</code></td></tr>
@@ -988,9 +987,13 @@ function of the first block takes. <code>get</code>, <code>index_mut</code>, <co
 <code>insert_or_assign</code>, <code>erase</code> and <code>new</code> are stubs saying why: each needs to know
 how C++ moves or destroys the class, which the importing block does not. Insert
 into maps in the block which generates the class, with its <code>movable!</code>.</p>
-<p>An enum imported this way, as the key or the mapped type, leaves the map
-neither the methods taking a key nor <code>iter</code>. Copying an enum out and checking
-it needs the enum generated in the map’s block, as does comparing enum keys.</p>
+<p>An enum imported this way, as the key or the mapped type, works as one the
+block generates, <code>new</code> included: the map copies it out and checks it, as
+<a href="#enum-keys-and-values">Enum keys and values</a> describes. The variants
+and the underlying type autocxx checks against come from the map’s block’s
+headers, while the Rust type is the other block’s. Both blocks must therefore
+see the same definition of the enum, as <code>extern_cpp_type!</code> always requires of
+the type it imports.</p>
 <p><code>exclude_impls!()</code> in the second block, with no import, also links. That block
 then generates no <code>UniquePtr</code> or <code>CxxVector</code> support for any type. Its map
 hands out <code>ffi2::V</code>, a Rust type distinct from <code>ffi::V</code>.</p>
@@ -1016,7 +1019,8 @@ what else the directive does and refuses.</p>
 <h3 id="unsafe_references_wrapped"><a class="header" href="#unsafe_references_wrapped"><code>unsafe_references_wrapped</code></a></h3>
 <p>Under <code>safety!(unsafe_references_wrapped)</code> C++ references pass between Rust and
 C++ as <code>CppRef</code>. The methods taking a key take the key as a plain Rust
-reference. <code>iter</code> hands out plain references into the map. So every method but
+reference: <code>&amp;K</code>, or for a <code>std::string</code> key an <code>autocxx::StringParam</code>, which
+only references implement. <code>iter</code> hands out plain references into the map. So every method but
 <code>len</code>, <code>is_empty</code> and <code>new</code> is withheld under this policy, each stub saying
 which of these applies. The exception is <code>iter</code> over a map whose key and mapped
 type are both enums: it copies both out, so it exists. <code>get_str</code> is absent with
