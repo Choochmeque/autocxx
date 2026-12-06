@@ -120,6 +120,8 @@ pub(crate) struct FunctionPointerFacts {
     /// Whether the function type is `noexcept`, which from C++17 is part of
     /// the pointer's type.
     pub(crate) noexcept: bool,
+    /// Whether it is written `noexcept(false)`, the same type as none.
+    pub(crate) noexcept_false: bool,
     /// clang's spelling of the canonical function type.
     pub(crate) canonical: String,
     /// The type as written, for messages and documentation.
@@ -143,7 +145,13 @@ impl FunctionPointerFacts {
                 return None;
             }
         }
-        let noexcept = if self.noexcept { " noexcept" } else { "" };
+        let noexcept = if self.noexcept {
+            " noexcept"
+        } else if self.noexcept_false {
+            " noexcept(false)"
+        } else {
+            ""
+        };
         Some(format!(
             "{} (*)({}){noexcept}",
             self.cpp_return,
@@ -584,7 +592,12 @@ impl FunctionSignatures {
 }
 
 /// Every marker in `module`, each replaced by what bindgen emits without it.
-pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> FunctionSignatures {
+/// `noexcept_in_type` says whether the headers were parsed as C++17 or later,
+/// where an exception specification is part of a function's type.
+pub(crate) fn read_and_strip_function_signatures(
+    module: &mut ItemMod,
+    noexcept_in_type: bool,
+) -> FunctionSignatures {
     let mut strip = Strip {
         mods: Vec::new(),
         position: Vec::new(),
@@ -596,6 +609,18 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Functi
     // Shaped once every alias is known: bindgen names an alias in a function
     // type as it was written, and its target is what decides the part's kind.
     for (found, (qualifiers, function)) in strip.found.iter_mut().zip(&strip.functions) {
+        let qualifiers = match &mut found.signature.pointer {
+            Some(pointer) => {
+                let qualifiers = settle_noexcept(qualifiers, &pointer.written, noexcept_in_type);
+                pointer.noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
+                pointer.noexcept_false = qualifiers
+                    .split_whitespace()
+                    .any(|q| q == "noexcept(false)");
+                qualifiers
+            }
+            None => qualifiers.clone(),
+        };
+        let qualifiers = &qualifiers;
         let mut function = function.clone();
         ResolveAliases(&strip.aliases).visit_type_mut(&mut function);
         found.signature.shape =
@@ -626,6 +651,36 @@ impl MarkerParts {
             pointer: self.pointer.clone(),
         }
     }
+}
+
+/// `qualifiers` with a `noexcept(computed)` settled where it can be. From
+/// C++17 bindgen reads the canonical type, which carries an evaluated
+/// specification, so one it could not read is a `noexcept(false)`. Before
+/// C++17 only a literal `noexcept(true)` or `noexcept(false)` in `written`,
+/// the function pointer type as written, says.
+fn settle_noexcept(qualifiers: &str, written: &str, noexcept_in_type: bool) -> String {
+    let words: Vec<&str> = qualifiers.split_whitespace().collect();
+    if !words.contains(&"noexcept(computed)") {
+        return qualifiers.to_string();
+    }
+    let written: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+    // Spelled `noexcept(false)`, not left out: the two are one type, and
+    // clang warns where a declaration and a pointer to it differ in how
+    // they wrote it.
+    let settled = if noexcept_in_type || written.ends_with("noexcept(false)") {
+        Some("noexcept(false)")
+    } else if written.ends_with("noexcept(true)") {
+        Some("noexcept")
+    } else {
+        return qualifiers.to_string();
+    };
+    words
+        .into_iter()
+        .filter_map(|word| match word {
+            "noexcept(computed)" => settled,
+            other => Some(other),
+        })
+        .join(" ")
 }
 
 /// [`shape_of`], given what a function pointer marker says beside it.
@@ -731,6 +786,7 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         pointer: Some(FunctionPointerFacts {
             kind,
             noexcept,
+            noexcept_false: false,
             canonical,
             written,
             cpp_return,
@@ -947,7 +1003,10 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
     if words.contains(&"noexcept") && !pointer {
         return unsupported(Noexcept);
     }
-    let words: Vec<&str> = words.into_iter().filter(|w| *w != "noexcept").collect();
+    let words: Vec<&str> = words
+        .into_iter()
+        .filter(|w| *w != "noexcept" && !(pointer && *w == "noexcept(false)"))
+        .collect();
     if !words.is_empty() {
         return unsupported(QualifiedFunctionType(words.join(" ")));
     }
@@ -1214,7 +1273,7 @@ mod tests {
 
     fn read(module: ItemMod) -> (ItemMod, Vec<FoundSignature>) {
         let mut module = module;
-        let found = read_and_strip_function_signatures(&mut module);
+        let found = read_and_strip_function_signatures(&mut module, true);
         (module, found.0)
     }
 
