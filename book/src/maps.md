@@ -833,9 +833,16 @@ the generated C++.
 Two `include_cpp!` blocks may bind the same map specialization, each owning
 it in a `UniquePtr` if it likes. Each block declares its own Rust type for it,
 so `ffi::Map` and `ffi2::Map` are distinct types, each with methods of its own.
-The same holds for any other instantiation and for a holder of one, as
+The same holds for any other instantiation and for a holder of one.
+
+To share one map type instead, name it with `concrete!` in one block and
+import it into the others with `extern_cpp_opaque_type!("std::map<int, V>",
+crate::ffi::Map)`. Every block then hands out `ffi::Map`, with the methods
+and the ownership support the defining block generates and no others, as
 [Generic types](cpp_types.md#in-several-include_cpp-blocks) describes, along
-with what two blocks still cannot share.
+with what two blocks still cannot share. A map the importing block binds may
+hold the imported map as its mapped type, and `get` hands it out as
+`ffi::Map`.
 
 A class generated in two blocks is another matter. Its smart-pointer support is
 then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject

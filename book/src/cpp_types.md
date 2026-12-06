@@ -568,8 +568,8 @@ These are refused, each with an error naming the directive:
 * a name the headers this block includes give a class, an enum, a typedef of
   another type, a function, a variable or a namespace at global scope. A
   typedef of the very type by the chosen name satisfies the directive
-  instead: the type is reached by that name, as a Rust alias of the type
-  autocxx names, which a `#[cxx::bridge]` of your own cannot import by it;
+  instead: the type takes the typedef's place under that name, and a
+  `#[cxx::bridge]` of your own or another block imports it by it;
 * for a type autocxx generates an iterator beside, a name whose iterator,
   `<name>_autocxx_iterator` or `<name>_autocxx_get_all_iterator`, is a name
   the headers or another directive use;
@@ -594,44 +594,123 @@ What other directives take for such a type:
 
 ### In several `include_cpp!` blocks
 
-Several `include_cpp!` blocks may each bind the same instantiation, by value,
-by reference or in a `UniquePtr`. So may they each bind the same holder: a
-`std::unique_ptr`, `std::shared_ptr` or `std::weak_ptr` of a `const` type, a
-`std::vector` of pointers or a [`smart_pointer!`](#your-own-smart-pointers)
-template. Each block names its own copy of the type's `UniquePtr`, `SharedPtr`
-and `WeakPtr` support and of a holder's helpers, so the crate links. Each block
-also declares a Rust type of its own:
-`ffi::IntRange` and `ffi2::IntRange` are distinct types for one C++ type.
+Name an instantiation with `concrete!` in one block and import it into the
+others with `extern_cpp_opaque_type!`, giving the instantiation as C++ spells
+it and the Rust path of the named type:
 
-A class is different: generate it in one block and import it into the others
-with `extern_cpp_type!`. [Maps](maps.md#two-include_cpp-blocks) says what a map
-over an imported class keeps.
+```rust,ignore
+include_cpp! {
+    #include "store.h"
+    safety!(unsafe_ffi)
+    generate!("Item")
+    concrete!("std::set<Item>", ItemSet)
+    generate!("make_set")
+}
+include_cpp! {
+    #include "store.h"
+    name!(ffi2)
+    safety!(unsafe_ffi)
+    extern_cpp_type!("Item", crate::ffi::Item)
+    extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+    generate!("set_size") // takes a const std::set<Item, std::less<Item>>&
+}
+```
 
-A [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
-type is the exception. Its bridge names it by the name the directive gives it,
-so a `#[cxx::bridge]` of your own can declare `type Boba = crate::ffi::Boba;`.
-That holds for a type a signature reaches by any spelling.
-Write the directive in one block only: the same `concrete!` in two blocks
-defines the type's support twice, which GNU ld, lld and the MSVC linker reject.
-Another block which reaches that instantiation without the directive binds a
-copy of its own under autocxx's name.
+The text names a C++ type, as `concrete!`'s does, so it need not be spelled as
+the defining block spells it. Every use of that type in the importing block is
+`ffi::ItemSet`, however the header spells it: in a signature, through a typedef
+of an instantiation, as a member of a `std::pair` the block binds, or as the
+mapped map of a map it binds. The last segment of the Rust path is the name the
+importing block declares the type by, a C++ typedef of the instantiation, so it
+has to be the name the defining block's directive chose. That holds where the
+defining block's name is a header's typedef too: beside
+`typedef Interval<int> IntInterval;` and a defining block's
+`concrete!("Interval<int>", IntInterval)`, import it with
+`extern_cpp_opaque_type!("Interval<int>", crate::ffi::IntInterval)`, and the
+header's `IntInterval` is that type in the importing block as well.
 
-To name an instantiation from a bridge of your own, give it a name with
-`concrete!`. The name autocxx generates for one, such as
-`Interval_int_AutocxxConcrete`, is not the name its bridge declares it by,
-so `type Interval_int_AutocxxConcrete = crate::ffi::Interval_int_AutocxxConcrete;`
-in your own `#[cxx::bridge]` fails to compile with a type mismatch on
-`ExternType::Id`.
+Only the instantiation's text does this. A directive naming a typedef,
+`extern_cpp_type!("IntInterval", ...)`, imports what it always did: the
+typedef's own spelling is the imported type, and every other spelling of the
+instantiation stays the block's own type, with its own methods. Beside a
+`concrete!("Interval<int>", Own)` in the same block, the typedef is the
+imported type and every other spelling is `Own`: two Rust types, each for
+its own spellings.
 
-Blocks with identical contents, `name!` included, still name their copies alike
-and collide; that can only happen in two modules or two crates.
+The importing block makes nothing of the type: no methods, no iterator, no
+smart-pointer support. What the type can do is what the defining block gave
+it, and nothing else: its iteration, lookups, map methods, pair accessors and
+its ownership support. A function of the importing block returning the type by
+value constructs it straight into a `UniquePtr`, as
+`std::unique_ptr<T>(new T(f()))`, which needs the defining block's
+`UniquePtr` support. From C++17 that moves nothing; before C++17 the type
+still needs an accessible copy or move constructor, though the compiler may
+elide the call. Where that block made none, under
+`exclude_impls!`, the importing block fails to compile with an error that the
+type is not a `UniquePtrTarget`, pointing at the defining block's declaration
+of it.
 
-`extern_cpp_type!` cannot take a typedef of an instantiation from another
-block: `using IntRange = Range<int>;` is a Rust alias of the instantiation's
-type, whose bridge names it after the instantiation, so the second block's
-declaration fails to compile with a type mismatch on `ExternType::Id`. Bind
-the instantiation in each block instead. A typedef named in
-[`iterable!`](iteration.md) is a type of its own and may be taken this way.
+The directive asserts that both blocks see the same C++ type, compiled
+compatibly: the same definitions, the same macros, the same ABI. autocxx checks,
+through `cxx`, that the importing block names the type as the defining block
+does, but it cannot check its layout. Two blocks compiled against different
+definitions of the type, or one with libstdc++'s old `std::string` ABI and one
+with the new, are undefined behavior rather than an error.
+
+`extern_cpp_type!` takes an instantiation the same way, with what it promises
+for any type: a Rust type of your own, laid out as the C++ type is, which
+by-value returns are constructed into. That suits a `#[repr(C)]` struct of your
+own for a trivial instantiation, such as `fx_Vec2<double>`. An instantiation
+another block names is opaque and zero-sized in Rust, so where a function of
+the importing block returns one by value, `extern_cpp_type!` of it fails to
+compile with a message pointing to `extern_cpp_opaque_type!`.
+
+These are refused, each with an error naming the directive:
+
+* text which is not a type C++ can name at global scope after the headers the
+  block includes;
+* an instantiation autocxx cannot identify by its template and arguments: what
+  `concrete!` would name by its text, a type autocxx binds as a `cxx` type such
+  as `std::vector<int>`, and an instantiation written through an alias
+  template;
+* a `concrete!` directive and an import naming one type by its text, or two
+  imports naming one type by their texts;
+* a name a `concrete!` directive of the block gives another type, a name the
+  headers give anything but a typedef of the type, and a name autocxx gives
+  the iterator beside a type a `concrete!` directive of the block names.
+
+What cannot be imported this way:
+
+* an instantiation the defining block does not name with `concrete!`: the name
+  autocxx generates for one, such as `Interval_int_AutocxxConcrete`, is not the
+  name its bridge declares it by, so the importing block fails to compile with
+  a type mismatch on `ExternType::Id`;
+* an instantiation by a typedef's name, or by a name the importing block's
+  headers do not declare: give the instantiation's text instead.
+
+In the importing block, a typedef of a standard container which bindgen writes
+without its arguments, such as `using Items = std::set<Item>;`, is a type of
+its own, not the import.
+
+Several blocks may also each bind the same instantiation without naming it,
+by value, by reference or in a `UniquePtr`. So may they each bind the same
+holder: a `std::unique_ptr`, `std::shared_ptr` or `std::weak_ptr` of a `const`
+type, a `std::vector` of pointers or a
+[`smart_pointer!`](#your-own-smart-pointers) template. Each block names its own
+copy of the type's `UniquePtr`, `SharedPtr` and `WeakPtr` support and of a
+holder's helpers, so the crate links. Each block also declares a Rust type of
+its own: `ffi::IntRange` and `ffi2::IntRange` are distinct types for one C++
+type. Blocks with identical contents, `name!` included, still name their copies
+alike and collide; that can only happen in two modules or two crates.
+
+Write a `concrete!` directive in one block only: the same `concrete!` in two
+blocks defines the type's support twice, which GNU ld, lld and the MSVC linker
+reject. A class is the same: generate it in one block and import it into the
+others with `extern_cpp_type!`. [Maps](maps.md#two-include_cpp-blocks) says
+what a map over an imported class keeps.
+
+A `#[cxx::bridge]` of your own names a `concrete!` type the same way:
+`type Boba = crate::ffi::Boba;`.
 
 ### Templates bindgen writes without some of their parameters
 
