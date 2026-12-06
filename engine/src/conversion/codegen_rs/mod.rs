@@ -67,9 +67,10 @@ use super::{
     api::{
         bridge_alias_name, holder_companion_base, is_named_by_directive, map_cursor_name,
         map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CopiedEnum, CustomPtrShim, EnumConstruction, HolderSurface, ImportedDefinition,
-        InsertedValue, MapConstruction, MapContainer, MapLookup, MapShim, MutableValue,
-        SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        CopiedEnum, CustomPtrShim, EnumCharacter, EnumConstruction, EnumDefinition, EnumShape,
+        EnumUnderlying, HolderSurface, ImportedDefinition, InsertedValue, MapConstruction,
+        MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim, SubclassName, TypeKind,
+        UniquePtrShim, VectorShim, WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -373,6 +374,7 @@ impl<'a> RsCodeGenerator<'a> {
         let types_with_no_rust_storage = find_types_with_no_rust_storage(&all_apis);
         let array_element_witnesses = array_element_witnesses(&all_apis);
         let layout_assertions = layout_assertions(&all_apis);
+        let newtype_enum_fields = newtype_enum_fields(&all_apis);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
             .into_iter()
@@ -500,7 +502,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         bindgen_sanitizer::remove_unbound_type_aliases(&mut self.bindgen_mod);
         bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
-        bindgen_sanitizer::wrap_character_enum_constants(&mut self.bindgen_mod);
+        bindgen_sanitizer::normalise_newtype_enums(&mut self.bindgen_mod, &newtype_enum_fields);
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
         self.bindgen_mod.vis = parse_quote! {};
@@ -5183,6 +5185,44 @@ fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
             #raw => ::core::panic!(#message, #raw),
         }
     }
+}
+
+/// The field type of each newtype enum: see
+/// [`bindgen_sanitizer::normalise_newtype_enums`].
+fn newtype_enum_fields(
+    apis: &ApiVec<FnPhase>,
+) -> HashMap<QualifiedName, bindgen_sanitizer::NewtypeEnumField> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Enum {
+                name,
+                item:
+                    EnumDefinition {
+                        shape: EnumShape::Newtype { .. },
+                        underlying,
+                        ..
+                    },
+            } => {
+                let (ty, wrapped): (Type, bool) = match underlying {
+                    EnumUnderlying::Bool => (parse_quote! { bool }, false),
+                    EnumUnderlying::Integer(repr)
+                    | EnumUnderlying::Character(EnumCharacter::Char(repr)) => {
+                        let repr = make_ident(repr.rust_name());
+                        (parse_quote! { ::core::primitive::#repr }, false)
+                    }
+                    EnumUnderlying::Character(character) => {
+                        let wrapper = make_ident(character.rust_wrapper()?);
+                        (parse_quote! { autocxx::#wrapper }, true)
+                    }
+                };
+                Some((
+                    name.name.clone(),
+                    bindgen_sanitizer::NewtypeEnumField { ty, wrapped },
+                ))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The enumerator `path` names as the integer `repr`: a Rust enum's variant

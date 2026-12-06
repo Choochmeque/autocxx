@@ -493,14 +493,59 @@ pub(crate) enum EnumShape {
 pub(crate) enum EnumUnderlying {
     Bool,
     Integer(EnumRepr),
+    Character(EnumCharacter),
+}
+
+/// A character type an enum's underlying type may be, each a C++ type of its
+/// own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnumCharacter {
+    /// `char`, of the signedness clang gave it.
+    Char(EnumRepr),
+    WChar,
+    Char8,
+    Char16,
+    Char32,
+}
+
+impl EnumCharacter {
+    pub(crate) fn cpp_name(self) -> &'static str {
+        match self {
+            Self::Char(_) => "char",
+            Self::WChar => "wchar_t",
+            Self::Char8 => "char8_t",
+            Self::Char16 => "char16_t",
+            Self::Char32 => "char32_t",
+        }
+    }
+
+    /// autocxx's newtype for this character type, which bindgen writes as
+    /// the field of a newtype enum over it; `None` for `char`, which is an
+    /// integer in Rust.
+    pub(crate) fn rust_wrapper(self) -> Option<&'static str> {
+        match self {
+            Self::Char(_) => None,
+            Self::WChar => Some("c_wchar_t"),
+            Self::Char8 => Some("c_char8_t"),
+            Self::Char16 => Some("c_char16_t"),
+            Self::Char32 => Some("c_char32_t"),
+        }
+    }
 }
 
 impl EnumUnderlying {
-    /// The integer a value is copied across as: `bool` as `u8`.
-    pub(crate) fn repr(self) -> EnumRepr {
+    /// The integer a value is copied across as: `bool` as `u8`, a character
+    /// type as the unsigned integer of its width. `None` for `wchar_t`, whose
+    /// width and signedness differ by target while `autocxx::c_wchar_t`
+    /// converts only from the target's own integer.
+    pub(crate) fn repr(self) -> Option<EnumRepr> {
         match self {
-            Self::Bool => EnumRepr::U8,
-            Self::Integer(repr) => repr,
+            Self::Bool => Some(EnumRepr::U8),
+            Self::Integer(repr) | Self::Character(EnumCharacter::Char(repr)) => Some(repr),
+            Self::Character(EnumCharacter::WChar) => None,
+            Self::Character(EnumCharacter::Char8) => Some(EnumRepr::U8),
+            Self::Character(EnumCharacter::Char16) => Some(EnumRepr::U16),
+            Self::Character(EnumCharacter::Char32) => Some(EnumRepr::U32),
         }
     }
 }
@@ -1000,11 +1045,12 @@ pub(crate) enum MapLookupRefusal {
     UserKeyEquality(String),
     TransparentKeyEquality,
     EnumValue(String, EnumConstruction),
-    /// An enum key or mapped type whose values are checked against its
-    /// enumerators, and which has none.
-    EnumWithoutEnumerators {
+    /// A newtype enum key or mapped type which cannot be copied out of the
+    /// map.
+    UncopyableNewtypeEnum {
         role: &'static str,
         ty: String,
+        why: &'static str,
     },
     ValueNotGenerated {
         value: String,
@@ -1190,9 +1236,9 @@ impl std::fmt::Display for MapLookupRefusal {
                 f,
                 "the mapped type `{v}` is an enum; no reference to it is handed out: get_copied copies the value out"
             ),
-            Self::EnumWithoutEnumerators { role, ty } => write!(
+            Self::UncopyableNewtypeEnum { role, ty, why } => write!(
                 f,
-                "the {role} `{ty}` is an enum whose values autocxx checks against its enumerators when copying one out, and it has none"
+                "the {role} `{ty}` is an enum which cannot be copied out: {why}"
             ),
             Self::ValueNotGenerated { value, why } => {
                 write!(f, "the mapped type `{value}` has no autocxx binding: {why}")

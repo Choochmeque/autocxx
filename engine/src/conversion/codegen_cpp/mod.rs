@@ -53,9 +53,9 @@ use super::{
     },
     api::{
         bridge_alias_name, holder_companion_base, map_cursor_name, named_per_bridge, Api,
-        ConstRefShim, CustomPtrShim, EnumRepr, EnumUnderlying, HolderSurface, InsertedValue,
-        MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim,
-        VectorShim, WeakPtrShim,
+        ConstRefShim, CustomPtrShim, EnumCharacter, EnumRepr, EnumUnderlying, HolderSurface,
+        InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind,
+        UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -1330,6 +1330,32 @@ impl<'a> CppCodeGenerator<'a> {
                             repr.size()
                         ),
                     ),
+                    // By identity: each character type is its own type, and
+                    // bindgen cannot tell whether `wchar_t` is signed.
+                    EnumUnderlying::Character(character) => {
+                        let cpp = character.cpp_name();
+                        match character {
+                            EnumCharacter::Char(repr) => (
+                                format!(
+                                    "::std::is_same<{underlying_type}, {cpp}>::value && \
+                                     ::std::is_signed<{underlying_type}>::value == {}",
+                                    repr.is_signed()
+                                ),
+                                format!(
+                                    "{cpp} ({})",
+                                    if repr.is_signed() {
+                                        "signed"
+                                    } else {
+                                        "unsigned"
+                                    }
+                                ),
+                            ),
+                            _ => (
+                                format!("::std::is_same<{underlying_type}, {cpp}>::value"),
+                                cpp.to_string(),
+                            ),
+                        }
+                    }
                 };
                 let message = format!(
                     "autocxx reads and writes values of {cpp_name} as {spelled}, which is \

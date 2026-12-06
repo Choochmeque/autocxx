@@ -12,8 +12,9 @@ use indexmap::set::IndexSet as HashSet;
 use crate::{
     conversion::{
         api::{
-            Api, ApiName, ConcreteProvenance, EnumDefinition, EnumRepr, EnumShape, EnumUnderlying,
-            ImportedDefinition, NullPhase, StructDetails, SubclassName, TypedefKind, UnanalyzedApi,
+            Api, ApiName, ConcreteProvenance, EnumCharacter, EnumDefinition, EnumRepr, EnumShape,
+            EnumUnderlying, ImportedDefinition, NullPhase, StructDetails, SubclassName,
+            TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         check_for_fatal_attrs,
@@ -25,7 +26,7 @@ use crate::{
     },
     known_types, minisyn,
     types::{Namespace, QualifiedName},
-    vendored_bindgen::callbacks::EnumRepresentation,
+    vendored_bindgen::callbacks::{EnumCharacterType, EnumRepresentation},
     ParseCallbackResults,
 };
 use crate::{
@@ -332,6 +333,21 @@ impl<'a> ParseBindgen<'a> {
                 match EnumRepr::from_size(size, signed) {
                     Some(repr) => return Ok(EnumUnderlying::Integer(repr)),
                     None => format!("its underlying type is {size} bytes wide"),
+                }
+            }
+            Some(EnumRepresentation::Character { character, size }) => {
+                let character = match character {
+                    EnumCharacterType::Char { signed } => {
+                        EnumRepr::from_size(size, signed).map(EnumCharacter::Char)
+                    }
+                    EnumCharacterType::WChar => Some(EnumCharacter::WChar),
+                    EnumCharacterType::Char8 => Some(EnumCharacter::Char8),
+                    EnumCharacterType::Char16 => Some(EnumCharacter::Char16),
+                    EnumCharacterType::Char32 => Some(EnumCharacter::Char32),
+                };
+                match character {
+                    Some(character) => return Ok(EnumUnderlying::Character(character)),
+                    None => format!("its underlying type, char, is {size} bytes wide"),
                 }
             }
             Some(EnumRepresentation::Unknown) | None => {

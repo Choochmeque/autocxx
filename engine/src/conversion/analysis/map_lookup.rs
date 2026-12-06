@@ -1207,12 +1207,24 @@ pub(crate) fn copied_enum(
             } else {
                 EnumConstruction::Unchecked
             };
+            let uncopyable = |why| MapLookupRefusal::UncopyableNewtypeEnum {
+                role,
+                ty: cpp.clone(),
+                why,
+            };
+            let repr = definition.underlying.repr().ok_or_else(|| {
+                uncopyable(
+                    "its underlying type is wchar_t, whose width and signedness differ by target",
+                )
+            })?;
             if construction.is_checked() && enumerators.is_empty() {
-                return Err(MapLookupRefusal::EnumWithoutEnumerators { role, ty: cpp });
+                return Err(uncopyable(
+                    "its values are checked against its enumerators, and it has none",
+                ));
             }
             Ok(CopiedEnum {
                 cpp,
-                repr: definition.underlying.repr(),
+                repr,
                 variants: enumerators.iter().map(|id| id.0.clone()).collect(),
                 construction,
             })
@@ -1401,10 +1413,11 @@ fn spelled_as(
                 why,
             })
         }
-        Err(MapLookupRefusal::EnumWithoutEnumerators { role, .. }) => {
-            Err(MapLookupRefusal::EnumWithoutEnumerators {
+        Err(MapLookupRefusal::UncopyableNewtypeEnum { role, why, .. }) => {
+            Err(MapLookupRefusal::UncopyableNewtypeEnum {
                 role,
                 ty: cpp.to_string(),
+                why,
             })
         }
         Err(refusal) => Err(refusal),
@@ -3578,7 +3591,7 @@ mod tests {
             let copied =
                 copied_enum(&definition, imported, "E".to_string(), "mapped type").unwrap();
             assert_eq!(copied.construction, construction, "{definition:?}");
-            assert_eq!(copied.repr, definition.underlying.repr());
+            assert_eq!(Some(copied.repr), definition.underlying.repr());
             assert_eq!(copied.variants.len(), definition.enumerators().len());
         }
         let refusal = copied_enum(
@@ -3590,7 +3603,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             refusal.to_string(),
-            "the key type `E` is an enum whose values autocxx checks against its enumerators when copying one out, and it has none"
+            "the key type `E` is an enum which cannot be copied out: its values are checked against its enumerators, and it has none"
         );
     }
 

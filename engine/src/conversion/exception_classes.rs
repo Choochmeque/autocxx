@@ -178,11 +178,8 @@ fn resolve(
                 MapLookupRefusal::UncopyableEnum { why, .. } => {
                     ConvertErrorFromCpp::ExceptionEnumNotCopyable(request.to_string(), why)
                 }
-                MapLookupRefusal::EnumWithoutEnumerators { .. } => {
-                    ConvertErrorFromCpp::ExceptionEnumNotCopyable(
-                        request.to_string(),
-                        "it has no enumerators",
-                    )
+                MapLookupRefusal::UncopyableNewtypeEnum { why, .. } => {
+                    ConvertErrorFromCpp::ExceptionEnumNotCopyable(request.to_string(), why)
                 }
                 _ => ConvertErrorFromCpp::ExceptionClassNotAClass(request.to_string()),
             }),

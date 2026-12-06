@@ -199,13 +199,17 @@
 //! worst it can do is stop matching, which brings the lint back and
 //! fails the test that brought us here.
 //!
-//! # Enumerators of character type
+//! # Newtype enum fields
 //!
-//! A newtype enum over `char16_t`, `char32_t`, `char8_t` or `wchar_t` has
-//! as its field the name bindgen invents for that type, which autocxx binds
-//! to its own newtype (`autocxx::c_char16_t`), while bindgen writes each
-//! enumerator's constant with the bare integer as that field. The pass wraps
-//! the integer in the field's type.
+//! bindgen writes a newtype enum's field as the C type of its underlying
+//! type, and that is not always the type autocxx reads it as. `c_char` is
+//! Rust's view of the target's `char`, which options such as
+//! `-funsigned-char` change for C++ and not for Rust; a typedef of the
+//! underlying type is written as the typedef. So the field becomes the
+//! fixed-width integer of the signedness and width clang reported, or for a
+//! character type other than `char` autocxx's newtype of it
+//! (`autocxx::c_char16_t`), in which case bindgen's bare integer in each
+//! enumerator's constant is wrapped in that newtype too.
 
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -250,58 +254,82 @@ pub(super) fn remove_unbound_type_aliases(bindgen_mod: &mut ItemMod) {
 /// own `Default`, and is the reason we turn `derive_default` on at all.
 ///
 /// See the module documentation for the rationale.
-/// Write each constant of a newtype enum over a character type as that type.
-/// See the module documentation.
-pub(super) fn wrap_character_enum_constants(bindgen_mod: &mut ItemMod) {
+/// The field type autocxx gives a newtype enum, and whether each enumerator's
+/// integer has to be wrapped to be one.
+pub(super) struct NewtypeEnumField {
+    pub(super) ty: Type,
+    pub(super) wrapped: bool,
+}
+
+/// Give each newtype enum in `fields` its field type, wrapping its constants'
+/// integers where that type is a newtype. See the module documentation.
+pub(super) fn normalise_newtype_enums(
+    bindgen_mod: &mut ItemMod,
+    fields: &HashMap<QualifiedName, NewtypeEnumField>,
+) {
+    if fields.is_empty() {
+        return;
+    }
     let Some((_, items)) = &mut bindgen_mod.content else {
         return;
     };
-    let fields: HashMap<Ident, Type> = items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Struct(s) => match &s.fields {
-                syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
-                    let ty = &fields.unnamed[0].ty;
-                    let is_character = match ty {
-                        Type::Path(path) if path.qself.is_none() => {
-                            path.path.segments.last().is_some_and(|seg| {
-                                crate::known_types::CXX_CHARACTER_TYPES
-                                    .iter()
-                                    .any(|(_, bindgen_name, _)| seg.ident == bindgen_name)
-                            })
-                        }
-                        _ => false,
-                    };
-                    is_character.then(|| (s.ident.clone(), ty.clone()))
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
+    for item in items {
+        if let Item::Mod(root_mod) = item {
+            if root_mod.ident == "root" {
+                normalise_newtype_enums_in_mod(root_mod, &Namespace::new(), fields);
+            }
+        }
+    }
+}
+
+fn normalise_newtype_enums_in_mod(
+    item_mod: &mut ItemMod,
+    ns: &Namespace,
+    fields: &HashMap<QualifiedName, NewtypeEnumField>,
+) {
+    let Some((_, items)) = &mut item_mod.content else {
+        return;
+    };
+    let field_of =
+        |ident: &Ident| fields.get(&QualifiedName::new(ns, make_ident(ident.to_string())));
     for item in items.iter_mut() {
         match item {
+            Item::Struct(s) => {
+                if let (Some(field), syn::Fields::Unnamed(unnamed)) =
+                    (field_of(&s.ident), &mut s.fields)
+                {
+                    if let Some(only) = unnamed.unnamed.first_mut() {
+                        only.ty = field.ty.clone();
+                    }
+                }
+            }
             Item::Impl(imp) if imp.trait_.is_none() => {
                 let field = match &*imp.self_ty {
                     Type::Path(path) => path
                         .path
                         .segments
                         .last()
-                        .and_then(|seg| fields.get(&seg.ident)),
+                        .and_then(|seg| field_of(&seg.ident)),
                     _ => None,
                 };
-                let Some(field) = field else { continue };
+                let Some(field) = field.filter(|field| field.wrapped) else {
+                    continue;
+                };
+                let ty = &field.ty;
                 for impl_item in &mut imp.items {
                     if let ImplItem::Const(c) = impl_item {
                         if let Expr::Call(call) = &mut c.expr {
                             if let Some(arg) = call.args.first_mut() {
-                                *arg = parse_quote! { #field { 0: #arg } };
+                                *arg = parse_quote! { #ty { 0: #arg } };
                             }
                         }
                     }
                 }
             }
-            Item::Mod(m) => wrap_character_enum_constants(m),
+            Item::Mod(m) => {
+                let inner = ns.push(m.ident.to_string());
+                normalise_newtype_enums_in_mod(m, &inner, fields)
+            }
             _ => {}
         }
     }
