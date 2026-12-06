@@ -725,7 +725,8 @@ impl TypeConversionPolicy {
                 cpp:
                     WholeCppConversion::FromReturnValueToPlacementPtr
                     | WholeCppConversion::FromValueToUniquePtr { .. }
-                    | WholeCppConversion::FromPtrToValue,
+                    | WholeCppConversion::FromPtrToValue
+                    | WholeCppConversion::FromUniquePtrToValue,
                 ..
             } => Some(ty),
             _ => None,

@@ -44,7 +44,7 @@ use crate::{
             function_wrapper::TypeConversionPolicy, FnAnalysis, FnKind, FnPrePhase3, MethodKind,
             PodAndConstructorAnalysis, TraitMethodKind,
         },
-        api::Api,
+        api::{Api, HolderSurface, MapLookup},
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext},
         ConvertErrorFromCpp,
@@ -106,10 +106,55 @@ pub(crate) fn remove_ownership_of_non_destructible_types(
     if non_destructible.is_empty() {
         return apis;
     }
+    // A container may be a friend of a class whose destructor is merely
+    // private, so only a deleted one, or one C++ cannot write, is known to
+    // stop a container's destructor compiling.
+    let never_destroyed: HashMap<QualifiedName, ConvertErrorFromCpp> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Struct {
+                name,
+                analysis: PodAndConstructorAnalysis { constructors, .. },
+                ..
+            } if constructors.destructor_deleted || constructors.undestroyable_member.is_some() => {
+                non_destructible
+                    .get(&name.name)
+                    .map(|why| (name.name.clone(), why.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    let holders = undestroyable_holders(&apis, &never_destroyed);
     log::info!("Types Rust may not own, and why: {non_destructible:?}");
 
     apis.into_iter()
         .map(|mut api| {
+            // A Rust subclass's override, and its trait item, would receive or
+            // hand back such a value in C++ which may not destroy it. A pure
+            // virtual one so withdrawn refuses the subclass, as any other
+            // discarded override of one does.
+            let callback = match &api {
+                Api::RustSubclassFn { details, .. } => undestroyable_value(
+                    details.cpp_impl.return_conversion.iter(),
+                    details.cpp_impl.argument_conversion.iter(),
+                    &non_destructible,
+                    &holders,
+                ),
+                Api::SubclassTraitItem { details, .. } => undestroyable_value(
+                    details.ret_conversion.iter(),
+                    details.param_conversions.iter(),
+                    &non_destructible,
+                    &holders,
+                ),
+                _ => None,
+            };
+            if let Some(err) = callback {
+                return Api::IgnoredItem {
+                    name: api.name_info().clone(),
+                    err,
+                    ctx: None,
+                };
+            }
             if let Api::Function { analysis, .. } = &mut api {
                 // Anything already rejected for some other reason keeps that
                 // reason: it's more specific than ours, and clobbering it
@@ -170,39 +215,12 @@ pub(crate) fn remove_ownership_of_non_destructible_types(
                     // The call in the wrapper is where C++ would destroy the
                     // value, so the wrapper does not compile.
                     FnKind::Function | FnKind::Method { .. } => {
-                        let class = |conversion: &TypeConversionPolicy| match conversion
-                            .value_held()
-                        {
-                            Some(Type::Path(path)) => Some(QualifiedName::from_type_path(path)),
-                            _ => None,
-                        };
-                        let returned = analysis
-                            .ret_conversion
-                            .as_ref()
-                            .and_then(class)
-                            .map(|ty| (ty, true));
-                        let passed = || {
-                            analysis
-                                .param_details
-                                .iter()
-                                .filter_map(|param| class(&param.conversion))
-                                .map(|ty| (ty, false))
-                                .find(|(ty, _)| non_destructible.contains_key(ty))
-                        };
-                        let held = returned
-                            .filter(|(ty, _)| non_destructible.contains_key(ty))
-                            .or_else(passed);
-                        if let Some((ty, returned)) = held {
-                            let why = &non_destructible[&ty];
-                            let err = match why {
-                                ConvertErrorFromCpp::DestructorInaccessible => {
-                                    ConvertErrorFromCpp::ValueOfUndestroyable {
-                                        ty: ty.to_cpp_name(),
-                                        returned,
-                                    }
-                                }
-                                other => other.clone(),
-                            };
+                        if let Some(err) = undestroyable_value(
+                            analysis.ret_conversion.iter(),
+                            analysis.param_details.iter().map(|param| &param.conversion),
+                            &non_destructible,
+                            &holders,
+                        ) {
                             let ctx = function_error_context(analysis);
                             analysis.ignore_reason = Err(ConvertErrorWithContext(err, Some(ctx)));
                         }
@@ -224,5 +242,141 @@ fn function_error_context(analysis: &FnAnalysis) -> ErrorContext {
             make_ident(&analysis.rust_name),
         ),
         _ => ErrorContext::new_for_item(make_ident(&analysis.rust_name)),
+    }
+}
+
+/// Why a function returning one of `returned`, or taking one of `passed`,
+/// cannot be called from the code autocxx generates: one of them holds by
+/// value a class `non_destructible` names, or a pair, standard container or
+/// map `holders` names, which C++ destroys where the call is made.
+fn undestroyable_value<'a>(
+    mut returned: impl Iterator<Item = &'a TypeConversionPolicy>,
+    mut passed: impl Iterator<Item = &'a TypeConversionPolicy>,
+    non_destructible: &HashMap<QualifiedName, ConvertErrorFromCpp>,
+    holders: &HashMap<QualifiedName, UndestroyableHolder>,
+) -> Option<ConvertErrorFromCpp> {
+    let held = |conversion: &TypeConversionPolicy| match conversion.value_held() {
+        Some(Type::Path(path)) => Some(QualifiedName::from_type_path(path))
+            .filter(|ty| non_destructible.contains_key(ty) || holders.contains_key(ty)),
+        _ => None,
+    };
+    let (ty, returned) = returned
+        .find_map(held)
+        .map(|ty| (ty, true))
+        .or_else(|| passed.find_map(held).map(|ty| (ty, false)))?;
+    if let Some(holder) = holders.get(&ty) {
+        return Some(ConvertErrorFromCpp::ValueHoldingUndestroyable {
+            ty: holder.cpp.clone(),
+            part: holder.part.clone(),
+            returned,
+        });
+    }
+    Some(match &non_destructible[&ty] {
+        ConvertErrorFromCpp::DestructorInaccessible => ConvertErrorFromCpp::ValueOfUndestroyable {
+            ty: ty.to_cpp_name(),
+            returned,
+        },
+        other => other.clone(),
+    })
+}
+
+/// A pair, standard container or map holding by value a class C++ gives no
+/// destructor anyone may call.
+struct UndestroyableHolder {
+    /// Its C++ spelling.
+    cpp: String,
+    /// The C++ spelling of the class it holds which C++ may not destroy.
+    part: String,
+}
+
+/// A holder's name, its C++ spelling and each class it holds by value with
+/// that class's C++ spelling.
+type HeldParts = (QualifiedName, String, Vec<(QualifiedName, String)>);
+
+/// Each pair, standard container and map which holds by value, directly or
+/// through another of them, a class `never_destroyed` names: what the
+/// element, member, key and mapped class analyses found it holds. Nothing is
+/// inferred for any other template from its arguments.
+fn undestroyable_holders(
+    apis: &ApiVec<FnPrePhase3>,
+    never_destroyed: &HashMap<QualifiedName, ConvertErrorFromCpp>,
+) -> HashMap<QualifiedName, UndestroyableHolder> {
+    let held: Vec<HeldParts> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::ConcreteType {
+                name,
+                cpp_definition,
+                std_container,
+                holder_surface,
+                ..
+            } => {
+                let mut parts: Vec<(QualifiedName, String)> = std_container
+                    .iter()
+                    .flat_map(|facts| facts.parts.iter())
+                    .filter_map(|part| part.as_ref().ok())
+                    .filter_map(|part| match &**part.ty {
+                        Type::Path(path) if path.qself.is_none() => {
+                            Some((QualifiedName::from_type_path(path), part.cpp.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(HolderSurface::Map { lookup, .. }) = holder_surface {
+                    let mut lookup = lookup;
+                    if let MapLookup::KeyUnsettled {
+                        key,
+                        key_cpp,
+                        lookup: typed,
+                        ..
+                    } = lookup
+                    {
+                        parts.push((key.clone(), key_cpp.clone()));
+                        lookup = typed;
+                    }
+                    if let MapLookup::Typed {
+                        value_class: Some(class),
+                        value_cpp,
+                        ..
+                    } = lookup
+                    {
+                        parts.push((class.clone(), value_cpp.clone()));
+                    }
+                }
+                Some((name.name.clone(), cpp_definition.clone(), parts))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut holders: HashMap<QualifiedName, UndestroyableHolder> = HashMap::new();
+    // To a fixed point: a holder of a holder is one too.
+    loop {
+        let found: Vec<_> = held
+            .iter()
+            .filter(|(name, ..)| !holders.contains_key(name))
+            .filter_map(|(name, cpp, parts)| {
+                parts
+                    .iter()
+                    .find(|(part, _)| {
+                        never_destroyed.contains_key(part) || holders.contains_key(part)
+                    })
+                    .map(|(part, part_cpp)| {
+                        let part = holders
+                            .get(part)
+                            .map_or_else(|| part_cpp.clone(), |holder| holder.part.clone());
+                        (
+                            name.clone(),
+                            UndestroyableHolder {
+                                cpp: cpp.clone(),
+                                part,
+                            },
+                        )
+                    })
+            })
+            .collect();
+        if found.is_empty() {
+            return holders;
+        }
+        holders.extend(found);
     }
 }
