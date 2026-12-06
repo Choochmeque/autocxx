@@ -1733,6 +1733,9 @@ pub(crate) struct FuncToConvert {
     /// conversion function alike, so this is what tells one from another.
     /// `None` for every other function.
     pub(crate) conversion_target: Option<ConversionTarget>,
+    /// Whether this is a call operator, which bindgen names `operator_call`
+    /// for want of an identifier to name it by.
+    pub(crate) is_call_operator: bool,
 }
 
 /// The type a conversion function converts to, as C++ spells it.

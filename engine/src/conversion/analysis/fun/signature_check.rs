@@ -27,7 +27,8 @@ use crate::conversion::type_helpers::extract_pinned_mutable_reference_type;
 use crate::types::{Namespace, QualifiedName};
 use crate::vendored_bindgen::callbacks::{Explicitness, Visibility as CppVisibility};
 
-use super::{ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
+use super::{conversion_names, ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
+use crate::parse_callbacks::CALL_OPERATOR;
 
 /// The checks for one function.
 #[derive(Clone, Debug)]
@@ -153,17 +154,27 @@ pub(super) fn bindgen_declaration_counts<'a>(
         if !matches!(fun.provenance, Provenance::Bindgen) {
             continue;
         }
-        let Some(cpp_name) = name.cpp_name_if_present() else {
+        if name.cpp_name_if_present().is_none() {
             continue;
-        };
+        }
         *counts
-            .entry((
-                declaration_scope(name, fun),
-                cpp_name.for_validation().to_string(),
-            ))
+            .entry((declaration_scope(name, fun), member_key(name, fun)))
             .or_default() += 1;
     }
     counts
+}
+
+/// The C++ name a member is declared under, as counting, hiding and overload
+/// sets go by it. bindgen names a call operator `operator_call` and every
+/// conversion function `operator_conversion`, either of which a member may
+/// really be called; this is `operator()`, and `operator` and the canonical
+/// target type, instead.
+pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
+    match &fun.conversion_target {
+        Some(target) => format!("operator {}", conversion_names::compact(&target.canonical)),
+        None if fun.is_call_operator => CALL_OPERATOR.to_string(),
+        None => name.cpp_name().to_string_for_cpp_generation().to_string(),
+    }
 }
 
 /// Where `fun` is declared, as [`bindgen_declaration_counts`] keys it.
