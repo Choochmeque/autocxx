@@ -32634,6 +32634,54 @@ fn test_volatile_class_member_with_const_volatile_copy_constructor_keeps_the_cop
     run_test("", hdr, rs, &["Outer", "Inner"], &[]);
 }
 
+/// A member whose type autocxx cannot convert - `std::vector` of
+/// `std::unique_ptr`, which `CxxVector` cannot hold - is still a member, and
+/// `std::vector` has no copy constructor autocxx may rely on: its copy is
+/// declared whatever the element, so the C++ copy assertion cannot catch it.
+#[test]
+fn test_unconverted_vector_member_withholds_the_copy() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <vector>
+        struct Owner {
+            std::vector<std::unique_ptr<uint32_t>> items;
+            uint32_t n = 7;
+        };
+    "};
+    let rs = quote! {
+        static_assertions::assert_not_impl_any!(ffi::Owner: moveit::CopyNew);
+        static_assertions::assert_impl_all!(ffi::Owner: moveit::MoveNew);
+        let owner = ffi::Owner::new().within_unique_ptr();
+        assert_eq!(owner.n(), 7);
+    };
+    run_test("", hdr, rs, &["Owner"], &[]);
+}
+
+/// `std::vector<std::shared_ptr<T>>` does not convert either, and is
+/// copyable: the class holding one keeps its copy constructor.
+#[test]
+fn test_unconverted_vector_of_shared_ptr_member_keeps_the_copy() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <vector>
+        struct Owner {
+            Owner() : shared(2, std::make_shared<uint32_t>(1)) {}
+            ~Owner() {}
+            std::vector<std::shared_ptr<uint32_t>> shared;
+            uint32_t n = 7;
+        };
+    "};
+    let rs = quote! {
+        static_assertions::assert_impl_all!(ffi::Owner: moveit::CopyNew);
+        let owner = ffi::Owner::new().within_unique_ptr();
+        moveit! { let copied = autocxx::moveit::new::copy(&*owner); }
+        assert_eq!(copied.n(), 7);
+    };
+    run_test("", hdr, rs, &["Owner"], &[]);
+}
+
 /// Why the move goes even where the copy is rescued, which is not obvious: C++
 /// deletes the enclosing move constructor, and a defaulted move constructor
 /// defined as deleted is excluded from overload resolution
