@@ -327,7 +327,9 @@ nor one whose signature is beyond what a closure can take. Only those members
 are lost; the rest of the enclosing class is generated as usual.
 
 A plain function pointer parameter is passed a Rust function or a closure
-which captures nothing: see [function pointers](rust_calls.md#function-pointers).
+which captures nothing, and one returned arrives as an
+`Option<unsafe extern "C" fn(..)>`: see
+[function pointers](rust_calls.md#function-pointers).
 A *struct field* of function pointer type is data whose layout `autocxx`
 copies, so a struct holding one can be POD, and Rust can put one of its own
 `extern "C"` functions there for C++ to call.

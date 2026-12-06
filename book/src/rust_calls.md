@@ -239,6 +239,7 @@ signature rules:
 | Passed | a closure, `impl Fn(A...) -> R + Send + Sync + 'static` | the same, but it must capture nothing: a function or a non-capturing closure |
 | Second entry point, `name_fn` | a function value C++ made, by reference | an `Option<unsafe extern "C" fn(A...) -> R>`, `None` for null; always `unsafe` |
 | Arguments and return | as [below](#closures-as-stdfunction) | the same, but no plain `char` by value and, in this release, no references |
+| Returned by C++ | a function value with a `call` method returning a `Result` | an `Option<unsafe extern "C" fn(A...) -> R>`, called with `unsafe` |
 | `noexcept` | refused | part of the type, and kept |
 | A closure returning a raw pointer | makes the call `unsafe` | makes the call `unsafe` |
 | A panic in the closure | aborts the process | aborts the process |
@@ -537,11 +538,60 @@ note saying which part is the problem:
   128-bit integers, `char16_t`, `char32_t`, `wchar_t` and an enum which
   [keeps the checks](cpp_types.md#enums-which-keep-the-checks).
 
-The parameter itself is refused where it is a reference to a function,
+The parameter or return is refused where it is a reference to a function,
 which a `None` could not be passed as, or a pointer to member function,
 which needs an object to call and is not a plain function pointer. A pointer
 or reference to a function pointer, or an array of them, is not a callback
 parameter and stays refused.
+
+A function pointer C++ returns by value reaches Rust as that same
+`Option<unsafe extern "C" fn(A...) -> R>`, `None` for null, under the
+function's own name. Given
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+typedef int32_t (*Transform)(int32_t);
+inline int32_t cpp_double(int32_t v) { return v * 2; }
+inline Transform pick(bool doubling) { return doubling ? &cpp_double : nullptr; }
+inline int32_t apply(Transform t, int32_t v) { return t ? t(v) : -1; }
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("pick")
+    generate!("apply")
+}
+
+fn main() {
+    let f = ffi::pick(true);
+    assert_eq!(unsafe { f.unwrap()(4) }, 8);
+    assert!(ffi::pick(false).is_none());
+    // Handed back to C++ as it is.
+    assert_eq!(unsafe { ffi::apply_fn(f, 5) }, 10);
+}
+}
+)
+```
+
+Calling it is an `unsafe` call of your own: Rust calls the C++ function
+directly, so it must be valid to call with those arguments, and a C++
+exception thrown through it is undefined behaviour, as it is for any
+`extern "C"` function. [`throws!`](exceptions.md) on the function which
+returned the pointer covers only obtaining it. Where the call may throw,
+call it from C++ instead, or take a `std::function`, whose `call` catches.
+
+A function returning a function pointer written out in its declaration,
+`int32_t (*pick(bool))(int32_t)`, is bound only where it has no more
+parameters than the returned function type, and a non-static method doing so is not:
+the bindings generator reads that function type with the parameters of the
+function returning it, a method's receiver included, so the signature it
+gives cannot be trusted otherwise. Name the type with a `typedef` or `using`
+alias and it is bound.
 
 The C++ side receives the pointer cast to the exact type the parameter
 declares, `noexcept` included, so a function overloaded on a function
