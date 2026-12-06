@@ -3544,6 +3544,129 @@ fn test_map_identity_custom_comparator_binds() {
     );
 }
 
+/// An allocator class of the header's own for the map's value type, in a
+/// family of allocator templates each of which converts from every other.
+const PAIR_ALLOC: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <type_traits>
+    #include <utility>
+    struct PairAlloc;
+    template <class T> struct FxAlloc {
+        using value_type = T;
+        template <class U> struct rebind {
+            using other = typename std::conditional<std::is_same<U, std::pair<const int, int>>::value,
+                                                    PairAlloc, FxAlloc<U>>::type;
+        };
+        FxAlloc() noexcept {}
+        template <class U> FxAlloc(const FxAlloc<U>&) noexcept {}
+        T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+        void deallocate(T* p, std::size_t n) noexcept { std::allocator<T>().deallocate(p, n); }
+    };
+    template <class T, class U> bool operator==(const FxAlloc<T>&, const FxAlloc<U>&) noexcept { return true; }
+    template <class T, class U> bool operator!=(const FxAlloc<T>&, const FxAlloc<U>&) noexcept { return false; }
+    struct PairAlloc : FxAlloc<std::pair<const int, int>> {
+        PairAlloc() noexcept {}
+        template <class U> PairAlloc(const FxAlloc<U>&) noexcept {}
+    };
+"};
+
+/// The stubs of a map whose allocator is the class `PairAlloc`: inserting and
+/// erasing run its code, and `new` default-constructs it.
+fn pair_alloc_stubs() -> Vec<autocxx_integration_tests::CodeChecker> {
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = ["try_insert", "insert_or_assign", "erase"]
+        .into_iter()
+        .map(|method| {
+            Box::new(MapStubWithheld(
+                method,
+                "the allocator `PairAlloc` is not std::allocator of the map's value type; inserting and erasing allocate, construct and destroy entries through it, which runs code autocxx cannot see, so try_insert, insert_or_assign and erase are generated only for the default allocator",
+            )) as autocxx_integration_tests::CodeChecker
+        })
+        .collect();
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "the allocator `PairAlloc` is not the standard library's default",
+    )));
+    checks
+}
+
+/// A `std::map` whose allocator is a class of the header's own binds with
+/// `len`, `is_empty`, `get`, `index_mut` and `iter`; the methods inserting
+/// and erasing are stubs naming the allocator.
+#[test]
+fn test_map_with_an_allocator_class_withholds_insertion_and_erase() {
+    let hdr = format!(
+        "{PAIR_ALLOC}{}",
+        indoc! {"
+            #include <map>
+            using Pooled = std::map<int, int, std::less<int>, PairAlloc>;
+            inline std::unique_ptr<Pooled> pooled() {
+                std::unique_ptr<Pooled> m(new Pooled());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline int value_of(const Pooled& m, int key) { return m.at(key); }
+        "}
+    );
+    run_map_test(
+        &hdr,
+        &["pooled", "value_of"],
+        quote! {
+            let mut m = ffi::pooled();
+            assert_eq!(m.len(), 2);
+            assert!(!m.is_empty());
+            assert_eq!(*m.get(&autocxx::c_int(2)).unwrap(), autocxx::c_int(20));
+            assert!(m.get(&autocxx::c_int(3)).is_none());
+            *m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(11);
+            assert_eq!(ffi::value_of(&m, autocxx::c_int(1)), autocxx::c_int(11));
+            let keys: Vec<i32> = m.iter().map(|(key, _)| key.0).collect();
+            assert_eq!(keys, vec![1, 2]);
+        },
+        &["typedef std::map<int, int, std::less<int>, PairAlloc> "],
+        pair_alloc_stubs,
+    );
+}
+
+/// A `std::unordered_map` whose allocator is a class of the header's own
+/// binds as the `std::map` does.
+#[test]
+fn test_unordered_map_with_an_allocator_class_withholds_insertion_and_erase() {
+    let hdr = format!(
+        "{PAIR_ALLOC}{}",
+        indoc! {"
+            #include <unordered_map>
+            using Pooled = std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, PairAlloc>;
+            inline std::unique_ptr<Pooled> pooled() {
+                std::unique_ptr<Pooled> m(new Pooled());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline int value_of(const Pooled& m, int key) { return m.at(key); }
+        "}
+    );
+    run_unordered_map_test(
+        "",
+        &hdr,
+        &["pooled", "value_of"],
+        quote! {
+            let mut m = ffi::pooled();
+            assert_eq!(m.len(), 2);
+            assert_eq!(*m.get(&autocxx::c_int(2)).unwrap(), autocxx::c_int(20));
+            assert!(m.get(&autocxx::c_int(3)).is_none());
+            *m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(11);
+            assert_eq!(ffi::value_of(&m, autocxx::c_int(1)), autocxx::c_int(11));
+            let sum: i32 = m.iter().map(|(_, value)| value.0).sum();
+            assert_eq!(sum, 31);
+        },
+        &["typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, PairAlloc> "],
+        pair_alloc_stubs,
+    );
+}
+
 /// A `std::map` ordered by `std::greater`, `std::less_equal` or
 /// `std::greater_equal`, over the key or transparent, binds as one ordered by
 /// a comparator class of the header's own: `iter`, `len` and `is_empty`, which
