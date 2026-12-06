@@ -59738,6 +59738,62 @@ fn test_closure_through_call_operators() {
     );
 }
 
+/// Overloads taking `std::function`s of different signatures, or differing
+/// in another parameter, each take a closure under their own name: free
+/// functions, methods and static methods. A constructor whose `std::function`
+/// parameter has a default argument takes one too.
+#[test]
+fn test_closure_overloads_and_default_arguments() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace ov {
+        inline int32_t pick(std::function<int32_t(int32_t)> f) { return f(1); }
+        inline int32_t pick(std::function<int32_t(int32_t, int32_t)> f) { return f(2, 3); }
+        inline int32_t pick(std::function<int32_t(int32_t)> f, int32_t v) { return f(v); }
+        class Picker {
+        public:
+            Picker() {}
+            int32_t pick(std::function<int32_t(int32_t)> f) const { return f(4); }
+            int32_t pick(std::function<int32_t(int32_t, int32_t)> f) const { return f(5, 6); }
+            static int32_t choose(std::function<int32_t()> f) { return f(); }
+            static int32_t choose(std::function<int32_t()> f, int32_t v) { return f() + v; }
+        };
+        class Defaulted {
+        public:
+            explicit Defaulted(int32_t a, std::function<int32_t()> f = {}) : a_(a), f_(std::move(f)) {}
+            int32_t get() const { return f_ ? a_ + f_() : a_; }
+        private:
+            int32_t a_;
+            std::function<int32_t()> f_;
+        };
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ov::pick(|v| v + 10), 11);
+        assert_eq!(ffi::ov::pick1(|a, b| a * b), 6);
+        assert_eq!(ffi::ov::pick2(|v| v * 3, 7), 21);
+        let p = ffi::ov::Picker::new().within_unique_ptr();
+        assert_eq!(p.pick(|v| v + 1), 5);
+        assert_eq!(p.pick1(|a, b| a + b), 11);
+        assert_eq!(ffi::ov::Picker::choose(|| 2), 2);
+        assert_eq!(ffi::ov::Picker::choose1(|| 2, 3), 5);
+        let d = ffi::ov::Defaulted::new(1, || 41).within_unique_ptr();
+        assert_eq!(d.get(), 42);
+    };
+    for modifier in [None, Some(Box::new(ForceWrapperGeneration) as BuilderModifier)] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            directives_from_lists(&["ov::pick", "ov::Picker", "ov::Defaulted"], &[], None),
+            modifier,
+            None,
+            None,
+        );
+    }
+}
+
 /// Helpers the closure tests share.
 fn closure_test_helpers() -> TokenStream {
     quote! {
