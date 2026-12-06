@@ -129,6 +129,8 @@ pub(crate) struct FunctionPointerFacts {
     pub(crate) canonical: String,
     /// The type as written, for messages and documentation.
     pub(crate) written: String,
+    /// bindgen's function type, with every alias resolved.
+    pub(crate) function: Type,
     /// The canonical C++ spelling of the return type and of each parameter
     /// type.
     pub(crate) cpp_return: String,
@@ -308,10 +310,21 @@ impl Display for UnsupportedSignature {
                 "the function type takes or returns another instantiation over a function \
                  type or a function pointer, or a pointer to either"
             ),
-            Self::ClassByValueParameter(i) => {
-                write!(f, "parameter {} takes a class or enum by value", i + 1)
-            }
-            Self::ClassByValueReturn => write!(f, "it returns a class or enum by value"),
+            Self::ClassByValueParameter(i) => write!(
+                f,
+                "parameter {} takes a class or enum by value, and only an enum which holds \
+                 every value of its type crosses that way: a class may be passed differently \
+                 by a C caller and a C++ one, by invisible reference where it is not trivially \
+                 copyable and on Windows even where it is, if it has a constructor or a base",
+                i + 1
+            ),
+            Self::ClassByValueReturn => write!(
+                f,
+                "it returns a class or enum by value, and only an enum which holds every value \
+                 of its type crosses that way: a class may be returned differently to a C \
+                 caller and a C++ one, through a hidden pointer where it is not trivially \
+                 copyable and on Windows even where it is, if it has a constructor or a base"
+            ),
             Self::ReferenceReturn => write!(f, "it returns a reference"),
             Self::MutableReferenceParameter(i) => {
                 write!(f, "parameter {} is a non-const reference", i + 1)
@@ -694,6 +707,9 @@ pub(crate) fn read_and_strip_function_signatures(
         let qualifiers = &qualifiers;
         let mut function = function.clone();
         ResolveAliases(&strip.aliases).visit_type_mut(&mut function);
+        if let Some(pointer) = &mut found.signature.pointer {
+            pointer.function = function.clone();
+        }
         found.signature.shape =
             shape_with_facts(qualifiers, &function, found.signature.pointer.as_ref());
     }
@@ -868,6 +884,7 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
             kind,
             noexcept,
             noexcept_false: false,
+            function: function.clone(),
             canonical,
             written,
             cpp_return,
