@@ -65555,7 +65555,6 @@ fn test_function_pointer_refusals() {
         inline void returns_char(char (*f)()) { (void)f; }
         inline void class_by_value(void (*f)(Item)) { (void)f; }
         inline void returns_class(Item (*f)()) { (void)f; }
-        inline void reference_inside(void (*f)(const Item&)) { (void)f; }
         }
     "};
     for (function, expected) in [
@@ -65585,11 +65584,96 @@ fn test_function_pointer_refusals() {
             "parameter 1 takes a class or enum by value",
         ),
         ("rf::returns_class", "it returns a class or enum by value"),
-        ("rf::reference_inside", "parameter 1 is a C++ reference"),
     ] {
         run_test_expect_fail_with_errors_ex(
             "",
             hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// The C++ side of the tests of references in a callback's signature.
+const FNPTR_REFERENCE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    namespace cr {
+    struct Item {
+        int32_t v;
+    };
+    inline int32_t by_const_ref(int32_t (*cb)(const Item&, const int32_t&)) {
+        Item i{4};
+        int32_t k = 3;
+        return cb(i, k);
+    }
+    inline int32_t by_mut_ref(void (*cb)(Item&, int32_t&)) {
+        Item i{4};
+        int32_t k = 3;
+        cb(i, k);
+        return i.v + k;
+    }
+    inline int32_t by_string(int32_t (*cb)(const std::string&)) { return cb(std::string(\"abc\")); }
+    inline void rvalue(void (*cb)(Item&&)) { (void)cb; }
+    inline void returns_reference(const Item& (*cb)()) { (void)cb; }
+    }
+"};
+
+/// A `const` reference in a callback's signature reaches a closure as `&T`
+/// and the raw form as `*const T`; a non-`const` one only the raw form
+/// takes, as `*mut T`. Either is never null and valid for the call only.
+#[test]
+fn test_function_pointer_references_in_callbacks() {
+    let rs = quote! {
+        assert_eq!(ffi::cr::by_const_ref(|item, k| item.v() + *k), 7);
+        assert_eq!(ffi::cr::by_string(|s| s.len() as i32), 3);
+        unsafe extern "C" fn read(item: *const ffi::cr::Item, k: *const i32) -> i32 {
+            unsafe { (*item).v() * *k }
+        }
+        assert_eq!(unsafe { ffi::cr::by_const_ref_fn(Some(read)) }, 12);
+        unsafe extern "C" fn write(_item: *mut ffi::cr::Item, k: *mut i32) {
+            unsafe { *k = 10 };
+        }
+        assert_eq!(unsafe { ffi::cr::by_mut_ref_fn(Some(write)) }, 14);
+    };
+    run_test(
+        "",
+        FNPTR_REFERENCE_HDR,
+        rs,
+        &[
+            "cr::by_const_ref",
+            "cr::by_mut_ref",
+            "cr::by_string",
+            "cr::Item",
+        ],
+        &[],
+    );
+}
+
+/// A closure cannot take a non-`const` reference, so only the raw entry
+/// point of a function whose callback takes one is generated; rvalue
+/// references and returned references stay refused.
+#[test]
+fn test_function_pointer_reference_refusals() {
+    run_test_expect_fail_with_errors_ex(
+        "",
+        FNPTR_REFERENCE_HDR,
+        quote! {
+            ffi::cr::by_mut_ref(|_, _| {});
+        },
+        directives_from_lists(&["cr::by_mut_ref", "cr::Item"], &[], None),
+        None,
+        &["expected function, found `by_mut_ref`"],
+    );
+    for (function, expected) in [
+        ("cr::rvalue", "parameter 1 is an rvalue reference"),
+        ("cr::returns_reference", "it returns a reference"),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            FNPTR_REFERENCE_HDR,
             quote! {},
             directives_from_lists(&[function], &[], None),
             None,
