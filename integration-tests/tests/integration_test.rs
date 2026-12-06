@@ -65833,6 +65833,66 @@ fn test_pod_function_pointer_fields_are_checked() {
     );
 }
 
+/// A function pointer from C++ is called safely by making a function value of
+/// it: `call` catches what it throws, and the value is the one a
+/// `std::function` of that signature is, so it is passed on to one too.
+#[test]
+fn test_function_pointer_into_function_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        #include <stdexcept>
+        namespace sc {
+        typedef int32_t (*Transform)(int32_t);
+        inline int32_t cpp_double(int32_t v) { return v * 2; }
+        inline int32_t cpp_checked(int32_t v) {
+            if (v < 0) {
+                throw std::runtime_error(\"negative\");
+            }
+            return v;
+        }
+        inline Transform pick(bool checked) { return checked ? &cpp_checked : &cpp_double; }
+        inline int32_t apply_function(std::function<int32_t(int32_t)> f, int32_t v) { return f(v); }
+        typedef bool (*Predicate)(int64_t);
+        inline bool cpp_positive(int64_t v) { return v > 0; }
+        inline Predicate predicate() { return &cpp_positive; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let checked = unsafe {
+                ffi::Transformer::from_function_pointer(ffi::sc::pick(true).unwrap())
+            };
+            assert_eq!(checked.call(2).unwrap(), 2);
+            assert!(checked.call(-1).is_err());
+            assert!(!checked.is_empty());
+            assert_eq!(ffi::sc::apply_function_fn(&checked, 3).unwrap(), 3);
+            let doubling = unsafe {
+                ffi::Transformer::from_function_pointer(ffi::sc::pick(false).unwrap())
+            };
+            assert_eq!(doubling.call(4).unwrap(), 8);
+            // A signature no std::function in the header has.
+            let positive = unsafe {
+                ffi::Positive::from_function_pointer(ffi::sc::predicate().unwrap())
+            };
+            assert!(positive.call(1).unwrap());
+        },
+        directives_from_lists(
+            &["sc::pick", "sc::apply_function", "sc::predicate"],
+            &[],
+            Some(quote! {
+                concrete!("std::function<int32_t(int32_t)>", Transformer)
+                concrete!("std::function<bool(int64_t)>", Positive)
+            }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
 /// The C++ side of the function pointer return tests.
 const FNPTR_RETURN_HDR: &str = indoc! {"
     #include <cstdint>
