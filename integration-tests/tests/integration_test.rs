@@ -5120,13 +5120,13 @@ fn test_map_identity_map_of_maps_by_value_return_binds() {
                     "() -> UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
                 ]),
                 Box::new(CppLineCount(
-                    &[">(new std_map_int_std_map_", "(nested()))"],
+                    &[">(new std_map_int_std_map_", "(::nested()))"],
                     1,
                 )),
                 Box::new(CppLineCount(
                     &[
                         ">(new std_unordered_map_int_std_map_",
-                        "(unordered_nested()))",
+                        "(::unordered_nested()))",
                     ],
                     1,
                 )),
@@ -5181,13 +5181,13 @@ fn test_map_identity_map_of_maps_by_value_return_under_throws() {
             "-> Result < UniquePtr < std_unordered_map_int_std_map_int_int".to_string(),
         ]));
         checks.push(Box::new(CppLineCount(
-            &[">(new std_map_int_std_map_", "(build(arg0)))"],
+            &[">(new std_map_int_std_map_", "(::build(arg0)))"],
             1,
         )));
         checks.push(Box::new(CppLineCount(
             &[
                 ">(new std_unordered_map_int_std_map_",
-                "(build_unordered(arg0)))",
+                "(::build_unordered(arg0)))",
             ],
             1,
         )));
@@ -6560,7 +6560,7 @@ fn test_map_identity_by_value_return_binds() {
                 make_string_finder(vec![
                     "() -> UniquePtr < std_map_std_basic_string_char".to_string(),
                 ]),
-                Box::new(CppLineCount(&["std::unique_ptr<std_map_", ">(new std_map_", "(settings()))"], 1)),
+                Box::new(CppLineCount(&["std::unique_ptr<std_map_", ">(new std_map_", "(::settings()))"], 1)),
                 Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
             ]
         },
@@ -6625,7 +6625,7 @@ fn test_map_identity_by_value_return_from_function_and_method_is_usable() {
                     format!("pub fn snapshot (self : & output :: Holder) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
                     format!("pub fn take (self : :: core :: pin :: Pin < & mut output :: Holder >) -> cxx :: UniquePtr < output :: {MAP_INT_INT} >"),
                 ]),
-                Box::new(CppLineCount(&[">(new std_map_", "(make_pairs()))"], 1)),
+                Box::new(CppLineCount(&[">(new std_map_", "(::make_pairs()))"], 1)),
                 Box::new(CppLineCount(&[">(new std_map_", "snapshot()))"], 1)),
                 Box::new(CppLineCount(&[">(new std_map_", "take()))"], 1)),
                 Box::new(CppMatcher::new(&[], &["std::make_unique<std_map_"])),
@@ -6749,7 +6749,7 @@ fn test_map_identity_by_value_return_under_throws() {
             "-> Result < UniquePtr < std_map_int_Tracked".to_string(),
         ]));
         checks.push(Box::new(CppLineCount(
-            &[">(new std_map_int_Tracked", "(build(arg0)))"],
+            &[">(new std_map_int_Tracked", "(::build(arg0)))"],
             1,
         )));
         run_test_ex(
@@ -6836,11 +6836,11 @@ fn test_map_identity_by_value_return_leaves_other_unique_ptr_returns_alone() {
         || {
             vec![
                 Box::new(CppLineCount(
-                    &["return std::make_unique<std::string>(name());"],
+                    &["return std::make_unique<std::string>(::name());"],
                     1,
                 )),
-                Box::new(CppLineCount(&["std::make_unique<", "(boxed());"], 1)),
-                Box::new(CppLineCount(&[">(new std_map_", "(pairs()))"], 1)),
+                Box::new(CppLineCount(&["std::make_unique<", "(::boxed());"], 1)),
+                Box::new(CppLineCount(&[">(new std_map_", "(::pairs()))"], 1)),
                 Box::new(CppLineCount(&["(new ", "name()"], 0)),
                 Box::new(CppLineCount(&["(new ", "boxed()"], 0)),
             ]
@@ -16668,7 +16668,7 @@ fn test_unordered_map_identity_by_value_return_binds() {
                 make_string_finder(vec![
                     "() -> UniquePtr < std_unordered_map_std_basic_string_char".to_string(),
                 ]),
-                Box::new(CppLineCount(&["std::unique_ptr<std_unordered_map_", ">(new std_unordered_map_", "(settings()))"], 1)),
+                Box::new(CppLineCount(&["std::unique_ptr<std_unordered_map_", ">(new std_unordered_map_", "(::settings()))"], 1)),
                 Box::new(CppMatcher::new(&[], &["std::make_unique<std_unordered_map_"])),
             ]
         },
@@ -16728,7 +16728,7 @@ fn test_unordered_map_identity_by_value_return_from_function_and_method_is_usabl
         || {
             vec![
                 Box::new(CppLineCount(
-                    &[">(new std_unordered_map_", "(make_pairs()))"],
+                    &[">(new std_unordered_map_", "(::make_pairs()))"],
                     1,
                 )),
                 Box::new(CppLineCount(
@@ -44593,6 +44593,46 @@ fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
                     "std::remove_reference_t could not be generated because".to_string(),
                 ]),
             ])),
+            None,
+        );
+    }
+}
+
+/// A function at global scope is called by its qualified name from the
+/// wrapper autocxx writes around it, as cxx calls one it binds directly, so
+/// argument-dependent lookup does not add a template from the argument's
+/// namespace whose signature does not compile for it.
+#[test]
+fn test_wrapper_call_of_a_global_function_is_qualified() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace lib {
+        struct Thing { uint32_t v; };
+        template <typename T> struct Rejects {
+            static_assert(sizeof(T) == 0, \"lib::process is not for this type\");
+            using type = int;
+        };
+        template <typename T, typename = typename Rejects<T>::type>
+        uint32_t process(T&) { return 0; }
+        }
+        inline uint32_t process(lib::Thing& t) { return t.v; }
+        inline lib::Thing make() { return lib::Thing{5}; }
+    "};
+    let rs = quote! {
+        let mut thing = ffi::make();
+        assert_eq!(ffi::process(std::pin::Pin::new(&mut thing)), 5);
+    };
+    for builder_modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
+        run_test_ex(
+            "",
+            hdr,
+            rs.clone(),
+            directives_from_lists(&["process", "make"], &["lib::Thing"], None),
+            builder_modifier,
+            None,
             None,
         );
     }
@@ -78433,7 +78473,7 @@ fn test_instantiation_returned_by_value_is_owned() {
         ),
         None,
         Some(Box::new(CppMatcher::new(
-            &["return std::unique_ptr<std_list_Item_std_allocator_Item_AutocxxConcrete>(new std_list_Item_std_allocator_Item_AutocxxConcrete(make_list()))"],
+            &["return std::unique_ptr<std_list_Item_std_allocator_Item_AutocxxConcrete>(new std_list_Item_std_allocator_Item_AutocxxConcrete(::make_list()))"],
             &["make_unique<std_list_Item"],
         ))),
         None,
