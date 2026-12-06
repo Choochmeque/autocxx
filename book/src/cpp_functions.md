@@ -209,6 +209,21 @@ fn main() {
 
 `autocxx` doesn't yet support default parameters.
 
+Each binding of an overload calls the declaration it was made from, even
+where a call by name could not tell two apart: `foo(uint32_t)` beside
+`foo(uint32_t, uint32_t = 0)`, whose default argument lets a one-argument call
+match both, or `foo(X)` beside `foo(const X&)`. The C++ `autocxx` generates for
+it calls through a pointer typed with that declaration, which selects exactly
+that overload; a virtual member still dispatches to its override. A
+declaration is called by name where `autocxx` cannot write its type out
+exactly, where it has a calling convention other than the default and where
+`consteval` or an attribute such as `pass_object_size` forbids taking the
+address of one of its name. So is a constructor, which has no address to select it by. Where such a
+call cannot tell two declarations apart, because the other takes the same
+parameters followed by ones with default arguments, as `T(uint32_t)` beside
+`T(uint32_t, uint32_t = 0)` does, the shorter one is left out with a note
+naming the other, which binds and is called with every argument written out.
+
 It's fairly likely we'll change the model here in the future, such that
 we can pass tuples of different parameter types into a single function
 implementation.
