@@ -59,6 +59,12 @@ pub(super) enum SpecialMemberFound {
 }
 
 impl SpecialMemberFound {
+    /// Whether nobody may call it: for a destructor, which every class has,
+    /// one C++ deleted.
+    pub(super) fn is_deleted(&self) -> bool {
+        matches!(self, Self::NotPresent)
+    }
+
     /// Returns whether code outside of subclasses can call this special member function.
     pub fn callable_any(&self) -> bool {
         matches!(self, Self::Explicit(CppVisibility::Public) | Self::Implicit)

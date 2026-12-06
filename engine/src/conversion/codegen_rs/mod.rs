@@ -22,7 +22,7 @@ use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerSize, IterableEntry, IterableOrigin, Iterables,
     KeyedShim, MutatorShims, PairAccessors,
 };
-use crate::conversion::std_containers::{Mutator, Operand};
+use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -1787,6 +1787,7 @@ impl<'a> RsCodeGenerator<'a> {
                 incomplete_argument,
                 provenance,
                 cpp_definition,
+                std_container,
                 ..
             } => {
                 // A template instantiation built on a type this header only
@@ -1819,6 +1820,20 @@ impl<'a> RsCodeGenerator<'a> {
                         argument.to_cpp_name(),
                     )));
                 }
+                // cxx's smart pointer support destroys one, which C++ refuses
+                // to compile.
+                let no_destructor = match std_container.as_ref().map(|facts| &facts.destruction) {
+                    Some(Some(Err(Withheld::NoDestructor(ty, why)))) => Some((ty, why)),
+                    _ => None,
+                };
+                if let Some((ty, why)) = no_destructor {
+                    doc_attrs.extend(make_doc_attrs(format!(
+                        "autocxx has not added its usual `UniquePtr`, `SharedPtr` and `WeakPtr` \
+                         support for this type, because destroying one destroys a `{ty}`, which \
+                         C++ does not let anyone destroy: {why}. You can still reach one through \
+                         a reference or a pointer obtained from C++."
+                    )));
+                }
                 for withheld in self.iterables.withheld(&name) {
                     doc_attrs.extend(make_doc_attrs(format!(
                         "autocxx has not generated `{}` for this type, because {}.",
@@ -1837,6 +1852,7 @@ impl<'a> RsCodeGenerator<'a> {
                     // A `concrete!` directive asserts that its type may be
                     // owned, and a completed one has every argument complete.
                     incomplete_argument.is_none()
+                        && no_destructor.is_none()
                         && (provenance != ConcreteProvenance::CanonicalSpecialization
                             || is_named_by_directive(&name, self.config)),
                     || None,

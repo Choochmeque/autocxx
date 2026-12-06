@@ -260,6 +260,10 @@ pub(crate) enum Withheld {
     /// Removing an element destroys this type, which autocxx does not know
     /// C++ may destroy, for this reason.
     Undestroyable(String, String),
+    /// Removing an element destroys this class, which C++ gives no
+    /// destructor anyone may call, for this reason: unlike
+    /// [`Self::Undestroyable`], known not to compile.
+    NoDestructor(String, String),
     /// The `unsafe_references_wrapped` safety policy, for a method changing
     /// the container.
     WrappedMutation,
@@ -377,6 +381,7 @@ impl Withheld {
             | Self::UserAllocator(_)
             | Self::UnreadableAllocator(_)
             | Self::Undestroyable(..)
+            | Self::NoDestructor(..)
             | Self::WrappedMutation
             | Self::UnsupportedValue(_)
             | Self::UnsupportedMapped(_)
@@ -495,7 +500,7 @@ impl std::fmt::Display for Withheld {
                 f,
                 "autocxx cannot tell whether its allocator {allocator} is std::allocator of its element type"
             ),
-            Self::Undestroyable(ty, why) => write!(
+            Self::Undestroyable(ty, why) | Self::NoDestructor(ty, why) => write!(
                 f,
                 "removing an element destroys a value of type {ty}, which autocxx does not know C++ may destroy: {why}"
             ),
