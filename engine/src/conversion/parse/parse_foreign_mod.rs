@@ -55,6 +55,9 @@ pub(crate) struct ParseForeignMod<'a> {
     statics: ApiVec<NullPhase>,
     ignored_apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
+    /// Whether the functions of the block being read have the default
+    /// calling convention.
+    default_calling_convention: bool,
 }
 
 impl<'a> ParseForeignMod<'a> {
@@ -66,12 +69,18 @@ impl<'a> ParseForeignMod<'a> {
             statics: ApiVec::new(),
             ignored_apis: ApiVec::new(),
             parse_callback_results,
+            default_calling_convention: true,
         }
     }
 
     /// Record information from foreign mod items encountered
     /// in bindgen output.
-    pub(crate) fn convert_foreign_mod_items(&mut self, foreign_mod_items: &Vec<ForeignItem>) {
+    pub(crate) fn convert_foreign_mod_items(
+        &mut self,
+        foreign_mod_items: &Vec<ForeignItem>,
+        abi: &syn::Abi,
+    ) {
+        self.default_calling_convention = is_default_calling_convention(abi);
         let mut extra_apis = ApiVec::new();
         for i in foreign_mod_items {
             report_any_error(&self.ns.clone(), &mut extra_apis, || {
@@ -118,6 +127,8 @@ impl<'a> ParseForeignMod<'a> {
                     is_volatile: self.parse_callback_results.is_volatile_member(&qn),
                     conversion_target: self.parse_callback_results.conversion_target(&qn),
                     is_call_operator: self.parse_callback_results.is_call_operator(&qn),
+                    default_calling_convention: self.default_calling_convention,
+                    defaulted_parameters: self.parse_callback_results.defaulted_parameters(&qn),
                 });
                 Ok(())
             }
@@ -439,9 +450,18 @@ fn get_called_function(block: &Block) -> Option<&Ident> {
     })
 }
 
+/// Whether bindgen put a function in an `extern` block for the convention a
+/// C++ function declared with none has. bindgen names any other convention
+/// it supports, `stdcall` or `win64` for example, on the block.
+fn is_default_calling_convention(abi: &syn::Abi) -> bool {
+    abi.name
+        .as_ref()
+        .is_none_or(|name| matches!(name.value().as_str(), "C" | "C-unwind"))
+}
+
 #[cfg(test)]
 mod test {
-    use super::{cpp_name_is_the_rust_ident, get_called_function};
+    use super::{cpp_name_is_the_rust_ident, get_called_function, is_default_calling_convention};
     use crate::types::Namespace;
     use syn::parse_quote;
     use syn::{Attribute, Block, Ident};
@@ -489,6 +509,30 @@ mod test {
             &["ns"],
             "TREE"
         ));
+    }
+
+    #[test]
+    fn test_default_calling_convention() {
+        let abi = |abi: syn::ItemForeignMod| abi.abi;
+        assert!(is_default_calling_convention(&abi(
+            parse_quote! { extern "C" {} }
+        )));
+        assert!(is_default_calling_convention(&abi(
+            parse_quote! { extern "C-unwind" {} }
+        )));
+        assert!(is_default_calling_convention(&abi(
+            parse_quote! { extern {} }
+        )));
+        for other in [
+            parse_quote! { extern "stdcall" {} },
+            parse_quote! { extern "fastcall" {} },
+            parse_quote! { extern "thiscall" {} },
+            parse_quote! { extern "vectorcall" {} },
+            parse_quote! { extern "win64" {} },
+            parse_quote! { extern "sysv64" {} },
+        ] {
+            assert!(!is_default_calling_convention(&abi(other)));
+        }
     }
 
     #[test]

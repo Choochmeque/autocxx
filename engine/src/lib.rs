@@ -1637,3 +1637,130 @@ mod alias_written_arguments_naming_the_specialization_tests {
         assert!(rs.contains("pubtypetagged=root::W<root::Count>;"), "{rs}");
     }
 }
+
+#[cfg(test)]
+mod default_argument_tests {
+    //! How many trailing parameters bindgen says have a default argument,
+    //! for parameters whose types hold expressions of their own.
+
+    use super::bindgen;
+    use super::bindgen::callbacks::{
+        DiscoveredItem, DiscoveredItemId, ParseCallbacks, SourceLocation,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    const HDR: &str = "
+        #define DEF = 7
+        #define PARAM(n) int n = 3
+        template <int N> struct Arr {};
+        void array(int a[3]);
+        void array_unnamed(int [3]);
+        void pointer_to_function(int (*cb)(int x));
+        void pointer_to_function_defaulted(int (*cb)(int) = nullptr);
+        void decltype_comparison(decltype(1 > 0) x);
+        void decltype_unnamed(decltype(1 > 0));
+        void decltype_comma(decltype((1 > 0), 0) v);
+        void decltype_comma_defaulted(decltype((1 > 0), 0) v = 0);
+        int gx;
+        void decltype_assignment(decltype((1 > 0), gx = 0) v);
+        void parenthesized(int x = (1 > 0));
+        void unnamed(int = 0);
+        void through_a_macro(int x DEF);
+        void macro_parameter(PARAM(q));
+        void array_then_defaulted(int a[3], int b = 2);
+        void template_argument(Arr<3> a);
+        void template_argument_unnamed(Arr<3>);
+        void template_argument_defaulted(Arr<(1 > 0)> a = Arr<1>());
+        void two(int x = 1, int y = 2);
+        void later(int);
+        void later(int = 0);
+        struct C {
+            C(int x, int y = g());
+            void m(int z = h());
+            static int g() { return 1; }
+            static int h() { return 2; }
+        };
+    ";
+
+    #[derive(Debug, Default)]
+    struct Seen {
+        names: HashMap<DiscoveredItemId, String>,
+        defaults: HashMap<DiscoveredItemId, usize>,
+    }
+
+    #[derive(Debug)]
+    struct Recorder(Arc<Mutex<Seen>>);
+
+    impl ParseCallbacks for Recorder {
+        fn new_item_found(
+            &self,
+            id: DiscoveredItemId,
+            item: DiscoveredItem,
+            _source_location: Option<&SourceLocation>,
+        ) {
+            if let DiscoveredItem::Function { final_name }
+            | DiscoveredItem::Method { final_name, .. } = item
+            {
+                self.0.lock().unwrap().names.insert(id, final_name);
+            }
+        }
+
+        fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {
+            self.0.lock().unwrap().defaults.insert(id, count);
+        }
+    }
+
+    #[test]
+    fn defaults_are_told_from_expressions_in_types() {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++14"])
+            .formatter(bindgen::Formatter::None)
+            .parse_callbacks(Box::new(Recorder(seen.clone())))
+            .generate()
+            .expect("bindgen cannot parse the test header");
+        let seen = seen.lock().unwrap();
+        let reported: HashMap<&str, usize> = seen
+            .names
+            .iter()
+            .map(|(id, name)| {
+                (
+                    name.as_str(),
+                    seen.defaults.get(id).copied().unwrap_or_default(),
+                )
+            })
+            .collect();
+        for (function, defaults) in [
+            ("array", 0),
+            ("array_unnamed", 0),
+            ("pointer_to_function", 0),
+            ("pointer_to_function_defaulted", 1),
+            ("decltype_comparison", 0),
+            ("decltype_unnamed", 0),
+            ("decltype_comma", 0),
+            ("decltype_comma_defaulted", 1),
+            ("decltype_assignment", 0),
+            ("parenthesized", 1),
+            ("unnamed", 1),
+            ("through_a_macro", 1),
+            ("macro_parameter", 1),
+            ("array_then_defaulted", 1),
+            ("template_argument", 0),
+            ("template_argument_unnamed", 0),
+            ("template_argument_defaulted", 1),
+            ("two", 2),
+            ("m", 1),
+            ("new", 1),
+            // Generated from the first declaration, which has none.
+            ("later", 0),
+        ] {
+            assert_eq!(
+                reported.get(function),
+                Some(&defaults),
+                "{function}: {reported:?}"
+            );
+        }
+    }
+}

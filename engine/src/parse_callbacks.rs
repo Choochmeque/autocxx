@@ -15,10 +15,10 @@ use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
     ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
     DiscoveredItemId, ExceptionSpecification, ExceptionSpecifications, Explicitness,
-    MemberFunctionTemplateInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
-    OverloadSetMemberKind, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
-    StandardFunctorSpecializationInfo, TemplateMemberFunctionInfo, TypeLayout,
-    UsingDeclarationInfo, VariableLinkage, Visibility,
+    MemberFunctionTemplateInfo, MemberOverloadSetMemberInfo, MethodKind,
+    NamespaceScopeOverloadSetMemberInfo, OverloadSetMemberKind, RefQualifier, SpecialMemberKind,
+    SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
+    TemplateMemberFunctionInfo, TypeLayout, UsingDeclarationInfo, VariableLinkage, Visibility,
 };
 use crate::vendored_bindgen::callbacks::{ItemInfo, ItemKind, ParseCallbacks, SourceLocation};
 use crate::{conversion::CppEffectiveName, types::QualifiedName, RebuildDependencyRecorder};
@@ -440,6 +440,25 @@ pub(crate) struct NamespaceScopeName {
     pub(crate) in_unnamed_namespace: bool,
     /// The names of the attributes on the functions and their parameters.
     pub(crate) attributes: Vec<String>,
+    /// Whether any of the functions is `consteval`.
+    pub(crate) has_consteval: bool,
+}
+
+/// What bindgen reported about the member functions of one name in a class
+/// which may stop their addresses being taken.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct MemberAddressFacts {
+    /// The names of the attributes on them and their parameters.
+    pub(crate) attributes: Vec<String>,
+    /// Whether any is `consteval`.
+    pub(crate) has_consteval: bool,
+}
+
+impl MemberAddressFacts {
+    fn add(&mut self, attributes: &[String], is_consteval: bool) {
+        self.attributes.extend(attributes.iter().cloned());
+        self.has_consteval |= is_consteval;
+    }
 }
 
 /// A specialization of `std::hash`, `std::less` or `std::equal_to` which may
@@ -497,6 +516,7 @@ pub(crate) struct UnindexedParseCallbackResults {
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
+    default_arguments: HashMap<DiscoveredItemId, usize>,
     /// The methods bindgen generated for conversion functions, with what each
     /// converts to.
     conversion_function_methods: HashMap<DiscoveredItemId, ConversionTarget>,
@@ -512,6 +532,9 @@ pub(crate) struct UnindexedParseCallbackResults {
     using_declarations: HashMap<DiscoveredItemId, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<DiscoveredItemId, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<DiscoveredItemId, Vec<MemberFunctionTemplate>>,
+    /// What may stop the address of each member function a class declares
+    /// being taken, by name.
+    member_attributes: HashMap<DiscoveredItemId, HashMap<String, MemberAddressFacts>>,
     conversion_functions: HashMap<DiscoveredItemId, Vec<ConversionFunction>>,
     call_operators: HashMap<DiscoveredItemId, Vec<CallOperator>>,
     layouts: HashMap<DiscoveredItemId, TypeLayout>,
@@ -642,6 +665,12 @@ impl UnindexedParseCallbackResults {
             .filter_map(|(id, members)| Some((self.qualified_name(*id)?, members.clone())))
             .collect();
 
+        let member_attributes = self
+            .member_attributes
+            .iter()
+            .filter_map(|(id, members)| Some((self.qualified_name(*id)?, members.clone())))
+            .collect();
+
         let conversion_functions = self
             .conversion_functions
             .iter()
@@ -664,6 +693,7 @@ impl UnindexedParseCallbackResults {
             using_declarations,
             template_member_functions,
             member_function_templates,
+            member_attributes,
             conversion_functions,
             call_operators,
         }
@@ -738,6 +768,7 @@ pub(crate) struct ParseCallbackResults {
     using_declarations: HashMap<QualifiedName, Vec<UsingDeclaration>>,
     template_member_functions: HashMap<QualifiedName, Vec<TemplateMemberFunction>>,
     member_function_templates: HashMap<QualifiedName, Vec<MemberFunctionTemplate>>,
+    member_attributes: HashMap<QualifiedName, HashMap<String, MemberAddressFacts>>,
     conversion_functions: HashMap<QualifiedName, Vec<ConversionFunction>>,
     call_operators: HashMap<QualifiedName, Vec<CallOperator>>,
 }
@@ -866,6 +897,14 @@ impl ParseCallbackResults {
     pub(crate) fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.explicit_object_members.contains(&id))
+    }
+
+    /// How many trailing parameters of a function bindgen generated have a
+    /// default argument.
+    pub(crate) fn defaulted_parameters(&self, name: &QualifiedName) -> usize {
+        self.id_by_name(name)
+            .and_then(|id| self.results.default_arguments.get(&id).copied())
+            .unwrap_or_default()
     }
 
     /// Whether C++ declared a member function `volatile`.
@@ -1122,6 +1161,20 @@ impl ParseCallbackResults {
             .unwrap_or_default()
     }
 
+    /// The attributes on every member function `class` declares under `name`
+    /// and on their parameters, and whether any is `consteval`. Nothing for a
+    /// name it declares no member function under, and for a class bindgen
+    /// wrote nothing of.
+    pub(crate) fn member_address_facts(
+        &self,
+        class: &QualifiedName,
+        name: &str,
+    ) -> Option<&MemberAddressFacts> {
+        self.member_attributes
+            .get(class)
+            .and_then(|members| members.get(name))
+    }
+
     /// The conversion functions bindgen reported for a class, in declaration
     /// order. Empty for a class which declares none.
     pub(crate) fn conversion_functions(&self, name: &QualifiedName) -> &[ConversionFunction] {
@@ -1343,6 +1396,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         self.results.borrow_mut().volatile_members.insert(id);
     }
 
+    fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {
+        self.results
+            .borrow_mut()
+            .default_arguments
+            .insert(id, count);
+    }
+
     fn denote_class_key(&self, id: DiscoveredItemId, class_key: ClassKey) {
         self.results.borrow_mut().class_keys.insert(id, class_key);
     }
@@ -1380,6 +1440,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         facts.has_other_than_functions |= member.kind != OverloadSetMemberKind::Function;
         facts.in_unnamed_namespace |= member.namespaces.iter().any(|ns| ns.name.is_none());
         facts.attributes.extend(member.attributes.iter().cloned());
+        facts.has_consteval |= member.is_consteval;
     }
 
     fn denote_using_declaration(&self, parent: DiscoveredItemId, using: UsingDeclarationInfo<'_>) {
@@ -1506,6 +1567,21 @@ impl ParseCallbacks for AutocxxParseCallbacks {
                     is_variadic: signature.is_variadic,
                 }),
             });
+    }
+
+    fn denote_member_overload_set_member(
+        &self,
+        parent: DiscoveredItemId,
+        member: MemberOverloadSetMemberInfo<'_>,
+    ) {
+        self.results
+            .borrow_mut()
+            .member_attributes
+            .entry(parent)
+            .or_default()
+            .entry(member.name.to_string())
+            .or_default()
+            .add(member.attributes, member.is_consteval);
     }
 
     fn denote_member_function_template(

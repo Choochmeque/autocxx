@@ -328,7 +328,7 @@ impl<'a> ParseBindgen<'a> {
     ) -> Result<(), ConvertErrorWithContext> {
         match item {
             Item::ForeignMod(fm) => {
-                mod_converter.convert_foreign_mod_items(&fm.items);
+                mod_converter.convert_foreign_mod_items(&fm.items, &fm.abi);
                 Ok(())
             }
             Item::Struct(s) => {
