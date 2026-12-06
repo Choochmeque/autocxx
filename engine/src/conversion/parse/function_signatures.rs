@@ -152,6 +152,9 @@ pub(crate) enum SignatureTypeKind {
     Pointer,
     /// A `const` lvalue reference.
     ConstReference,
+    /// A named type by value, which only an enum holding every value of its
+    /// underlying type may be: the analysis, which knows the names, decides.
+    Named,
 }
 
 /// Why a signature is out of reach of a closure.
@@ -732,7 +735,7 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
         let ty = &input.ty;
         let kind = match classify(ty) {
             Classified::Supported(kind) => kind,
-            Classified::ClassByValue => return unsupported(ClassByValueParameter(index)),
+            Classified::ClassByValue => SignatureTypeKind::Named,
             Classified::MutableReference => return unsupported(MutableReferenceParameter(index)),
             Classified::RValueReference => return unsupported(RValueReferenceParameter(index)),
             Classified::Other => return unsupported(OtherParameter(index)),
@@ -758,7 +761,12 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
             | Classified::MutableReference
             | Classified::RValueReference
             | Classified::ReferenceToOther => return unsupported(ReferenceReturn),
-            Classified::ClassByValue => return unsupported(ClassByValueReturn),
+            Classified::ClassByValue | Classified::Supported(SignatureTypeKind::Named) => {
+                Some(Box::new(SignatureType {
+                    kind: SignatureTypeKind::Named,
+                    ty: (**ty).clone(),
+                }))
+            }
             Classified::Other => return unsupported(OtherReturn),
         },
     };
@@ -993,6 +1001,20 @@ mod tests {
         shape_of(qualifiers, &function)
     }
 
+    /// The kinds of a supported signature's parameters and return type.
+    fn kinds(
+        qualifiers: &str,
+        function: Type,
+    ) -> (Vec<SignatureTypeKind>, Option<SignatureTypeKind>) {
+        match shape(qualifiers, function) {
+            SignatureShape::Supported { params, ret } => (
+                params.iter().map(|param| param.kind).collect(),
+                ret.map(|ret| ret.kind),
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
     fn reason(qualifiers: &str, function: Type) -> UnsupportedSignature {
         match shape(qualifiers, function) {
             SignatureShape::Unsupported(reason) => reason,
@@ -1032,12 +1054,12 @@ mod tests {
             NestedFunction
         );
         assert_eq!(
-            reason("", parse_quote!(unsafe extern "C" fn(a: root::demo::c_int))),
-            ClassByValueParameter(0)
+            kinds("", parse_quote!(unsafe extern "C" fn(a: root::demo::c_int))),
+            (vec![SignatureTypeKind::Named], None)
         );
         assert_eq!(
-            reason("", parse_quote!(unsafe extern "C" fn() -> root::u32)),
-            ClassByValueReturn
+            kinds("", parse_quote!(unsafe extern "C" fn() -> root::u32)),
+            (vec![], Some(SignatureTypeKind::Named))
         );
         assert!(matches!(
             shape(
@@ -1067,15 +1089,18 @@ mod tests {
             SignatureShape::Supported { .. }
         ));
         assert_eq!(
-            reason(
+            kinds(
                 "",
                 parse_quote!(unsafe extern "C" fn(a: i32, b: root::Thing))
             ),
-            ClassByValueParameter(1)
+            (
+                vec![SignatureTypeKind::Scalar, SignatureTypeKind::Named],
+                None
+            )
         );
         assert_eq!(
-            reason("", parse_quote!(unsafe extern "C" fn() -> root::Thing)),
-            ClassByValueReturn
+            kinds("", parse_quote!(unsafe extern "C" fn() -> root::Thing)),
+            (vec![], Some(SignatureTypeKind::Named))
         );
         assert_eq!(
             reason(

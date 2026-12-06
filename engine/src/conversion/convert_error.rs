@@ -571,6 +571,8 @@ pub enum ConvertErrorFromCpp {
     ReferringToGenericTypeParam,
     #[error("This forward declaration was nested within another struct/class. autocxx is unable to represent inner types if they are forward declarations.")]
     ForwardDeclaredNestedType,
+    #[error("The enum {} is not bound: {}. Rust would read and write its values at a width C++ does not use.", .0.to_cpp_name(), .1)]
+    UnsupportedEnumRepresentation(QualifiedName, String),
     #[error("Problem handling function argument {arg}: {err}")]
     Argument {
         arg: String,
