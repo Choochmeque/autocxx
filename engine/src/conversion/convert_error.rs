@@ -159,6 +159,8 @@ pub enum ConvertErrorFromCpp {
     InvalidPointee(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. Perhaps this was mis-spelled or you didn't qualify the name with any namespaces? Otherwise please report a bug.")]
     DidNotGenerateAnything(String),
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. bindgen appends an underscore to the name of a namespace named after a Rust keyword. A directive has to use the name bindgen gave it: if '{0}' is spelled correctly, write '{1}' instead.")]
+    DidNotGenerateAnythingUnderKeywordName(String, String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any usable code being generated, because autocxx couldn't generate bindings for it: {1}")]
     DidNotGenerateAnythingUsable(String, Box<ConvertErrorFromCpp>),
     #[error("exception!(\"{0}\") names nothing autocxx found. Name the class or enum as C++ spells it, with its namespaces and any enclosing classes, as in exception!(\"ns::Outer::Error\").")]
