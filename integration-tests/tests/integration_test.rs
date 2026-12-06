@@ -60370,6 +60370,35 @@ fn test_closure_enum_and_lookalike_arguments_are_refused() {
     }
 }
 
+/// An enum styled as a newtype is still an enum to a closure: refused by
+/// reference and by value.
+#[test]
+fn test_closure_newtype_styled_enum_arguments_are_refused() {
+    let hdr = indoc! {"
+        #include <functional>
+        enum class E : unsigned { A = 0 };
+        inline void enum_reference(std::function<void(const E&)> f) { f(E::A); }
+        inline void enum_value(std::function<void(E)> f) { f(E::A); }
+    "};
+    for (function, expected) in [
+        ("enum_reference", "parameter 1 refers to an enum"),
+        ("enum_value", "parameter 1 takes a class or enum by value"),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(
+                &[function],
+                &[],
+                Some(quote! { enum_style!(NewtypeEnum, "E") }),
+            ),
+            None,
+            &[expected],
+        );
+    }
+}
+
 /// Under `unsafe_references_wrapped` a closure parameter is withheld: a
 /// reference handed to it would arrive as a `CppRef`, which a closure could
 /// keep. autocxx accepts the policy only on nightly Rust.
