@@ -239,7 +239,7 @@ signature rules:
 | Passed | a closure, `impl Fn(A...) -> R + Send + Sync + 'static` | the same, but it must capture nothing: a function or a non-capturing closure |
 | Second entry point, `name_fn` | a function value C++ made, by reference | an `Option<unsafe extern "C" fn(A...) -> R>`, `None` for null; always `unsafe` |
 | Arguments and return | as [below](#closures-as-stdfunction) | the same, but no plain `char` by value; a non-`const` reference argument only through `name_fn` |
-| Returned by C++ | a function value with a `call` method returning a `Result` | an `Option<unsafe extern "C" fn(A...) -> R>`, called with `unsafe` |
+| Returned by C++ | a function value with a `call` method returning a `Result` | an `Option<unsafe extern "C" fn(A...) -> R>`, called with `unsafe`, or made a function value with `from_function_pointer` |
 | `noexcept` | refused | part of the type, and kept |
 | A closure returning a raw pointer | makes the call `unsafe` | makes the call `unsafe` |
 | A panic in the closure | aborts the process | aborts the process |
@@ -635,6 +635,60 @@ exception thrown through it is undefined behaviour, as it is for any
 `extern "C"` function. [`throws!`](exceptions.md) on the function which
 returned the pointer covers only obtaining it. Where the call may throw,
 call it from C++ instead, or take a `std::function`, whose `call` catches.
+
+To call a C++ function pointer and have what it throws arrive as an `Err`,
+make a function value of it. The function value type of each signature a
+function pointer parameter, return, variable or field has gets an associated
+function
+
+```rust,ignore
+unsafe fn from_function_pointer(f: unsafe extern "C" fn(A...) -> R) -> cxx::UniquePtr<Self>
+```
+
+which builds the `std::function` C++ makes of a pointer. It is the same type
+a `std::function` of that signature is anywhere else in the block, so its
+`call`, `is_empty` and `copy` work as above, and it can be handed to a
+function taking a `std::function` through that function's `_fn` entry point.
+It is `unsafe` because the caller vouches that `f` may be called with any
+arguments of those types, from any thread, for as long as the function value
+or a copy of it lives. A signature with a non-`const` reference argument has
+no function value type, and so no `from_function_pointer`. Name the type with
+`concrete!` to reach it by a name of your own, from a header which includes
+`<functional>`:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+#include <functional>
+#include <stdexcept>
+typedef int32_t (*Transform)(int32_t);
+inline int32_t cpp_checked(int32_t v) {
+    if (v < 0) {
+        throw std::runtime_error(\"negative\");
+    }
+    return v;
+}
+inline Transform pick() { return &cpp_checked; }
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("pick")
+    concrete!("std::function<int32_t(int32_t)>", Checked)
+}
+
+fn main() {
+    let checked = unsafe { ffi::Checked::from_function_pointer(ffi::pick().unwrap()) };
+    assert_eq!(checked.call(2).unwrap(), 2);
+    assert!(checked.call(-1).is_err());
+}
+}
+)
+```
 
 A function returning a function pointer written out in its declaration,
 `int32_t (*pick(bool))(int32_t)`, is bound only where it has no more
