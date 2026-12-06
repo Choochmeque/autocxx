@@ -87399,7 +87399,7 @@ fn test_reference_pair_names_differ_from_value_pair_names() {
         hdr,
         quote! {
             let mut holder = ffi::pr::Holder::new().within_unique_ptr();
-            let refs: cxx::UniquePtr<ffi::std_pair_pr_A_ref_pr_B_ref_AutocxxConcrete> =
+            let refs: cxx::UniquePtr<ffi::std_pair_pr_A_ref_pr_B_ref_AutocxxConcreteRef> =
                 holder.pin_mut().refs();
             assert_eq!(ffi::pr::sum_refs(&refs), 3);
             let values: cxx::UniquePtr<ffi::std_pair_pr_A_pr_B_AutocxxConcrete> = holder.values();
@@ -87534,4 +87534,28 @@ fn test_subclass_of_a_class_inheriting_a_pure_virtual_is_refused() {
             "It is declared by PBase, a base of the superclass",
         ],
     );
+}
+
+/// An instantiation without a reference among its arguments keeps the name
+/// its spelling gives it, whether a pair of references whose name flattens
+/// alike is met before it or after it.
+#[test]
+fn test_value_pair_name_kept_beside_a_reference_pair_in_either_order() {
+    let refs = "inline std::pair<A&, A&> refs() { static A a; return {a, a}; }";
+    let values = "inline std::pair<A_ref, A_ref> values() { return {}; }";
+    for (first, second) in [(refs, values), (values, refs)] {
+        let hdr = format!(
+            "#include <cstdint>\n#include <utility>\nstruct A {{ uint32_t v; }};\nstruct A_ref {{ uint32_t v; }};\n{first}\n{second}\n"
+        );
+        run_test(
+            "",
+            &hdr,
+            quote! {
+                let _: cxx::UniquePtr<ffi::std_pair_A_ref_A_ref_AutocxxConcrete> = ffi::values();
+                let _: cxx::UniquePtr<ffi::std_pair_A_ref_A_ref_AutocxxConcreteRef> = ffi::refs();
+            },
+            &["A", "A_ref", "refs", "values"],
+            &[],
+        );
+    }
 }
