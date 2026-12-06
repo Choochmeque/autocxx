@@ -1243,8 +1243,8 @@ macro_rules! returns_borrow_from {
 /// * `NewtypeEnum` - the same newtype without the operators.
 ///
 /// The integer either newtype wraps is the enum's underlying type as the C++
-/// compiler sees it, so `flags.0` is a `c_int` for `enum Flags : int` and a
-/// `c_uint` for `enum Flags : unsigned`. An unscoped enum with no fixed
+/// compiler sees it, so `flags.0` is an `i32` for `enum Flags : int` and a
+/// `u32` for `enum Flags : unsigned`. An unscoped enum with no fixed
 /// underlying type has no portable answer: the compiler picks, and it may
 /// pick differently from one target or set of flags to the next. On the
 /// targets autocxx tests, MSVC gives it `int`, while gcc and clang give one
@@ -1277,8 +1277,16 @@ macro_rules! returns_borrow_from {
 /// enumerators. Passing C++ a value it cannot hold is your responsibility: an
 /// enum with a fixed underlying type, which every scoped enum has, holds every
 /// value of that type, and one without holds only the values in the bit range
-/// its enumerators span. An enum over `bool` is the exception: it holds only
-/// `false` and `true`, and copied values are checked as a Rust enum's are.
+/// its enumerators span. There are three exceptions. An enum over `bool`
+/// holds only `false` and `true`, and copied values are checked as a Rust
+/// enum's are. An enum another `include_cpp!` block generates, taken here with
+/// [`extern_cpp_type`], is checked too unless it is a `BitfieldEnum`, so a
+/// value which is none of its enumerators panics. An enum over `wchar_t` is
+/// not copied out at all, as `wchar_t`'s width and signedness differ by
+/// target.
+///
+/// A newtype over `char16_t`, `char32_t`, `char8_t` or `wchar_t` wraps
+/// autocxx's newtype of that type, such as [`c_char16_t`].
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.
@@ -1635,6 +1643,37 @@ unsafe impl cxx::ExternType for c_void {
 #[cfg(feature = "c-type-vectors")]
 mod c_type_vectors;
 
+/// The bitwise operators of a character type wrapper, which a
+/// [`BitfieldEnum`](enum_style) over that character type combines values with.
+macro_rules! character_bitwise_ops {
+    ($($ty:ident),*) => {$(
+        impl ::std::ops::BitOr for $ty {
+            type Output = Self;
+            fn bitor(self, other: Self) -> Self {
+                Self(self.0 | other.0)
+            }
+        }
+        impl ::std::ops::BitOrAssign for $ty {
+            fn bitor_assign(&mut self, other: Self) {
+                self.0 |= other.0;
+            }
+        }
+        impl ::std::ops::BitAnd for $ty {
+            type Output = Self;
+            fn bitand(self, other: Self) -> Self {
+                Self(self.0 & other.0)
+            }
+        }
+        impl ::std::ops::BitAndAssign for $ty {
+            fn bitand_assign(&mut self, other: Self) {
+                self.0 &= other.0;
+            }
+        }
+    )*};
+}
+
+character_bitwise_ops!(c_char16_t, c_wchar_t, c_char32_t, c_char8_t);
+
 /// A C++ `char16_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
@@ -1878,6 +1917,19 @@ mod ctype_tests {
         assert_eq!(c_char32_t(0x1F600).to_string(), "128512");
         assert_eq!(c_wchar_t(65).to_string(), "65");
         assert_eq!(format!("{:04}", c_wchar_t(7)), "0007");
+    }
+
+    #[test]
+    fn character_wrappers_combine_bitwise() {
+        assert_eq!(c_char16_t(0x41) | c_char16_t(0x2), c_char16_t(0x43));
+        assert_eq!(c_char8_t(0x6) & c_char8_t(0x3), c_char8_t(0x2));
+        let mut c = c_char32_t(0x10);
+        c |= c_char32_t(0x1);
+        c &= c_char32_t(0x11);
+        assert_eq!(c, c_char32_t(0x11));
+        let mut w = c_wchar_t(0x4);
+        w |= c_wchar_t(0x1);
+        assert_eq!(w & c_wchar_t(0x5), c_wchar_t(0x5));
     }
 
     #[test]

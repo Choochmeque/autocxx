@@ -164,8 +164,8 @@ to pick a different representation for particular enums:
 | `BitfieldEnum` | The same newtype, plus `&`, `|`, `^` and `!` | Flags |
 
 The integer the two newtype styles wrap is the enum's underlying type as the
-C++ compiler sees it, so `flags.0` is a `c_int` for `enum Flags : int` and a
-`c_uint` for `enum Flags : unsigned`. An unscoped enum with no fixed underlying
+C++ compiler sees it, so `flags.0` is an `i32` for `enum Flags : int` and a
+`u32` for `enum Flags : unsigned`. An unscoped enum with no fixed underlying
 type has no portable answer: the compiler picks, and it may pick differently
 from one target or set of flags to the next. On the targets autocxx tests, MSVC
 gives it `int`, while gcc and clang give one whose enumerators are all
@@ -201,8 +201,15 @@ exception is handed over as it is rather than checked against the enumerators.
 Passing C++ a value it cannot hold is your responsibility: an enum with a fixed
 underlying type, which every scoped enum has, holds every value of that type,
 and one without holds only the values in the bit range its enumerators span.
-An enum over `bool` is the exception: it holds only `false` and `true`, and
-copied values are checked as a Rust enum's are.
+There are three exceptions. An enum over `bool` holds only `false` and `true`,
+and copied values are checked as a Rust enum's are. An enum another
+`include_cpp!` block generates, taken with `extern_cpp_type!`, is checked too
+unless it is a `BitfieldEnum`, so a value which is none of its enumerators
+panics. An enum over `wchar_t` is not copied out at all, as `wchar_t`'s width
+and signedness differ by target.
+
+A newtype over `char16_t`, `char32_t`, `char8_t` or `wchar_t` wraps autocxx's
+newtype of that type, such as `autocxx::c_char16_t`.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
