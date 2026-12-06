@@ -572,6 +572,7 @@ impl IncludeCppEngine {
             "RValueReference",
             "LongDouble",
             "Float128",
+            "DataMemberPointer",
         ];
         // `Volatile` is an alias for the same reason `Const` is, and reaches
         // one of the same value-carrying positions: a `volatile` bitfield's
@@ -2040,6 +2041,42 @@ mod function_pointer_marker_tests {
     fn off_by_default() {
         let rs = generate(false);
         assert!(!rs.contains("__bindgen_marker_FunctionPointer"), "{rs}");
+        assert!(!rs.contains("__bindgen_marker_DataMemberPointer"), "{rs}");
+    }
+
+    /// A pointer to data member is an offset, written as a blob of its size
+    /// wherever it appears.
+    #[test]
+    fn data_member_pointer_is_marked() {
+        let rs = bindgen::builder()
+            .header_contents(
+                "test.hpp",
+                "struct S { int v; };
+                 using Offset = int S::*;
+                 void take(int S::*m);
+                 void by_alias(Offset m);
+                 struct Holder { int S::*m; };",
+            )
+            .clang_args(["-x", "c++", "-std=c++17"])
+            .formatter(bindgen::Formatter::None)
+            .use_function_pointer_marker(true)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+            .replace(' ', "");
+        for function in ["take", "by_alias"] {
+            assert!(
+                rs.contains(&format!(
+                    "pubfn{function}(m:__bindgen_marker_DataMemberPointer<"
+                )),
+                "{rs}"
+            );
+        }
+        assert!(rs.contains("\"intS::*\">"), "{rs}");
+        assert!(
+            rs.contains("pubm:__bindgen_marker_DataMemberPointer<"),
+            "{rs}"
+        );
     }
 }
 
