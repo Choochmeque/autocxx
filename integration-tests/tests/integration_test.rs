@@ -59781,7 +59781,10 @@ fn test_closure_overloads_and_default_arguments() {
         let d = ffi::ov::Defaulted::new(1, || 41).within_unique_ptr();
         assert_eq!(d.get(), 42);
     };
-    for modifier in [None, Some(Box::new(ForceWrapperGeneration) as BuilderModifier)] {
+    for modifier in [
+        None,
+        Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
+    ] {
         run_test_ex(
             "",
             hdr,
