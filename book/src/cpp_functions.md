@@ -386,6 +386,14 @@ The name comes from the target type as the declaration spells it:
 Each binding's doc comment says which conversion operator it calls, such as
 ``C++: conversion operator `operator double() const`.``
 
+Directives name a conversion operator by its C++ name, the target type spelled
+as the declaration spells it or as the type a typedef names, with or without
+spaces beside `&` and `*`: `throws!("Sloth::operator double")`, and
+`throws!("Length::operator uint32_t")` or `throws!("Length::operator unsigned
+int")` for an `operator uint32_t()`. A using-declaration naming a base's
+conversion operator, `using Base::operator uint32_t;`, binds it on the deriving
+class as `to_uint32_t`.
+
 An `explicit` conversion operator is bound like any other. A virtual one
 dispatches to the override. The result comes back as any method's does: a
 class by value as something to put in a `UniquePtr` with
@@ -403,9 +411,9 @@ The generated code carries a note where a conversion operator is not bound:
   pointer to function - saying why;
 * under `conversion_operator`, for a deleted one;
 * on a class deriving from the class which declares it, under the name it has
-  on that class. A derived class does not get its bases' conversion operators. A
-  `const` one is reachable through the derived class's `AsRef` impl for the
-  base.
+  on that class. A derived class does not get its bases' conversion operators
+  unless a using-declaration names them. A `const` one is reachable through the
+  derived class's `AsRef` impl for the base.
 
 A private or protected conversion operator, a conversion operator template and
 a conversion operator of a class template are neither bound nor noted; a pure
