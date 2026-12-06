@@ -21736,6 +21736,169 @@ fn test_nonpublic_pure_virtual_operators_make_a_class_abstract() {
     );
 }
 
+/// `throws!` designates one of a class's conversion operators by its C++ name,
+/// as the declaration spells the target type or as the canonical type: only
+/// that binding returns a `Result`. A conversion operator to a reference to
+/// `const` is designated with or without the spaces around `&`.
+#[test]
+fn test_throws_designates_one_conversion_operator() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        struct Unit {
+            Unit() : id(3) {}
+            uint32_t id;
+        };
+        class Length {
+        public:
+            Length() {}
+            operator uint32_t() const { throw std::runtime_error(\"no\"); }
+            operator double() const { return 1.5; }
+            operator int16_t() const { throw std::runtime_error(\"no\"); }
+            operator const Unit&() const { throw std::runtime_error(\"no\"); }
+        private:
+            Unit unit;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let l = ffi::Length::new().within_unique_ptr();
+            assert!(l.to_uint32_t().is_err());
+            assert_eq!(l.to_double(), 1.5);
+            assert!(l.to_int16_t().is_err());
+            assert!(l.to_Unit().is_err());
+        },
+        quote! {
+            generate!("Unit")
+            generate!("Length")
+            throws!("Length::operator uint32_t")
+            throws!("Length::operator short")
+            throws!("Length::operator const Unit&")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The name bindgen generates every conversion operator under designates
+/// nothing.
+#[test]
+fn test_throws_does_not_designate_by_the_internal_conversion_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Length {
+        public:
+            Length() {}
+            operator uint32_t() const { return 1; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Length")
+            throws!("Length::operator_conversion")
+        },
+        None,
+        &["Length::operator_conversion"],
+    );
+}
+
+/// `using Base::operator T;` brings one conversion operator of the base into
+/// the deriving class, written with the typedef or with the type it names,
+/// beside a conversion operator the deriving class declares itself.
+#[test]
+fn test_using_declared_conversion_operator_is_imported() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            operator uint32_t() const { return 5; }
+            operator double() const { return 2.5; }
+        };
+        class ByTypedef : private Base {
+        public:
+            ByTypedef() {}
+            using Base::operator uint32_t;
+        };
+        class ByCanonical : private Base {
+        public:
+            ByCanonical() {}
+            using Base::operator unsigned int;
+            operator bool() const { return true; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t = ffi::ByTypedef::new().within_unique_ptr();
+            assert_eq!(t.to_uint32_t(), 5);
+            let c = ffi::ByCanonical::new().within_unique_ptr();
+            assert_eq!(c.to_uint32_t(), 5);
+            assert!(c.to_bool());
+        },
+        quote! {
+            generate!("Base")
+            generate!("ByTypedef")
+            generate!("ByCanonical")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Directives name a conversion operator however they space its target type
+/// out: `throws!`, `block_functions!` and `returns_borrow_from!`.
+#[test]
+fn test_directives_name_conversion_operators_spaced_either_way() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        namespace ns {
+        template <typename A, typename B> struct Box { A a; B b; };
+        }
+        struct Unit {
+            Unit() : id(3) {}
+            uint32_t id;
+        };
+        class Holder {
+        public:
+            Holder() {}
+            operator ns::Box<int, char> *() const { throw std::runtime_error(\"no\"); }
+            operator const Unit &() const { return unit; }
+            operator uint32_t() const { return 4; }
+        private:
+            Unit unit;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Holder::new().within_unique_ptr();
+            assert!(h.to_Box().is_err());
+            let _ = h.to_Unit();
+        },
+        quote! {
+            generate!("Unit")
+            generate!("Holder")
+            throws!("Holder::operator ns::Box<int,char>*")
+            returns_borrow_from!("Holder::operator const  Unit&", "self")
+            block_functions!("Holder::operator  uint32_t")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
 /// The opaque holders autocxx lowers a `std::shared_ptr<const T>` and friends
 /// to are concrete types too, and must *not* pick up the constructor above
 /// even where the user declares their alias `instantiable!`: what such a
