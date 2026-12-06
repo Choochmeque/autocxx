@@ -1871,6 +1871,11 @@ mod default_argument_tests {
         void two(int x = 1, int y = 2);
         void later(int);
         void later(int = 0);
+        void accumulated(int, int);
+        void accumulated(int, int = 1);
+        void accumulated(int = 0, int);
+        struct D { void out_of_line(int x); };
+        void D::out_of_line(int x = 4) { (void)x; }
         struct C {
             C(int x, int y = g());
             void m(int z = h());
@@ -1949,8 +1954,10 @@ mod default_argument_tests {
             ("two", 2),
             ("m", 1),
             ("new", 1),
-            // Generated from the first declaration, which has none.
-            ("later", 0),
+            // Counted over every declaration, as C++ adds them up.
+            ("later", 1),
+            ("accumulated", 2),
+            ("out_of_line", 1),
         ] {
             assert_eq!(
                 reported.get(function),

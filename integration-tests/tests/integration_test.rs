@@ -87120,3 +87120,72 @@ fn test_subclass_of_a_pure_virtual_taking_std_function_is_refused() {
         ],
     );
 }
+
+/// Default arguments C++ gives only on a later redeclaration count as C++
+/// counts them: a free function declared again with one, a method and a
+/// constructor whose out-of-line definitions give one. Each overload whose
+/// call by name they make ambiguous is left out with a note, and the rest
+/// bind. A sibling whose address clang refuses to take has the free function
+/// and the method called by name.
+fn default_arguments_on_redeclarations(forced: bool) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #if defined(__clang__)
+        #define SIZED __attribute__((pass_object_size(0)))
+        #else
+        #define SIZED
+        #endif
+        std::string pick(uint32_t a);
+        std::string pick(uint32_t a, uint32_t b);
+        std::string pick(uint32_t a, uint32_t b = 5);
+        inline std::string pick(uint32_t a) { return \"one:\" + std::to_string(a); }
+        inline std::string pick(uint32_t a, uint32_t b) { return \"two:\" + std::to_string(a + b); }
+        inline std::string pick(const char* const d SIZED) { return std::string(\"three:\") + d; }
+        class Slot {
+        public:
+            Slot(uint32_t a);
+            Slot(uint32_t a, uint32_t b);
+            std::string get(uint32_t a) const;
+            std::string get(uint32_t a, uint32_t b) const;
+            std::string get(const char* const d SIZED) const { return std::string(\"three:\") + d; }
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+        inline Slot::Slot(uint32_t a) : which_(a + 1) {}
+        inline Slot::Slot(uint32_t a, uint32_t b = 7) : which_(a + b + 100) {}
+        inline std::string Slot::get(uint32_t a) const { return \"one:\" + std::to_string(a); }
+        inline std::string Slot::get(uint32_t a, uint32_t b = 9) const { return \"two:\" + std::to_string(a + b); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::pick1(1, 2).to_str().unwrap(), "two:3");
+            let slot = ffi::Slot::new1(1, 2).within_unique_ptr();
+            assert_eq!(slot.which(), 103);
+            assert_eq!(slot.get1(1, 2).to_str().unwrap(), "two:3");
+        },
+        directives_from_lists(&["pick", "Slot"], &[], None),
+        forced.then(|| Box::new(ForceWrapperGeneration) as BuilderModifier),
+        Some(make_string_finder(vec![
+            default_argument_tie("pick1", 1),
+            default_argument_tie("get1", 1),
+            default_argument_constructor_stub("new", "new1"),
+        ])),
+        None,
+    );
+}
+
+#[test]
+fn test_default_arguments_on_redeclarations() {
+    default_arguments_on_redeclarations(false);
+}
+
+/// The same with every call wrapped, where a call the default arguments made
+/// ambiguous would not compile.
+#[test]
+fn test_default_arguments_on_redeclarations_forced() {
+    default_arguments_on_redeclarations(true);
+}
