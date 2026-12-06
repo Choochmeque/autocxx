@@ -86820,3 +86820,95 @@ fn test_imported_instantiation_name_equal_to_a_generated_name() {
     };
     do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
 }
+
+/// A class whose destructor is private, returned or passed by value: the
+/// functions are left out with a note naming the class, and the class stays
+/// usable through a pointer.
+#[test]
+fn test_value_of_class_with_private_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Sealed {
+        public:
+            static Sealed make() { return Sealed(); }
+            uint32_t get() const { return v; }
+            friend Sealed make_sealed();
+            friend uint32_t take_sealed(Sealed s);
+            friend class Producer;
+            friend const Sealed* get_sealed();
+        private:
+            ~Sealed() {}
+            uint32_t v = 7;
+        };
+        inline Sealed make_sealed() { return Sealed(); }
+        inline uint32_t take_sealed(Sealed s) { return s.get(); }
+        inline const Sealed* get_sealed() { static const Sealed* s = new Sealed(Sealed::make()); return s; }
+        class Producer {
+        public:
+            virtual ~Producer() {}
+            virtual Sealed produce() const { return Sealed(); }
+            virtual uint32_t count() const { return 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: a static which is never destroyed.
+            let s = unsafe { &*ffi::get_sealed() };
+            assert_eq!(s.get(), 7);
+            let p = ffi::Producer::new().within_unique_ptr();
+            assert_eq!(p.count(), 1);
+        },
+        directives_from_lists(&["Sealed", "get_sealed", "Producer"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "This function returns Sealed by value. The destructor of Sealed is private, protected or deleted"
+                .to_string(),
+        ])])),
+        None,
+    );
+    for (function, expected) in [
+        (
+            "make_sealed",
+            "This function returns Sealed by value. The destructor of Sealed is private, protected or deleted",
+        ),
+        (
+            "take_sealed",
+            "This function takes Sealed by value. The destructor of Sealed is private, protected or deleted",
+        ),
+    ] {
+        run_test_expect_fail_with_error("", hdr, quote! {}, &[function], &[], expected);
+    }
+}
+
+/// A class whose destructor is deleted, returned by value from a static
+/// member function declared only.
+#[test]
+fn test_value_return_of_class_with_deleted_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Immortal {
+            Immortal() {}
+            ~Immortal() = delete;
+            static Immortal make();
+            uint32_t get() const { return 3; }
+        };
+        inline const Immortal* get_immortal() { static const Immortal* i = new Immortal(); return i; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: a static which is never destroyed.
+            let i = unsafe { &*ffi::get_immortal() };
+            assert_eq!(i.get(), 3);
+        },
+        directives_from_lists(&["Immortal", "get_immortal"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "This function returns Immortal by value.".to_string(),
+        ])])),
+        None,
+    );
+}
