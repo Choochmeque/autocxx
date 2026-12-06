@@ -45,7 +45,7 @@ use crate::{
         error_reporter::{convert_apis, report_any_error},
         parse::{
             closure_referent, is_signature_scalar, CppRefQualifier, FunctionSignature,
-            ParamSignature, Passing, SignatureShape, SignatureTypeKind,
+            ParamSignature, Passing, SignatureShape, SignatureTypeKind, UnsupportedSignature,
         },
         type_helpers::extract_pinned_mutable_reference_type,
         type_helpers::{
@@ -618,6 +618,10 @@ pub(crate) struct FnAnalyzer<'a> {
     /// Every enumeration, scoped or not. An enum is a scalar, which is what
     /// decides whether a `volatile` value of it can be copied out of C++.
     enums: HashSet<QualifiedName>,
+    /// The enums whose Rust type holds every value C++ may store in one,
+    /// which a closure may take and return by value and by `const`
+    /// reference.
+    enums_holding_every_value: HashSet<QualifiedName>,
     /// The classes a closure may be handed a `const` reference to: see
     /// [`Self::check_closure_referent`].
     closure_referent_classes: HashSet<QualifiedName>,
@@ -798,6 +802,13 @@ impl<'a> FnAnalyzer<'a> {
                 .iter()
                 .filter_map(|api| match api {
                     Api::Enum { name, .. } => Some(name.name.clone()),
+                    _ => None,
+                })
+                .collect(),
+            enums_holding_every_value: apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::Enum { name, item } if item.holds_every_value() => Some(name.name.clone()),
                     _ => None,
                 })
                 .collect(),
@@ -5910,9 +5921,16 @@ impl<'a> FnAnalyzer<'a> {
             if param.kind == SignatureTypeKind::ConstReference {
                 self.check_closure_referent(&param.ty, index, refuse)?;
             }
+            if param.kind == SignatureTypeKind::Named
+                && !self.is_enum_holding_every_value(&param.ty)
+            {
+                return Err(refuse(
+                    UnsupportedSignature::ClassByValueParameter(index).to_string(),
+                ));
+            }
             let annotated = self.convert_boxed_type(Box::new(param.ty.clone()), ns)?;
             let fits = match (param.kind, annotated.ty.as_ref()) {
-                (SignatureTypeKind::Scalar, Type::Path(_))
+                (SignatureTypeKind::Scalar | SignatureTypeKind::Named, Type::Path(_))
                 | (SignatureTypeKind::Pointer, Type::Ptr(_)) => true,
                 (SignatureTypeKind::ConstReference, Type::Reference(r)) => r.mutability.is_none(),
                 _ => false,
@@ -5930,10 +5948,18 @@ impl<'a> FnAnalyzer<'a> {
         let converted_ret = match ret {
             None => None,
             Some(ret) => {
+                if ret.kind == SignatureTypeKind::Named
+                    && !self.is_enum_holding_every_value(&ret.ty)
+                {
+                    return Err(refuse(UnsupportedSignature::ClassByValueReturn.to_string()));
+                }
                 let annotated = self.convert_boxed_type(Box::new(ret.ty.clone()), ns)?;
                 if !matches!(
                     (ret.kind, annotated.ty.as_ref()),
-                    (SignatureTypeKind::Scalar, Type::Path(_))
+                    (
+                        SignatureTypeKind::Scalar | SignatureTypeKind::Named,
+                        Type::Path(_)
+                    )
                 ) {
                     return Err(refuse("it returns an unsupported type".to_string()));
                 }
@@ -5993,13 +6019,24 @@ impl<'a> FnAnalyzer<'a> {
         Ok(name)
     }
 
+    /// Whether `ty`, a type a closure takes or returns by value, names an enum
+    /// whose Rust type holds every value C++ may store in one.
+    fn is_enum_holding_every_value(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Path(path) if path.qself.is_none() => self
+                .enums_holding_every_value
+                .contains(&QualifiedName::from_type_path(path)),
+            _ => false,
+        }
+    }
+
     /// Refuses a `const` reference crossing between a `std::function` and
     /// Rust unless every object C++ may refer to is a valid value of the Rust
     /// type: a scalar, which `function_signatures` recognises by its path,
-    /// `std::string` and a class these bindings declare. An enum is refused:
-    /// C++ may hold any value of its underlying type in one while its Rust
-    /// type allows only the enumerators. So is anything else, a typedef among
-    /// them.
+    /// `std::string`, a class these bindings declare and an enum whose Rust
+    /// type holds every value. Any other enum is refused: C++ may hold any
+    /// value of its underlying type in one while its Rust type allows only the
+    /// enumerators. So is anything else, a typedef among them.
     fn check_closure_referent(
         &self,
         ty: &Type,
@@ -6014,7 +6051,9 @@ impl<'a> FnAnalyzer<'a> {
             return Ok(());
         }
         let name = QualifiedName::from_type_path(referent);
-        if self.enums.contains(&name) {
+        if self.enums_holding_every_value.contains(&name) {
+            Ok(())
+        } else if self.enums.contains(&name) {
             refused("an enum, whose values C++ may pass outside its enumerators")
         } else if self.closure_referent_classes.contains(&name)
             || name == QualifiedName::new_from_cpp_name("std::string")
@@ -7228,8 +7267,8 @@ pub(crate) fn instantiated_template(
 /// return types, so it gets the reference, pointer and `unsafe` rules every
 /// binding does: a `&T` argument is valid for the whole call and a raw
 /// pointer makes `call` an `unsafe fn`. `convert_signature` let through only
-/// returns which are valid Rust values whatever C++ hands back, scalars other
-/// than enums, and no reference return, so nothing `call` yields borrows from
+/// returns which are valid Rust values whatever C++ hands back, scalars and
+/// enums holding every value, and no reference return, so nothing `call` yields borrows from
 /// the target. The receiver is shared: `operator()` is `const` and Rust holds
 /// no `&mut` to the object while calling. A target which is a Rust closure is
 /// reached through its own trampoline, which takes the holder by shared
