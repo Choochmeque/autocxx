@@ -87238,3 +87238,47 @@ fn test_basic_string_view_char_is_string_view() {
         "A std::string_view would have to be handed to Rust here",
     );
 }
+
+/// A pair of references is named for its references, so that the pair of
+/// the types referred to keeps the name its spelling gives it, whichever of
+/// the two is met first.
+#[test]
+fn test_reference_pair_names_differ_from_value_pair_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        namespace pr {
+        struct A { uint32_t a; };
+        struct B { uint32_t b; };
+        struct Holder {
+            Holder() : x{1}, y{2} {}
+            A x;
+            B y;
+            std::pair<A&, B&> refs() { return {x, y}; }
+            std::pair<A, B> values() const { return {x, y}; }
+        };
+        inline uint32_t sum_refs(const std::pair<A&, B&>& p) { return p.first.a + p.second.b; }
+        inline uint32_t sum_values(const std::pair<A, B>& p) { return p.first.a + p.second.b; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut holder = ffi::pr::Holder::new().within_unique_ptr();
+            let refs: cxx::UniquePtr<ffi::std_pair_pr_A_ref_pr_B_ref_AutocxxConcrete> =
+                holder.pin_mut().refs();
+            assert_eq!(ffi::pr::sum_refs(&refs), 3);
+            let values: cxx::UniquePtr<ffi::std_pair_pr_A_pr_B_AutocxxConcrete> = holder.values();
+            assert_eq!(ffi::pr::sum_values(&values), 3);
+        },
+        &[
+            "pr::A",
+            "pr::B",
+            "pr::Holder",
+            "pr::sum_refs",
+            "pr::sum_values",
+        ],
+        &[],
+    );
+}
