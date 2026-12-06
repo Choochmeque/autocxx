@@ -927,6 +927,12 @@ pub(crate) enum CppFunctionBody {
     /// can: see `construct_if_prelude`.
     PlacementNewIf(Namespace, Ident, String),
     ConstructSuperclass(QualifiedName),
+    /// Call the receiver, a `std::function`, with the arguments.
+    FunctionValueCall,
+    /// Whether the receiver, a `std::function`, holds no target.
+    FunctionValueIsEmpty,
+    /// A copy of the receiver, a `std::function`.
+    FunctionValueCopy,
     Cast,
     Destructor,
     AllocUninitialized(QualifiedName),

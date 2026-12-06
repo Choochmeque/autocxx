@@ -125,6 +125,7 @@ fn create_cast(from: &QualifiedName, to: &QualifiedName, mutable: CastMutability
             is_volatile: false,
             conversion_target: None,
             function_type_params: Vec::new(),
+            function_type_return: None,
         }),
         analysis: (),
     }

@@ -289,6 +289,7 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             is_volatile: false,
             conversion_target: None,
             function_type_params: Vec::new(),
+            function_type_return: None,
         }),
         name,
         analysis: (),

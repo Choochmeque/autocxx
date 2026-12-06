@@ -314,6 +314,13 @@ impl<'a> BridgeConverter<'a> {
                 // part of `autocxx`. Again, this returns a new set of `Api`s, but
                 // parameterized by a richer set of metadata.
                 Self::dump_apis("adding casts", &analyzed_apis);
+                // Typedefs of `std::function` become the function value
+                // types of their signatures before anything converts a type
+                // they name.
+                let (analyzed_apis, named_function_types) = function_signatures.adopt_typedefs(
+                    analyzed_apis,
+                    concrete_probes.function_types(&function_signatures),
+                );
                 let analyzed_apis = FnAnalyzer::analyze_functions(
                     analyzed_apis,
                     &unsafe_policy,
@@ -321,6 +328,7 @@ impl<'a> BridgeConverter<'a> {
                     &parse_callback_results,
                     &concrete_names,
                     codegen_options.force_wrapper_gen,
+                    named_function_types,
                 );
                 // A pure virtual method a Rust subclass cannot be given an
                 // override for leaves no subclass to generate, so that is

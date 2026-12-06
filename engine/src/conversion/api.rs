@@ -1738,6 +1738,8 @@ pub(crate) struct FuncToConvert {
     /// taken directly or through a typedef. Empty where there is none, and for
     /// a function we synthesize ourselves.
     pub(crate) function_type_params: Vec<Option<ParamSignature>>,
+    /// The same for the return type.
+    pub(crate) function_type_return: Option<ParamSignature>,
 }
 
 /// The type a conversion function converts to, as C++ spells it.

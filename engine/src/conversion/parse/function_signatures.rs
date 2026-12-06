@@ -24,14 +24,18 @@ use syn::{
     Expr, GenericArgument, ItemMod, Lit, PathArguments, ReturnType, Type, TypeFnPtr,
 };
 
+use itertools::Itertools;
+
 use crate::{
     conversion::{
-        api::{Api, NullPhase, Provenance},
+        api::{AnalysisPhase, Api, NullPhase, Provenance},
         apivec::ApiVec,
+        convert_error::ConvertErrorFromCpp,
         type_helpers::ptr_is_mut,
     },
-    types::{strip_bindgen_original_suffix, Namespace},
+    types::{strip_bindgen_original_suffix, Namespace, QualifiedName},
 };
+use indexmap::set::IndexSet as HashSet;
 
 /// The marker's name.
 const MARKER: &str = "__bindgen_marker_FunctionSignature";
@@ -93,6 +97,24 @@ impl FunctionSignature {
     /// `std::function`, and no other template over a function type.
     pub(crate) fn is_closure_target(&self) -> bool {
         self.template == STD_FUNCTION
+    }
+
+    /// The same for two `std::function`s whose function types bindgen wrote
+    /// alike; `None` for any other.
+    fn identity(&self) -> Option<String> {
+        match &self.shape {
+            SignatureShape::Supported { params, ret } if self.is_closure_target() => Some(format!(
+                "{} -> {}",
+                params
+                    .iter()
+                    .map(|param| param.ty.to_token_stream().to_string())
+                    .join(", "),
+                ret.as_ref()
+                    .map(|ret| ret.ty.to_token_stream().to_string())
+                    .unwrap_or_default()
+            )),
+            _ => None,
+        }
     }
 }
 
@@ -230,6 +252,10 @@ impl Display for FoundSignature {
 pub(crate) struct ParamSignature {
     pub(crate) signature: FunctionSignature,
     pub(crate) passing: Passing,
+    /// Whether the parameter is passed a function value C++ made rather than
+    /// a closure: set only on the second entry point a function taking a
+    /// closure gets.
+    pub(crate) function_value: bool,
 }
 
 /// Every marker found in one bindgen mod.
@@ -265,6 +291,9 @@ impl FunctionSignatures {
                     if params.iter().any(Option::is_some) {
                         fun.function_type_params = params;
                     }
+                    if let syn::ReturnType::Type(_, ty) = &*fun.output {
+                        fun.function_type_return = self.for_return(ns, &ident, ty);
+                    }
                     Api::Function {
                         name,
                         fun,
@@ -274,6 +303,77 @@ impl FunctionSignatures {
                 other => other,
             })
             .collect()
+    }
+
+    /// The function value types named rather than made up: each `concrete!`
+    /// directive's in `directives`, then each typedef of a `std::function`
+    /// whose signature none of those has, the first declared winning. Such
+    /// a typedef bindgen could only write as a blob, which left it an opaque
+    /// stand-in to be referred to and never owned; it becomes ownable here,
+    /// so that it is the function value type of its signature under the name
+    /// it had.
+    pub(crate) fn adopt_typedefs<P: AnalysisPhase>(
+        &self,
+        apis: ApiVec<P>,
+        directives: Vec<(QualifiedName, FunctionSignature)>,
+    ) -> (ApiVec<P>, Vec<(QualifiedName, FunctionSignature)>) {
+        let mut taken: HashSet<String> = directives
+            .iter()
+            .filter_map(|(_, signature)| signature.identity())
+            .collect();
+        let mut named = directives;
+        let apis = apis
+            .into_iter()
+            .map(|api| match api {
+                Api::OpaqueTypedef {
+                    name,
+                    forward_declaration: true,
+                    reason: Some(reason),
+                } => {
+                    let adopted =
+                        matches!(*reason.reason, ConvertErrorFromCpp::BindgenOpaqueBlob(_))
+                            .then(|| {
+                                self.at_typedef(
+                                    name.name.get_namespace(),
+                                    name.name.get_final_item(),
+                                )
+                            })
+                            .flatten()
+                            .filter(|signature| {
+                                signature
+                                    .identity()
+                                    .is_some_and(|identity| taken.insert(identity))
+                            });
+                    match adopted {
+                        Some(signature) => {
+                            named.push((name.name.clone(), signature.clone()));
+                            Api::OpaqueTypedef {
+                                name,
+                                forward_declaration: false,
+                                reason: None,
+                            }
+                        }
+                        None => Api::OpaqueTypedef {
+                            name,
+                            forward_declaration: true,
+                            reason: Some(reason),
+                        },
+                    }
+                }
+                other => other,
+            })
+            .collect();
+        (apis, named)
+    }
+
+    /// The signature recorded at the typedef `name` in `ns`, if one was.
+    pub(crate) fn at_typedef(&self, ns: &Namespace, name: &str) -> Option<&FunctionSignature> {
+        self.0.iter().find_map(|found| match &found.position {
+            SignaturePosition::Typedef { name: n } if &found.ns == ns && n == name => {
+                Some(&found.signature)
+            }
+            _ => None,
+        })
     }
 
     fn for_parameter(
@@ -297,6 +397,26 @@ impl FunctionSignatures {
                     Some(ParamSignature {
                         signature: found.signature.clone(),
                         passing: *passing,
+                        function_value: false,
+                    })
+                }
+                _ => None,
+            })
+            .or_else(|| self.through_typedef(ty))
+    }
+
+    fn for_return(&self, ns: &Namespace, function: &str, ty: &Type) -> Option<ParamSignature> {
+        self.0
+            .iter()
+            .find_map(|found| match &found.position {
+                SignaturePosition::Return {
+                    function: f,
+                    passing,
+                } if &found.ns == ns && strip_bindgen_original_suffix(f) == function => {
+                    Some(ParamSignature {
+                        signature: found.signature.clone(),
+                        passing: *passing,
+                        function_value: false,
                     })
                 }
                 _ => None,
@@ -346,6 +466,7 @@ impl FunctionSignatures {
                 Some(ParamSignature {
                     signature: found.signature.clone(),
                     passing,
+                    function_value: false,
                 })
             }
             _ => None,

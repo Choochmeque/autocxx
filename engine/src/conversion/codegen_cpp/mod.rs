@@ -1822,6 +1822,29 @@ impl<'a> CppCodeGenerator<'a> {
         let payload = &details.payload;
         let (mut underlying_function_call, field_assignments, need_allocators) = match payload {
             CppFunctionBody::Cast => (arg_list, "".to_string(), false),
+            CppFunctionBody::FunctionValueCall => (
+                format!(
+                    "({})({arg_list})",
+                    receiver.expect("a call of a std::function with no receiver")
+                ),
+                "".to_string(),
+                false,
+            ),
+            CppFunctionBody::FunctionValueIsEmpty => (
+                format!(
+                    "!({})",
+                    receiver.expect("a std::function test with no receiver")
+                ),
+                "".to_string(),
+                false,
+            ),
+            CppFunctionBody::FunctionValueCopy => (
+                receiver
+                    .expect("a copy of a std::function with no receiver")
+                    .to_string(),
+                "".to_string(),
+                false,
+            ),
             CppFunctionBody::PlacementNew(ns, id) => {
                 let ty_id = QualifiedName::new(ns, id.clone());
                 let ty_id = self.namespaced_name(&ty_id);

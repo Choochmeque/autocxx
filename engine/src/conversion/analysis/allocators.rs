@@ -113,6 +113,7 @@ fn create_alloc_and_free(ty_name: QualifiedName) -> impl Iterator<Item = Api<Pod
                     is_volatile: false,
                     conversion_target: None,
                     function_type_params: Vec::new(),
+                    function_type_return: None,
                 }),
                 analysis: (),
             }

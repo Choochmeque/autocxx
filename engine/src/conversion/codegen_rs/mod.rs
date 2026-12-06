@@ -58,8 +58,8 @@ use super::{
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
-            closure_glue, function_wrapper::ClosureGlue, FnKind, FnPhase, PodAndDepAnalysis,
-            ReceiverMutability, SubclassAnalysis,
+            closure_glue, function_value_types, function_wrapper::ClosureGlue, FnKind, FnPhase,
+            PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
         pod::PodAnalysis,
         tdef::{resolve_typedefs, typedef_targets},
@@ -303,6 +303,8 @@ pub(crate) struct RsCodeGenerator<'a> {
     iterables: &'a Iterables,
     /// See [`named_per_bridge`].
     named_per_bridge: HashSet<QualifiedName>,
+    /// See [`function_value_types`].
+    function_value_types: HashSet<QualifiedName>,
 }
 
 impl<'a> RsCodeGenerator<'a> {
@@ -335,6 +337,7 @@ impl<'a> RsCodeGenerator<'a> {
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
             named_per_bridge,
+            function_value_types: function_value_types(&all_apis).into_keys().collect(),
         };
         c.rs_codegen(all_apis)
     }
@@ -1885,7 +1888,9 @@ impl<'a> RsCodeGenerator<'a> {
                 bridge_id,
                 TypeKind::Abstract,
                 false, // these types can't be kept in a Vector
-                false, // these types can't be put in a smart pointer
+                // Except a typedef of a `std::function` which is a function
+                // value type, these types can't be put in a smart pointer.
+                self.function_value_types.contains(&name),
                 || None,
                 Vec::new(),
                 associated_methods,
@@ -5406,6 +5411,7 @@ mod map_surface_tests {
             exception_classes: &ExceptionClasses::default(),
             iterables: &Iterables::default(),
             named_per_bridge: HashSet::new(),
+            function_value_types: HashSet::new(),
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
         let mut result = RsCodegenResult::default();
@@ -5546,6 +5552,7 @@ mod map_surface_tests {
             exception_classes,
             iterables: &no_iterables,
             named_per_bridge: HashSet::new(),
+            function_value_types: HashSet::new(),
         };
         let none = ExceptionClasses::default();
         let (bridge, items) = generator(&none).generate_exception_classes();
@@ -5638,6 +5645,7 @@ mod map_surface_tests {
             exception_classes: &entries,
             iterables: &Iterables::default(),
             named_per_bridge: HashSet::new(),
+            function_value_types: HashSet::new(),
         };
         let (_, items) = generator.generate_exception_classes();
         let items: Vec<String> = items
