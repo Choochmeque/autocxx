@@ -1826,6 +1826,189 @@ mod function_signature_marker_tests {
 }
 
 #[cfg(test)]
+mod function_pointer_marker_tests {
+    //! bindgen's marker on a pointer or reference to a function, and on a
+    //! pointer to member function, written out and named by typedefs.
+
+    use super::bindgen;
+
+    const HDR: &str = "
+        namespace fp {
+        struct S { int f(int); };
+        struct Node;
+        enum class E : unsigned char { A };
+        typedef int (*Transform)(int);
+        using Alias = Transform;
+        using AliasAlias = Alias;
+        using F = int(int);
+        using M = int (S::*)(int);
+        using Factory = Transform (*)();
+        using Observer = void (*)(Transform*);
+        void pointer(int (*cb)(int));
+        void reference(int (&cb)(int));
+        void reference_to_type(F& f);
+        void pointer_to_type(F* f);
+        void member(M m);
+        void by_typedef(Transform t);
+        void by_alias_chain(AliasAlias t);
+        void no_throw(void (*cb)() noexcept);
+        void variadic(int (*cb)(int, ...));
+        void array(Transform cbs[4]);
+        void storage(Transform* cbs);
+        void factory(Factory f);
+        void observer(Observer o);
+        void parts(E (*cb)(E, Node*, const char*));
+        Transform returned();
+        struct Holder { Transform t; };
+        }
+    ";
+
+    fn generate(marker: bool) -> String {
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++17"])
+            .enable_cxx_namespaces()
+            .formatter(bindgen::Formatter::None)
+            .use_opaque_newtype_wrapper(true)
+            .use_reference_newtype_wrapper(true)
+            .use_function_pointer_marker(marker)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+            .replace(' ', "")
+    }
+
+    /// The declaration of `function`, up to the `;` ending it.
+    fn declaration<'a>(rs: &'a str, function: &str) -> &'a str {
+        let start = rs
+            .find(&format!("pubfn{function}("))
+            .unwrap_or_else(|| panic!("no {function}: {rs}"));
+        let end = rs[start..].find(';').unwrap();
+        &rs[start..start + end]
+    }
+
+    const MARKER: &str = "__bindgen_marker_FunctionPointer<";
+
+    /// What the marker says after the type it wraps, for `int(int)`.
+    const INT_INT: &str = "unsafeextern\"C\"fn(arg1:::std::os::raw::c_int)->::std::os::raw::c_int";
+
+    #[test]
+    fn kind_is_reported() {
+        let rs = generate(true);
+        for (function, kind) in [
+            ("pointer", "pointer"),
+            ("reference", "reference"),
+            ("reference_to_type", "reference"),
+            ("pointer_to_type", "pointer"),
+            ("member", "memberpointer"),
+        ] {
+            let decl = declaration(&rs, function);
+            assert!(
+                decl.contains(&format!("\"{kind}\",\"\",\"int(int)\",{INT_INT},")),
+                "{decl}"
+            );
+        }
+    }
+
+    #[test]
+    fn typedef_uses_carry_the_pointer_facts() {
+        let rs = generate(true);
+        for (function, path) in [
+            ("by_typedef", "root::fp::Transform"),
+            ("by_alias_chain", "root::fp::AliasAlias"),
+        ] {
+            let decl = declaration(&rs, function);
+            assert!(
+                decl.contains(&format!(
+                    "{MARKER}{path},\"pointer\",\"\",\"int(int)\",{INT_INT},\"int(*)(int)\",\"int\",\"int\">"
+                )),
+                "{decl}"
+            );
+        }
+        assert!(
+            declaration(&rs, "returned").contains(&format!("->{MARKER}root::fp::Transform,")),
+            "{rs}"
+        );
+        assert!(
+            rs.contains(&format!("pubt:{MARKER}root::fp::Transform,")),
+            "{rs}"
+        );
+    }
+
+    #[test]
+    fn qualifiers_are_listed() {
+        let rs = generate(true);
+        let decl = declaration(&rs, "no_throw");
+        assert!(
+            decl.contains(
+                "\"pointer\",\"noexcept\",\"void()noexcept\",unsafeextern\"C\"fn(),\"void(*)()noexcept\",\"void\">"
+            ),
+            "{decl}"
+        );
+        let decl = declaration(&rs, "variadic");
+        assert!(decl.contains("\"pointer\",\"variadic\","), "{decl}");
+    }
+
+    /// Before C++17 an exception specification is no part of the canonical
+    /// type, and is still reported.
+    #[test]
+    fn noexcept_is_listed_before_cpp17() {
+        let rs = bindgen::builder()
+            .header_contents("test.hpp", "void no_throw(void (*cb)() noexcept);")
+            .clang_args(["-x", "c++", "-std=c++14"])
+            .formatter(bindgen::Formatter::None)
+            .use_function_pointer_marker(true)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+            .replace(' ', "");
+        let decl = declaration(&rs, "no_throw");
+        assert!(decl.contains("\"pointer\",\"noexcept\","), "{decl}");
+    }
+
+    #[test]
+    fn parts_are_spelled_canonically_and_qualified() {
+        let rs = generate(true);
+        let decl = declaration(&rs, "parts");
+        assert!(
+            decl.contains("\"fp::E\",\"fp::E\",\"fp::Node*\",\"constchar*\">"),
+            "{decl}"
+        );
+    }
+
+    #[test]
+    fn a_pointer_to_a_function_pointer_is_marked_inside() {
+        let rs = generate(true);
+        for function in ["array", "storage"] {
+            let decl = declaration(&rs, function);
+            assert!(
+                decl.contains(&format!("*mut{MARKER}root::fp::Transform,")),
+                "{decl}"
+            );
+        }
+        // The function type a marker carries keeps the markers inside it.
+        let decl = declaration(&rs, "factory");
+        assert!(
+            decl.contains(&format!(
+                "unsafeextern\"C\"fn()->{MARKER}root::fp::Transform,"
+            )),
+            "{decl}"
+        );
+        let decl = declaration(&rs, "observer");
+        assert!(
+            decl.contains(&format!("fn(arg1:*mut{MARKER}root::fp::Transform,")),
+            "{decl}"
+        );
+    }
+
+    #[test]
+    fn off_by_default() {
+        let rs = generate(false);
+        assert!(!rs.contains("__bindgen_marker_FunctionPointer"), "{rs}");
+    }
+}
+
+#[cfg(test)]
 mod default_argument_tests {
     //! How many trailing parameters bindgen says have a default argument,
     //! for parameters whose types hold expressions of their own.
