@@ -271,8 +271,9 @@ the type a call into C++ would give that C++ type: `bool`, the fixed-width
 integers, floating point, the C integer types as `autocxx::c_int` and its kin,
 a `const` reference to one of those scalars or to a class these bindings
 include as `&T`, a `const std::string&` as `&CxxString` and a raw pointer as a
-raw pointer. The
-closure returns nothing or one of the scalars.
+raw pointer. An enum arrives as its newtype, by value or as `&E` for a `const`
+reference, whatever value C++ passes. The closure returns nothing, one of the
+scalars or an enum.
 
 C++ owns the closure once it has it. It may copy the `std::function`, call
 the copies from several threads at once and destroy the last copy on any
@@ -299,8 +300,10 @@ is shutting down.
 
 Not supported yet, and refused with a note saying which part is the problem:
 
-* enums, by value or by reference: C++ may hold a value in one which is none
-  of its enumerators, which the Rust enum cannot represent;
+* an enum which [keeps the checks](cpp_types.md#enums-which-keep-the-checks) -
+  a native Rust enum, one over `bool` or `wchar_t`, or one imported from
+  another block - by value or by reference: C++ may hold a value in one which
+  is none of its enumerators, which its Rust type cannot represent;
 * `char16_t`, `char32_t` and `wchar_t`, by value or by reference;
 * signatures taking a class by value, a non-`const` reference, an rvalue
   reference, another `std::function` or a class template specialization such

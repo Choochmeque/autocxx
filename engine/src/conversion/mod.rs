@@ -239,7 +239,11 @@ impl<'a> BridgeConverter<'a> {
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
-                let (apis, blocked_enums) = parser.parse_items(
+                let parse::ParsedItems {
+                    apis,
+                    blocked_enums,
+                    newtype_enums,
+                } = parser.parse_items(
                     &analysis_items,
                     source_file_contents,
                     &text_directives,
@@ -264,6 +268,7 @@ impl<'a> BridgeConverter<'a> {
                     shadowed_classes,
                     names_duplicated_by_bindgen,
                     namespace_spellings: parse_callback_results.namespace_spellings(),
+                    newtype_enums,
                 };
                 let apis = refuse_items_in_ambiguous_namespaces(
                     apis,
@@ -515,6 +520,10 @@ pub(crate) struct ParseObservations {
     pub(crate) names_duplicated_by_bindgen: HashSet<QualifiedName>,
     /// See [`NamespaceSpellings`].
     pub(crate) namespace_spellings: NamespaceSpellings,
+    /// Every enum bindgen wrote as a newtype, by the name bindgen gave it,
+    /// with its underlying type: the bindgen mod holds them all, whether or
+    /// not an `Api` survives for one.
+    pub(crate) newtype_enums: HashMap<QualifiedName, api::EnumUnderlying>,
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
