@@ -27,7 +27,8 @@ use crate::conversion::type_helpers::extract_pinned_mutable_reference_type;
 use crate::types::{Namespace, QualifiedName};
 use crate::vendored_bindgen::callbacks::{Explicitness, Visibility as CppVisibility};
 
-use super::{ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
+use super::{conversion_names, ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
+use crate::parse_callbacks::CALL_OPERATOR;
 
 /// The checks for one function.
 #[derive(Clone, Debug)]
@@ -153,17 +154,27 @@ pub(super) fn bindgen_declaration_counts<'a>(
         if !matches!(fun.provenance, Provenance::Bindgen) {
             continue;
         }
-        let Some(cpp_name) = name.cpp_name_if_present() else {
+        if name.cpp_name_if_present().is_none() {
             continue;
-        };
+        }
         *counts
-            .entry((
-                declaration_scope(name, fun),
-                cpp_name.for_validation().to_string(),
-            ))
+            .entry((declaration_scope(name, fun), member_key(name, fun)))
             .or_default() += 1;
     }
     counts
+}
+
+/// The C++ name a member is declared under, as counting, hiding and overload
+/// sets go by it. bindgen names a call operator `operator_call` and every
+/// conversion function `operator_conversion`, either of which a member may
+/// really be called; this is `operator()`, and `operator` and the canonical
+/// target type, instead.
+pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
+    match &fun.conversion_target {
+        Some(target) => format!("operator {}", conversion_names::compact(&target.canonical)),
+        None if fun.is_call_operator => CALL_OPERATOR.to_string(),
+        None => name.cpp_name().to_string_for_cpp_generation().to_string(),
+    }
 }
 
 /// Where `fun` is declared, as [`bindgen_declaration_counts`] keys it.
@@ -213,6 +224,7 @@ const ATTRIBUTES_THE_CHECK_COMPILES_BESIDE: &[&str] = &[
     "const",
     "dllexport",
     "dllimport",
+    "final",
     "flatten",
     "format",
     "hot",
@@ -223,6 +235,7 @@ const ATTRIBUTES_THE_CHECK_COMPILES_BESIDE: &[&str] = &[
     "nonnull",
     "noreturn",
     "nothrow",
+    "override",
     "pure",
     "returns_nonnull",
     "unused",
@@ -310,10 +323,7 @@ impl FnAnalyzer<'_> {
                 if found.declarations != 1
                     || found.has_other_than_functions
                     || found.in_unnamed_namespace
-                    || !found
-                        .attributes
-                        .iter()
-                        .all(|attribute| leaves_the_address_alone(attribute))
+                    || !self.namespace_function_address_may_be_taken(ns, cpp_name)
                 {
                     return None;
                 }
@@ -350,6 +360,41 @@ impl FnAnalyzer<'_> {
             _ => return None,
         };
         Some(SignatureCheck { target, positions })
+    }
+
+    /// Whether C++ lets every function named `name` in `ns` have its address
+    /// taken, as far as `consteval` and the attributes on them and their
+    /// parameters say.
+    pub(super) fn namespace_function_address_may_be_taken(
+        &self,
+        ns: &Namespace,
+        name: &str,
+    ) -> bool {
+        let found = self.parse_callback_results.namespace_scope_name(ns, name);
+        !found.has_consteval
+            && found
+                .attributes
+                .iter()
+                .all(|attribute| leaves_the_address_alone(attribute))
+    }
+
+    /// Whether C++ lets every member function `class` declares under `name`
+    /// have its address taken, as far as `consteval` and the attributes on
+    /// them and their parameters say.
+    pub(super) fn member_function_address_may_be_taken(
+        &self,
+        class: &QualifiedName,
+        name: &str,
+    ) -> bool {
+        self.parse_callback_results
+            .member_address_facts(class, name)
+            .is_none_or(|facts| {
+                !facts.has_consteval
+                    && facts
+                        .attributes
+                        .iter()
+                        .all(|attribute| leaves_the_address_alone(attribute))
+            })
     }
 
     /// Whether `class`, or any class it derives from, has a member function
@@ -500,6 +545,7 @@ mod tests {
                 "const",
                 "dllexport",
                 "dllimport",
+                "final",
                 "flatten",
                 "format",
                 "hot",
@@ -510,6 +556,7 @@ mod tests {
                 "nonnull",
                 "noreturn",
                 "nothrow",
+                "override",
                 "pure",
                 "returns_nonnull",
                 "unused",

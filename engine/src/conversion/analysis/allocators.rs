@@ -112,6 +112,9 @@ fn create_alloc_and_free(ty_name: QualifiedName) -> impl Iterator<Item = Api<Pod
                     explicit_object: false,
                     is_volatile: false,
                     conversion_target: None,
+                    is_call_operator: false,
+                    default_calling_convention: true,
+                    defaulted_parameters: 0,
                 }),
                 analysis: (),
             }

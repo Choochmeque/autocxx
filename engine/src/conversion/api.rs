@@ -395,6 +395,9 @@ pub(crate) enum MapLookup {
         /// Where the mapped type is a class: what `movable!` and its destructor
         /// allow.
         mapped_class: Box<MappedClass>,
+        /// Why the allocator withholds inserting and erasing: where it is not
+        /// `std::allocator` of the map's value type.
+        allocator_refusal: Option<Box<MapLookupRefusal>>,
     },
     Withheld(MapLookupRefusal),
     /// A map keyed by a class or enum, which `settle_map_lookups` decides:
@@ -666,6 +669,18 @@ impl MapLookup {
         }
     }
 
+    /// Why the allocator withholds the methods allocating, constructing or
+    /// destroying a node, if it does.
+    fn allocator(&self) -> Result<(), MapLookupRefusal> {
+        match self {
+            Self::Typed {
+                allocator_refusal: Some(refusal),
+                ..
+            } => Err(refusal.as_ref().clone()),
+            _ => Ok(()),
+        }
+    }
+
     /// Whether the methods taking a key are generated: `get`, or for an enum
     /// mapped type `get_copied`.
     pub(crate) fn takes_keys(&self, policy: &UnsafePolicy) -> bool {
@@ -713,14 +728,16 @@ impl MapLookup {
     }
 
     /// The bridge types of `try_insert` and `insert_or_assign`, and how they
-    /// take the value: where the methods taking a key are generated and the
-    /// mapped type is not a class or is one `movable!` names, otherwise their
-    /// refusal or the class's.
+    /// take the value: where the methods taking a key are generated, the
+    /// allocator is the standard one and the mapped type is not a class or is
+    /// one `movable!` names, otherwise their refusal, the allocator's or the
+    /// class's.
     pub(crate) fn insertion(
         &self,
         policy: &UnsafePolicy,
     ) -> Result<(&Type, &Type, InsertedValue), MapLookupRefusal> {
         let (key, value) = self.keyed(policy)?;
+        self.allocator()?;
         match self {
             Self::Typed {
                 value_class: Some(_),
@@ -769,11 +786,13 @@ impl MapLookup {
     }
 
     /// The key bridge type of `erase`: where the methods taking a key are
-    /// generated and C++ may destroy the mapped type, otherwise their refusal
-    /// or the class's. Erasing constructs nothing, so it is not
-    /// [`Self::insertion`]'s question.
+    /// generated, the allocator is the standard one and C++ may destroy the
+    /// mapped type, otherwise their refusal, the allocator's or the class's.
+    /// Erasing constructs nothing, so the rest of [`Self::insertion`]'s
+    /// question is not its.
     pub(crate) fn erase(&self, policy: &UnsafePolicy) -> Result<&Type, MapLookupRefusal> {
         let (key, _) = self.keyed(policy)?;
+        self.allocator()?;
         match self {
             Self::Typed {
                 value_class: Some(_),
@@ -870,6 +889,9 @@ pub(crate) enum MapLookupRefusal {
         why: String,
     },
     MapValueInsertion(String),
+    /// An allocator other than `std::allocator` of the map's value type, by
+    /// its spelling.
+    UserAllocator(String),
 }
 
 /// The methods `unsafe_references_wrapped` withholds from a bound map, by
@@ -1060,6 +1082,10 @@ impl std::fmt::Display for MapLookupRefusal {
             Self::MapValueInsertion(v) => write!(
                 f,
                 "the mapped type `{v}` is a map; try_insert and insert_or_assign are generated only for bool, built-in integer, floating-point, enum and std::string mapped types, as autocxx cannot establish whether a map can be moved into the map"
+            ),
+            Self::UserAllocator(allocator) => write!(
+                f,
+                "the allocator `{allocator}` is not std::allocator of the map's value type; inserting and erasing allocate, construct and destroy entries through it, which runs code autocxx cannot see, so try_insert, insert_or_assign and erase are generated only for the default allocator"
             ),
         }
     }
@@ -1733,6 +1759,15 @@ pub(crate) struct FuncToConvert {
     /// conversion function alike, so this is what tells one from another.
     /// `None` for every other function.
     pub(crate) conversion_target: Option<ConversionTarget>,
+    /// Whether this is a call operator, which bindgen names `operator_call`
+    /// for want of an identifier to name it by.
+    pub(crate) is_call_operator: bool,
+    /// Whether it has the target's default calling convention for its kind,
+    /// which a pointer to it declared without one can hold.
+    pub(crate) default_calling_convention: bool,
+    /// How many of its parameters, counting back from the last, have a
+    /// default argument.
+    pub(crate) defaulted_parameters: usize,
 }
 
 /// The type a conversion function converts to, as C++ spells it.
@@ -2200,6 +2235,9 @@ pub(crate) enum Api<T: AnalysisPhase> {
         pod: bool,
         /// What this block's headers define it as.
         definition: ImportedDefinition,
+        /// The instantiation this block declares `name` a typedef of, where
+        /// the headers do not declare it.
+        instantiation_typedef: Option<String>,
     },
 }
 
@@ -2210,6 +2248,11 @@ pub(crate) enum ImportedDefinition {
     Class,
     /// An enum, as bindgen wrote it from this block's headers.
     Enum(Box<ItemEnum>),
+    /// An instantiation of a class template, which the importing block
+    /// recognises however a signature spells it. Its Rust type is the
+    /// defining block's, which may be owned only where that block made
+    /// ownership support for it.
+    Instantiation,
     /// Anything else, or nothing.
     Other,
 }

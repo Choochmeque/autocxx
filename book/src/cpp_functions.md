@@ -209,6 +209,21 @@ fn main() {
 
 `autocxx` doesn't yet support default parameters.
 
+Each binding of an overload calls the declaration it was made from, even
+where a call by name could not tell two apart: `foo(uint32_t)` beside
+`foo(uint32_t, uint32_t = 0)`, whose default argument lets a one-argument call
+match both, or `foo(X)` beside `foo(const X&)`. The C++ `autocxx` generates for
+it calls through a pointer typed with that declaration, which selects exactly
+that overload; a virtual member still dispatches to its override. A
+declaration is called by name where `autocxx` cannot write its type out
+exactly, where it has a calling convention other than the default and where
+`consteval` or an attribute such as `pass_object_size` forbids taking the
+address of one of its name. So is a constructor, which has no address to select it by. Where such a
+call cannot tell two declarations apart, because the other takes the same
+parameters followed by ones with default arguments, as `T(uint32_t)` beside
+`T(uint32_t, uint32_t = 0)` does, the shorter one is left out with a note
+naming the other, which binds and is called with every argument written out.
+
 It's fairly likely we'll change the model here in the future, such that
 we can pass tuples of different parameter types into a single function
 implementation.
@@ -386,6 +401,14 @@ The name comes from the target type as the declaration spells it:
 Each binding's doc comment says which conversion operator it calls, such as
 ``C++: conversion operator `operator double() const`.``
 
+Directives name a conversion operator by its C++ name, the target type spelled
+as the declaration spells it or as the type a typedef names, with or without
+spaces beside `&` and `*`: `throws!("Sloth::operator double")`, and
+`throws!("Length::operator uint32_t")` or `throws!("Length::operator unsigned
+int")` for an `operator uint32_t()`. A using-declaration naming a base's
+conversion operator, `using Base::operator uint32_t;`, binds it on the deriving
+class as `to_uint32_t`.
+
 An `explicit` conversion operator is bound like any other. A virtual one
 dispatches to the override. The result comes back as any method's does: a
 class by value as something to put in a `UniquePtr` with
@@ -403,13 +426,80 @@ The generated code carries a note where a conversion operator is not bound:
   pointer to function - saying why;
 * under `conversion_operator`, for a deleted one;
 * on a class deriving from the class which declares it, under the name it has
-  on that class. A derived class does not get its bases' conversion operators. A
-  `const` one is reachable through the derived class's `AsRef` impl for the
-  base.
+  on that class. A derived class does not get its bases' conversion operators
+  unless a using-declaration names them. A `const` one is reachable through the
+  derived class's `AsRef` impl for the base.
 
 A private or protected conversion operator, a conversion operator template and
-a conversion operator of a class template are neither bound nor noted. A Rust
+a conversion operator of a class template are neither bound nor noted; a pure
+virtual private or protected one still makes its class abstract. A Rust
 subclass cannot override a virtual conversion operator.
+
+## Call operators
+
+A public call operator is bound as a method called `call`:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"
+#include <cstdint>
+class Adder {
+public:
+    Adder() : total(0) {}
+    uint32_t operator()(uint32_t a, uint32_t b) const { return a + b; }
+    uint32_t operator()(uint32_t a) { total += a; return total; }
+private:
+    uint32_t total;
+};
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Adder")
+}
+
+fn main() {
+    let mut adder = ffi::Adder::new().within_unique_ptr();
+    assert_eq!(adder.call(2, 3), 5);
+    assert_eq!(adder.pin_mut().call1(4), 4);
+}
+}
+)
+```
+
+Several call operators of one class are numbered as
+[overloads](#overloads---and-identifiers-ending-in-digits) are: `call`, `call1`
+and so on, each binding's doc comment saying which one it calls, such as
+``C++: overload `operator()(uint32_t, uint32_t) const`.`` A method the class
+declares under the name `call` keeps it, and the call operators take the
+numbered names after it.
+
+The binding takes the receiver as any method does: by `&self` for a `const`
+call operator and by `Pin<&mut Self>` otherwise. Parameters and the result are
+converted as any method's are, and a default argument has to be passed
+explicitly. A C++23 static call operator is bound as an associated function. A
+virtual call operator dispatches to the override, and a pure virtual one makes
+its class abstract. A class deriving from one which declares a call operator
+gets it too, unless it declares one of its own, and `using Base::operator();`
+brings the base's in beside the deriving class's own. `throws!` names a call
+operator by its C++ name: `throws!("Adder::operator()")`.
+
+The generated code carries a note where a call operator is not bound:
+
+* under the name its binding would have had, for one autocxx cannot bind - one
+  declared `volatile` or `&&`, one taking a C++23 explicit object parameter or
+  a variadic one - saying why;
+* under `call_operator`, for a deleted one.
+
+A private or protected call operator, a call operator template (which is what a
+generic lambda has) and a call operator of a class template are neither bound
+nor noted, nor is the call operator of a lambda; a pure virtual private or
+protected one still makes its class abstract. A Rust subclass cannot
+override a virtual call operator.
 
 ## Member function templates
 

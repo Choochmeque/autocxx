@@ -36,8 +36,9 @@ use crate::{
             },
         },
         api::{
-            ApiName, CanonicalTemplate, CastMutability, FuncToConvert, NestedCppNames, NullPhase,
-            Provenance, SubclassName, TraitImplSignature, TraitSynthesis, UnsafetyNeeded,
+            ApiName, CanonicalTemplate, CastMutability, FuncToConvert, ImportedDefinition,
+            NestedCppNames, NullPhase, Provenance, SubclassName, TraitImplSignature,
+            TraitSynthesis, UnsafetyNeeded,
         },
         apivec::ApiVec,
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
@@ -54,7 +55,7 @@ use crate::{
     minisyn::{minisynize_punctuated, FnArg},
     parse_callbacks::{
         CallOperator, ConversionFunction, MemberFunctionTemplate, TemplateMemberFunction,
-        UsingDeclaration,
+        UsingDeclaration, CALL_OPERATOR,
     },
     types::validate_ident_ok_for_rust,
 };
@@ -526,6 +527,8 @@ pub(crate) struct FnAnalyzer<'a> {
     bridge_name_tracker: BridgeNameTracker,
     pod_safe_types: HashSet<QualifiedName>,
     moveit_safe_types: HashSet<QualifiedName>,
+    /// Instantiations another block names, which this block imports.
+    imported_instantiations: HashSet<QualifiedName>,
     config: &'a IncludeCppConfig,
     overload_trackers_by_mod: HashMap<Namespace, OverloadTracker>,
     subclasses_by_superclass: HashMap<QualifiedName, Vec<SubclassName>>,
@@ -601,9 +604,10 @@ pub(crate) struct FnAnalyzer<'a> {
     /// namespace and class.
     bindgen_declarations:
         std::collections::HashMap<(signature_check::DeclarationScope, String), usize>,
-    /// The Rust name each conversion function bindgen generated asks for, by
-    /// the function's API name: see [`conversion_names`].
-    conversion_rust_names: HashMap<QualifiedName, String>,
+    /// The Rust name each conversion function and call operator bindgen
+    /// generated asks for, by the function's API name: see
+    /// [`Self::build_operator_rust_names`].
+    operator_rust_names: HashMap<QualifiedName, String>,
 }
 
 /// What one class's declaration says about where its members come from.
@@ -707,6 +711,19 @@ impl<'a> FnAnalyzer<'a> {
             overload_trackers_by_mod: HashMap::new(),
             pod_safe_types: pod_safe_types(&apis),
             moveit_safe_types: Self::build_correctly_sized_type_set(&apis),
+            imported_instantiations: apis
+                .iter()
+                .filter(|api| {
+                    matches!(
+                        api,
+                        Api::ExternCppType {
+                            definition: ImportedDefinition::Instantiation,
+                            ..
+                        }
+                    )
+                })
+                .map(|api| api.name().clone())
+                .collect(),
             subclasses_by_superclass: subclass::subclasses_by_superclass(&apis),
             nested_type_name_map: Self::build_nested_type_map(&apis),
             nested_cpp_names: NestedCppNames::new(config, apis.iter().map(|api| api.name_info())),
@@ -744,7 +761,7 @@ impl<'a> FnAnalyzer<'a> {
             operators: Self::build_operators(&apis, parse_callback_results),
             force_wrapper_generation,
             parse_callback_results,
-            conversion_rust_names: HashMap::new(),
+            operator_rust_names: HashMap::new(),
             bindgen_declarations: signature_check::bindgen_declaration_counts(
                 apis.iter().filter_map(|api| match api {
                     Api::Function { name, fun, .. } => Some((name, fun.as_ref())),
@@ -1164,7 +1181,12 @@ impl<'a> FnAnalyzer<'a> {
     /// destructor is `block_constructors!`'s territory, and even that
     /// directive only stops the synthesis of the special members C++ declares
     /// implicitly; one declared explicitly is bound as usual.
-    fn is_blocked_by_directive(&self, kind: &FnKind, diagnostic_name: &QualifiedName) -> bool {
+    fn is_blocked_by_directive(
+        &self,
+        kind: &FnKind,
+        diagnostic_name: &QualifiedName,
+        members: &[String],
+    ) -> bool {
         let impl_for = match kind {
             FnKind::Function => None,
             FnKind::Method {
@@ -1184,11 +1206,13 @@ impl<'a> FnAnalyzer<'a> {
         };
         let mut blocked = false;
         for spelling in self.nested_cpp_names.spellings(impl_for) {
-            if self.config.is_on_function_blocklist(&format!(
-                "{spelling}::{}",
-                diagnostic_name.get_final_item()
-            )) {
-                blocked = true;
+            for member in members {
+                if self
+                    .config
+                    .is_on_function_blocklist(&format!("{spelling}::{member}"))
+                {
+                    blocked = true;
+                }
             }
         }
         blocked
@@ -1219,8 +1243,9 @@ impl<'a> FnAnalyzer<'a> {
         &self,
         kind: &FnKind,
         diagnostic_name: &QualifiedName,
+        members: &[String],
     ) -> BorrowSourceMatch {
-        let found = self.borrow_source_named(kind, diagnostic_name);
+        let found = self.borrow_source_named(kind, diagnostic_name, members);
         if self.config.unsafe_policy.requires_cpprefs() {
             return BorrowSourceMatch::None;
         }
@@ -1233,6 +1258,7 @@ impl<'a> FnAnalyzer<'a> {
         &self,
         kind: &FnKind,
         diagnostic_name: &QualifiedName,
+        members: &[String],
     ) -> BorrowSourceMatch {
         let impl_for = match kind {
             FnKind::Function => None,
@@ -1250,10 +1276,16 @@ impl<'a> FnAnalyzer<'a> {
             return self.config.borrow_source(&diagnostic_name.to_cpp_name());
         };
         let mut found = BorrowSourceMatch::None;
-        for spelling in self.nested_cpp_names.spellings(impl_for) {
-            let answer = self
-                .config
-                .borrow_source(&format!("{spelling}::{}", diagnostic_name.get_final_item()));
+        let spellings = self
+            .nested_cpp_names
+            .spellings(impl_for)
+            .flat_map(|spelling| {
+                members
+                    .iter()
+                    .map(move |member| format!("{spelling}::{member}"))
+            });
+        for spelling in spellings {
+            let answer = self.config.borrow_source(&spelling);
             found = match (found, answer) {
                 (BorrowSourceMatch::Conflict(first, second), _) => {
                     BorrowSourceMatch::Conflict(first, second)
@@ -1328,7 +1360,7 @@ impl<'a> FnAnalyzer<'a> {
         unsettled_reference_return: Option<&ConvertErrorFromCpp>,
         passes_specialization: Option<CanonicalTemplate>,
         is_volatile: bool,
-        is_conversion: bool,
+        operator_refusal: Option<ConvertErrorFromCpp>,
     ) -> Option<ConvertErrorFromCpp> {
         let reference_refusal = (returns_reference
             && !matches!(
@@ -1347,7 +1379,7 @@ impl<'a> FnAnalyzer<'a> {
                     .map(CanonicalTemplate::by_value_refusal)
             })
             .or_else(|| is_volatile.then_some(ConvertErrorFromCpp::VolatileMemberFunction))
-            .or_else(|| is_conversion.then_some(ConvertErrorFromCpp::OverrideOfConversionOperator))
+            .or(operator_refusal)
     }
 
     /// Whether a Rust subclass reaches this function through the items
@@ -1397,7 +1429,7 @@ impl<'a> FnAnalyzer<'a> {
                         .clone()
                         .or(self.specialization_by_rvalue_reference.clone()),
                     fun.is_volatile,
-                    fun.conversion_target.is_some(),
+                    operator_override_refusal(fun),
                 )
                 .is_none()
             && override_exception_specification(fun.exception_specification).is_ok()
@@ -1600,8 +1632,8 @@ impl<'a> FnAnalyzer<'a> {
         // rvalue reference, which an override would take by value: left to
         // the superclass, or, for a pure virtual one, refusing the subclass.
         // Nor for a `volatile` method, which an override declared without the
-        // qualifier would not override, or a conversion operator, which the
-        // peer class would have to declare under its C++ name.
+        // qualifier would not override, or a conversion or call operator, which
+        // the peer class would have to declare under its C++ name.
         let override_refusal = self.override_refusal(
             &analysis.rust_name,
             analysis.returns_reference,
@@ -1611,7 +1643,7 @@ impl<'a> FnAnalyzer<'a> {
                 .clone()
                 .or(analysis.passes_specialization_by_rvalue_reference.clone()),
             fun.is_volatile,
-            fun.conversion_target.is_some(),
+            operator_override_refusal(&fun),
         );
         if let (
             FnKind::Method {
@@ -1889,10 +1921,7 @@ impl<'a> FnAnalyzer<'a> {
             } = api
             {
                 declared
-                    .entry((
-                        impl_for.clone(),
-                        name.cpp_name().to_string_for_cpp_generation().to_string(),
-                    ))
+                    .entry((impl_for.clone(), signature_check::member_key(name, fun)))
                     .or_default()
                     .push(HidingKey::of(fun));
             }
@@ -1911,19 +1940,16 @@ impl<'a> FnAnalyzer<'a> {
         for api in apis.iter() {
             if let Api::Function {
                 name,
+                fun,
                 analysis:
                     FnAnalysis {
                         kind: FnKind::Method { impl_for, .. },
                         ..
                     },
-                ..
             } = api
             {
                 *members_named
-                    .entry((
-                        impl_for.clone(),
-                        name.cpp_name().to_string_for_cpp_generation().to_string(),
-                    ))
+                    .entry((impl_for.clone(), signature_check::member_key(name, fun)))
                     .or_default() += 1;
             }
         }
@@ -1965,12 +1991,7 @@ impl<'a> FnAnalyzer<'a> {
             ) {
                 continue;
             }
-            // A using-declaration names a conversion function `operator` and a
-            // type, and bindgen names every one alike, so none is matched.
-            if fun.conversion_target.is_some() {
-                continue;
-            }
-            let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
+            let cpp_name = signature_check::member_key(name, fun);
             if members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
                 continue;
             }
@@ -1979,7 +2000,7 @@ impl<'a> FnAnalyzer<'a> {
                 .get(base)
                 .into_iter()
                 .flatten()
-                .filter(|imported| imported.name == cpp_name)
+                .filter(|imported| using_declaration_names(&imported.name, name, fun))
             {
                 let importer = &imported.importer;
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
@@ -2247,7 +2268,7 @@ impl<'a> FnAnalyzer<'a> {
                             ..
                         },
                 } => {
-                    let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
+                    let cpp_name = signature_check::member_key(name, fun);
                     declared_names
                         .entry(impl_for.clone())
                         .or_default()
@@ -2434,7 +2455,7 @@ impl<'a> FnAnalyzer<'a> {
             let Some(base_cpp_spelling) = nameable_classes.get(base) else {
                 continue;
             };
-            let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
+            let cpp_name = signature_check::member_key(name, fun);
             // A name the base declares one member of is called by name; each
             // member of a family through a pointer of its own type.
             if !member_functions.contains_key(&(base.clone(), cpp_name.clone())) {
@@ -2642,7 +2663,7 @@ impl<'a> FnAnalyzer<'a> {
             else {
                 continue;
             };
-            let cpp_name = name.cpp_name().to_string_for_cpp_generation().to_string();
+            let cpp_name = signature_check::member_key(name, fun);
             let key = (base.clone(), cpp_name.clone());
             let declarations = member_functions.get(&key).copied().unwrap_or_default()
                 + templates.get(&key).copied().unwrap_or_default();
@@ -3178,10 +3199,10 @@ impl<'a> FnAnalyzer<'a> {
         results
     }
 
-    /// Leave a note in place of each call operator a class declares, and of
-    /// each conversion operator bindgen generated no method for: autocxx binds
-    /// neither. A conversion operator which arrived as a method is bound as
-    /// that method, or the method's own refusal says why not.
+    /// Leave a note in place of each conversion operator and call operator a
+    /// class declares which bindgen generated no method for: autocxx binds
+    /// neither. One which arrived as a method is bound as that method, or the
+    /// method's own refusal says why not.
     ///
     /// The notes above are named from C++ and these are not: `operator long
     /// long` and `operator()` are no identifiers, so the name is invented here
@@ -3236,6 +3257,26 @@ impl<'a> FnAnalyzer<'a> {
                 _ => None,
             })
             .collect();
+        // How many call operators of each class arrived as methods. Nothing
+        // tells one call operator's report from another's method but the
+        // order, so the count stands for the first ones bindgen generated.
+        let mut call_methods: HashMap<&QualifiedName, usize> = HashMap::new();
+        for api in apis.iter() {
+            if let Api::Function {
+                fun,
+                analysis:
+                    FnAnalysis {
+                        kind: FnKind::Method { impl_for, .. },
+                        ..
+                    },
+                ..
+            } = api
+            {
+                if fun.is_call_operator {
+                    *call_methods.entry(impl_for).or_default() += 1;
+                }
+            }
+        }
         let mut notes = Vec::new();
         for self_ty in owners {
             let Some((conversions, calls)) = self.operators.get(&self_ty) else {
@@ -3255,15 +3296,19 @@ impl<'a> FnAnalyzer<'a> {
                     ConvertErrorFromCpp::ConversionOperator(conversion.target_type.clone()),
                 ));
             }
-            for call in calls
-                .iter()
-                .filter(|call| matches!(call.visibility, CppVisibility::Public))
-            {
-                notes.push((
-                    self_ty.clone(),
-                    "call_operator",
-                    ConvertErrorFromCpp::CallOperator(call.parameters),
-                ));
+            let mut bound = call_methods.get(&self_ty).copied().unwrap_or_default();
+            for call in calls {
+                if call.generated && bound > 0 {
+                    bound -= 1;
+                    continue;
+                }
+                if matches!(call.visibility, CppVisibility::Public) {
+                    notes.push((
+                        self_ty.clone(),
+                        "call_operator",
+                        ConvertErrorFromCpp::CallOperator(call.parameters),
+                    ));
+                }
             }
         }
 
@@ -3354,6 +3399,14 @@ impl<'a> FnAnalyzer<'a> {
             .map(|n| n.diagnostic_display_name())
             .unwrap_or(&initial_rust_name);
         let diagnostic_name = QualifiedName::new(ns, make_ident(diagnostic_name));
+        // The names a directive naming this member on its class designates it
+        // by: its C++ name, which for a conversion or call operator is not the
+        // one bindgen reported.
+        let directive_members: Vec<String> = match &fun.conversion_target {
+            Some(target) => conversion_names::conversion_function_names(target),
+            None if fun.is_call_operator => vec![CALL_OPERATOR.to_string()],
+            None => vec![diagnostic_name.get_final_item().to_string()],
+        };
 
         // Now let's analyze all the parameters.
         // See if any have annotations which our fork of bindgen has craftily inserted...
@@ -3406,6 +3459,7 @@ impl<'a> FnAnalyzer<'a> {
             matches!(fun.provenance, Provenance::Bindgen).then(|| match &fun.conversion_target {
                 // bindgen names every conversion function alike.
                 Some(target) => format!("operator {}", target.written),
+                None if fun.is_call_operator => CALL_OPERATOR.to_string(),
                 None => cpp_original_name
                     .map(|n| n.for_validation().to_string())
                     .unwrap_or_else(|| ideal_rust_name.clone()),
@@ -3652,21 +3706,25 @@ impl<'a> FnAnalyzer<'a> {
             )
         };
 
+        // A call operator is documented under its C++ name, which bindgen
+        // reported in the form of the identifier it generated.
+        let call_operator_name = fun.is_call_operator.then(CppOriginalName::of_call_operator);
+        let documented_name = call_operator_name.as_ref().or(cpp_original_name);
         // The declaration this is, where C++ declares others of its name in
         // the same scope; see `rename_doc`.
         let overload = cpp_original_name
             .map(CppOriginalName::for_validation)
-            .filter(|cpp_name| {
+            .filter(|_| {
                 self.bindgen_declarations
                     .get(&(
                         signature_check::declaration_scope(&name, fun),
-                        cpp_name.to_string(),
+                        signature_check::member_key(&name, fun),
                     ))
                     .is_some_and(|count| *count > 1)
             })
-            .and_then(|cpp_name| {
+            .and_then(|_| {
                 cpp_signature(
-                    cpp_name,
+                    documented_name.map(CppOriginalName::for_validation)?,
                     &param_details,
                     receiver_mutability,
                     fun.ref_qualifier,
@@ -3683,7 +3741,7 @@ impl<'a> FnAnalyzer<'a> {
                     _,
                 )),
             ) => inherited_overload_doc(
-                cpp_original_name,
+                documented_name,
                 &param_details,
                 receiver_mutability,
                 fun.ref_qualifier,
@@ -3691,7 +3749,7 @@ impl<'a> FnAnalyzer<'a> {
             ),
             (None, _) => rename_doc(
                 &rust_name,
-                cpp_original_name,
+                documented_name,
                 &fun.provenance,
                 &kind,
                 overload_index,
@@ -4018,6 +4076,7 @@ impl<'a> FnAnalyzer<'a> {
             None => None,
         };
         let underlying_cpp_function_name = match cpp_original_name {
+            _ if fun.is_call_operator => CppEffectiveName::of_call_operator(),
             Some(name) => name.to_effective_name(),
             None => CppEffectiveName::from_function_without_a_reported_cpp_name(&rust_name),
         };
@@ -4041,6 +4100,19 @@ impl<'a> FnAnalyzer<'a> {
             )
         } else {
             Err(InexactSignature::Unspellable("return type".to_string()))
+        };
+        let receiverless_signature = match kind {
+            FnKind::Function
+            | FnKind::Method {
+                method_kind: MethodKind::Static,
+                ..
+            } if return_converted => {
+                exact_signature(fun, &param_details, None, &return_analysis, |ty| {
+                    self.type_converter.declared_type_spelling(ty)
+                })
+                .ok()
+            }
+            _ => None,
         };
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
@@ -4115,7 +4187,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 set_ignore_reason(err);
             };
-            match self.borrow_source_by_directive(&kind, &diagnostic_name) {
+            match self.borrow_source_by_directive(&kind, &diagnostic_name, &directive_members) {
                 BorrowSourceMatch::None => {
                     if let Some(err) = undirected.clone() {
                         directive_settles_nothing(err);
@@ -4229,13 +4301,13 @@ impl<'a> FnAnalyzer<'a> {
             FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => {
                 let mut designated = None;
                 for spelling in self.nested_cpp_names.spellings(impl_for) {
-                    designated = ThrowsDesignation::strongest(
-                        designated,
-                        self.config.throws_designation(&format!(
-                            "{spelling}::{}",
-                            diagnostic_name.get_final_item()
-                        )),
-                    );
+                    for member in &directive_members {
+                        designated = ThrowsDesignation::strongest(
+                            designated,
+                            self.config
+                                .throws_designation(&format!("{spelling}::{member}")),
+                        );
+                    }
                 }
                 // A template instantiation's own name is autocxx's invention;
                 // the C++ author names it by a typedef. A constructor is named
@@ -4256,20 +4328,24 @@ impl<'a> FnAnalyzer<'a> {
                     let spellings: Vec<String> = self.nested_cpp_names.spellings(alias).collect();
                     // The C++ spelling comes last, and its final component is
                     // the alias's own name where bindgen flattened a nesting.
-                    let member = if is_constructor {
-                        spellings
-                            .last()
-                            .and_then(|spelling| spelling.rsplit("::").next())
-                            .unwrap_or_else(|| alias.get_final_item())
+                    let constructor_name = [spellings
+                        .last()
+                        .and_then(|spelling| spelling.rsplit("::").next())
+                        .unwrap_or_else(|| alias.get_final_item())
+                        .to_string()];
+                    let members = if is_constructor {
+                        &constructor_name[..]
                     } else {
-                        diagnostic_name.get_final_item()
+                        &directive_members[..]
                     };
                     for spelling in &spellings {
-                        designated = ThrowsDesignation::strongest(
-                            designated,
-                            self.config
-                                .throws_designation(&format!("{spelling}::{member}")),
-                        );
+                        for member in members {
+                            designated = ThrowsDesignation::strongest(
+                                designated,
+                                self.config
+                                    .throws_designation(&format!("{spelling}::{member}")),
+                            );
+                        }
                     }
                 }
                 designated
@@ -4438,6 +4514,9 @@ impl<'a> FnAnalyzer<'a> {
             // cxx calls a function by name, and a conversion function's is
             // `operator` and a type.
             _ if fun.conversion_target.is_some() => true,
+            // cxx calls a function by name, and a call operator's is
+            // `operator()`.
+            _ if fun.is_call_operator => true,
             _ => false,
         };
         // cxx's shim turns only a `std::exception` into an `Err`, and anything
@@ -4449,6 +4528,100 @@ impl<'a> FnAnalyzer<'a> {
         // have: through a pointer typed with the target's signature, which
         // picks the same overload a call by name may find ambiguous.
         let call_through_typed_pointer = may_throw && !wrapper_needed_for_cxx;
+        // A call by name chooses among the declarations sharing it by
+        // overload resolution, which default arguments can make ambiguous:
+        // `foo(int)` beside `foo(int, int = 0)`.
+        let overloaded = self
+            .bindgen_declarations
+            .get(&(
+                signature_check::declaration_scope(&name, fun),
+                signature_check::member_key(&name, fun),
+            ))
+            .is_some_and(|count| *count > 1);
+        let is_static = matches!(
+            kind,
+            FnKind::Method {
+                method_kind: MethodKind::Static,
+                ..
+            }
+        );
+        let selects_among_call_operators = fun.is_call_operator && !is_static && overloaded;
+        // Through a pointer typed with this declaration. Where its type cannot
+        // be written exactly, the call by name stays.
+        let exact_overload_call = if !overloaded
+            || fun.is_call_operator
+            || fun.conversion_target.is_some()
+            // The pointer is declared with the default convention.
+            || !fun.default_calling_convention
+        {
+            None
+        } else {
+            match &kind {
+                // `&f` and `&C::f` are refused for some attributes,
+                // `pass_object_size` on a parameter for one.
+                FnKind::Function
+                    if !self.namespace_function_address_may_be_taken(
+                        ns,
+                        underlying_cpp_function_name.to_string_for_cpp_generation(),
+                    ) =>
+                {
+                    None
+                }
+                FnKind::Method { impl_for, .. }
+                    if !self.member_function_address_may_be_taken(
+                        impl_for,
+                        underlying_cpp_function_name.to_string_for_cpp_generation(),
+                    ) =>
+                {
+                    None
+                }
+                FnKind::Function => receiverless_signature.map(|signature| {
+                    (
+                        CppFunctionBody::ExactFunctionCall {
+                            ns: ns.clone(),
+                            class: None,
+                            function: underlying_cpp_function_name.clone(),
+                            signature: Box::new(signature),
+                        },
+                        CppFunctionKind::Function,
+                    )
+                }),
+                FnKind::Method {
+                    impl_for,
+                    method_kind: MethodKind::Static,
+                } => receiverless_signature.map(|signature| {
+                    (
+                        CppFunctionBody::ExactFunctionCall {
+                            ns: ns.clone(),
+                            class: Some(impl_for.clone()),
+                            function: underlying_cpp_function_name.clone(),
+                            signature: Box::new(signature),
+                        },
+                        CppFunctionKind::Function,
+                    )
+                }),
+                // No construction can be told which constructor to call.
+                FnKind::Method {
+                    method_kind: MethodKind::Constructor { .. },
+                    ..
+                } => None,
+                FnKind::Method { .. } => {
+                    let class = param_details.iter().find_map(|pd| pd.self_type.clone());
+                    match (&member_signature, class) {
+                        (Ok(exact), Some((class, _))) => Some((
+                            CppFunctionBody::ExactMemberCall {
+                                class,
+                                method: underlying_cpp_function_name.clone(),
+                                signature: Box::new(exact.clone()),
+                            },
+                            CppFunctionKind::Method,
+                        )),
+                        _ => None,
+                    }
+                }
+                FnKind::TraitMethod { .. } => None,
+            }
+        };
 
         let cpp_wrapper = if wrapper_function_needed {
             // Generate a new layer of C++ code to wrap/unwrap parameters
@@ -4467,7 +4640,39 @@ impl<'a> FnAnalyzer<'a> {
                     CppFunctionKind::Method,
                 ))
             });
-            let mut synthetic_cpp = fun.synthetic_cpp.as_ref().cloned().or(conversion_call);
+            // Through a pointer typed with this declaration, where the class
+            // has others a call by name might resolve to instead.
+            let exact_call_operator = if selects_among_call_operators {
+                let class = param_details.iter().find_map(|pd| pd.self_type.clone());
+                match (&member_signature, class) {
+                    (Ok(exact), Some((class, _))) => Some((
+                        CppFunctionBody::ExactMemberCall {
+                            class,
+                            method: CppEffectiveName::of_call_operator(),
+                            signature: Box::new(exact.clone()),
+                        },
+                        CppFunctionKind::Method,
+                    )),
+                    // The other reasons a signature is inexact refuse the
+                    // function already.
+                    (Err(inexact @ InexactSignature::QualifiedReturn), _) => {
+                        set_ignore_reason(ConvertErrorFromCpp::OverloadedCallOperatorInexact(
+                            inexact.to_string(),
+                        ));
+                        None
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let mut synthetic_cpp = fun
+                .synthetic_cpp
+                .as_ref()
+                .cloned()
+                .or(conversion_call)
+                .or(exact_call_operator)
+                .or(exact_overload_call);
             // The pointer's type is this function's own, as converted here.
             if let Some((
                 CppFunctionBody::InheritedOverloadCall {
@@ -4655,7 +4860,7 @@ impl<'a> FnAnalyzer<'a> {
         // other reason recorded above. Whatever autocxx would have refused the
         // function for, "you asked for it to be gone" is the reason the reader
         // of the stub can do something about.
-        if self.is_blocked_by_directive(&kind, &diagnostic_name) {
+        if self.is_blocked_by_directive(&kind, &diagnostic_name, &directive_members) {
             set_ignore_reason(ConvertErrorFromCpp::FunctionBlocked);
         }
 
@@ -4769,7 +4974,7 @@ impl<'a> FnAnalyzer<'a> {
     /// suffix just skips a number), so approximations err in that
     /// direction.
     fn reserve_ideal_names(&mut self, apis: &ApiVec<PodPhase>) {
-        self.conversion_rust_names = Self::build_conversion_rust_names(apis);
+        self.operator_rust_names = Self::build_operator_rust_names(apis);
         for api in apis.iter() {
             if let Api::Function { name, fun, .. } = api {
                 let bare = self.ideal_rust_name_of(name, fun);
@@ -4807,15 +5012,29 @@ impl<'a> FnAnalyzer<'a> {
         }
     }
 
-    /// The name each conversion function asks for: the one
-    /// [`conversion_names`] makes from its target type, or, where another
-    /// member of its class asks for that, the first numbered form of it none
-    /// does. A member C++ declared under a name keeps it, beside a conversion
-    /// operator whose name autocxx made up.
-    fn build_conversion_rust_names(apis: &ApiVec<PodPhase>) -> HashMap<QualifiedName, String> {
+    /// The name each conversion function and call operator asks for: one no
+    /// other binding of its class would have had without it.
+    ///
+    /// A conversion function asks for the name [`conversion_names`] makes
+    /// from its target type, a call operator for `call`, and where that is
+    /// taken, the first numbered form of it which is free. Taken means a name
+    /// one of the class's other members, or a member of one of its bases,
+    /// gets: its requested name, or the numbered one the overload tracker
+    /// hands an overload of it. Each operator gets a name of its own, so the
+    /// tracker numbers none of them, and the operators are left out when the
+    /// others are counted: a member C++ declared under a name keeps the name
+    /// it had before autocxx bound any operator. An operator which is not
+    /// public is no binding and asks for nothing here.
+    fn build_operator_rust_names(apis: &ApiVec<PodPhase>) -> HashMap<QualifiedName, String> {
         let mut targets: HashMap<QualifiedName, Vec<(&QualifiedName, &str)>> = HashMap::new();
-        let mut requested: HashMap<QualifiedName, HashSet<String>> = HashMap::new();
+        let mut calls: HashMap<QualifiedName, Vec<&QualifiedName>> = HashMap::new();
+        // Each name the class's other members request, in declaration order.
+        let mut requests: HashMap<QualifiedName, Vec<String>> = HashMap::new();
+        let mut bases: HashMap<&QualifiedName, &HashSet<QualifiedName>> = HashMap::new();
         for api in apis.iter() {
+            if let Api::Struct { name, analysis, .. } = api {
+                bases.insert(&name.name, &analysis.bases);
+            }
             let Api::Function { name, fun, .. } = api else {
                 continue;
             };
@@ -4824,45 +5043,89 @@ impl<'a> FnAnalyzer<'a> {
             let Some(class) = signature_check::receiver_class(fun) else {
                 continue;
             };
+            let is_operator = fun.conversion_target.is_some() || fun.is_call_operator;
+            if is_operator && !matches!(fun.cpp_vis, CppVisibility::Public) {
+                continue;
+            }
             match &fun.conversion_target {
                 Some(target) => targets
                     .entry(class)
                     .or_default()
                     .push((&name.name, target.written.as_str())),
+                None if fun.is_call_operator => calls.entry(class).or_default().push(&name.name),
                 None => {
-                    requested.entry(class).or_default().insert(ideal_rust_name(
-                        fun.ident.to_string(),
-                        name.cpp_name_if_present(),
-                    ));
+                    let requested = if matches!(fun.method_kind, Some(CppMethodKind::Constructor)) {
+                        "new".to_string()
+                    } else {
+                        ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present())
+                    };
+                    requests.entry(class).or_default().push(requested);
                 }
             }
         }
+        // The names each class's own members get.
+        let own: HashMap<&QualifiedName, HashSet<String>> = requests
+            .iter()
+            .map(|(class, requested)| (class, names_given_to(requested)))
+            .collect();
+        let taken = |class: &QualifiedName| -> HashSet<String> {
+            let mut taken = HashSet::new();
+            let mut pending = vec![class.clone()];
+            let mut seen = HashSet::new();
+            while let Some(class) = pending.pop() {
+                if !seen.insert(class.clone()) {
+                    continue;
+                }
+                if let Some(names) = own.get(&class) {
+                    taken.extend(names.iter().cloned());
+                }
+                if let Some(bases) = bases.get(&class) {
+                    pending.extend(bases.iter().cloned());
+                }
+            }
+            taken
+        };
         let mut names = HashMap::new();
         for (class, functions) in targets {
+            let mut taken = taken(&class);
             let by_target =
                 conversion_names::conversion_names(functions.iter().map(|(_, target)| *target));
-            let taken = requested.get(&class);
             for (function, target) in functions {
-                let stem = &by_target[target];
-                let name = (0..)
-                    .map(|n| match n {
-                        0 => stem.clone(),
-                        n => generated_names::numbered(stem, n),
-                    })
-                    .find(|candidate| !taken.is_some_and(|taken| taken.contains(candidate)))
-                    .expect("an unbounded range of candidates");
-                names.insert(function.clone(), name);
+                names.insert(function.clone(), free_name(&by_target[target], &mut taken));
+            }
+        }
+        for (class, functions) in calls {
+            let mut taken = taken(&class);
+            for function in functions {
+                names.insert(
+                    function.clone(),
+                    free_name(CALL_OPERATOR_RUST_NAME, &mut taken),
+                );
             }
         }
         names
     }
 
     /// The name a function asks for before the overload tracker numbers it:
-    /// see [`ideal_rust_name`], and for a conversion function
-    /// [`Self::build_conversion_rust_names`].
+    /// see [`ideal_rust_name`], and for a conversion function or a call
+    /// operator [`Self::build_operator_rust_names`].
     fn ideal_rust_name_of(&self, name: &ApiName, fun: &FuncToConvert) -> String {
-        match self.conversion_rust_names.get(&name.name) {
-            Some(conversion_name) if fun.conversion_target.is_some() => conversion_name.clone(),
+        match self.operator_rust_names.get(&name.name) {
+            Some(operator_name) if fun.conversion_target.is_some() || fun.is_call_operator => {
+                operator_name.clone()
+            }
+            // One imported from a base. One which is not public is no binding
+            // and keeps bindgen's name, which no member asks for.
+            None if !matches!(fun.cpp_vis, CppVisibility::Public) => {
+                ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present())
+            }
+            None if fun.is_call_operator => CALL_OPERATOR_RUST_NAME.to_string(),
+            None => match &fun.conversion_target {
+                Some(target) => conversion_names::conversion_names([target.written.as_str()])
+                    .swap_remove(target.written.as_str())
+                    .expect("a name for every target"),
+                None => ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present()),
+            },
             _ => ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present()),
         }
     }
@@ -5638,7 +5901,11 @@ impl<'a> FnAnalyzer<'a> {
                 {
                     return Err(refusal);
                 }
-                let is_map_by_value = map_by_value.is_some();
+                // An imported instantiation is made straight into its
+                // `UniquePtr` too: whether it moves is the other block's to know.
+                let is_map_by_value = map_by_value.is_some()
+                    || matches!(&*annotated_type.ty, Type::Path(p)
+                        if self.imported_instantiations.contains(&QualifiedName::from_type_path(p)));
                 let boxed_type = annotated_type.ty;
                 let ty: &Type = boxed_type.as_ref();
                 // The wrapper `was_volatile` asks for has `return f();` for a
@@ -6058,6 +6325,9 @@ impl<'a> FnAnalyzer<'a> {
                         explicit_object: false,
                         is_volatile: false,
                         conversion_target: None,
+                        is_call_operator: false,
+                        default_calling_convention: true,
+                        defaulted_parameters: 0,
                     }),
                 )
             })
@@ -6373,6 +6643,9 @@ fn template_member_function(
         explicit_object: member.explicit_object,
         is_volatile: member.is_volatile,
         conversion_target: None,
+        is_call_operator: false,
+        default_calling_convention: true,
+        defaulted_parameters: 0,
         // A class may declare both qualifications of one name, and the shim
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),
@@ -6525,6 +6798,17 @@ fn import_member_into(
         )),
         base_method.cpp_name_if_present().cloned(),
     );
+    let method = if fun.is_call_operator {
+        CppEffectiveName::of_call_operator()
+    } else if let Some(target) = fun
+        .conversion_target
+        .as_ref()
+        .and_then(|target| conversion_names::globally_qualified(&target.canonical))
+    {
+        CppEffectiveName::of_conversion_function(&target)
+    } else {
+        base_method.cpp_name()
+    };
     let mut fun = fun.clone();
     fun.provenance = Provenance::SynthesizedOther;
     // The access the declaration gives it, not the access it has on the base:
@@ -6543,7 +6827,7 @@ fn import_member_into(
                 CppFunctionBody::BaseClassMethodCall {
                     base: base.clone(),
                     base_cpp_spelling: base_cpp_spelling.to_string(),
-                    method: base_method.cpp_name(),
+                    method,
                     receiver_mutability: *receiver_mutability,
                 }
             }
@@ -6551,12 +6835,12 @@ fn import_member_into(
                 CppFunctionBody::InheritedOverloadCall {
                     base: base.clone(),
                     base_cpp_spelling: base_cpp_spelling.to_string(),
-                    method: base_method.cpp_name(),
+                    method,
                     receiver_mutability: *receiver_mutability,
                     signature: None,
                 }
             }
-            None => CppFunctionBody::FunctionCall(Namespace::new(), base_method.cpp_name()),
+            None => CppFunctionBody::FunctionCall(Namespace::new(), method),
         },
         CppFunctionKind::Method,
     ));
@@ -6607,6 +6891,78 @@ fn ideal_rust_name(
         }
     }
 }
+
+/// Why no Rust subclass may override this operator, for one autocxx would have
+/// to declare in the C++ peer class under a name it does not write.
+fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp> {
+    if fun.conversion_target.is_some() {
+        Some(ConvertErrorFromCpp::OverrideOfConversionOperator)
+    } else if fun.is_call_operator {
+        Some(ConvertErrorFromCpp::OverrideOfCallOperator)
+    } else {
+        None
+    }
+}
+
+/// `stem`, or its first numbered form not in `taken`, which it then joins.
+fn free_name(stem: &str, taken: &mut HashSet<String>) -> String {
+    let name = (0..)
+        .map(|n| match n {
+            0 => stem.to_string(),
+            n => generated_names::numbered(stem, n),
+        })
+        .find(|candidate| !taken.contains(candidate))
+        .expect("an unbounded range of candidates");
+    taken.insert(name.clone());
+    name
+}
+
+/// The names the overload tracker gives members requesting `requested`, in
+/// that order: the first of each name keeps it, and each later one takes the
+/// next numbered form no member requests.
+fn names_given_to(requested: &[String]) -> HashSet<String> {
+    let reserved: HashSet<&String> = requested.iter().collect();
+    let mut given: HashSet<String> = HashSet::new();
+    let mut seen: HashMap<&String, usize> = HashMap::new();
+    for name in requested {
+        let count = seen.entry(name).or_default();
+        *count += 1;
+        if *count == 1 && !given.contains(name) {
+            given.insert(name.clone());
+            continue;
+        }
+        let mut n = (*count - 1).max(1);
+        loop {
+            let candidate = generated_names::numbered(name, n);
+            if !reserved.contains(&candidate) && !given.contains(&candidate) {
+                given.insert(candidate);
+                break;
+            }
+            n += 1;
+        }
+    }
+    given
+}
+
+/// Whether a using-declaration naming `declared` names this member. bindgen
+/// names a call operator `operator_call` and every conversion function
+/// `operator_conversion`, and a using-declaration spells either by its C++
+/// name.
+fn using_declaration_names(declared: &str, name: &ApiName, fun: &FuncToConvert) -> bool {
+    match &fun.conversion_target {
+        Some(target) => {
+            let declared = conversion_names::compact(declared);
+            conversion_names::conversion_function_names(target)
+                .iter()
+                .any(|own| conversion_names::compact(own) == declared)
+        }
+        None if fun.is_call_operator => declared == CALL_OPERATOR,
+        None => declared == name.cpp_name().to_string_for_cpp_generation(),
+    }
+}
+
+/// The Rust name a call operator asks for.
+const CALL_OPERATOR_RUST_NAME: &str = "call";
 
 /// The doc comment on a conversion operator's binding, which says which C++
 /// conversion function it binds: the binding's name is autocxx's own.
@@ -6806,6 +7162,21 @@ fn member_signature(
         return Err(InexactSignature::ExplicitObject);
     }
     let receiver = receiver_mutability.ok_or(InexactSignature::NoReceiver)?;
+    exact_signature(fun, param_details, Some(receiver), ret, spell)
+}
+
+/// The type of `fun` as [`member_signature`] describes it, `receiver` being
+/// `None` for a free function or a static member.
+fn exact_signature(
+    fun: &FuncToConvert,
+    param_details: &[ArgumentAnalysis],
+    receiver: Option<ReceiverMutability>,
+    ret: &ReturnTypeAnalysis,
+    spell: impl Fn(&DeclaredCppType) -> Option<String>,
+) -> Result<MemberSignature, InexactSignature> {
+    if fun.explicit_object {
+        return Err(InexactSignature::ExplicitObject);
+    }
     if fun.is_volatile {
         return Err(InexactSignature::VolatileMember);
     }
@@ -6823,7 +7194,7 @@ fn member_signature(
         .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
         .collect();
     // `this` is the one input which is not a parameter.
-    if params.len() + 1 != fun.inputs.len() {
+    if params.len() + usize::from(receiver.is_some()) != fun.inputs.len() {
         return Err(InexactSignature::UnconvertedParameter);
     }
     let exact = |ty: Option<&DeclaredCppType>, what: String| {
@@ -6853,7 +7224,7 @@ fn member_signature(
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .unzip();
-    let is_const = matches!(receiver, ReceiverMutability::Const);
+    let is_const = matches!(receiver, Some(ReceiverMutability::Const));
     let lvalue_ref_qualified = matches!(fun.ref_qualifier, CppRefQualifier::LValue);
     Ok(MemberSignature {
         ret,
@@ -7048,6 +7419,10 @@ impl Api<FnPhase> {
                 ..
             } | Api::StringConstructor { .. }
                 | Api::ConcreteType { .. }
+                | Api::ExternCppType {
+                    instantiation_typedef: Some(_),
+                    ..
+                }
                 | Api::CType { .. }
                 | Api::RustSubclassFn { .. }
                 | Api::Subclass { .. }

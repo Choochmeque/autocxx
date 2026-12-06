@@ -1,4 +1,4 @@
-Subject: Report a class's call operators through `ParseCallbacks`
+Subject: Report and generate a class's call operators
 
 A member C++ calls `operator()` reaches `Function::parse` and is dropped there.
 With `--represent-cxx-operators` the name is checked against the operators
@@ -8,61 +8,58 @@ for not being an identifier. Either way `CompInfo::from_ty` sees a member it got
 no function for and moves on, so nothing bindgen generates says that a class is
 callable at all.
 
+Two options, each opt-in.
+
 `--report-call-operators` keeps what C++ said about each of them and reports it
 through `denote_call_operator`: how many parameters it declares, the constness,
-and the access. Nothing is generated with the option on either. Naming one is
-the hard half - `operator()` is no identifier, and a name invented for it has to
-stay clear of the class's own members - and that is a question this leaves open;
-what it closes is the class which looks, in the output, exactly like a class
-which declares no such thing.
+the access and the method generated for it if one was. No signature is
+reported, only the count of parameters, which is what tells one overload of
+`operator()` from another; the count is of what C++ declared rather than of
+what a call must pass, a parameter being free to have a default argument.
 
-The report is made where the member was dropped: the arm which takes the
-cursors `Item::parse` returned nothing for. A member reported from there is one
-bindgen really did decline, so an option which later generated call operators
-would stop these being reported without a second decision having to be kept in
-step with the first.
+`--generate-call-operators` makes a method of each one which is not deleted, in
+a class which is not a template. The cursor goes through `Function::parse` as a
+member function does, so a private one is made only with
+`--generate-private-functions`, and the method carries what any method carries - the receiver and its constness, the
+ref-qualifier, virtualness or staticness, the access and the exception
+specification - and it joins the class's methods. `operator()` is no
+identifier, so the method is called `operator_call` and numbered as overloads
+are. The name is fixed rather than chosen here: a name a consumer shows its
+users is the consumer's to choose, and the report says which methods are call
+operators. A protected or private one is made a method of as well: a pure
+virtual one still leaves the class abstract, and a consumer which counts the
+class's methods to tell has to see it.
 
-Which cursor that is has to be read from the cursor itself rather than from the
-name `Function::parse` worked with. `ParseCallbacks::generated_name_override`
-runs before that name is examined, so a consumer which renames every function -
-and one which renames every function is the consumer most likely to want this -
-leaves nothing there to recognise. `clang_getCursorSpelling` is unaffected by
-the rename and answers `operator()`.
+Which cursor is a call operator has to be read from the cursor itself rather
+than from the name `Function::parse` works with.
+`ParseCallbacks::generated_name_override` runs before that name is examined, so
+a consumer which renames every function - and one which renames every function
+is the consumer most likely to want this - leaves nothing there to recognise.
+`clang_getCursorSpelling` is unaffected by the rename and answers `operator()`.
 
-No signature is reported, only the count of parameters. That is what tells one
-overload of `operator()` from another, which is as much as a consumer needs to
-say how many of them a class has; a signature would be the first half of
-generating them, which this does not do. The count is of what C++ declared
-rather than of what a call must pass, a parameter being free to have a default
-argument.
+A call operator template is neither reported nor generated. libclang gives one
+a `CXCursor_FunctionTemplate`, which `CompInfo::from_ty` never parses as a
+member, and `--report-member-function-templates` already speaks for those.
 
-A call operator template is not reported here. libclang gives one a
-`CXCursor_FunctionTemplate`, which `CompInfo::from_ty` never parses as a member,
-and `--report-member-function-templates` already speaks for those.
+The report is made from `CompInfo::codegen`, beside the reports every class
+makes, and is subject to `--generate=methods` as any other member function is.
+A blocklisted class does not reach codegen at all.
 
-The report itself is made from `CompInfo::codegen`, beside the reports every
-class makes, and is subject to `--generate=methods` as any other member
-function is. There is no per-member blocklist to consult, a call operator never
-becoming an item for a blocklist to match, and a blocklisted class does not
-reach codegen at all.
-
-Opt-in, because a report made unconditionally would be a new one for every
-consumer which already implements `ParseCallbacks`. With the option off nothing
-changes at all.
+With both options off nothing changes at all.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -514,6 +514,29 @@
+@@ -516,6 +516,32 @@ pub trait ParseCallbacks: fmt::Debug {
      ) {
      }
  
-+    /// Report one call operator of a class, for which bindgen generates no
-+    /// function.
++    /// Report one call operator of a class.
 +    ///
-+    /// `Function::parse` gives up on a member C++ calls `operator()`: there is
-+    /// no name left to generate it under, `operator()` being no identifier in
-+    /// any language bindgen emits. The member is then dropped where it was
-+    /// parsed, so nothing in the output says a class is callable.
++    /// `Function::parse` gives up on a member C++ calls `operator()` unless
++    /// `--generate-call-operators` asks for a method of it: there is no name
++    /// left to generate it under, `operator()` being no identifier in any
++    /// language bindgen emits. The member is then dropped where it was parsed,
++    /// so nothing in the output says a class is callable.
 +    ///
 +    /// Called for each call operator of every compound type which reaches
 +    /// codegen, in declaration order; a blocklisted class does not reach it. A
@@ -71,7 +68,10 @@ changes at all.
 +    /// [`ParseCallbacks::denote_member_function_template`]'s to report.
 +    ///
 +    /// No signature is reported, only how many parameters C++ declared, which
-+    /// is what tells one overload of `operator()` from another.
++    /// is what tells one overload of `operator()` from another. Where
++    /// `--generate-call-operators` made a method of it,
++    /// [`CallOperatorInfo::function`] names that method, which carries the
++    /// signature.
 +    fn denote_call_operator(
 +        &self,
 +        _parent: DiscoveredItemId,
@@ -82,7 +82,7 @@ changes at all.
      /// Report the exception specification a C++ function was declared with.
      ///
      /// Nothing bindgen generates carries one, and no ABI mangles one into a
-@@ -966,6 +989,24 @@
+@@ -981,6 +1007,30 @@ pub struct ConversionFunctionInfo<'a> {
      pub visibility: Visibility,
  }
  
@@ -100,6 +100,12 @@ changes at all.
 +    /// take the receiver.
 +    pub is_const: bool,
 +
++    /// The method generated for the operator, where
++    /// `--generate-call-operators` made one; `None` where nothing was
++    /// generated for it. The method is reported under this id like any other,
++    /// unless codegen then declines to generate it.
++    pub function: Option<DiscoveredItemId>,
++
 +    /// The access C++ gave the operator.
 +    pub visibility: Visibility,
 +}
@@ -109,7 +115,7 @@ changes at all.
  pub enum Virtualness {
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -2905,6 +2905,7 @@
+@@ -3094,6 +3094,7 @@ impl CodeGenerator for CompInfo {
          utils::report_using_declarations(ctx, id, self);
          utils::report_member_function_templates(ctx, id, self);
          utils::report_conversion_functions(ctx, id, self);
@@ -117,7 +123,7 @@ changes at all.
  
          // Don't output classes with template parameters that aren't types, and
          // also don't output template specializations, neither total or partial.
-@@ -6646,8 +6647,9 @@
+@@ -6835,8 +6836,9 @@ pub(crate) mod utils {
      use super::serialize::CSerialize;
      use super::{error, CodegenError, CodegenResult, ToRustTyOrOpaque};
      use crate::callbacks::{
@@ -129,7 +135,7 @@ changes at all.
      };
      use crate::ir::comp::{CompInfo, Field, FieldMethods, Method, MethodKind};
      use crate::ir::context::BindgenContext;
-@@ -7530,6 +7532,34 @@
+@@ -7723,6 +7725,37 @@ pub(crate) mod utils {
          }
      }
  
@@ -155,6 +161,9 @@ changes at all.
 +                        parameters: operator.parameters(),
 +                        is_const: operator.is_const(),
 +                        visibility: operator.visibility(),
++                        function: operator.function().map(|id| {
++                            DiscoveredItemId::new(ItemId::from(id).as_usize())
++                        }),
 +                    },
 +                );
 +            });
@@ -166,41 +175,49 @@ changes at all.
          item: &Item,
 --- a/ir/comp.rs
 +++ b/ir/comp.rs
-@@ -278,6 +278,56 @@
+@@ -298,6 +298,70 @@ impl ConversionFunction {
      }
  }
  
-+/// One call operator of a class, which `Function::parse` declined to make a
-+/// function of for want of a name to generate it under.
++/// One call operator of a class.
 +///
-+/// Nothing is recorded of what it does beyond how many parameters it declares:
-+/// this says that the class is callable and how, which is what an output with
-+/// no function for it cannot otherwise say.
++/// Unless `--generate-call-operators` makes a method of it, `Function::parse`
++/// declines a member C++ calls `operator()` for want of a name to generate it
++/// under, and this is the only thing which says such a member exists.
 +#[derive(Debug, Clone)]
 +pub(crate) struct CallOperator {
 +    parameters: usize,
 +    is_const: bool,
 +    visibility: Visibility,
++    function: Option<FunctionId>,
 +}
 +
 +impl CallOperator {
-+    /// Read one off a cursor bindgen made no function from.
++    /// Whether a cursor is a member C++ spells `operator()`.
 +    ///
-+    /// `None` for anything but a member C++ spells `operator()`. The spelling
-+    /// is the cursor's own, not the name `Function::parse` worked with: a
-+    /// consumer's `ParseCallbacks::generated_name_override` has already
-+    /// rewritten that one, and a consumer which renames every function leaves
-+    /// nothing there to recognise.
-+    fn from_cursor(cursor: &clang::Cursor) -> Option<Self> {
-+        if cursor.kind() != clang_sys::CXCursor_CXXMethod ||
-+            cursor.spelling() != "operator()"
-+        {
++    /// The spelling is the cursor's own, not the name `Function::parse` worked
++    /// with: a consumer's `ParseCallbacks::generated_name_override` rewrites
++    /// that one, and a consumer which renames every function leaves nothing
++    /// there to recognise.
++    pub(crate) fn is_call_operator(cursor: &clang::Cursor) -> bool {
++        cursor.kind() == clang_sys::CXCursor_CXXMethod &&
++            cursor.spelling() == "operator()"
++    }
++
++    /// Read one off a cursor, with the method `--generate-call-operators`
++    /// made of it if it made one. `None` for anything but a call operator.
++    fn from_cursor(
++        cursor: &clang::Cursor,
++        function: Option<FunctionId>,
++    ) -> Option<Self> {
++        if !Self::is_call_operator(cursor) {
 +            return None;
 +        }
 +        Some(Self {
 +            parameters: cursor.num_args().ok()? as usize,
 +            is_const: cursor.method_is_const(),
 +            visibility: Visibility::from(cursor.access_specifier()),
++            function,
 +        })
 +    }
 +
@@ -218,24 +235,29 @@ changes at all.
 +    pub(crate) fn visibility(&self) -> Visibility {
 +        self.visibility
 +    }
++
++    /// The method `--generate-call-operators` made of the operator, if it
++    /// made one.
++    pub(crate) fn function(&self) -> Option<FunctionId> {
++        self.function
++    }
 +}
 +
  /// A struct representing a C++ method, either static, normal, or virtual.
  #[derive(Debug)]
  pub(crate) struct Method {
-@@ -1384,6 +1434,11 @@
+@@ -1404,6 +1468,10 @@ pub(crate) struct CompInfo {
      /// from a `CXCursor_ConversionFunction`.
      conversion_functions: Vec<ConversionFunction>,
  
-+    /// The call operators this class declares, which are members of it in C++
-+    /// and are in no other field here: bindgen makes no function for one, so
-+    /// none reaches `methods`.
++    /// The call operators this class declares. One which
++    /// `--generate-call-operators` made a method of is in `methods` as well.
 +    call_operators: Vec<CallOperator>,
 +
      /// Whether this type should generate an vtable (TODO: Should be able to
      /// look at the virtual methods and ditch this field).
      has_own_virtual_method: bool,
-@@ -1440,6 +1495,7 @@
+@@ -1460,6 +1528,7 @@ impl CompInfo {
              using_declarations: vec![],
              member_function_templates: vec![],
              conversion_functions: vec![],
@@ -243,7 +265,7 @@ changes at all.
              has_own_virtual_method: false,
              has_destructor: false,
              has_nonempty_base: false,
-@@ -1636,6 +1692,11 @@
+@@ -1656,6 +1725,11 @@ impl CompInfo {
          &self.conversion_functions
      }
  
@@ -255,44 +277,132 @@ changes at all.
      /// Construct a new compound type from a Clang type.
      pub(crate) fn from_ty(
          potential_id: ItemId,
-@@ -1908,7 +1969,23 @@
+@@ -1916,6 +1990,35 @@ impl CompInfo {
+                         return CXChildVisit_Continue;
+                     }
+ 
++                    // `--report-call-operators` keeps what C++ said about
++                    // each call operator, with the method made of it if one
++                    // was, rather than letting a callable class look like any
++                    // other.
++                    let report_call_operator =
++                        |ci: &mut CompInfo,
++                         ctx: &BindgenContext,
++                         function: Option<FunctionId>| {
++                            if ctx.options().report_call_operators {
++                                if let Some(operator) =
++                                    CallOperator::from_cursor(&cur, function)
++                                {
++                                    ci.call_operators.push(operator);
++                                }
++                            }
++                        };
++
++                    // `--generate-call-operators` makes a method of a call
++                    // operator which is not deleted, parsed as any member
++                    // function is; `Function::parse` declines any other.
++                    if CallOperator::is_call_operator(&cur) &&
++                        !(ctx.options().generate_call_operators &&
++                            ci.template_params.is_empty() &&
++                            !cur.is_deleted_function_in_any_context())
++                    {
++                        report_call_operator(&mut ci, ctx, None);
++                        return CXChildVisit_Continue;
++                    }
++
+                     // NB: This gets us an owned `Function`, not a
+                     // `FunctionSig`.
+                     let signature =
+@@ -1928,10 +2031,15 @@ impl CompInfo {
                              {
                                  item
                              }
 -                            _ => return CXChildVisit_Continue,
-+                            // A member bindgen made no function for. One of
-+                            // those is a member every consumer has to know
-+                            // about: `Function::parse` gives up on a call
-+                            // operator for want of a name to generate it
-+                            // under, and `--report-call-operators` keeps what
-+                            // C++ said about it rather than letting a callable
-+                            // class look like any other.
++                            // A member bindgen made no function for.
 +                            _ => {
-+                                if ctx.options().report_call_operators {
-+                                    if let Some(operator) =
-+                                        CallOperator::from_cursor(&cur)
-+                                    {
-+                                        ci.call_operators.push(operator);
-+                                    }
-+                                }
++                                report_call_operator(&mut ci, ctx, None);
 +                                return CXChildVisit_Continue;
 +                            }
                          };
  
                      let signature = signature.expect_function_id(ctx);
++                    report_call_operator(&mut ci, ctx, Some(signature));
+ 
+                     match cur.kind() {
+                         CXCursor_Constructor => {
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -1,6 +1,6 @@
+ //! Intermediate representation for C/C++ functions and methods.
+ 
+-use super::comp::{MethodKind, SpecialMemberKind};
++use super::comp::{CallOperator, MethodKind, SpecialMemberKind};
+ use super::context::{BindgenContext, TypeId};
+ use super::dot::DotAttributes;
+ use super::item::Item;
+@@ -703,14 +703,17 @@ impl FunctionSig {
+ 
+         let spelling = cursor.spelling();
+ 
+-        // Don't parse operatorxx functions in C++. A conversion function gets
+-        // a name of its own in `Function::parse`.
++        // Don't parse operatorxx functions in C++. A conversion function, and
++        // a call operator `--generate-call-operators` asked for, get a name
++        // of their own in `Function::parse`.
+         let is_operator = |spelling: &str| {
+             spelling.starts_with("operator") &&
+                 !clang::is_valid_identifier(spelling)
+         };
+         if is_operator(&spelling) &&
+             kind != CXCursor_ConversionFunction &&
++            !(ctx.options().generate_call_operators &&
++                CallOperator::is_call_operator(cursor)) &&
+             !ctx.options().represent_cxx_operators
+         {
+             return Err(ParseError::Continue);
+@@ -1015,6 +1018,10 @@ impl ClangSubItemParser for Function {
+         {
+             return Err(ParseError::Continue);
+         }
++        let is_call_operator = CallOperator::is_call_operator(&cursor);
++        if is_call_operator && !context.options().generate_call_operators {
++            return Err(ParseError::Continue);
++        }
+ 
+         debug!("Function::parse({cursor:?}, {:?})", cursor.cur_type());
+         let visibility = cursor.visibility();
+@@ -1072,6 +1079,11 @@ impl ClangSubItemParser for Function {
+         if is_conversion_function {
+             name = "operator_conversion".to_owned();
+         }
++        // `operator()`, which is no identifier either. Overloads are numbered
++        // as for any other method.
++        if is_call_operator {
++            name = "operator_call".to_owned();
++        }
+ 
+         if cursor.kind() == CXCursor_Destructor {
+             // Remove the leading `~`. The alternative to this is special-casing
 --- a/options/cli.rs
 +++ b/options/cli.rs
-@@ -478,6 +478,9 @@
+@@ -487,6 +487,12 @@ struct BindgenCommand {
      /// Report the conversion functions of a class through `ParseCallbacks`.
      #[arg(long)]
      report_conversion_functions: bool,
++    /// Generate a method for each call operator of a class.
++    #[arg(long)]
++    generate_call_operators: bool,
 +    /// Report the call operators of a class through `ParseCallbacks`.
 +    #[arg(long)]
 +    report_call_operators: bool,
      /// Always be specific about the 'receiver' of a virtual function.
      #[arg(long)]
      use_specific_virtual_function_receiver: bool,
-@@ -711,6 +714,7 @@
+@@ -733,9 +739,11 @@ where
+         c_naming,
+         explicit_padding,
+         generate_conversion_functions,
++        generate_call_operators,
          report_template_member_functions,
          report_member_function_templates,
          report_conversion_functions,
@@ -300,7 +410,11 @@ changes at all.
          use_specific_virtual_function_receiver,
          use_distinct_char16_t,
          use_distinct_wchar_t,
-@@ -1031,6 +1035,7 @@
+@@ -1054,9 +1062,11 @@ where
+             c_naming,
+             explicit_padding,
+             generate_conversion_functions,
++            generate_call_operators,
              report_template_member_functions,
              report_member_function_templates,
              report_conversion_functions,
@@ -310,20 +424,46 @@ changes at all.
              use_distinct_wchar_t,
 --- a/options/mod.rs
 +++ b/options/mod.rs
-@@ -280,6 +280,31 @@
+@@ -309,6 +309,57 @@ options! {
          as_args: "--report-conversion-functions",
      },
  
++    /// Generate a method for each call operator of a class, which
++    /// `Function::parse` otherwise declines for want of a name to generate it
++    /// under.
++    ///
++    /// The method is named `operator_call`, numbered as any overloaded method
++    /// is where a class declares several, and carries what any method carries:
++    /// the receiver and its constness, the ref-qualifier, virtualness or
++    /// staticness, the access and the exception specification.
++    ///
++    /// Only a call operator which is not deleted, of a class which is not a
++    /// template; a private one only with `--generate-private-functions`, as
++    /// for any member function. A protected or private one is generated
++    /// because it still counts toward the class being abstract or overriding
++    /// a base's. A call operator template is not one either way.
++    generate_call_operators: bool {
++        methods: {
++            /// If this is true, generate a method for each call operator of a
++            /// class.
++            pub fn generate_call_operators(mut self, doit: bool) -> Builder {
++                self.options.generate_call_operators = doit;
++                self
++            }
++        },
++        as_args: "--generate-call-operators",
++    },
++
 +    /// Report the call operators of a class through
 +    /// [`ParseCallbacks::denote_call_operator`], for which bindgen otherwise
-+    /// generates nothing and says nothing: `Function::parse` gives up on a
-+    /// member C++ calls `operator()` for want of a name to generate it under,
-+    /// and drops it where it was parsed.
++    /// says nothing: `Function::parse` gives up on a member C++ calls
++    /// `operator()` for want of a name to generate it under, and drops it
++    /// where it was parsed.
 +    ///
-+    /// Nothing is generated for them with the option on either, and no
-+    /// signature is reported - only how many parameters C++ declared, which is
-+    /// what tells one overload from another. What a consumer gets is that the
-+    /// class is callable.
++    /// No signature is reported - only how many parameters C++ declared, which
++    /// is what tells one overload from another. What a consumer gets is that
++    /// the class is callable. With `--generate-call-operators` as well, the
++    /// report also names the method generated for one.
 +    ///
 +    /// [`ParseCallbacks::denote_call_operator`]:
 +    ///     callbacks::ParseCallbacks::denote_call_operator

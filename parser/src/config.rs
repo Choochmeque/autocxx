@@ -173,8 +173,32 @@ pub fn name_matches_directive(cpp_name: &str, directive: &str) -> bool {
 /// be left off, which is the latitude `throws!` has always given. That costs
 /// what it costs everywhere else: a name written short claims every function
 /// answering to it, in every class and every namespace.
+///
+/// Both are compared without the spaces beside punctuation, which a name such
+/// as `operator const ns::Box<int, char> &` may be written with or without.
 fn function_name_matches_directive(cpp_name: &str, directive: &str) -> bool {
+    let (cpp_name, directive) = (compact(cpp_name), compact(directive));
     cpp_name == directive || cpp_name.ends_with(&format!("::{directive}"))
+}
+
+/// A spelling with no space beside punctuation and single spaces between
+/// words: `const Unit &` and `const  Unit&` both become `const Unit&`.
+fn compact(spelling: &str) -> String {
+    let word_char = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut pending_space = false;
+    for c in spelling.chars() {
+        if c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space && word_char(c) && out.ends_with(word_char) {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(c);
+    }
+    out
 }
 
 /// Whether a `throws!` request claims the function autocxx knows by
@@ -233,9 +257,15 @@ impl ThrowsDesignation {
 }
 
 /// Refuses a `throws!` request with a `*` anywhere but in the two places
-/// [`throws_request_matches`] reads one.
+/// [`throws_request_matches`] reads one, or in the name of an operator, such as
+/// a conversion operator to a pointer.
 pub(crate) fn check_throws_request(request: &str) -> Result<(), String> {
+    let in_operator_name = !request.ends_with(THROWS_SCOPE_SUFFIX)
+        && request
+            .find("operator")
+            .is_some_and(|start| !request[..start].contains('*'));
     let well_formed = !request.contains('*')
+        || in_operator_name
         || request == THROWS_ALL
         || request
             .strip_suffix(THROWS_SCOPE_SUFFIX)
@@ -2192,6 +2222,21 @@ mod parse_tests {
             throws!("*")
         };
         assert!(config.is_on_throws_list("Goat::bleat"));
+        assert!(config.unmatched_directives().is_empty());
+    }
+
+    /// A name with punctuation in it is matched however the directive and the
+    /// name space it out.
+    #[test]
+    fn test_directives_match_names_spaced_either_way() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            throws!("C::operator ns::Box<int,char> *")
+            block_functions!("C::operator const  Unit&")
+        };
+        assert!(config.is_on_throws_list("C::operator ns::Box<int, char> *"));
+        assert!(config.is_on_function_blocklist("ns::C::operator const Unit &"));
+        assert!(!config.is_on_function_blocklist("C::operator Unit&"));
         assert!(config.unmatched_directives().is_empty());
     }
 

@@ -168,7 +168,12 @@ pub enum Error {
         name: String,
         diagnostics: String,
     },
-    #[error("autocxx declares {names} in the header it parses to find what each concrete! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
+    #[error("{directive} is not a type C++ can name at global scope after the headers this include_cpp! block includes, which is where autocxx names it. Name the type as C++ spells it there, with its namespaces and any enclosing classes. clang reported:\n{diagnostics}")]
+    ImportProbe {
+        directive: String,
+        diagnostics: String,
+    },
+    #[error("autocxx declares {names} in the header it parses to find what each concrete! or extern_cpp_type! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
     ConcreteProbeNameTaken { names: String, diagnostics: String },
 }
 
@@ -229,11 +234,18 @@ fn concrete_probe_failure(
                 diagnostics: diagnostics.clone(),
             },
             ConcreteProbeFailure::Directive(index) => {
-                let (text, name) = probes.directive(index);
-                Error::ConcreteProbe {
-                    text: text.to_string(),
-                    name: name.to_string(),
-                    diagnostics: diagnostics.clone(),
+                let directive = probes.directive(index);
+                if directive.is_import() {
+                    Error::ImportProbe {
+                        directive: directive.describe(),
+                        diagnostics: diagnostics.clone(),
+                    }
+                } else {
+                    Error::ConcreteProbe {
+                        text: directive.text,
+                        name: directive.name,
+                        diagnostics: diagnostics.clone(),
+                    }
                 }
             }
         },
@@ -704,10 +716,10 @@ impl IncludeCppEngine {
             // generate.
             .generate_conversion_functions(true)
             .report_conversion_functions(true)
-            // The call operators, for which bindgen generates nothing. autocxx
-            // does not bind one, so what this buys is the note which says the
-            // member is there, in place of a class which reads as having no
-            // such thing.
+            // The call operators. The public ones become methods autocxx
+            // binds as `call`; the report says which methods those are, and is
+            // what a note stands on for one bindgen did not generate.
+            .generate_call_operators(true)
             .report_call_operators(true)
             // A comparison operator declared over an enum replaces the
             // built-in one std::less and std::equal_to would call, so a map
@@ -1807,5 +1819,132 @@ mod function_signature_marker_tests {
     fn off_by_default() {
         let rs = generate(false);
         assert!(!rs.contains("__bindgen_marker_FunctionSignature"), "{rs}");
+    }
+}
+
+#[cfg(test)]
+mod default_argument_tests {
+    //! How many trailing parameters bindgen says have a default argument,
+    //! for parameters whose types hold expressions of their own.
+
+    use super::bindgen;
+    use super::bindgen::callbacks::{
+        DiscoveredItem, DiscoveredItemId, ParseCallbacks, SourceLocation,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    const HDR: &str = "
+        #define DEF = 7
+        #define PARAM(n) int n = 3
+        template <int N> struct Arr {};
+        void array(int a[3]);
+        void array_unnamed(int [3]);
+        void pointer_to_function(int (*cb)(int x));
+        void pointer_to_function_defaulted(int (*cb)(int) = nullptr);
+        void decltype_comparison(decltype(1 > 0) x);
+        void decltype_unnamed(decltype(1 > 0));
+        void decltype_comma(decltype((1 > 0), 0) v);
+        void decltype_comma_defaulted(decltype((1 > 0), 0) v = 0);
+        int gx;
+        void decltype_assignment(decltype((1 > 0), gx = 0) v);
+        void parenthesized(int x = (1 > 0));
+        void unnamed(int = 0);
+        void through_a_macro(int x DEF);
+        void macro_parameter(PARAM(q));
+        void array_then_defaulted(int a[3], int b = 2);
+        void template_argument(Arr<3> a);
+        void template_argument_unnamed(Arr<3>);
+        void template_argument_defaulted(Arr<(1 > 0)> a = Arr<1>());
+        void two(int x = 1, int y = 2);
+        void later(int);
+        void later(int = 0);
+        struct C {
+            C(int x, int y = g());
+            void m(int z = h());
+            static int g() { return 1; }
+            static int h() { return 2; }
+        };
+    ";
+
+    #[derive(Debug, Default)]
+    struct Seen {
+        names: HashMap<DiscoveredItemId, String>,
+        defaults: HashMap<DiscoveredItemId, usize>,
+    }
+
+    #[derive(Debug)]
+    struct Recorder(Arc<Mutex<Seen>>);
+
+    impl ParseCallbacks for Recorder {
+        fn new_item_found(
+            &self,
+            id: DiscoveredItemId,
+            item: DiscoveredItem,
+            _source_location: Option<&SourceLocation>,
+        ) {
+            if let DiscoveredItem::Function { final_name }
+            | DiscoveredItem::Method { final_name, .. } = item
+            {
+                self.0.lock().unwrap().names.insert(id, final_name);
+            }
+        }
+
+        fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {
+            self.0.lock().unwrap().defaults.insert(id, count);
+        }
+    }
+
+    #[test]
+    fn defaults_are_told_from_expressions_in_types() {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++14"])
+            .formatter(bindgen::Formatter::None)
+            .parse_callbacks(Box::new(Recorder(seen.clone())))
+            .generate()
+            .expect("bindgen cannot parse the test header");
+        let seen = seen.lock().unwrap();
+        let reported: HashMap<&str, usize> = seen
+            .names
+            .iter()
+            .map(|(id, name)| {
+                (
+                    name.as_str(),
+                    seen.defaults.get(id).copied().unwrap_or_default(),
+                )
+            })
+            .collect();
+        for (function, defaults) in [
+            ("array", 0),
+            ("array_unnamed", 0),
+            ("pointer_to_function", 0),
+            ("pointer_to_function_defaulted", 1),
+            ("decltype_comparison", 0),
+            ("decltype_unnamed", 0),
+            ("decltype_comma", 0),
+            ("decltype_comma_defaulted", 1),
+            ("decltype_assignment", 0),
+            ("parenthesized", 1),
+            ("unnamed", 1),
+            ("through_a_macro", 1),
+            ("macro_parameter", 1),
+            ("array_then_defaulted", 1),
+            ("template_argument", 0),
+            ("template_argument_unnamed", 0),
+            ("template_argument_defaulted", 1),
+            ("two", 2),
+            ("m", 1),
+            ("new", 1),
+            // Generated from the first declaration, which has none.
+            ("later", 0),
+        ] {
+            assert_eq!(
+                reported.get(function),
+                Some(&defaults),
+                "{function}: {reported:?}"
+            );
+        }
     }
 }

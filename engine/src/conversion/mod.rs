@@ -222,6 +222,7 @@ impl<'a> BridgeConverter<'a> {
         concrete_probes
             .confirm_names_free(&mut directive_names, &analysis_items, &written_identities)
             .map_err(ConvertError::Cpp)?;
+        directive_names.drop_adopted_typedefs(&mut analysis_items);
         concrete_probes.keep_resolved_aliases(&concrete_outcomes, &mut analysis_items);
         let text_directives = concrete_probes.text_directives(&concrete_outcomes);
         let concrete_names = ConcreteNames::new(written_identities, directive_names, self.config);
@@ -238,8 +239,12 @@ impl<'a> BridgeConverter<'a> {
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
                 let parser = ParseBindgen::new(self.config, &parse_callback_results);
-                let (apis, blocked_enums) =
-                    parser.parse_items(&analysis_items, source_file_contents, &text_directives)?;
+                let (apis, blocked_enums) = parser.parse_items(
+                    &analysis_items,
+                    source_file_contents,
+                    &text_directives,
+                    &concrete_names,
+                )?;
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
@@ -632,6 +637,21 @@ impl CppEffectiveName {
             "`{name}` is qualified, so it is a C++ spelling from somewhere and not a name autocxx gave a function of its own"
         );
         Self(name.to_string())
+    }
+
+    /// `operator()`, which names a call operator in a call written
+    /// `receiver.operator()(args)` or `Class::operator()(args)`: a call
+    /// written `receiver(args)` would let a conversion to a pointer to
+    /// function take part as a surrogate call function.
+    pub(crate) fn of_call_operator() -> CppEffectiveName {
+        Self(crate::parse_callbacks::CALL_OPERATOR.to_string())
+    }
+
+    /// `operator` and a conversion function's target type qualified from the
+    /// global namespace, which names exactly the conversion functions to that
+    /// type in a call written `receiver.operator T()`.
+    fn of_conversion_function(globally_qualified_target: &str) -> CppEffectiveName {
+        Self(format!("operator {globally_qualified_target}"))
     }
 
     fn from_fully_qualified_name_for_subclass(to_cpp_name: &str) -> CppEffectiveName {
