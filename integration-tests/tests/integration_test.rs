@@ -66028,10 +66028,10 @@ fn test_closure_returning_a_pointer() {
     );
 }
 
-/// An exception specification decides which overload a callback reaches:
-/// `noexcept` and an evaluated `noexcept(true)` are the non-throwing type,
-/// and a `noexcept(expr)` whose value autocxx cannot read is refused rather
-/// than guessed at.
+/// An exception specification decides which overload a callback reaches.
+/// From C++17 every one which does not depend on a template parameter is
+/// read: `noexcept(false)` is the plain type, `noexcept(true)` and an
+/// evaluated condition the non-throwing one. Before C++17 only a literal is.
 #[test]
 fn test_function_pointer_exception_specifications() {
     let hdr = indoc! {"
@@ -66041,18 +66041,26 @@ fn test_function_pointer_exception_specifications() {
         inline int32_t pick(int32_t (*cb)() noexcept) { return cb() + 200; }
         inline int32_t constant_true(int32_t (*cb)() noexcept(true)) { return cb(); }
         inline int32_t evaluated(int32_t (*cb)() noexcept(sizeof(int) >= 2)) { return cb(); }
+        inline int32_t evaluated_false(int32_t (*cb)() noexcept(sizeof(int) < 2)) { return cb(); }
         }
     "};
     run_test_ex(
         "",
         hdr,
         quote! {
+            assert_eq!(ffi::ex::pick(|| 1), 101);
             assert_eq!(ffi::ex::pick1(|| 1), 201);
             assert_eq!(ffi::ex::constant_true(|| 3), 3);
             assert_eq!(ffi::ex::evaluated(|| 4), 4);
+            assert_eq!(ffi::ex::evaluated_false(|| 5), 5);
         },
         directives_from_lists(
-            &["ex::pick", "ex::constant_true", "ex::evaluated"],
+            &[
+                "ex::pick",
+                "ex::constant_true",
+                "ex::evaluated",
+                "ex::evaluated_false",
+            ],
             &[],
             None,
         ),
@@ -66060,15 +66068,34 @@ fn test_function_pointer_exception_specifications() {
         None,
         None,
     );
+    // Before C++17 an exception specification is no part of the type, and
+    // neither the literal `noexcept(false)` nor a computed one changes how a
+    // fixture's names are mangled.
+    let hdr14 = indoc! {"
+        #include <cstdint>
+        namespace ex {
+        inline int32_t literal_false(int32_t (*cb)() noexcept(false)) { return cb(); }
+        inline int32_t computed(int32_t (*cb)() noexcept(sizeof(int) < 2)) { return cb(); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr14,
+        quote! {
+            assert_eq!(ffi::ex::literal_false(|| 6), 6);
+        },
+        directives_from_lists(&["ex::literal_false"], &[], None),
+        make_cpp14_adder(),
+        None,
+        None,
+    );
     run_test_expect_fail_with_error_modified(
         "",
-        hdr,
-        quote! {
-            ffi::ex::pick(|| 1);
-        },
-        directives_from_lists(&["ex::pick"], &[], None),
-        make_cpp17_adder(),
-        "expected function, found `pick`",
+        hdr14,
+        quote! {},
+        directives_from_lists(&["ex::computed"], &[], None),
+        make_cpp14_adder(),
+        "the function type's exception specification is a noexcept(expr)",
     );
 }
 
