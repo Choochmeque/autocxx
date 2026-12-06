@@ -80166,6 +80166,7 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
             cxx::let_cxx_string!(s = "four");
             assert_eq!(ffi::kn::string_through_template(&s), 4);
             assert_eq!(ffi::kn::string_with_defaults(&s), 4);
+            assert_eq!(ffi::kn::view_through_template("three"), 5);
         },
         quote! {
             generate_ns!("kn")
@@ -80173,7 +80174,6 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
         },
         make_cpp17_adder(),
         Some(make_checks(vec![
-            make_error_finder("view_through_template"),
             make_string_finder(vec![
                 "(v : & CxxVector < c_int >)".to_string(),
                 "() -> UniquePtr < Item >".to_string(),
@@ -87188,4 +87188,53 @@ fn test_default_arguments_on_redeclarations() {
 #[test]
 fn test_default_arguments_on_redeclarations_forced() {
     default_arguments_on_redeclarations(true);
+}
+
+/// `std::basic_string_view<char>` spelled out, with or without its default
+/// traits, is `std::string_view`: taken by value or by `const` reference it
+/// is passed Rust bytes, and returned it is refused as a `std::string_view`
+/// is.
+#[test]
+fn test_basic_string_view_char_is_string_view() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <string_view>
+        namespace sv {
+        inline uint32_t by_value(std::basic_string_view<char> s) {
+            return static_cast<uint32_t>(s.size());
+        }
+        inline uint32_t by_reference(const std::basic_string_view<char>& s) {
+            return static_cast<uint32_t>(s.size()) + 100;
+        }
+        inline uint32_t with_traits(std::basic_string_view<char, std::char_traits<char>> s) {
+            return static_cast<uint32_t>(s.size()) + 1000;
+        }
+        inline std::basic_string_view<char> returned() { return \"x\"; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sv::by_value("abc"), 3);
+            assert_eq!(ffi::sv::by_reference(b"ab".as_slice()), 102);
+            assert_eq!(ffi::sv::with_traits(String::from("a")), 1001);
+        },
+        quote! {
+            generate!("sv::by_value")
+            generate!("sv::by_reference")
+            generate!("sv::with_traits")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("sv::returned") },
+        "A std::string_view would have to be handed to Rust here",
+    );
 }
