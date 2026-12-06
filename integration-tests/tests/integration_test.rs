@@ -26506,6 +26506,30 @@ fn test_non_pod_typed_static() {
     run_test(cxx, hdr, rs, &["FRED", "Fred", "change_fred"], &[]);
 }
 
+/// A `std::string` variable, whose symbol libstdc++ gives an ABI tag, at
+/// global and at namespace scope.
+#[test]
+fn test_string_typed_statics() {
+    let cxx = indoc! {"
+        const std::string GREETING(\"hello\");
+        namespace words { const std::string FAREWELL(\"goodbye\"); }
+    "};
+    let hdr = indoc! {"
+        #include <string>
+        extern const std::string GREETING;
+        namespace words { extern const std::string FAREWELL; }
+    "};
+    let rs = quote! {
+        let greeting = ffi::GREETING();
+        let greeting = unsafe { &*greeting.as_ref().unwrap().get() };
+        assert_eq!(greeting.to_str().unwrap(), "hello");
+        let farewell = ffi::words::FAREWELL();
+        let farewell = unsafe { &*farewell.as_ref().unwrap().get() };
+        assert_eq!(farewell.to_str().unwrap(), "goodbye");
+    };
+    run_test(cxx, hdr, rs, &["GREETING", "words::FAREWELL"], &[]);
+}
+
 /// A variable of a type which `bindgen` writes directly in Rust needs no help
 /// from us beyond the re-export.
 #[test]
