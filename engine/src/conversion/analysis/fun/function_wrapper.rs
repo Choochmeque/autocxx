@@ -1050,7 +1050,15 @@ pub(crate) enum CppFunctionBody {
     /// Read a C++ variable with static storage duration. This is the whole
     /// body of the getter synthesized for one whose type Rust cannot be shown
     /// as bindgen declared it; see `analysis::statics`.
-    VariableRead(QualifiedName),
+    VariableRead {
+        name: QualifiedName,
+        /// Whether C++ may write the variable, so that nothing orders the
+        /// read against a write on another thread and it is `unsafe`.
+        unsynchronized: bool,
+    },
+    /// The body of the setter synthesized for a variable of function pointer
+    /// type which C++ may write; see `analysis::statics`.
+    VariableWrite(QualifiedName),
     StaticMethodCall(Namespace, Ident, CppEffectiveName),
     PlacementNew(Namespace, Ident),
     /// [`Self::PlacementNew`], asserting with the message that C++ can build

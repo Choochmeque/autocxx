@@ -1351,6 +1351,30 @@ pub use autocxx_macro::include_cpp_impl;
 pub use autocxx_macro::cpp_semantics;
 
 /// A transparent newtype over `$p` which cxx sees as the named C++ type `$c`.
+/// A function pointer a plain-data struct holds whose signature autocxx does
+/// not bind: the field keeps its place, size and alignment, and its
+/// documentation says why it is not a callable `Option<unsafe extern "C" fn(..)>`.
+/// Rust can see whether it is null and what address it holds, and can copy
+/// the struct with it, but cannot call it.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnboundFunctionPointer(Option<unsafe extern "C" fn()>);
+
+impl UnboundFunctionPointer {
+    /// Whether C++ stored a null pointer here.
+    pub fn is_null(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// The address C++ stored here.
+    pub fn as_ptr(&self) -> *const ::core::ffi::c_void {
+        match self.0 {
+            None => ::core::ptr::null(),
+            Some(f) => f as *const ::core::ffi::c_void,
+        }
+    }
+}
+
 macro_rules! ctype_newtype {
     ($r:ident, $c:expr, $p:ty, $d:expr) => {
         #[doc=$d]

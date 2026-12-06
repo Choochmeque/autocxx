@@ -1516,6 +1516,68 @@ fn bound_has_unbound_ident(
     }
 }
 
+/// Makes each function pointer field of a POD class whose signature autocxx
+/// does not bind an `autocxx::UnboundFunctionPointer`, which has the same size
+/// and alignment and cannot be called, with a note saying why.
+pub(super) fn unbind_function_pointer_fields(
+    bindgen_mod: &mut ItemMod,
+    fields: &HashMap<QualifiedName, Vec<(String, String)>>,
+) {
+    if fields.is_empty() {
+        return;
+    }
+    let Some((_, items)) = &mut bindgen_mod.content else {
+        return;
+    };
+    for item in items {
+        if let Item::Mod(root_mod) = item {
+            if root_mod.ident == "root" {
+                unbind_in_mod(root_mod, &Namespace::new(), fields);
+            }
+        }
+    }
+}
+
+fn unbind_in_mod(
+    module: &mut ItemMod,
+    ns: &Namespace,
+    fields: &HashMap<QualifiedName, Vec<(String, String)>>,
+) {
+    let Some((_, items)) = &mut module.content else {
+        return;
+    };
+    for item in items {
+        match item {
+            Item::Mod(inner) => {
+                let inner_ns = ns.push(inner.ident.to_string());
+                unbind_in_mod(inner, &inner_ns, fields);
+            }
+            Item::Struct(s) => {
+                let Some(unbound) = fields.get(&QualifiedName::new(ns, s.ident.clone().into()))
+                else {
+                    continue;
+                };
+                for field in s.fields.iter_mut() {
+                    let Some((_, reason)) = unbound
+                        .iter()
+                        .find(|(name, _)| field.ident.as_ref().is_some_and(|id| id == name))
+                    else {
+                        continue;
+                    };
+                    let doc = format!(
+                        "A C++ function pointer autocxx does not bind, because {reason}. \
+                         It keeps its place in the struct, and Rust can neither call it \
+                         nor set it to a Rust function."
+                    );
+                    field.attrs.push(syn::parse_quote! { #[doc = #doc] });
+                    field.ty = syn::parse_quote! { autocxx::UnboundFunctionPointer };
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

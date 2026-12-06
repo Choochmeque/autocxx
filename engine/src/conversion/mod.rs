@@ -33,7 +33,7 @@ mod utilities;
 pub(crate) use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
-use analysis::fun::FnAnalyzer;
+use analysis::fun::{CallbackFacts, FnAnalyzer};
 pub(crate) use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
@@ -71,7 +71,7 @@ use self::{
         refuse_items_in_ambiguous_namespaces,
         remove_ignored::filter_apis_by_ignored_dependents,
         replace_hopeless_typedef_targets,
-        statics::expose_statics,
+        statics::{expose_statics, function_pointer_variables},
         tdef::convert_typedef_targets,
     },
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
@@ -250,6 +250,7 @@ impl<'a> BridgeConverter<'a> {
                     &concrete_names,
                 )?;
                 let apis = function_signatures.annotate(apis);
+                let apis = function_pointer_variables(apis, &function_signatures);
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
@@ -315,8 +316,12 @@ impl<'a> BridgeConverter<'a> {
                     &raw_iterable_items,
                 );
                 let analyzed_apis = add_casts(analyzed_apis);
-                let analyzed_apis =
-                    add_field_accessors(analyzed_apis, self.config, &parse_callback_results);
+                let analyzed_apis = add_field_accessors(
+                    analyzed_apis,
+                    self.config,
+                    &parse_callback_results,
+                    &function_signatures,
+                );
                 let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
                 // Next, figure out how we materialize different functions.
                 // Some will be simple entries in the cxx::bridge module; others will
@@ -331,6 +336,10 @@ impl<'a> BridgeConverter<'a> {
                     analyzed_apis,
                     concrete_probes.function_types(&function_signatures),
                 );
+                let pod_function_pointer_fields = function_signatures
+                    .function_pointer_fields()
+                    .map(|(class, field, signature)| (class, field.to_string(), signature.clone()))
+                    .collect();
                 let analyzed_apis = FnAnalyzer::analyze_functions(
                     analyzed_apis,
                     &unsafe_policy,
@@ -338,7 +347,10 @@ impl<'a> BridgeConverter<'a> {
                     &parse_callback_results,
                     &concrete_names,
                     codegen_options.force_wrapper_gen,
-                    named_function_types,
+                    CallbackFacts {
+                        named_function_types,
+                        pod_function_pointer_fields,
+                    },
                 );
                 // A pure virtual method a Rust subclass cannot be given an
                 // override for leaves no subclass to generate, so that is

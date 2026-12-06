@@ -699,6 +699,15 @@ struct BesideOwnMembers {
     notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
 }
 
+/// What the bindgen mod says of callbacks beyond the functions which take or
+/// return them.
+pub(crate) struct CallbackFacts {
+    /// The function value types named by a `concrete!` directive or a typedef.
+    pub(crate) named_function_types: Vec<(QualifiedName, FunctionSignature)>,
+    /// Each function pointer field, by its class and name.
+    pub(crate) pod_function_pointer_fields: Vec<(QualifiedName, String, FunctionSignature)>,
+}
+
 /// The members of one name a base declares several member functions of, as
 /// far as importing them onto a deriving class goes.
 #[derive(Default)]
@@ -731,8 +740,12 @@ impl<'a> FnAnalyzer<'a> {
         parse_callback_results: &'a ParseCallbackResults,
         concrete_names: &'a ConcreteNames,
         force_wrapper_generation: bool,
-        function_type_directives: Vec<(QualifiedName, FunctionSignature)>,
+        callbacks: CallbackFacts,
     ) -> ApiVec<FnPrePhase3> {
+        let CallbackFacts {
+            named_function_types: function_type_directives,
+            pod_function_pointer_fields,
+        } = callbacks;
         let ancestry = Self::build_ancestry(&apis);
         let scoped_enums = apis
             .iter()
@@ -834,6 +847,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         me.reserve_ideal_names(&apis);
         me.read_named_function_types(function_type_directives);
+        let apis = me.check_pod_function_pointer_fields(apis, pod_function_pointer_fields);
         let mut results = ApiVec::new();
         convert_apis(
             apis,
@@ -872,6 +886,69 @@ impl<'a> FnAnalyzer<'a> {
         // Again, because the passes above convert types of their own and may
         // have worked out a surface for a holder since.
         attach_deferred_holder_surfaces(&mut me.type_converter, results)
+    }
+
+    /// Checks each function pointer field of a POD class by the rules a
+    /// function pointer parameter's raw form is: one whose signature they
+    /// refuse is recorded on the class, which keeps the field as an opaque
+    /// value of the same size rather than as a function Rust could call with
+    /// the wrong types.
+    fn check_pod_function_pointer_fields(
+        &mut self,
+        apis: ApiVec<PodPhase>,
+        fields: Vec<(QualifiedName, String, FunctionSignature)>,
+    ) -> ApiVec<PodPhase> {
+        let mut unbound: HashMap<QualifiedName, Vec<(String, String)>> = HashMap::new();
+        for (class, field, signature) in fields {
+            let pointer = signature
+                .pointer
+                .as_ref()
+                .expect("a function pointer field has the pointer marker's facts");
+            let refusal = match pointer.kind {
+                FunctionPointerKind::Pointer => self
+                    .convert_signature(
+                        &signature,
+                        class.get_namespace(),
+                        ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
+                    )
+                    .err()
+                    .map(|err| match err {
+                        ConvertErrorFromCpp::UnsupportedFunctionPointerSignature(reason) => reason,
+                        other => other.to_string(),
+                    }),
+                FunctionPointerKind::Reference | FunctionPointerKind::RValueReference => {
+                    Some("it is a reference to a function".to_string())
+                }
+                FunctionPointerKind::MemberPointer => {
+                    Some("it is a pointer to member function".to_string())
+                }
+            };
+            if let Some(refusal) = refusal {
+                unbound.entry(class).or_default().push((field, refusal));
+            }
+        }
+        if unbound.is_empty() {
+            return apis;
+        }
+        apis.into_iter()
+            .map(|api| match api {
+                Api::Struct {
+                    name,
+                    details,
+                    mut analysis,
+                } if matches!(analysis.kind, TypeKind::Pod) => {
+                    if let Some(fields) = unbound.swap_remove(&name.name) {
+                        analysis.unbound_function_pointer_fields = fields;
+                    }
+                    Api::Struct {
+                        name,
+                        details,
+                        analysis,
+                    }
+                }
+                other => other,
+            })
+            .collect()
     }
 
     /// Files each named function value type, from a `concrete!` directive or
@@ -4402,7 +4479,20 @@ impl<'a> FnAnalyzer<'a> {
             params.push(extra_param);
         }
 
-        let requires_unsafe = self.should_be_unsafe(&param_details, &kind);
+        let requires_unsafe = if matches!(
+            fun.synthetic_cpp,
+            Some((
+                CppFunctionBody::VariableRead {
+                    unsynchronized: true,
+                    ..
+                },
+                _
+            ))
+        ) {
+            UnsafetyNeeded::Always
+        } else {
+            self.should_be_unsafe(&param_details, &kind)
+        };
 
         // The refusal further up caught a `T&&` return spelled out, which
         // reaches us as one of bindgen's markers. Behind a typedef it does
@@ -4685,7 +4775,9 @@ impl<'a> FnAnalyzer<'a> {
         let reads_storage = matches!(
             fun.synthetic_cpp,
             Some((
-                CppFunctionBody::FieldRead(_) | CppFunctionBody::VariableRead(_),
+                CppFunctionBody::FieldRead(_)
+                    | CppFunctionBody::VariableRead { .. }
+                    | CppFunctionBody::VariableWrite(_),
                 _
             ))
         );

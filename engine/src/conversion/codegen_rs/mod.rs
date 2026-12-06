@@ -382,6 +382,21 @@ impl<'a> RsCodeGenerator<'a> {
         let array_element_witnesses = array_element_witnesses(&all_apis);
         let layout_assertions = layout_assertions(&all_apis);
         let newtype_enum_fields = newtype_enum_fields(self.newtype_enums);
+        let unbound_function_pointer_fields: HashMap<QualifiedName, Vec<(String, String)>> =
+            all_apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::Struct { name, analysis, .. }
+                        if !analysis.pod.unbound_function_pointer_fields.is_empty() =>
+                    {
+                        Some((
+                            name.name.clone(),
+                            analysis.pod.unbound_function_pointer_fields.clone(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
         let closures = closure_glue(&all_apis);
         let (stateless_closures, uses_function_pointers) = function_pointer_glue(&all_apis);
         // Now let's generate the Rust code.
@@ -531,6 +546,10 @@ impl<'a> RsCodeGenerator<'a> {
         bindgen_sanitizer::remove_unbound_type_aliases(&mut self.bindgen_mod);
         bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
         bindgen_sanitizer::normalise_newtype_enums(&mut self.bindgen_mod, &newtype_enum_fields);
+        bindgen_sanitizer::unbind_function_pointer_fields(
+            &mut self.bindgen_mod,
+            &unbound_function_pointer_fields,
+        );
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
         self.bindgen_mod.vis = parse_quote! {};

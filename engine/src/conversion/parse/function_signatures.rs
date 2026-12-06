@@ -68,6 +68,9 @@ pub(crate) enum SignaturePosition {
     Typedef { name: String },
     /// The type of field `field` of the class bindgen calls `class`.
     Field { class: String, field: String },
+    /// The type of the variable bindgen calls `name`, which C++ may write to
+    /// where `mutable`.
+    Static { name: String, mutable: bool },
     /// Anywhere else: a template argument, inside another signature, a layout
     /// check.
     Other,
@@ -342,6 +345,7 @@ impl Display for FoundSignature {
             }
             SignaturePosition::Typedef { name } => write!(f, "typedef {ns}{name}")?,
             SignaturePosition::Field { class, field } => write!(f, "field {ns}{class}::{field}")?,
+            SignaturePosition::Static { name, .. } => write!(f, "variable {ns}{name}")?,
             SignaturePosition::Other => write!(f, "another position in {}", self.ns)?,
         }
         if !self.signature.is_closure_target() && !self.signature.is_function_pointer() {
@@ -481,6 +485,65 @@ impl FunctionSignatures {
             })
             .collect();
         (apis, named)
+    }
+
+    /// The function pointer recorded at field `field` of the class bindgen
+    /// calls `class` in `ns`, if one was.
+    pub(crate) fn at_field(
+        &self,
+        ns: &Namespace,
+        class: &str,
+        field: &str,
+    ) -> Option<ParamSignature> {
+        self.0.iter().find_map(|found| match &found.position {
+            SignaturePosition::Field { class: c, field: f }
+                if &found.ns == ns
+                    && c == class
+                    && f == field
+                    && found.signature.pointer.is_some() =>
+            {
+                Some(ParamSignature {
+                    signature: found.signature.clone(),
+                    passing: Passing::Value,
+                    function_value: false,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// Every function pointer recorded at a field, with its class and
+    /// field.
+    pub(crate) fn function_pointer_fields(
+        &self,
+    ) -> impl Iterator<Item = (QualifiedName, &str, &FunctionSignature)> {
+        self.0.iter().filter_map(|found| match &found.position {
+            SignaturePosition::Field { class, field } if found.signature.pointer.is_some() => {
+                Some((
+                    QualifiedName::new(&found.ns, crate::types::make_ident(class)),
+                    field.as_str(),
+                    &found.signature,
+                ))
+            }
+            _ => None,
+        })
+    }
+
+    /// The function pointer recorded at the variable `name` in `ns`, and
+    /// whether C++ may write to the variable, if one was.
+    pub(crate) fn at_static(
+        &self,
+        ns: &Namespace,
+        name: &str,
+    ) -> Option<(&FunctionSignature, bool)> {
+        self.0.iter().find_map(|found| match &found.position {
+            SignaturePosition::Static { name: n, mutable }
+                if &found.ns == ns && n == name && found.signature.pointer.is_some() =>
+            {
+                Some((&found.signature, *mutable))
+            }
+            _ => None,
+        })
     }
 
     /// The signature recorded at the typedef `name` in `ns`, if one was.
@@ -1129,6 +1192,18 @@ impl VisitMut for Strip {
                 s.visit_type_mut(ty)
             });
         }
+    }
+
+    fn visit_foreign_item_static_mut(&mut self, s: &mut syn::ForeignItemStatic) {
+        let position = if passing_of(&s.ty) == Passing::Value {
+            SignaturePosition::Static {
+                name: s.ident.to_string(),
+                mutable: matches!(s.mutability, syn::StaticMutability::Mut(_)),
+            }
+        } else {
+            SignaturePosition::Other
+        };
+        self.with_position(position, |st| st.visit_type_mut(&mut s.ty));
     }
 
     fn visit_item_type_mut(&mut self, t: &mut syn::ItemType) {

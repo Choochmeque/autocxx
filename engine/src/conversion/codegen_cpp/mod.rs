@@ -2201,9 +2201,14 @@ impl<'a> CppCodeGenerator<'a> {
             // The variable itself. The return conversion wraps this in
             // whatever gets it to Rust - for a non-POD type, construction of
             // the holder which refers to it.
-            CppFunctionBody::VariableRead(name) => {
+            CppFunctionBody::VariableRead { name, .. } => {
                 (self.namespaced_name(name), "".to_string(), false)
             }
+            CppFunctionBody::VariableWrite(name) => (
+                format!("{} = {arg_list}", self.namespaced_name(name)),
+                "".to_string(),
+                false,
+            ),
             CppFunctionBody::StaticMethodCall(ns, ty_id, fn_id) => {
                 // The bindgen name flattens nesting - a `struct B` inside
                 // `struct A` is `A_B` - so joining the namespace to it would

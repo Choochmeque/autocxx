@@ -16,7 +16,7 @@ use crate::conversion::{
     convert_error::ErrorContext,
     type_helpers::{
         is_volatile_qualified, mentions_float128, mentions_long_double, mentions_nullptr,
-        strip_const_markers,
+        strip_const_markers, unwrap_function_pointer,
     },
 };
 use crate::minisyn::{minisynize_punctuated, minisynize_vec};
@@ -279,6 +279,9 @@ fn analyze_static(
     // the same type to us as `Fred` - and would hide the `root::` prefix the
     // check below looks for.
     match strip_const_markers(ty) {
+        // Read and written through accessors made for it: see
+        // `analysis::statics::function_pointer_variables`.
+        Type::Path(typ) if unwrap_function_pointer(typ).is_some() => Ok(None),
         Type::Path(typ) => {
             // A variable's type is recorded as a bare name and nothing else,
             // and the name of a template instantiation says nothing without
