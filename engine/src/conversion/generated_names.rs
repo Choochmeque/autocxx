@@ -145,19 +145,26 @@ pub(crate) fn concrete_type_is_hashed_for_length(cpp_definition: &str) -> bool {
 }
 
 fn readable_concrete_type(cpp_definition: &str) -> String {
+    let spelled = spell_references(cpp_definition);
+    // A name ending this way is one no instantiation without a reference
+    // among its arguments is given, whatever its arguments are called, so
+    // theirs stay what they were in any order.
+    let suffix = if spelled == cpp_definition {
+        "AutocxxConcrete"
+    } else {
+        "AutocxxConcreteRef"
+    };
     let ident = format!(
-        "{}_AutocxxConcrete",
-        spell_references(cpp_definition)
-            .replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
+        "{}_{suffix}",
+        spelled.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
     );
     ident.split('_').filter(|s| !s.is_empty()).join("_")
 }
 
 /// `cpp_definition` with each `&` and `&&` among template arguments written
-/// as `_ref_` and `_rref_`, so that an instantiation over references is not
-/// named as the one over the types they refer to. Those in a function type's
-/// parameters are left as they are, which keeps the names of function value
-/// types.
+/// as `_ref_` and `_rref_`, so that two instantiations over references are not
+/// named alike. Those in a function type's parameters are left as they are,
+/// which keeps the names of function value types.
 fn spell_references(cpp_definition: &str) -> String {
     let mut spelled = String::with_capacity(cpp_definition.len());
     let mut depth = 0usize;
@@ -398,11 +405,20 @@ mod tests {
         );
         assert_eq!(
             concrete_type("std::pair<rp::A&, const rp::B&>"),
-            "std_pair_rp_A_ref_const_rp_B_ref_AutocxxConcrete"
+            "std_pair_rp_A_ref_const_rp_B_ref_AutocxxConcreteRef"
         );
         assert_eq!(
             concrete_type("std::pair<rp::A&&, rp::B&&>"),
-            "std_pair_rp_A_rref_rp_B_rref_AutocxxConcrete"
+            "std_pair_rp_A_rref_rp_B_rref_AutocxxConcreteRef"
+        );
+        // A class called `A_ref` keeps the name it always had.
+        assert_eq!(
+            concrete_type("std::pair<A_ref, A_ref>"),
+            "std_pair_A_ref_A_ref_AutocxxConcrete"
+        );
+        assert_ne!(
+            concrete_type("std::pair<A&, A&>"),
+            concrete_type("std::pair<A_ref, A_ref>")
         );
         assert_eq!(
             concrete_type("std::function<void(const std::string&)>"),
