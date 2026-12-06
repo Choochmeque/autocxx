@@ -12,7 +12,7 @@ use crate::{
     conversion::{
         api::Api,
         apivec::ApiVec,
-        type_helpers::{is_pointer, ptr_is_mut, unwrap_const, unwrap_volatile},
+        type_helpers::{is_pointer, ptr_is_mut, unwrap_const, unwrap_reference, unwrap_volatile},
         AnalysisPhase, ConvertErrorFromCpp,
     },
     parse_callbacks::CppOriginalName,
@@ -259,6 +259,15 @@ impl CppNameMap {
                 // `__bindgen_marker_Volatile` as if it were a C++ type name.
                 if let Some(inner) = unwrap_volatile(typ) {
                     return self.qualified("volatile", inner);
+                }
+                // A reference bindgen marked, as a template argument is
+                // written: `std::pair<A&, B&>`.
+                for (rvalue, suffix) in [(false, "&"), (true, "&&")] {
+                    if let Some(ptr) = unwrap_reference(typ, rvalue) {
+                        let pointee =
+                            self.pointee_to_cpp(&ptr.elem, ptr_is_mut(&ptr.mutability))?;
+                        return Ok(format!("{pointee}{suffix}"));
+                    }
                 }
                 // An argument of a specialization bindgen named by its C++
                 // spelling, built from the declarations clang names: that

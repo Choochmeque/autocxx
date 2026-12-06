@@ -665,6 +665,8 @@ impl IncludeCppEngine {
             // Read off the syntax and stripped before anything else sees it:
             // see `conversion::parse::specializations`.
             .use_specialization_newtype_wrapper(true)
+            // Likewise: see `conversion::parse::function_signatures`.
+            .use_function_signature_marker(true)
             .use_long_double_newtype_wrapper(true)
             .use_float128_newtype_wrapper(true)
             .use_nullptr_newtype_wrapper(true)
@@ -1638,5 +1640,314 @@ mod alias_written_arguments_naming_the_specialization_tests {
     fn dropped_argument_keeps_the_written_spelling() {
         let rs = generate();
         assert!(rs.contains("pubtypetagged=root::W<root::Count>;"), "{rs}");
+    }
+}
+
+#[cfg(test)]
+mod function_signature_marker_tests {
+    //! bindgen's marker on an instantiation whose only template argument is a
+    //! function type, on both of the paths bindgen takes for one: where the
+    //! instantiation is opaque, as `std::function` is on libc++ and libstdc++,
+    //! and where it is named, as on MSVC's library. Fixture templates stand in
+    //! for each library's, so this runs the same everywhere.
+
+    use super::bindgen;
+
+    const HDR: &str = "
+        namespace std {
+        inline namespace __lib {
+        template <class F> class function;
+        template <class R, class... A> class function<R(A...)> { void* p[4]; };
+        }
+        }
+        namespace msvc { namespace std {
+        template <class F> struct impl { struct type { void* p[8]; }; };
+        template <class F> class function : public impl<F>::type {};
+        } }
+        namespace fk {
+        template <class F> struct Plain { int x; };
+        template <class F, class G> struct Two { int x; };
+        struct Outer { template <class F> struct Inner { int x; }; };
+        template <class T> using Alias = ::std::function<T>;
+        using Handler = ::std::function<void(int)>;
+        struct Item { int v; };
+        // A definition taking it by value has C++ instantiate the partial
+        // specialization, which bindgen cannot represent; a declaration alone
+        // leaves the specialization uninstantiated and named.
+        inline void by_value(::std::function<double(int, const Item&, Item*)> f) { (void)f; }
+        void declared_only(::std::function<float(int)>);
+        void by_cref(const ::std::function<void()>&);
+        void via_typedef(Handler);
+        void via_alias_template(Alias<void(int)>);
+        void msvc_shape(msvc::std::function<void(int)>);
+        void plain(Plain<void(int)>);
+        void two(Two<void(int), void(int)>);
+        void inner(Outer::Inner<void(int)>);
+        void not_a_function(Plain<int>);
+        void q_noexcept(Plain<void() noexcept>);
+        void q_variadic(Plain<void(int, ...)>);
+        void q_const(Plain<void() const>);
+        void q_rvalue(Plain<void() &&>);
+        ::std::function<int(int)> returned();
+        struct Holder { ::std::function<void()> f; };
+        }
+    ";
+
+    fn generate(marker: bool) -> String {
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++17"])
+            .enable_cxx_namespaces()
+            .formatter(bindgen::Formatter::None)
+            .generate_inline_functions(true)
+            .use_opaque_newtype_wrapper(true)
+            .use_reference_newtype_wrapper(true)
+            .use_function_signature_marker(marker)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+            .replace(' ', "")
+    }
+
+    /// The declaration of `function`, up to the `;` ending it.
+    fn declaration<'a>(rs: &'a str, function: &str) -> &'a str {
+        let start = rs
+            .find(&format!("pubfn{function}("))
+            .unwrap_or_else(|| panic!("no {function}: {rs}"));
+        let mut depth = 0i32;
+        let end = rs[start..]
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '[' | '(' => depth += 1,
+                    ']' | ')' => depth -= 1,
+                    _ => {}
+                }
+                c == ';' && depth == 0
+            })
+            .map(|(i, _)| i)
+            .unwrap();
+        &rs[start..start + end]
+    }
+
+    const MARKER: &str = "__bindgen_marker_FunctionSignature<";
+
+    #[test]
+    fn opaque_instantiation_is_marked_with_its_signature() {
+        let rs = generate(true);
+        let signature = "\"std::function\",\"\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int,arg2:__bindgen_marker_Reference<*constroot::fk::Item>,arg3:*mutroot::fk::Item)->f64>";
+        let by_value = declaration(&rs, "by_value");
+        assert!(
+            by_value.contains(&format!("{MARKER}__bindgen_marker_Opaque<"))
+                && by_value.contains(signature),
+            "{by_value}"
+        );
+        let declared_only = declaration(&rs, "declared_only");
+        assert!(
+            declared_only.contains(&format!(
+                "{MARKER}root::std::function,\"std::function\",\"\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int)->f32>"
+            )),
+            "{declared_only}"
+        );
+        assert!(
+            declaration(&rs, "by_cref").contains(&format!(
+                "__bindgen_marker_Reference<*const{MARKER}__bindgen_marker_Opaque<"
+            )),
+            "{rs}"
+        );
+        assert!(
+            declaration(&rs, "returned").contains(&format!("->{MARKER}")),
+            "{rs}"
+        );
+        assert!(rs.contains(&format!("pubf:{MARKER}")), "{rs}");
+    }
+
+    #[test]
+    fn named_instantiation_is_marked_the_same_way() {
+        let rs = generate(true);
+        let msvc = declaration(&rs, "msvc_shape");
+        assert!(
+            msvc.contains(&format!("{MARKER}root::msvc::std::function")),
+            "{msvc}"
+        );
+        assert!(msvc.contains("\"msvc::std::function\""), "{msvc}");
+        let plain = declaration(&rs, "plain");
+        assert!(
+            plain.contains(&format!(
+                "{MARKER}root::fk::Plain,\"fk::Plain\",\"\",unsafeextern\"C\"fn("
+            )),
+            "{plain}"
+        );
+    }
+
+    #[test]
+    fn template_is_named_through_aliases() {
+        let rs = generate(true);
+        assert!(rs.contains(&format!("pubtypeHandler={MARKER}")), "{rs}");
+        let decl = declaration(&rs, "via_alias_template");
+        assert!(decl.contains("\"std::function\""), "{decl}");
+    }
+
+    #[test]
+    fn qualifiers_are_listed() {
+        let rs = generate(true);
+        for (function, qualifiers) in [
+            ("q_noexcept", "noexcept"),
+            ("q_variadic", "variadic"),
+            ("q_const", "const"),
+            ("q_rvalue", "&&"),
+        ] {
+            let decl = declaration(&rs, function);
+            assert!(
+                decl.contains(&format!("\"fk::Plain\",\"{qualifiers}\"")),
+                "{decl}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_single_function_type_argument_is_marked() {
+        let rs = generate(true);
+        for function in ["two", "not_a_function"] {
+            assert!(!declaration(&rs, function).contains(MARKER), "{rs}");
+        }
+        // A member template has no namespace-scope name to give.
+        assert!(
+            declaration(&rs, "inner").contains(",\"\",\"\",unsafeextern"),
+            "{rs}"
+        );
+    }
+
+    #[test]
+    fn off_by_default() {
+        let rs = generate(false);
+        assert!(!rs.contains("__bindgen_marker_FunctionSignature"), "{rs}");
+    }
+}
+
+#[cfg(test)]
+mod default_argument_tests {
+    //! How many trailing parameters bindgen says have a default argument,
+    //! for parameters whose types hold expressions of their own.
+
+    use super::bindgen;
+    use super::bindgen::callbacks::{
+        DiscoveredItem, DiscoveredItemId, ParseCallbacks, SourceLocation,
+    };
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    const HDR: &str = "
+        #define DEF = 7
+        #define PARAM(n) int n = 3
+        template <int N> struct Arr {};
+        void array(int a[3]);
+        void array_unnamed(int [3]);
+        void pointer_to_function(int (*cb)(int x));
+        void pointer_to_function_defaulted(int (*cb)(int) = nullptr);
+        void decltype_comparison(decltype(1 > 0) x);
+        void decltype_unnamed(decltype(1 > 0));
+        void decltype_comma(decltype((1 > 0), 0) v);
+        void decltype_comma_defaulted(decltype((1 > 0), 0) v = 0);
+        int gx;
+        void decltype_assignment(decltype((1 > 0), gx = 0) v);
+        void parenthesized(int x = (1 > 0));
+        void unnamed(int = 0);
+        void through_a_macro(int x DEF);
+        void macro_parameter(PARAM(q));
+        void array_then_defaulted(int a[3], int b = 2);
+        void template_argument(Arr<3> a);
+        void template_argument_unnamed(Arr<3>);
+        void template_argument_defaulted(Arr<(1 > 0)> a = Arr<1>());
+        void two(int x = 1, int y = 2);
+        void later(int);
+        void later(int = 0);
+        struct C {
+            C(int x, int y = g());
+            void m(int z = h());
+            static int g() { return 1; }
+            static int h() { return 2; }
+        };
+    ";
+
+    #[derive(Debug, Default)]
+    struct Seen {
+        names: HashMap<DiscoveredItemId, String>,
+        defaults: HashMap<DiscoveredItemId, usize>,
+    }
+
+    #[derive(Debug)]
+    struct Recorder(Arc<Mutex<Seen>>);
+
+    impl ParseCallbacks for Recorder {
+        fn new_item_found(
+            &self,
+            id: DiscoveredItemId,
+            item: DiscoveredItem,
+            _source_location: Option<&SourceLocation>,
+        ) {
+            if let DiscoveredItem::Function { final_name }
+            | DiscoveredItem::Method { final_name, .. } = item
+            {
+                self.0.lock().unwrap().names.insert(id, final_name);
+            }
+        }
+
+        fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {
+            self.0.lock().unwrap().defaults.insert(id, count);
+        }
+    }
+
+    #[test]
+    fn defaults_are_told_from_expressions_in_types() {
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        bindgen::builder()
+            .header_contents("test.hpp", HDR)
+            .clang_args(["-x", "c++", "-std=c++14"])
+            .formatter(bindgen::Formatter::None)
+            .parse_callbacks(Box::new(Recorder(seen.clone())))
+            .generate()
+            .expect("bindgen cannot parse the test header");
+        let seen = seen.lock().unwrap();
+        let reported: HashMap<&str, usize> = seen
+            .names
+            .iter()
+            .map(|(id, name)| {
+                (
+                    name.as_str(),
+                    seen.defaults.get(id).copied().unwrap_or_default(),
+                )
+            })
+            .collect();
+        for (function, defaults) in [
+            ("array", 0),
+            ("array_unnamed", 0),
+            ("pointer_to_function", 0),
+            ("pointer_to_function_defaulted", 1),
+            ("decltype_comparison", 0),
+            ("decltype_unnamed", 0),
+            ("decltype_comma", 0),
+            ("decltype_comma_defaulted", 1),
+            ("decltype_assignment", 0),
+            ("parenthesized", 1),
+            ("unnamed", 1),
+            ("through_a_macro", 1),
+            ("macro_parameter", 1),
+            ("array_then_defaulted", 1),
+            ("template_argument", 0),
+            ("template_argument_unnamed", 0),
+            ("template_argument_defaulted", 1),
+            ("two", 2),
+            ("m", 1),
+            ("new", 1),
+            // Generated from the first declaration, which has none.
+            ("later", 0),
+        ] {
+            assert_eq!(
+                reported.get(function),
+                Some(&defaults),
+                "{function}: {reported:?}"
+            );
+        }
     }
 }

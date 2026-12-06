@@ -2817,6 +2817,42 @@ impl<'a> TypeConverter<'a> {
         }
     }
 
+    /// The concrete type for the `std::function` C++ spells `cpp_definition`:
+    /// the one made for that spelling already, else `directive_name` where a
+    /// `concrete!` directive named its signature, else a new one named as a
+    /// completed specialization is, from its definition alone.
+    pub(crate) fn function_type(
+        &mut self,
+        cpp_definition: String,
+        directive_name: Option<&QualifiedName>,
+    ) -> (QualifiedName, Option<UnanalyzedApi>) {
+        if let Some(made) = self.concrete_templates.get(&cpp_definition) {
+            return (made.clone(), None);
+        }
+        if let Some(name) = directive_name {
+            self.concrete_templates.insert(cpp_definition, name.clone());
+            return (name.clone(), None);
+        }
+        let name = self.generated_concrete_name(
+            &cpp_definition,
+            ConcreteProvenance::CanonicalSpecialization,
+            0,
+        );
+        let api = UnanalyzedApi::ConcreteType {
+            name: ApiName::new_in_root_namespace(make_ident(name)),
+            cpp_definition: cpp_definition.clone(),
+            rs_definition: None,
+            holder_surface: None,
+            constructor_and_allocator_deps: Vec::new(),
+            incomplete_argument: None,
+            provenance: ConcreteProvenance::Written,
+            std_container: None,
+        };
+        self.concrete_templates
+            .insert(cpp_definition, api.name().clone());
+        (api.name().clone(), Some(api))
+    }
+
     /// The name a `concrete!` directive gives the instantiation
     /// `rs_definition`, however it is spelled.
     fn directive_name_for(&self, rs_definition: &Type) -> Option<(String, InstantiationIdentity)> {

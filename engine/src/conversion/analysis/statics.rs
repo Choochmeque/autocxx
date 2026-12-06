@@ -42,8 +42,11 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 /// type as the one we expose in our output mod when the type is POD; for
 /// anything else our output mod holds an opaque wrapper instead, and
 /// re-exporting `bindgen`'s raw struct would both leak our internals and let
-/// safe Rust read a type it has no business reading. Enums are fine too, since
-/// we re-export `bindgen`'s enum unchanged.
+/// safe Rust read a type it has no business reading. An enum variable is
+/// re-exported as well, `bindgen`'s enum being the type our output mod holds.
+/// That keeps the types in step but does not make reading one sound: a C++
+/// enum object may hold a value no enumerator names, which a Rust enum may
+/// not.
 ///
 /// Such a variable is reached through a generated getter instead, which hands
 /// back an opaque holder standing for a `const` reference to it. Nothing is
@@ -289,6 +292,10 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             is_volatile: false,
             conversion_target: None,
             is_call_operator: false,
+            default_calling_convention: true,
+            defaulted_parameters: 0,
+            function_type_params: Vec::new(),
+            function_type_return: None,
         }),
         name,
         analysis: (),

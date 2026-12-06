@@ -22,7 +22,7 @@ use crate::conversion::iterables::{
     ContainerLookup, ContainerMutation, ContainerSize, IterableEntry, IterableOrigin, Iterables,
     KeyedShim, MutatorShims, PairAccessors,
 };
-use crate::conversion::std_containers::{Mutator, Operand};
+use crate::conversion::std_containers::{Mutator, Operand, Withheld};
 use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
@@ -58,8 +58,9 @@ use super::{
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
-            function_wrapper::TypeConversionPolicy, FnKind, FnPhase, PodAndDepAnalysis,
-            ReceiverMutability, SubclassAnalysis,
+            closure_glue, function_value_types,
+            function_wrapper::{ClosureGlue, TypeConversionPolicy},
+            FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
         pod::PodAnalysis,
         tdef::{resolve_typedefs, typedef_targets},
@@ -326,6 +327,8 @@ pub(crate) struct RsCodeGenerator<'a> {
     iterables: &'a Iterables,
     /// See [`named_per_bridge`].
     named_per_bridge: HashSet<QualifiedName>,
+    /// See [`function_value_types`].
+    function_value_types: HashSet<QualifiedName>,
     /// See [`constructed_into_rust_storage`].
     constructed_into_rust_storage: HashSet<QualifiedName>,
 }
@@ -361,6 +364,7 @@ impl<'a> RsCodeGenerator<'a> {
             exception_classes: inputs.exception_classes,
             iterables: inputs.iterables,
             named_per_bridge,
+            function_value_types: function_value_types(&all_apis).into_keys().collect(),
             constructed_into_rust_storage: constructed_into_rust_storage(&all_apis),
         };
         c.rs_codegen(all_apis)
@@ -378,6 +382,7 @@ impl<'a> RsCodeGenerator<'a> {
         let array_element_witnesses = array_element_witnesses(&all_apis);
         let layout_assertions = layout_assertions(&all_apis);
         let newtype_enum_fields = newtype_enum_fields(self.newtype_enums);
+        let closures = closure_glue(&all_apis);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
             .into_iter()
@@ -448,7 +453,8 @@ impl<'a> RsCodeGenerator<'a> {
         let mut extern_c_mod_items: Vec<ForeignItem> =
             extern_c_mod_items.into_iter().flatten().collect();
         // The same for extern "Rust"
-        let mut extern_rust_mod_items = extern_rust_mod_items.into_iter().flatten().collect();
+        let mut extern_rust_mod_items: Vec<ForeignItem> =
+            extern_rust_mod_items.into_iter().flatten().collect();
         // And a list of global items to include at the top level.
         let mut all_items: Vec<Item> = all_items.into_iter().flatten().collect();
         // And finally any C++ we need to generate. And by "we" I mean autocxx not cxx.
@@ -482,6 +488,11 @@ impl<'a> RsCodeGenerator<'a> {
         let (exception_bridge_items, exception_items) = self.generate_exception_classes();
         extern_c_mod_items.extend(exception_bridge_items);
         all_items.extend(exception_items);
+        for glue in &closures {
+            let (bridge_items, items) = self.generate_closure(glue);
+            extern_rust_mod_items.extend(bridge_items);
+            all_items.extend(items);
+        }
         // We will always create an extern "C" mod even if bindgen
         // didn't generate one, e.g. because it only generated types.
         // We still want cxx to know about those types.
@@ -1802,6 +1813,7 @@ impl<'a> RsCodeGenerator<'a> {
                 incomplete_argument,
                 provenance,
                 cpp_definition,
+                std_container,
                 ..
             } => {
                 // A template instantiation built on a type this header only
@@ -1834,6 +1846,20 @@ impl<'a> RsCodeGenerator<'a> {
                         argument.to_cpp_name(),
                     )));
                 }
+                // cxx's smart pointer support destroys one, which C++ refuses
+                // to compile.
+                let no_destructor = match std_container.as_ref().map(|facts| &facts.destruction) {
+                    Some(Some(Err(Withheld::NoDestructor(ty, why)))) => Some((ty, why)),
+                    _ => None,
+                };
+                if let Some((ty, why)) = no_destructor {
+                    doc_attrs.extend(make_doc_attrs(format!(
+                        "autocxx has not added its usual `UniquePtr`, `SharedPtr` and `WeakPtr` \
+                         support for this type, because destroying one destroys a `{ty}`, which \
+                         C++ does not let anyone destroy: {why}. You can still reach one through \
+                         a reference or a pointer obtained from C++."
+                    )));
+                }
                 for withheld in self.iterables.withheld(&name) {
                     doc_attrs.extend(make_doc_attrs(format!(
                         "autocxx has not generated `{}` for this type, because {}.",
@@ -1852,6 +1878,7 @@ impl<'a> RsCodeGenerator<'a> {
                     // A `concrete!` directive asserts that its type may be
                     // owned, and a completed one has every argument complete.
                     incomplete_argument.is_none()
+                        && no_destructor.is_none()
                         && (provenance != ConcreteProvenance::CanonicalSpecialization
                             || is_named_by_directive(&name, self.config)),
                     || None,
@@ -1916,7 +1943,9 @@ impl<'a> RsCodeGenerator<'a> {
                 bridge_id,
                 TypeKind::Abstract,
                 false, // these types can't be kept in a Vector
-                false, // these types can't be put in a smart pointer
+                // Except a typedef of a `std::function` which is a function
+                // value type, these types can't be put in a smart pointer.
+                self.function_value_types.contains(&name),
                 || None,
                 Vec::new(),
                 associated_methods,
@@ -2345,6 +2374,74 @@ impl<'a> RsCodeGenerator<'a> {
             extern_rust_mod_items: vec![ForeignItem::Fn(cxxbridge_decl)],
             ..Default::default()
         }
+    }
+
+    /// The Rust half of one closure signature: the holder of a boxed closure,
+    /// which the C++ callable owns through a `rust::Box`, and the
+    /// `extern "Rust"` trampoline it calls the closure through. See
+    /// [`ClosureGlue`].
+    ///
+    /// The holder's closure is `Send + Sync + 'static`, which is what the C++
+    /// side may do with it: see [`function_wrapper_rs::closure_bound`]. cxx's
+    /// trampoline and its `rust::Box` destructor each abort the process if
+    /// the closure or its destructor panics, since neither may unwind into C++.
+    ///
+    /// SAFETY: each argument is a valid value of its Rust type whatever C++
+    /// passes, which the analysis ensures by accepting only these kinds:
+    /// - integers and `char` (a C integer type in Rust, never `char`): every
+    ///   bit pattern of the C++ type is a value of the Rust integer;
+    /// - floating point: every bit pattern is an `f32`/`f64`;
+    /// - `bool`: a C++ `bool` object holds only `false` or `true` in a program
+    ///   without undefined behaviour, by value and through `const bool&`,
+    ///   and the ABI passes it as 0 or 1;
+    /// - raw pointers: any address is a valid raw pointer, and only `unsafe`
+    ///   Rust reads through one;
+    /// - `const` references to `std::string` and to a bound class: the Rust
+    ///   type is opaque or a POD of the same layout, and the reference is
+    ///   valid for the call, which is C++'s promise for any reference it
+    ///   passes; the closure cannot keep it beyond that.
+    ///
+    /// Enums are refused, by value and by reference: C++ may hold any value
+    /// of the underlying type in one, and the Rust enum allows only its
+    /// enumerators. So are `char16_t`, `char32_t` and `wchar_t`.
+    fn generate_closure(&self, glue: &ClosureGlue) -> (Vec<ForeignItem>, Vec<Item>) {
+        let holder = make_ident(&glue.holder);
+        let trampoline = make_ident(glue.trampoline());
+        let params = &glue.params;
+        let ret = glue.ret.as_ref().map(|ret| quote! { -> #ret });
+        let args: Vec<_> = (0..params.len())
+            .map(|i| make_ident(format!("arg{i}")))
+            .collect();
+        let bridge_params = params
+            .iter()
+            .map(|ty| unqualify_type(ty.0.clone(), self.bridge_type_names));
+        let bridge_ret = glue.ret.as_ref().map(|ret| {
+            let ret = unqualify_type(ret.0.clone(), self.bridge_type_names);
+            quote! { -> #ret }
+        });
+        // cxx takes a raw pointer in an `extern "Rust"` function only if it
+        // is declared unsafe; the definition matches the declaration.
+        let unsafe_token = glue.takes_pointer().then(|| quote! { unsafe });
+        let bridge_items = vec![
+            parse_quote! {
+                pub type #holder;
+            },
+            parse_quote! {
+                #unsafe_token fn #trampoline(holder: &#holder, #(#args: #bridge_params),*) #bridge_ret;
+            },
+        ];
+        let items = vec![
+            parse_quote! {
+                #[doc(hidden)]
+                pub struct #holder(Box<dyn Fn(#(#params),*) #ret + Send + Sync>);
+            },
+            parse_quote! {
+                #unsafe_token fn #trampoline(holder: &#holder, #(#args: #params),*) #ret {
+                    (holder.0)(#(#args),*)
+                }
+            },
+        ];
+        (bridge_items, items)
     }
 
     fn args_from_sig(params: &Punctuated<FnArg, Comma>) -> impl Iterator<Item = Expr> + '_ {
@@ -5494,6 +5591,7 @@ mod map_surface_tests {
             exception_classes: &ExceptionClasses::default(),
             iterables: &Iterables::default(),
             named_per_bridge: HashSet::new(),
+            function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
         };
         let name = QualifiedName::new(&Namespace::new(), make_ident("IntMap"));
@@ -5641,6 +5739,7 @@ mod map_surface_tests {
             exception_classes,
             iterables: &no_iterables,
             named_per_bridge: HashSet::new(),
+            function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
         };
         let none = ExceptionClasses::default();
@@ -5738,6 +5837,7 @@ mod map_surface_tests {
             exception_classes: &entries,
             iterables: &Iterables::default(),
             named_per_bridge: HashSet::new(),
+            function_value_types: HashSet::new(),
             constructed_into_rust_storage: HashSet::new(),
         };
         let (_, items) = generator.generate_exception_classes();

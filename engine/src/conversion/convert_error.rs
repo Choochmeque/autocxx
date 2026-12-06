@@ -159,6 +159,8 @@ pub enum ConvertErrorFromCpp {
     InvalidPointee(String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. Perhaps this was mis-spelled or you didn't qualify the name with any namespaces? Otherwise please report a bug.")]
     DidNotGenerateAnything(String),
+    #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any code being generated. bindgen appends an underscore to the name of a namespace named after a Rust keyword. A directive has to use the name bindgen gave it: if '{0}' is spelled correctly, write '{1}' instead.")]
+    DidNotGenerateAnythingUnderKeywordName(String, String),
     #[error("The 'generate' or 'generate_pod' directive for '{0}' did not result in any usable code being generated, because autocxx couldn't generate bindings for it: {1}")]
     DidNotGenerateAnythingUsable(String, Box<ConvertErrorFromCpp>),
     #[error("exception!(\"{0}\") names nothing autocxx found. Name the class or enum as C++ spells it, with its namespaces and any enclosing classes, as in exception!(\"ns::Outer::Error\").")]
@@ -319,6 +321,12 @@ pub enum ConvertErrorFromCpp {
     UnsupportedVaList,
     #[error("{}", STD_FUNCTION_ADVICE)]
     UnsupportedStdFunction,
+    #[error("This std::function parameter has a signature no Rust closure can be passed as: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
+    UnsupportedClosureSignature(String),
+    #[error("A std::function parameter is passed a Rust closure only outside safety!(unsafe_references_wrapped): under that policy a reference handed to the closure would reach it as a CppRef, which carries no lifetime and so could be kept after the call. {advice}", advice = STD_FUNCTION_ADVICE)]
+    ClosureUnderWrappedReferences,
+    #[error("This std::function has a signature autocxx cannot call from Rust: {0}. {advice}", advice = STD_FUNCTION_ADVICE)]
+    UnsupportedFunctionValueSignature(String),
     #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. The usual two causes are a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it, and std::function; any other type bindgen could not name arrives the same way. {advice}", advice = STD_FUNCTION_ADVICE)]
     BindgenOpaqueBlob(String),
     #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name())]
@@ -392,6 +400,10 @@ pub enum ConvertErrorFromCpp {
     AmbiguousConstructorOverload { parameter: String },
     #[error("Another overload of this name takes the same parameters, except that one of the two takes {parameter} by value and the other by reference. The argument autocxx passes fits both equally well, so C++ overload resolution cannot choose between them, and the C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
     AmbiguousOverloadCall { parameter: String },
+    #[error("Another constructor of this class, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a construction passing these arguments matches both and C++ overload resolution cannot choose between them. A constructor has no name or address to select it by, so no call can reach this one; {other} can be called with every argument written out.")]
+    AmbiguousConstructorDefaultArguments { other: String, defaulted: usize },
+    #[error("Another overload of this name, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a call passing these arguments matches both and C++ overload resolution cannot choose between them. The C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
+    AmbiguousCallDefaultArguments { other: String, defaulted: usize },
     #[error("The base class {base} declares several members of this name. On this class autocxx binds each public instance member function of them which it can call through a pointer to member typed with that function's exact C++ signature, so neither overload resolution nor default arguments decide what is called; each such binding's doc comment gives the signature it binds. These members are not bound here: {left_out}. Call them on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and calls the member there.")]
     InheritedOverloadsLeftOut {
         /// The base's C++ spelling: bindgen's flattened identifier for a
@@ -404,6 +416,8 @@ pub enum ConvertErrorFromCpp {
     InheritedOverloadInexact(String),
     #[error("This call operator shares its class with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
     OverloadedCallOperatorInexact(String),
+    #[error("This function shares its name with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
+    OverloadInexact(String),
     #[error("The base class {base} declares this name both for itself and through a using-declaration, so its members of that name are a set merged with a base of its own. autocxx inherits a member of a set onto a deriving class only where it knows every declaration the set holds, and bindgen reports the using-declaration without saying which members it brings in. Call the member you want on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and picks the member there; the mutable ones need that route.")]
     InheritedMergedName {
         /// The base's C++ spelling: bindgen's flattened identifier for a
@@ -801,6 +815,7 @@ impl ErrorContext {
         let qn = QualifiedName::new(&Namespace::new(), id.clone());
         if known_types().conflicts_with_built_in_type(&qn)
             || generated_names::is_reserved_for_holder_companions(qn.get_final_item())
+            || generated_names::is_reserved_for_closures(qn.get_final_item())
         {
             Some(make_ident(generated_names::companion(
                 qn.get_final_item(),

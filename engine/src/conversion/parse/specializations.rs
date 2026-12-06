@@ -34,6 +34,9 @@
 //! in C++ by that template's arguments, which are as bindgen wrote them; and
 //! any other instantiation keeps the identity it always had.
 //!
+//! `std::basic_string<char>` with the default traits and allocator is
+//! written as `std::string` wherever it is used.
+//!
 //! A map's specialization may itself be an argument of another map, in the
 //! mapped type and the allocator, and of a `std::pair` or `std::vector`
 //! there: never in a key, comparator, hasher or key equality. It is allowed
@@ -276,6 +279,10 @@ fn resolve(ty: &mut Type, cx: Cx) {
                 return;
             }
             if let Some((written, arguments)) = marker_parts(typ) {
+                if is_std_string(written, arguments) {
+                    *ty = syn::parse_quote! { root::std::string };
+                    return;
+                }
                 if completable(written, arguments, names) {
                     *ty = complete(written, arguments);
                 } else if let Some(resolved) = complete_any(written, arguments, false, cx) {
@@ -456,6 +463,20 @@ const TEMPLATES_OF_KNOWN_TYPES: &[&str] = &["basic_string", "basic_string_view"]
 fn is_template_of_a_known_type(template: &QualifiedName) -> bool {
     template.ns_segment_iter().next() == Some("std")
         && TEMPLATES_OF_KNOWN_TYPES.contains(&template.get_final_item())
+}
+
+/// Whether the marker `written`, `arguments` is `std::basic_string<char>`
+/// with the default traits and allocator, which is the type `std::string`
+/// names however a header spells it.
+fn is_std_string(written: &Type, arguments: &Type) -> bool {
+    let Type::Path(written) = written else {
+        return false;
+    };
+    template_in_bindgen_mod(written).is_some_and(|template| {
+        template.ns_segment_iter().eq(["std"]) && template.get_final_item() == "basic_string"
+    }) && argument_spellings(arguments).is_some_and(|spellings| {
+        spellings == ["char", "std::char_traits<char>", "std::allocator<char>"]
+    })
 }
 
 /// The template a marker's `Written` instantiates, if it is in the bindgen

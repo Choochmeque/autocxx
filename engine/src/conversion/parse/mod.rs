@@ -7,6 +7,7 @@
 // except according to those terms.
 
 mod extern_fun_signatures;
+mod function_signatures;
 mod identity;
 mod parse_bindgen;
 mod parse_foreign_mod;
@@ -14,6 +15,11 @@ mod ref_qualifier;
 mod shadowed_types;
 mod specializations;
 
+pub(crate) use function_signatures::{
+    closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
+    FunctionSignature, FunctionSignatures, ParamSignature, Passing, SignatureShape,
+    SignatureTypeKind,
+};
 pub(crate) use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
 pub(crate) use parse_bindgen::{ParseBindgen, ParsedItems};
 pub(crate) use ref_qualifier::CppRefQualifier;

@@ -55,6 +55,9 @@ pub(crate) struct ParseForeignMod<'a> {
     statics: ApiVec<NullPhase>,
     ignored_apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
+    /// Whether the functions of the block being read have the default
+    /// calling convention.
+    default_calling_convention: bool,
 }
 
 impl<'a> ParseForeignMod<'a> {
@@ -66,12 +69,18 @@ impl<'a> ParseForeignMod<'a> {
             statics: ApiVec::new(),
             ignored_apis: ApiVec::new(),
             parse_callback_results,
+            default_calling_convention: true,
         }
     }
 
     /// Record information from foreign mod items encountered
     /// in bindgen output.
-    pub(crate) fn convert_foreign_mod_items(&mut self, foreign_mod_items: &Vec<ForeignItem>) {
+    pub(crate) fn convert_foreign_mod_items(
+        &mut self,
+        foreign_mod_items: &Vec<ForeignItem>,
+        abi: &syn::Abi,
+    ) {
+        self.default_calling_convention = is_default_calling_convention(abi);
         let mut extra_apis = ApiVec::new();
         for i in foreign_mod_items {
             report_any_error(&self.ns.clone(), &mut extra_apis, || {
@@ -118,6 +127,10 @@ impl<'a> ParseForeignMod<'a> {
                     is_volatile: self.parse_callback_results.is_volatile_member(&qn),
                     conversion_target: self.parse_callback_results.conversion_target(&qn),
                     is_call_operator: self.parse_callback_results.is_call_operator(&qn),
+                    default_calling_convention: self.default_calling_convention,
+                    defaulted_parameters: self.parse_callback_results.defaulted_parameters(&qn),
+                    function_type_params: Vec::new(),
+                    function_type_return: None,
                 });
                 Ok(())
             }
@@ -348,9 +361,43 @@ fn cpp_name_is_the_rust_ident(attrs: &[Attribute], ns: &Namespace, ident: &Ident
             .map(|s| format!("{s}@"))
             .collect::<String>()
     );
+    // An ABI tag, which libstdc++ puts on a variable whose type is its
+    // `std::string`, follows the name: `_Z8global_sB5cxx11`.
+    let (tagged_prefix, tagged_suffix) = if ns.is_empty() {
+        (format!("_Z{}{name}", name.len()), "")
+    } else {
+        // Only the nested name's terminator: the name may end in `E` too.
+        (
+            itanium.strip_suffix('E').unwrap_or(&itanium).to_string(),
+            "E",
+        )
+    };
+    let tagged = |symbol: &str| {
+        symbol
+            .strip_prefix(tagged_prefix.as_str())
+            .and_then(|rest| rest.strip_suffix(tagged_suffix))
+            .is_some_and(|tags| !tags.is_empty() && is_abi_tags(tags))
+    };
     link_name == itanium
         || link_name.strip_prefix('_') == Some(itanium.as_str())
+        || tagged(link_name)
+        || link_name.strip_prefix('_').is_some_and(tagged)
         || link_name.starts_with(&msvc)
+}
+
+/// Whether `tags` is a run of Itanium ABI tags, each `B<length><tag>`.
+fn is_abi_tags(mut tags: &str) -> bool {
+    while let Some(rest) = tags.strip_prefix('B') {
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let Ok(length) = rest[..digits].parse::<usize>() else {
+            return false;
+        };
+        let Some(after) = rest[digits..].get(length..) else {
+            return false;
+        };
+        tags = after;
+    }
+    tags.is_empty()
 }
 
 /// The mangled symbol name which bindgen recorded for an item, if it differed
@@ -405,11 +452,90 @@ fn get_called_function(block: &Block) -> Option<&Ident> {
     })
 }
 
+/// Whether bindgen put a function in an `extern` block for the convention a
+/// C++ function declared with none has. bindgen names any other convention
+/// it supports, `stdcall` or `win64` for example, on the block.
+fn is_default_calling_convention(abi: &syn::Abi) -> bool {
+    abi.name
+        .as_ref()
+        .is_none_or(|name| matches!(name.value().as_str(), "C" | "C-unwind"))
+}
+
 #[cfg(test)]
 mod test {
-    use super::get_called_function;
+    use super::{cpp_name_is_the_rust_ident, get_called_function, is_default_calling_convention};
+    use crate::types::Namespace;
     use syn::parse_quote;
-    use syn::Block;
+    use syn::{Attribute, Block, Ident};
+
+    fn names_the_variable(link_name: &str, ns: &[&str]) -> bool {
+        names_the_named_variable(link_name, ns, "global_s")
+    }
+
+    fn names_the_named_variable(link_name: &str, ns: &[&str], name: &str) -> bool {
+        let attrs: Vec<Attribute> = vec![parse_quote! { #[link_name = #link_name] }];
+        let mut namespace = Namespace::new();
+        for segment in ns {
+            namespace = namespace.push(segment.to_string());
+        }
+        let ident = Ident::new(name, proc_macro2::Span::call_site());
+        cpp_name_is_the_rust_ident(&attrs, &namespace, &ident)
+    }
+
+    /// libstdc++'s `std::string` tags a variable of that type, at global and
+    /// at namespace scope, on Linux and on Darwin.
+    #[test]
+    fn test_abi_tagged_variable_symbols_name_the_variable() {
+        assert!(names_the_variable("\u{1}_Z8global_sB5cxx11", &[]));
+        assert!(names_the_variable("\u{1}__Z8global_sB5cxx11", &[]));
+        assert!(names_the_variable("\u{1}_ZN2ns8global_sB5cxx11E", &["ns"]));
+        assert!(names_the_variable(
+            "\u{1}_ZN2ns8global_sB5cxx11B2v2E",
+            &["ns"]
+        ));
+        assert!(!names_the_variable("\u{1}_Z8global_sB9cxx11", &[]));
+        assert!(!names_the_variable("\u{1}_ZN2ns8global_tB5cxx11E", &["ns"]));
+        assert!(!names_the_variable("\u{1}_ZN5Outer8global_sE", &["ns"]));
+        assert!(names_the_named_variable(
+            "\u{1}_ZN2ns5VALUEB5cxx11E",
+            &["ns"],
+            "VALUE"
+        ));
+        assert!(names_the_named_variable(
+            "\u{1}_ZN2ns4TREEB5cxx11E",
+            &["ns"],
+            "TREE"
+        ));
+        assert!(!names_the_named_variable(
+            "\u{1}_ZN2ns4TREEB5cxx11",
+            &["ns"],
+            "TREE"
+        ));
+    }
+
+    #[test]
+    fn test_default_calling_convention() {
+        let abi = |abi: syn::ItemForeignMod| abi.abi;
+        assert!(is_default_calling_convention(&abi(
+            parse_quote! { extern "C" {} }
+        )));
+        assert!(is_default_calling_convention(&abi(
+            parse_quote! { extern "C-unwind" {} }
+        )));
+        assert!(is_default_calling_convention(&abi(
+            parse_quote! { extern {} }
+        )));
+        for other in [
+            parse_quote! { extern "stdcall" {} },
+            parse_quote! { extern "fastcall" {} },
+            parse_quote! { extern "thiscall" {} },
+            parse_quote! { extern "vectorcall" {} },
+            parse_quote! { extern "win64" {} },
+            parse_quote! { extern "sysv64" {} },
+        ] {
+            assert!(!is_default_calling_convention(&abi(other)));
+        }
+    }
 
     #[test]
     fn test_get_called_function() {

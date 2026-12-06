@@ -1,0 +1,426 @@
+Subject: Mark an instantiation over a function type with its signature
+
+`std::function<void(int)>` reaches bindgen's output as an opaque blob on
+libc++ and libstdc++: the primary template is declared and never defined
+and the partial specialization over `R(Args...)` is beyond bindgen. On
+MSVC's library the primary template is defined, and the instantiation is
+written as the template with the parameter it does not use dropped. Either
+way what is lost is the signature, which clang's type still carries as its
+only template argument, and which template it is.
+
+`--use-function-signature-marker` writes an instantiation of a class
+template whose only template argument is a function type as
+`__bindgen_marker_FunctionSignature<T, "template", "qualifiers", F>`:
+
+- `T` is what is emitted today: the instantiation as bindgen names it or,
+  where it is opaque, the blob standing in for it. The marker is put on
+  wherever either of those is written for the instantiation, so it is the
+  same on both paths;
+- `template` is the qualified name of the class template, read from
+  clang's canonical type and so the same through typedefs and alias
+  templates, with the standard library's inline namespaces left out: on
+  libc++ `std::__1::function` is `"std::function"`. It is empty for a
+  template declared anywhere but directly in the global namespace or a
+  named one;
+- `qualifiers` lists what the function type has beyond `R(Args...)`, any
+  of `variadic`, `noexcept`, `const`, `volatile`, `&` and `&&`, separated
+  by spaces;
+- `F` is the function type rendered as bindgen renders a function pointer's
+  pointee, `unsafe extern "C" fn(..) -> R`.
+
+Like the other markers it is a fake type for the caller to replace; off by
+default, so nothing changes unless asked.
+
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 8127672..5f557eb 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -5820,7 +5820,18 @@ pub(crate) trait TryToOpaque {
+         extra: &Self::Extra,
+     ) -> error::Result<syn::Type> {
+         self.try_get_layout(ctx, extra)
+-            .map(|layout| helpers::blob(ctx, layout, true))
++            .map(|layout| self.mark_opaque(ctx, extra, helpers::blob(ctx, layout, true)))
++    }
++
++    /// `blob`, standing in for this thing, with whatever marker this thing
++    /// carries whether or not it is opaque.
++    fn mark_opaque(
++        &self,
++        _ctx: &BindgenContext,
++        _extra: &Self::Extra,
++        blob: syn::Type,
++    ) -> syn::Type {
++        blob
+     }
+ }
+ 
+@@ -5846,7 +5857,7 @@ pub(crate) trait ToOpaque: TryToOpaque {
+         extra: &Self::Extra,
+     ) -> syn::Type {
+         let layout = self.get_layout(ctx, extra);
+-        helpers::blob(ctx, layout, true)
++        self.mark_opaque(ctx, extra, helpers::blob(ctx, layout, true))
+     }
+ }
+ 
+@@ -5897,7 +5908,7 @@ where
+     ) -> error::Result<syn::Type> {
+         self.try_to_rust_ty(ctx, extra).or_else(|_| {
+             if let Ok(layout) = self.try_get_layout(ctx, extra) {
+-                Ok(helpers::blob(ctx, layout, true))
++                Ok(self.mark_opaque(ctx, extra, helpers::blob(ctx, layout, true)))
+             } else {
+                 Err(Error::NoLayoutForOpaqueBlob)
+             }
+@@ -5961,6 +5972,15 @@ where
+     ) -> error::Result<Layout> {
+         ctx.resolve_item((*self).into()).try_get_layout(ctx, &())
+     }
++
++    fn mark_opaque(
++        &self,
++        ctx: &BindgenContext,
++        _: &(),
++        blob: syn::Type,
++    ) -> syn::Type {
++        ctx.resolve_item((*self).into()).mark_opaque(ctx, &(), blob)
++    }
+ }
+ 
+ impl<T> TryToRustTy for T
+@@ -5988,6 +6008,23 @@ impl TryToOpaque for Item {
+     ) -> error::Result<Layout> {
+         self.kind().expect_type().try_get_layout(ctx, self)
+     }
++
++    /// An instantiation stands in for itself, reached through type
++    /// references, with its function signature marker.
++    fn mark_opaque(
++        &self,
++        ctx: &BindgenContext,
++        _: &(),
++        blob: syn::Type,
++    ) -> syn::Type {
++        let resolved = self.id().into_resolver().through_type_refs().resolve(ctx);
++        match resolved.as_type().map(Type::kind) {
++            Some(TypeKind::TemplateInstantiation(inst)) => inst
++                .function_signature_marker(ctx, blob.clone())
++                .unwrap_or(blob),
++            _ => blob,
++        }
++    }
+ }
+ 
+ impl TryToRustTy for Item {
+@@ -6012,6 +6049,15 @@ impl TryToOpaque for Type {
+     ) -> error::Result<Layout> {
+         self.layout(ctx).ok_or(Error::NoLayoutForOpaqueBlob)
+     }
++
++    fn mark_opaque(
++        &self,
++        ctx: &BindgenContext,
++        item: &Item,
++        blob: syn::Type,
++    ) -> syn::Type {
++        item.mark_opaque(ctx, &(), blob)
++    }
+ }
+ 
+ impl TryToRustTy for Type {
+@@ -6273,6 +6319,16 @@ impl TryToOpaque for TemplateInstantiation {
+             .layout(ctx)
+             .ok_or(Error::NoLayoutForOpaqueBlob)
+     }
++
++    fn mark_opaque(
++        &self,
++        ctx: &BindgenContext,
++        _: &Item,
++        blob: syn::Type,
++    ) -> syn::Type {
++        self.function_signature_marker(ctx, blob.clone())
++            .unwrap_or(blob)
++    }
+ }
+ 
+ impl TryToRustTy for TemplateInstantiation {
+@@ -6282,6 +6338,50 @@ impl TryToRustTy for TemplateInstantiation {
+         &self,
+         ctx: &BindgenContext,
+         item: &Item,
++    ) -> error::Result<syn::Type> {
++        let ty = self.try_to_named_rust_ty(ctx, item)?;
++        Ok(self.function_signature_marker(ctx, ty.clone()).unwrap_or(ty))
++    }
++}
++
++impl TemplateInstantiation {
++    /// `inner`, which stands for this instantiation, marked with the
++    /// function type which is its only template argument, if it has one and
++    /// the marker was asked for. The marker is the same whether `inner` names
++    /// the instantiation or is the blob standing in for an opaque one.
++    fn function_signature_marker(
++        &self,
++        ctx: &BindgenContext,
++        inner: syn::Type,
++    ) -> Option<syn::Type> {
++        let facts = self.function_signature()?;
++        let [arg] = self.template_arguments() else {
++            return None;
++        };
++        let arg = arg
++            .into_resolver()
++            .through_type_refs()
++            .through_type_aliases()
++            .resolve(ctx);
++        let TypeKind::Function(ref signature) = *arg.as_type()?.kind() else {
++            return None;
++        };
++        let function = signature.try_to_rust_ty(ctx, arg).ok()?;
++        let template = &facts.template;
++        let qualifiers = facts.qualifiers.join(" ");
++        Some(syn::parse_quote! {
++            __bindgen_marker_FunctionSignature<
++                #inner, #template, #qualifiers, #function
++            >
++        })
++    }
++
++    /// This instantiation as a Rust type, before any function signature
++    /// marker.
++    fn try_to_named_rust_ty(
++        &self,
++        ctx: &BindgenContext,
++        item: &Item,
+     ) -> error::Result<syn::Type> {
+         if self.is_opaque(ctx, item) {
+             return Err(Error::InstantiationOfOpaqueType);
+diff --git a/ir/context.rs b/ir/context.rs
+index e758570..56717fa 100644
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -2076,7 +2076,8 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+         }
+         let type_kind = TypeKind::TemplateInstantiation(
+             TemplateInstantiation::new(template, args)
+-                .with_canonical_args_of(ty, self),
++                .with_canonical_args_of(ty, self)
++                .with_function_signature_of(ty, self),
+         );
+         let name = ty.spelling();
+         let name = if name.is_empty() { None } else { Some(name) };
+diff --git a/ir/template.rs b/ir/template.rs
+index a6eb26e..1e1adbd 100644
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -214,6 +214,21 @@ pub(crate) struct TemplateInstantiation {
+     written_differs: Vec<bool>,
+     /// See `named_template`.
+     primary_template: Option<TypeId>,
++    /// See `function_signature`.
++    function_signature: Option<FunctionSignatureFacts>,
++}
++
++/// What clang says of an instantiation whose only template argument is a
++/// function type, beyond what bindgen's rendering of that type keeps.
++#[derive(Clone, Debug)]
++pub(crate) struct FunctionSignatureFacts {
++    /// The qualified name of the class template, with the standard library's
++    /// inline namespaces left out, or empty if it is not declared directly in
++    /// the global namespace or a named one.
++    pub(crate) template: String,
++    /// What makes the function type more than `R(Args...)`: each of
++    /// `variadic`, `noexcept`, `const`, `volatile`, `&` and `&&` it has.
++    pub(crate) qualifiers: Vec<&'static str>,
+ }
+ 
+ impl TemplateInstantiation {
+@@ -229,9 +244,83 @@ impl TemplateInstantiation {
+             cpp_spellings: Vec::new(),
+             written_differs: Vec::new(),
+             primary_template: None,
++            function_signature: None,
+         }
+     }
+ 
++    /// Record what `ty` says of its template and of its function type
++    /// argument, if `ty` has exactly one argument, it is a function type, and
++    /// that was asked for.
++    pub(crate) fn with_function_signature_of(
++        mut self,
++        ty: &clang::Type,
++        ctx: &BindgenContext,
++    ) -> TemplateInstantiation {
++        use clang_sys::*;
++
++        if !ctx.options().use_function_signature_marker {
++            return self;
++        }
++        let canonical = ty.canonical_type();
++        let Some(mut args) = canonical.template_args() else {
++            return self;
++        };
++        let (Some(function), None) = (args.next(), args.next()) else {
++            return self;
++        };
++        if function.kind() != CXType_FunctionProto {
++            return self;
++        }
++        let Some(mut template) = canonical.declaration().specialized() else {
++            return self;
++        };
++        if template.kind() == CXCursor_ClassTemplatePartialSpecialization {
++            let Some(primary) = template.specialized() else {
++                return self;
++            };
++            template = primary;
++        }
++        let mut qualifiers = Vec::new();
++        if function.is_variadic() {
++            qualifiers.push("variadic");
++        }
++        if matches!(
++            function.exception_specification(),
++            CXCursor_ExceptionSpecificationKind_BasicNoexcept |
++                CXCursor_ExceptionSpecificationKind_ComputedNoexcept |
++                CXCursor_ExceptionSpecificationKind_DynamicNone |
++                CXCursor_ExceptionSpecificationKind_NoThrow
++        ) {
++            qualifiers.push("noexcept");
++        }
++        // libclang has no query for a function type's own cv-qualifiers,
++        // which follow its parameter list in the spelling.
++        let spelling = function.spelling();
++        let trailing = spelling.rsplit_once(')').map_or("", |(_, t)| t);
++        for word in trailing.split_whitespace() {
++            match word {
++                "const" => qualifiers.push("const"),
++                "volatile" => qualifiers.push("volatile"),
++                _ => {}
++            }
++        }
++        match function.cxx_ref_qualifier() {
++            CXRefQualifier_LValue => qualifiers.push("&"),
++            CXRefQualifier_RValue => qualifiers.push("&&"),
++            _ => {}
++        }
++        self.function_signature = Some(FunctionSignatureFacts {
++            template: qualified_template_name(&template),
++            qualifiers,
++        });
++        self
++    }
++
++    /// See [`FunctionSignatureFacts`].
++    pub(crate) fn function_signature(&self) -> Option<&FunctionSignatureFacts> {
++        self.function_signature.as_ref()
++    }
++
+     /// Record `ty`'s canonical template arguments, if they were asked for.
+     pub(crate) fn with_canonical_args_of(
+         mut self,
+@@ -433,7 +522,8 @@ impl TemplateInstantiation {
+ 
+         Some(
+             TemplateInstantiation::new(template_definition, template_args)
+-                .with_canonical_args_of(ty, ctx),
++                .with_canonical_args_of(ty, ctx)
++                .with_function_signature_of(ty, ctx),
+         )
+     }
+ }
+@@ -710,6 +800,33 @@ fn is_nameable_member(member: clang::Cursor, class: clang::Cursor) -> bool {
+         !class.is_template_specialization()
+ }
+ 
++/// The qualified name of the class template `template`, or empty where
++/// [`FunctionSignatureFacts::template`] says.
++fn qualified_template_name(template: &clang::Cursor) -> String {
++    use clang_sys::*;
++
++    let mut scopes = vec![template.spelling()];
++    let mut current = template.fallible_semantic_parent();
++    while let Some(parent) = current {
++        if parent == template.translation_unit() {
++            break;
++        }
++        match parent.kind() {
++            CXCursor_LinkageSpec => {}
++            CXCursor_Namespace if parent.spelling().is_empty() => {
++                return String::new()
++            }
++            CXCursor_Namespace
++                if parent.is_inline_namespace() && is_within_std(parent) => {}
++            CXCursor_Namespace => scopes.push(parent.spelling()),
++            _ => return String::new(),
++        }
++        current = parent.fallible_semantic_parent();
++    }
++    scopes.reverse();
++    scopes.join("::")
++}
++
+ /// Whether the namespace `namespace` is `std` or nested in it.
+ fn is_within_std(namespace: clang::Cursor) -> bool {
+     let mut current = namespace;
+diff --git a/options/cli.rs b/options/cli.rs
+index 398a045..e93c47b 100644
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -544,6 +544,9 @@ struct BindgenCommand {
+     /// Mark template instantiations with all of their canonical arguments
+     #[arg(long)]
+     use_specialization_newtype_wrapper: bool,
++    /// Mark instantiations over a function type with its signature
++    #[arg(long)]
++    use_function_signature_marker: bool,
+     /// Enables generation of vtable functions.
+     #[arg(long)]
+     vtable_generation: bool,
+@@ -769,6 +772,7 @@ where
+         use_const_newtype_wrapper,
+         use_volatile_newtype_wrapper,
+         use_specialization_newtype_wrapper,
++        use_function_signature_marker,
+         use_long_double_newtype_wrapper,
+         use_float128_newtype_wrapper,
+         use_nullptr_newtype_wrapper,
+@@ -1095,6 +1099,7 @@ where
+             use_const_newtype_wrapper,
+             use_volatile_newtype_wrapper,
+             use_specialization_newtype_wrapper,
++            use_function_signature_marker,
+             use_long_double_newtype_wrapper,
+             use_float128_newtype_wrapper,
+             use_nullptr_newtype_wrapper,
+diff --git a/options/mod.rs b/options/mod.rs
+index 68c43f9..ab346c6 100644
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -496,6 +496,24 @@ options! {
+         as_args: "--use-specialization-newtype-wrapper",
+     },
+ 
++    /// Whether an instantiation of a class template whose only template
++    /// argument is a function type is wrapped as
++    /// `__bindgen_marker_FunctionSignature<T, "template", "qualifiers", F>`:
++    /// `T` is what would otherwise be emitted, `template` the qualified name
++    /// of the class template, `qualifiers` what the function type has beyond
++    /// `R(Args...)` and `F` the function type written as a function pointer.
++    use_function_signature_marker: bool {
++        methods: {
++            /// If this is true, mark instantiations over a function type with
++            /// that type's signature and the template's name.
++            pub fn use_function_signature_marker(mut self, doit: bool) -> Builder {
++                self.options.use_function_signature_marker = doit;
++                self
++            }
++        },
++        as_args: "--use-function-signature-marker",
++    },
++
+     /// Whether a C++ `long double` should be marked as one.
+     ///
+     /// bindgen renders `long double` by its size: `f64` where it is eight

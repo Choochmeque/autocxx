@@ -882,10 +882,10 @@ named in `iterable!`.
 aliases of the one type. See [Maps](maps.md).)
 
 A type autocxx binds its own way keeps that route however it is spelled:
-`std::vector<int, std::allocator<int>>` is a `CxxVector`. `std::string` and
-`std::string_view` spelled through their templates, as
-`std::basic_string<char>`, are refused as they always were rather than named a
-second way.
+`std::vector<int, std::allocator<int>>` is a `CxxVector`. In a function's
+parameters and return type `std::basic_string<char>` is `std::string`, a
+`CxxString`, with or without its default arguments written out.
+`std::basic_string_view<char>` is refused rather than named a second way.
 
 These are refused, with an error saying why:
 

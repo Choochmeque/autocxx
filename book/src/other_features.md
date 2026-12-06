@@ -310,11 +310,21 @@ assert_eq!(std::str::from_utf8(&ffi::BOB).unwrap().trim_end_matches(char::from(0
 
 ## `std::function`
 
-`bindgen` has no way to describe a `std::function` in Rust, and `cxx` cannot
-bind one either; its function support stops at
-[function pointers](https://cxx.rs/binding/fn.html). `autocxx` therefore
-generates nothing which takes or returns one. Only the members which mention
-`std::function` are lost: the rest of the enclosing class is generated as usual.
+A function, method or constructor taking a `std::function` by value or by
+`const` reference is bound, and Rust passes it a closure, as long as the
+signature is one of those described under
+[closures as `std::function`](rust_calls.md#closures-as-stdfunction). A
+`std::function` returned by value or by `const` reference with such a
+signature reaches Rust as a type Rust can call and hand back to C++: see
+[calling a `std::function` from Rust](rust_calls.md#calling-a-stdfunction-from-rust).
+
+`bindgen` has no way to describe a `std::function` in Rust and `cxx` cannot
+bind one; its function support stops at
+[function pointers](https://cxx.rs/binding/fn.html). So nothing else which
+takes or returns one is generated: not one taken by non-`const` or rvalue
+reference or through a pointer, nor one returned by non-`const` reference,
+nor one whose signature is beyond what a closure can take. Only those members
+are lost; the rest of the enclosing class is generated as usual.
 
 A shim which takes a plain C function pointer does not help either: `cxx` has
 no function pointer type, so `autocxx` has nothing to declare to it, and a
@@ -325,8 +335,8 @@ boundary, so a struct holding one can even be POD, and Rust can put one of its
 own `extern "C"` functions there for C++ to call. It is passing or returning
 one that has nowhere to go.
 
-To have C++ call into Rust without that, either subclass a C++ observer class
-from Rust or hand C++ a named Rust function; both are described under
+For anything a closure cannot cover, either subclass a C++ observer class from
+Rust or hand C++ a named Rust function; both are described under
 [callbacks into Rust](rust_calls.md).
 
 The explanation reaches you through the doc comment of the stub standing in for
