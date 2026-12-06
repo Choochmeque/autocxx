@@ -27,6 +27,13 @@ and so do an enum and its underlying type in a typedef chain.
 - `written` is the type as written, and the rest are the canonical
   spellings of the function type's return type and of each parameter type.
 
+A pointer to data member, `int S::*`, was rendered as the object pointer
+`*mut c_int`, which it is not: it is an offset, and on some targets not
+even pointer-sized. With the option it is written as
+`__bindgen_marker_DataMemberPointer<B, "written">`, `B` being an integer
+blob of its size and alignment, so that a consumer can refuse it, or keep
+the space it takes in a struct.
+
 The marker goes wherever the type is written, through typedefs too: a use
 of a typedef of a function pointer carries the facts of the pointer it
 names, so a consumer never has to chase an alias chain to find them. The
@@ -35,7 +42,7 @@ shared. Like the other markers it is a fake type for the caller to replace;
 off by default, so nothing changes unless asked.
 
 diff --git a/codegen/mod.rs b/codegen/mod.rs
-index 731c0d8..bdd5709 100644
+index 731c0d8..1e3b1bd 100644
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
 @@ -6077,6 +6077,10 @@ impl TryToOpaque for Item {
@@ -49,7 +56,7 @@ index 731c0d8..bdd5709 100644
              _ => blob,
          }
      }
-@@ -6115,6 +6119,49 @@ impl TryToOpaque for Type {
+@@ -6115,6 +6119,61 @@ impl TryToOpaque for Type {
      }
  }
  
@@ -62,6 +69,18 @@ index 731c0d8..bdd5709 100644
 +        ctx: &BindgenContext,
 +        inner: syn::Type,
 +    ) -> syn::Type {
++        if let Some(written) = self.data_member_pointer() {
++            // Nothing a pointer to data member is rendered as is one: it is an
++            // offset, of the width the target gives it.
++            let blob = self.layout(ctx).map_or(inner, |layout| {
++                helpers::integer_type(layout)
++                    .filter(|_| layout.size == layout.align)
++                    .unwrap_or_else(|| helpers::blob_inner(ctx, layout, true))
++            });
++            return syn::parse_quote! {
++                __bindgen_marker_DataMemberPointer<#blob, #written>
++            };
++        }
 +        let Some(facts) = self.function_pointer() else {
 +            return inner;
 +        };
@@ -99,7 +118,7 @@ index 731c0d8..bdd5709 100644
  impl TryToRustTy for Type {
      type Extra = Item;
  
-@@ -6248,7 +6295,17 @@ impl Type {
+@@ -6248,7 +6307,17 @@ impl Type {
                  {
                      Ok(ty)
                  } else {
@@ -117,7 +136,17 @@ index 731c0d8..bdd5709 100644
                  }
              }
              TypeKind::Comp(ref info) => {
-@@ -6311,8 +6368,9 @@ impl Type {
+@@ -6262,6 +6331,9 @@ impl Type {
+                 utils::build_path(item, ctx)
+             }
+             TypeKind::Opaque => self.try_to_opaque(ctx, item),
++            TypeKind::Pointer(_) if self.data_member_pointer().is_some() => {
++                Ok(self.function_pointer_marker(ctx, c_void(ctx)))
++            }
+             TypeKind::Pointer(inner) | TypeKind::Reference(inner, _) => {
+                 // Check that this type has the same size as the target's pointer type.
+                 let size = self.get_layout(ctx, item).size;
+@@ -6311,8 +6383,9 @@ impl Type {
  
                  // Avoid the first function pointer level, since it's already
                  // represented in Rust.
@@ -251,7 +280,7 @@ index 1e1adbd..ba6754f 100644
          self
      }
 diff --git a/ir/ty.rs b/ir/ty.rs
-index b04b0d6..7e705a1 100644
+index b04b0d6..67699da 100644
 --- a/ir/ty.rs
 +++ b/ir/ty.rs
 @@ -4,7 +4,7 @@ use super::comp::CompInfo;
@@ -263,12 +292,14 @@ index b04b0d6..7e705a1 100644
  use super::item::{IsOpaque, Item};
  use super::layout::Layout;
  use super::objc::ObjCInterface;
-@@ -38,6 +38,76 @@ pub(crate) struct Type {
+@@ -38,6 +38,78 @@ pub(crate) struct Type {
      is_const: bool,
      /// Whether this type is volatile-qualified.
      is_volatile: bool,
 +    /// See `FunctionPointerFacts`.
 +    function_pointer: Option<FunctionPointerFacts>,
++    /// For a pointer to data member, the type as written.
++    data_member_pointer: Option<String>,
 +}
 +
 +/// What clang says of a pointer or reference to a function, or of a pointer
@@ -340,11 +371,12 @@ index b04b0d6..7e705a1 100644
  }
  
  /// The maximum number of items in an array for which Rust implements common
-@@ -69,9 +139,25 @@ impl Type {
+@@ -69,9 +141,32 @@ impl Type {
              kind,
              is_const,
              is_volatile: false,
 +            function_pointer: None,
++            data_member_pointer: None,
          }
      }
  
@@ -363,19 +395,30 @@ index b04b0d6..7e705a1 100644
 +        self.function_pointer.as_ref()
 +    }
 +
++    /// The type as written, if this is a pointer to data member and the
++    /// function pointer marker was asked for.
++    pub(crate) fn data_member_pointer(&self) -> Option<&str> {
++        self.data_member_pointer.as_deref()
++    }
++
      /// Record that C++ qualified this type `volatile`.
      ///
      /// Separate from `new` because only the sites which build a `Type` out of
-@@ -1591,8 +1677,10 @@ impl Type {
+@@ -1591,8 +1686,15 @@ impl Type {
              (ty.kind() == CXType_ConstantArray &&
                  ty.elem_type().is_some_and(|element| element.is_volatile()));
  
 -        let ty =
 -            Type::new(name, layout, kind, is_const).with_volatile(is_volatile);
 +        let function_pointer = FunctionPointerFacts::of(ty, ctx);
-+        let ty = Type::new(name, layout, kind, is_const)
++        let data_member_pointer = (ctx.options().use_function_pointer_marker &&
++            ty.kind() == CXType_MemberPointer &&
++            function_pointer.is_none())
++        .then(|| ty.qualified_spelling());
++        let mut ty = Type::new(name, layout, kind, is_const)
 +            .with_volatile(is_volatile)
 +            .with_function_pointer(function_pointer);
++        ty.data_member_pointer = data_member_pointer;
          // TODO: maybe declaration.canonical()?
          Ok(ParseResult::New(ty, Some(cursor.canonical())))
      }
@@ -410,10 +453,10 @@ index c1f246a..56913de 100644
              use_float128_newtype_wrapper,
              use_nullptr_newtype_wrapper,
 diff --git a/options/mod.rs b/options/mod.rs
-index 1efeefe..3cc9c59 100644
+index 1efeefe..c998ca3 100644
 --- a/options/mod.rs
 +++ b/options/mod.rs
-@@ -576,6 +576,29 @@ options! {
+@@ -576,6 +576,32 @@ options! {
          as_args: "--use-function-signature-marker",
      },
  
@@ -427,7 +470,10 @@ index 1efeefe..3cc9c59 100644
 +    /// the canonical function type, `F` the function type written as a
 +    /// function pointer, `written` the type as written and the rest the
 +    /// canonical spellings of the function type's return type and parameter
-+    /// types.
++    /// types. A pointer to data member is written as
++    /// `__bindgen_marker_DataMemberPointer<B, "written">` instead of the
++    /// object pointer it would be, `B` being an integer blob of its size and
++    /// alignment.
 +    use_function_pointer_marker: bool {
 +        methods: {
 +            /// If this is true, mark pointers and references to functions
