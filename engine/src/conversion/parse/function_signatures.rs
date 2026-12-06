@@ -1570,6 +1570,53 @@ mod tests {
     }
 
     #[test]
+    fn aliases_and_top_level_const_are_seen_through() {
+        let (_, found) = read(parse_quote! {
+            mod bindgen { pub mod root {
+                pub type Word = ::std::os::raw::c_ulong;
+                pub type Count = root::Word;
+                pub use self::super::root::Level as Grade;
+                extern "C" {
+                    pub fn f(cb: __bindgen_marker_Const<__bindgen_marker_FunctionPointer<
+                        ::std::option::Option<unsafe extern "C" fn(arg1: root::Count)>,
+                        "pointer", "", "void (unsigned long)",
+                        unsafe extern "C" fn(arg1: root::Count, arg2: *mut root::Word, arg3: root::Grade),
+                        "Callback", "void", "unsigned long", "unsigned long *", "Level"
+                    >>);
+                }
+            } }
+        });
+        assert_eq!(
+            found[0].position,
+            SignaturePosition::Parameter {
+                function: "f".into(),
+                index: 0,
+                passing: Passing::Value
+            }
+        );
+        let SignatureShape::Supported { params, .. } = &found[0].signature.shape else {
+            panic!("{:?}", found[0].signature.shape)
+        };
+        assert_eq!(
+            params.iter().map(|p| p.kind).collect::<Vec<_>>(),
+            [
+                SignatureTypeKind::Scalar,
+                SignatureTypeKind::Pointer,
+                SignatureTypeKind::Named
+            ]
+        );
+        assert_eq!(params[2].ty.to_token_stream().to_string(), "root :: Level");
+    }
+
+    #[test]
+    fn computed_noexcept_is_refused() {
+        assert_eq!(
+            reason("noexcept(computed)", parse_quote!(unsafe extern "C" fn())),
+            UnsupportedSignature::ComputedNoexcept
+        );
+    }
+
+    #[test]
     fn const_reference_to_a_named_instantiation() {
         let (_, found) = read(parse_quote! {
             mod bindgen { pub mod root {
