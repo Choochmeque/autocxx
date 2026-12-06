@@ -1668,6 +1668,27 @@ mod tests {
     }
 
     #[test]
+    fn computed_noexcept_is_settled_where_it_can_be() {
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept(x)", true),
+            "noexcept(false)"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept(false)", false),
+            "noexcept(false)"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept( true )", false),
+            "noexcept"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "Callback", false),
+            "noexcept(computed)"
+        );
+        assert_eq!(settle_noexcept("noexcept", "Callback", false), "noexcept");
+    }
+
+    #[test]
     fn computed_noexcept_is_refused() {
         assert_eq!(
             reason("noexcept(computed)", parse_quote!(unsafe extern "C" fn())),
