@@ -1,4 +1,4 @@
-Subject: Derive no Default for a Rust enum
+Subject: Derive Default for a newtype enum and not for a Rust enum
 
 With `--with-derive-default`, a rustified enum gets `Default` in its
 derive list whenever the derive analysis says it can derive it, and
@@ -9,7 +9,10 @@ such as an enum declared inside a class made opaque) and for one it never
 visited, which it assumes can derive anything.
 
 Leave `Default` out of the derives of a rustified enum. A newtype or
-bitfield enum is a struct and keeps it.
+bitfield enum is a struct over its integer, whose zero is one of its
+values, yet the analysis says no for every enum, so neither it nor a struct
+holding one derives `Default` and bindgen writes a zero-filling impl for the
+struct instead. Let the analysis say yes for an enum of either variation.
 
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
@@ -27,3 +30,26 @@ bitfield enum is a struct and keeps it.
              // For backwards compat, enums always derive
              // Clone/Eq/PartialEq/Hash, even if we don't generate those by
              // default.
+--- a/ir/analysis/derive.rs
++++ b/ir/analysis/derive.rs
+@@ -188,6 +188,20 @@
+             return CanDerive::Yes;
+         }
+ 
++        // A newtype or bitfield enum is a struct over its integer, whose
++        // zero is a value of it, so it and an aggregate holding it derive
++        // `Default`. A Rust enum does not: no variant need be zero.
++        if let TypeKind::Enum(ref enum_ty) = *ty.kind() {
++            if matches!(self.derive_trait, DeriveTrait::Default) &&
++                !matches!(
++                    enum_ty.computed_enum_variation(self.ctx, item),
++                    crate::codegen::EnumVariation::Rust { .. }
++                )
++            {
++                return CanDerive::Yes;
++            }
++        }
++
+         match *ty.kind() {
+             // Handle the simple cases. These can derive traits without further
+             // information.

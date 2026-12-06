@@ -166,7 +166,10 @@ Iteration is left out, never refused, where it cannot be generated. The
 container stays as usable as it was and its documentation says what is
 missing and why:
 
-* an element which is an enum, a pointer, an array or a character type;
+* an element which is an enum that
+  [keeps the checks](cpp_types.md#enums-which-keep-the-checks) - a native Rust
+  enum, one over `bool` or `wchar_t`, or one imported from another block - a
+  pointer, an array or a character type;
 * an element only declared by the headers, or another template argument which
   is;
 * an element a standard container cannot hold: an abstract class, or one with
@@ -201,8 +204,8 @@ iterator counts down as items are taken, so `collect` allocates once.
 | `std::forward_list` | yes | no | yes | no |
 | `std::multimap`, `std::unordered_multimap` | yes | yes | yes | yes |
 
-Size does not depend on what the element is: a `std::set` of enums has `len`
-and `is_empty` but no `iter`. Size is withheld, with a note in the container's
+Size does not depend on what the element is: a `std::set` of native Rust enums
+has `len` and `is_empty` but no `iter`. Size is withheld, with a note in the container's
 documentation as for `iter`, where the container cannot hold its element, a
 template argument is only declared or the container's binding already has a
 method of that name. `std::forward_list`'s documentation says why it has no
@@ -647,7 +650,8 @@ it in `generate!` too to call them on an item, as the first example does.
 
 These are refused, with an error naming the directive:
 
-* enums, whose Rust binding could not hold every value C++ may store;
+* enums which [keep the checks](cpp_types.md#enums-which-keep-the-checks),
+  whose Rust type may not hold every value C++ may store;
 * pointers, characters and anything else not listed above;
 * an iterator which yields a value or a proxy object rather than a reference,
   as `std::vector<bool>`'s does;

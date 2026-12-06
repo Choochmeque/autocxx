@@ -16,7 +16,7 @@ use crate::conversion::{
         fun::{FnPhase, PodAndDepAnalysis},
         pod::PodAnalysis,
     },
-    api::{Api, TypeKind},
+    api::{Api, EnumUnderlying, TypeKind},
     apivec::ApiVec,
 };
 use crate::types::QualifiedName;
@@ -40,6 +40,9 @@ pub(crate) struct LayoutAssertion {
     pub(crate) assert_rust: bool,
     /// Whether the C++ half is to be written. See [`layout_assertions`].
     pub(crate) assert_cpp: bool,
+    /// For an enum, the underlying type the Rust type reads and writes values
+    /// as, which C++'s `std::underlying_type` must match.
+    pub(crate) enum_underlying: Option<EnumUnderlying>,
 }
 
 /// The types to write a layout assertion for, and which halves each gets.
@@ -74,6 +77,10 @@ pub(crate) struct LayoutAssertion {
 /// assertion failing is the only thing between the short type and a C++
 /// constructor writing past the end of it.
 ///
+/// Every enum bindgen laid out gets both halves, bar the C++ one in an
+/// anonymous namespace, whichever shape its Rust type has: a value is copied
+/// between the two at the Rust type's width.
+///
 /// The types autocxx hands bindgen a `replaces=` substitute for need no
 /// exception: `parse_bindgen` drops the substitute itself, and a class holding
 /// one is padded out to the size clang reported for the class, so the
@@ -106,6 +113,22 @@ pub(crate) fn layout_assertions(
                         align: layout.align,
                         assert_rust: !matches!(kind, TypeKind::Abstract),
                         assert_cpp: !in_anonymous_namespace,
+                        enum_underlying: None,
+                    },
+                )
+            }),
+            Api::Enum { name, item } => item.layout.map(|layout| {
+                (
+                    name.name.clone(),
+                    LayoutAssertion {
+                        size: layout.size,
+                        align: layout.align,
+                        assert_rust: true,
+                        assert_cpp: !name
+                            .name
+                            .ns_segment_iter()
+                            .any(|ns| ns.starts_with("_bindgen_mod")),
+                        enum_underlying: Some(item.underlying),
                     },
                 )
             }),

@@ -54,8 +54,9 @@ use super::{
     },
     api::{
         bridge_alias_name, holder_companion_base, map_cursor_name, named_per_bridge, Api,
-        ConstRefShim, CustomPtrShim, EnumRepr, HolderSurface, InsertedValue, MapContainer, MapShim,
-        Provenance, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        ConstRefShim, CustomPtrShim, EnumCharacter, EnumRepr, EnumUnderlying, HolderSurface,
+        InsertedValue, MapContainer, MapShim, Provenance, SharedPtrShim, SubclassName, TypeKind,
+        UniquePtrShim, VectorShim, WeakPtrShim,
     },
     apivec::ApiVec,
     parse::CppRefQualifier,
@@ -1385,11 +1386,73 @@ impl<'a> CppCodeGenerator<'a> {
                  clang measured when it read this header. This compiler makes \
                  it something else. {LAYOUT_REMEDY}"
             );
+            let mut declaration = format!(
+                "static_assert(sizeof({cpp_name}) == {size}, \"{size_message}\");\n\
+                 static_assert(alignof({cpp_name}) == {align}, \"{align_message}\");"
+            );
+            let mut headers = Vec::new();
+            if let Some(underlying) = assertion.enum_underlying {
+                let underlying_type = format!("::std::underlying_type<{cpp_name}>::type");
+                let (condition, spelled) = match underlying {
+                    EnumUnderlying::Bool => (
+                        format!("::std::is_same<{underlying_type}, bool>::value"),
+                        "bool".to_string(),
+                    ),
+                    EnumUnderlying::Integer(repr) => (
+                        format!(
+                            "sizeof({underlying_type}) == {} && \
+                             ::std::is_signed<{underlying_type}>::value == {}",
+                            repr.size(),
+                            repr.is_signed()
+                        ),
+                        format!(
+                            "a{} {}-byte integer",
+                            if repr.is_signed() {
+                                " signed"
+                            } else {
+                                "n unsigned"
+                            },
+                            repr.size()
+                        ),
+                    ),
+                    // By identity: each character type is its own type, and
+                    // bindgen cannot tell whether `wchar_t` is signed.
+                    EnumUnderlying::Character(character) => {
+                        let cpp = character.cpp_name();
+                        match character {
+                            EnumCharacter::Char(repr) => (
+                                format!(
+                                    "::std::is_same<{underlying_type}, {cpp}>::value && \
+                                     ::std::is_signed<{underlying_type}>::value == {}",
+                                    repr.is_signed()
+                                ),
+                                format!(
+                                    "{cpp} ({})",
+                                    if repr.is_signed() {
+                                        "signed"
+                                    } else {
+                                        "unsigned"
+                                    }
+                                ),
+                            ),
+                            _ => (
+                                format!("::std::is_same<{underlying_type}, {cpp}>::value"),
+                                cpp.to_string(),
+                            ),
+                        }
+                    }
+                };
+                let message = format!(
+                    "autocxx reads and writes values of {cpp_name} as {spelled}, which is \
+                     the underlying type clang reported when it read this header. This \
+                     compiler gives it another. {LAYOUT_REMEDY}"
+                );
+                declaration.push_str(&format!("\nstatic_assert({condition}, \"{message}\");"));
+                headers.push(Header::System("type_traits"));
+            }
             self.additional_functions.push(ExtraCpp {
-                declaration: Some(format!(
-                    "static_assert(sizeof({cpp_name}) == {size}, \"{size_message}\");\n\
-                     static_assert(alignof({cpp_name}) == {align}, \"{align_message}\");"
-                )),
+                declaration: Some(declaration),
+                headers,
                 ..Default::default()
             })
         }
