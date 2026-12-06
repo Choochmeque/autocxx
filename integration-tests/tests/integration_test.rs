@@ -58979,6 +58979,38 @@ fn test_function_value_empty_and_throwing() {
 /// A `std::function` received from C++ goes back to a function taking one
 /// by value or by `const` reference through the second entry point, while
 /// the first still takes a closure whose types are inferred.
+/// A call operator returning a `std::function` hands back a function value,
+/// and one taking a `std::function` takes a closure as `call` and an
+/// existing function value as `call_fn`.
+#[test]
+fn test_function_value_through_call_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        class Maker {
+        public:
+            Maker() {}
+            std::function<int32_t(int32_t)> operator()(int32_t k) const {
+                return [k](int32_t v) { return v + k; };
+            }
+        };
+        class Applier {
+        public:
+            Applier() {}
+            int32_t operator()(std::function<int32_t(int32_t)> f) const { return f(10); }
+        };
+    "};
+    let rs = quote! {
+        let maker = ffi::Maker::new().within_unique_ptr();
+        let add3 = maker.call(3);
+        assert_eq!(add3.call(4).unwrap(), 7);
+        let applier = ffi::Applier::new().within_unique_ptr();
+        assert_eq!(applier.call(|v| v * 2), 20);
+        assert_eq!(applier.call_fn(&add3).unwrap(), 13);
+    };
+    run_test("", hdr, rs, &["Maker", "Applier"], &[]);
+}
+
 #[test]
 fn test_function_value_passed_back() {
     let rs = quote! {
