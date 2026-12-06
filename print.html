@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-bf922203.js";
+            window.path_to_searchindex_js = "searchindex-3ee82318.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -3836,6 +3836,20 @@ fn main() {
 }
 </code></pre>
 <p><code>autocxx</code> doesn’t yet support default parameters.</p>
+<p>Each binding of an overload calls the declaration it was made from, even
+where a call by name could not tell two apart: <code>foo(uint32_t)</code> beside
+<code>foo(uint32_t, uint32_t = 0)</code>, whose default argument lets a one-argument call
+match both, or <code>foo(X)</code> beside <code>foo(const X&amp;)</code>. The C++ <code>autocxx</code> generates for
+it calls through a pointer typed with that declaration, which selects exactly
+that overload; a virtual member still dispatches to its override. A
+declaration is called by name where <code>autocxx</code> cannot write its type out
+exactly, where it has a calling convention other than the default and where
+<code>consteval</code> or an attribute such as <code>pass_object_size</code> forbids taking the
+address of one of its name. So is a constructor, which has no address to select it by. Where such a
+call cannot tell two declarations apart, because the other takes the same
+parameters followed by ones with default arguments, as <code>T(uint32_t)</code> beside
+<code>T(uint32_t, uint32_t = 0)</code> does, the shorter one is left out with a note
+naming the other, which binds and is called with every argument written out.</p>
 <p>It’s fairly likely we’ll change the model here in the future, such that
 we can pass tuples of different parameter types into a single function
 implementation.</p>
