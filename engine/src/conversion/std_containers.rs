@@ -30,7 +30,7 @@ use indexmap::set::IndexSet as HashSet;
 use syn::{GenericArgument, PathArguments, Type};
 
 use super::{
-    api::{movable_statement, InsertedValue, MappedClass},
+    api::{movable_statement, InsertedValue, MappedClass, WRAPPED_KEY},
     parse::cpp_name_parts,
     type_helpers::unwrap_const,
 };
@@ -211,6 +211,9 @@ pub(crate) enum Withheld {
     IncompleteArgument(String),
     /// The `unsafe_references_wrapped` safety policy.
     WrappedReferences,
+    /// The `unsafe_references_wrapped` safety policy, for a method taking a
+    /// key.
+    WrappedKey,
     /// The type already has something of this name in Rust.
     MethodClash(&'static str),
     /// Another item already has the name the iterator type would take.
@@ -361,6 +364,7 @@ impl Withheld {
             Self::NoSize(_)
             | Self::IncompleteArgument(_)
             | Self::WrappedReferences
+            | Self::WrappedKey
             | Self::MethodClash(_)
             | Self::IteratorNameClash(_)
             | Self::PairMember(..)
@@ -442,6 +446,7 @@ impl std::fmt::Display for Withheld {
                 f,
                 "the unsafe_references_wrapped safety policy hands out no plain references"
             ),
+            Self::WrappedKey => f.write_str(WRAPPED_KEY),
             Self::MethodClash(method) => write!(f, "it already has a method called {method} in Rust"),
             Self::IteratorNameClash(name) => write!(
                 f,

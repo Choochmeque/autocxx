@@ -19,7 +19,7 @@
 use autocxx_parser::IncludeCppConfig;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
-use syn::{parse_quote, Type, TypePath};
+use syn::{parse_quote, Type};
 
 use crate::conversion::{
     api::{
@@ -561,11 +561,10 @@ const OTHER_DESTROYED: &str =
 fn is_std_functor(functor: &Type, template: &str, key_cpp: &str) -> bool {
     match std_arguments(functor, template).as_deref() {
         Some([argument]) => match cpp_name_parts(argument) {
-            Some((_, argument_cpp)) if argument_cpp == key_cpp => true,
-            Some((Type::Path(TypePath { path, .. }), _)) => {
-                path.segments.last().is_some_and(|s| s.ident == "c_void")
+            Some((argument, argument_cpp)) => {
+                argument_cpp == key_cpp || is_void_argument(argument, &argument_cpp)
             }
-            _ => false,
+            None => false,
         },
         _ => false,
     }
@@ -574,7 +573,13 @@ fn is_std_functor(functor: &Type, template: &str, key_cpp: &str) -> bool {
 /// Whether `functor` is the transparent `std::<template><void>`.
 fn is_transparent(functor: &Type, template: &str) -> bool {
     matches!(std_arguments(functor, template).as_deref(),
-            Some([argument]) if cpp_name_parts(argument).is_some_and(|(argument, spelling)| spelling == "void" && is_void(argument)))
+            Some([argument]) if cpp_name_parts(argument).is_some_and(|(argument, spelling)| is_void_argument(argument, &spelling)))
+}
+
+/// Whether a completed argument `ty`, spelled `spelling`, is the builtin
+/// `void`, not a class named `c_void`.
+fn is_void_argument(ty: &Type, spelling: &str) -> bool {
+    spelling == "void" && is_void(ty)
 }
 
 /// What autocxx knows of a class a map's `new` waits on.
@@ -723,9 +728,13 @@ fn class_facts(
             Ok(()) => ClassFacts::Destructible,
             Err(why) => ClassFacts::Other(why),
         },
-        Some(Api::Enum { .. }) => {
-            ClassFacts::Enum(parse_callback_results.enum_functor_specializations(class))
-        }
+        Some(
+            Api::Enum { .. }
+            | Api::ExternCppType {
+                definition: ImportedDefinition::Enum(_),
+                ..
+            },
+        ) => ClassFacts::Enum(parse_callback_results.enum_functor_specializations(class)),
         Some(Api::IgnoredItem { err, .. }) => ClassFacts::Other(err.to_string()),
         Some(Api::ForwardDeclaration { .. }) => {
             ClassFacts::Other("this header only declares it".to_string())
@@ -797,14 +806,10 @@ fn check_comparator(
     if argument_cpp == key_cpp {
         return Ok(());
     }
-    match argument {
-        Type::Path(TypePath { path, .. })
-            if path.segments.last().is_some_and(|s| s.ident == "c_void") =>
-        {
-            Err(MapLookupRefusal::TransparentComparator)
-        }
-        _ => Err(refused()),
+    if is_void_argument(argument, &argument_cpp) {
+        return Err(MapLookupRefusal::TransparentComparator);
     }
+    Err(refused())
 }
 
 /// Whether `functor` is `std::<template><Key>`, or else its spelling. Its
@@ -941,7 +946,7 @@ pub(crate) fn is_enum(
                     api,
                     Api::Enum { .. }
                         | Api::ExternCppType {
-                            definition: ImportedDefinition::Enum,
+                            definition: ImportedDefinition::Enum(_),
                             ..
                         }
                 )
@@ -1060,8 +1065,12 @@ fn settle_keys(
             _ => None,
         })
         .map(|key| {
-            let facts = match apis.iter().find(|api| api.name() == &key) {
-                Some(Api::Enum { item, .. }) => KeyFacts::Enum {
+            let facts = match apis
+                .iter()
+                .find(|api| api.name() == &key)
+                .and_then(enum_definition)
+            {
+                Some(item) => KeyFacts::Enum {
                     operators: parse_callback_results
                         .enum_comparison_operators(&key)
                         .map(<[_]>::to_vec),
@@ -1093,10 +1102,24 @@ fn settle_keys(
         .collect()
 }
 
+/// The Rust enum bindgen wrote for `api`, an enum this block generates or
+/// imports with `extern_cpp_type!`. An imported one is written from this
+/// block's headers, which the block defining it is taken to share.
+fn enum_definition(api: &Api<FnPhase>) -> Option<&syn::ItemEnum> {
+    match api {
+        Api::Enum { item, .. } => Some(item),
+        Api::ExternCppType {
+            definition: ImportedDefinition::Enum(item),
+            ..
+        } => Some(item),
+        _ => None,
+    }
+}
+
 /// What autocxx knows of the class or enum keying a map.
 #[derive(Debug, Clone)]
 pub(crate) enum KeyFacts {
-    /// An enum autocxx generates, with the comparison operators declared over
+    /// An enum autocxx generates or imports, with the comparison operators declared over
     /// it alone and the specializations of standard functors which may apply
     /// to it, each where anything reported them, and how `iter` copies it
     /// out.
@@ -1376,9 +1399,8 @@ enum ValueSettlement {
 ///
 /// A class `extern_cpp_type!` imports is the other block's Rust type, which
 /// references into the map may name; what it allows beyond them is withheld,
-/// as this block knows nothing of its destructor or moves. An imported enum is
-/// refused: no reference to an enum is handed out, while copying one out needs
-/// the variants of a Rust enum this block generates.
+/// as this block knows nothing of its destructor or moves. An enum, generated
+/// or imported, is copied out as [`enum_definition`] says.
 ///
 /// `movable!` is asked about every class here, not only those it can act on,
 /// so that one naming a class the map withholds its lookups over is not
@@ -1394,24 +1416,20 @@ fn settle_value_class(
     let found = apis.iter().find(|api| api.name() == class);
     let movable = !is_enum(apis, blocked_enums, class) && config.is_movable(value);
     let value = value.to_string();
+    if let Some(item) = found.and_then(enum_definition) {
+        return match copied_enum(item, value, "mapped type") {
+            Ok(copied) => ValueSettlement::Enum(copied),
+            Err(refusal) => ValueSettlement::Refused(refusal),
+        };
+    }
     let why = match found {
         Some(Api::Struct { analysis, .. }) => {
             return ValueSettlement::Class(mapped_class(movable, destructible(analysis)))
-        }
-        Some(Api::Enum { item, .. }) => {
-            return match copied_enum(item, value, "mapped type") {
-                Ok(copied) => ValueSettlement::Enum(copied),
-                Err(refusal) => ValueSettlement::Refused(refusal),
-            }
         }
         Some(Api::ExternCppType {
             definition: ImportedDefinition::Class,
             ..
         }) => return ValueSettlement::Class(mapped_class(movable, Err(IMPORTED.to_string()))),
-        Some(Api::ExternCppType {
-            definition: ImportedDefinition::Enum,
-            ..
-        }) => return ValueSettlement::Refused(MapLookupRefusal::ImportedEnumValue(value)),
         Some(Api::IgnoredItem { err, .. }) => err.to_string(),
         Some(_) => "it is not a class autocxx generates".to_string(),
         None => "nothing declares it".to_string(),
@@ -1465,8 +1483,8 @@ fn map_lookup_mut(api: &mut Api<FnPhase>) -> Option<&mut MapLookup> {
 #[cfg(test)]
 mod tests {
     use super::{
-        construction, copied_enum, is_transparent, key_class, lookup_arguments, mapped_class,
-        settle_construction, settle_key, ClassFacts, KeyFacts, LookupArgument,
+        construction, copied_enum, is_std_functor, is_transparent, key_class, lookup_arguments,
+        mapped_class, settle_construction, settle_key, ClassFacts, KeyFacts, LookupArgument,
     };
     use crate::conversion::api::{
         CopiedEnum, EnumRepr, InsertedValue, MapConstruction, MapConstructionChecks, MapContainer,
@@ -2174,6 +2192,37 @@ mod tests {
             root::std::equal_to<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>
         };
         assert!(is_transparent(&void, "equal_to"));
+    }
+
+    /// A class named `c_void` is no `void` to the comparator check or the
+    /// construction check either: `std::less` of it is a user comparator,
+    /// and neither it nor `std::equal_to` of it is a standard functor.
+    #[test]
+    fn a_class_named_c_void_is_no_transparent_comparator() {
+        for (path, cpp) in [
+            ("root::demo::c_void", "demo::c_void"),
+            ("root::c_void", "c_void"),
+        ] {
+            let path: syn::Path = syn::parse_str(path).unwrap();
+            let argument: Type = parse_quote! { __bindgen_marker_CppName<#path, #cpp> };
+            let comparator = less(&argument);
+            assert!(matches!(
+                comparator_refusal(&comparator),
+                MapLookupRefusal::UserComparator(c) if c == format!("std::less<{cpp}>")
+            ));
+            for template in ["less", "equal_to"] {
+                let template_ident = syn::Ident::new(template, proc_macro2::Span::call_site());
+                let functor: Type = parse_quote! { root::std::#template_ident<#argument> };
+                assert!(
+                    !is_std_functor(&functor, template, "int"),
+                    "{template}<{cpp}>"
+                );
+            }
+        }
+        let void: Type = parse_quote! {
+            root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>
+        };
+        assert!(is_std_functor(&void, "less", "int"));
     }
 
     /// `std::equal_to<void>` withholds `get` with a reason of its own, after
@@ -3308,7 +3357,7 @@ mod tests {
         let (get, iter) = ints.operations(&wrapped);
         assert_eq!(
             get.unwrap_err().to_string(),
-            format!("{prefix}the methods taking a key take it as a plain Rust reference")
+            format!("{prefix}the methods taking a key take it as a plain Rust reference: `&K`, or for a std::string key an autocxx::StringParam, which only references implement")
         );
         assert_eq!(
             iter.unwrap_err().to_string(),
