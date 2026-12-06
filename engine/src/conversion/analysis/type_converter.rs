@@ -1823,6 +1823,11 @@ impl<'a> TypeConverter<'a> {
                 ResolvedTypedef::Path(typ, tn) => (typ, tn),
                 ResolvedTypedef::Converted(annotated) => return Ok(*annotated),
             };
+        // Generated C++ naming this type would have to spell the namespace
+        // bindgen invented for it. Field data names nothing.
+        if !ctx.pointee_is_only_data() && tn.is_in_anonymous_namespace() {
+            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(tn));
+        }
         // A cxx smart pointer whose payload C++ qualified `const` -
         // `std::shared_ptr<const T>` - has no cxx spelling: `SharedPtr<T>`
         // drops the qualifier, and the C++ typecheck shim cxx then writes
@@ -2239,12 +2244,7 @@ impl<'a> TypeConverter<'a> {
                     if encountered.contains(&new_tn) {
                         return Err(ConvertErrorFromCpp::InfinitelyRecursiveTypedef(tn.clone()));
                     }
-                    if typ
-                        .path
-                        .segments
-                        .iter()
-                        .any(|seg| seg.ident.to_string().starts_with("_bindgen_mod"))
-                    {
+                    if new_tn.is_in_anonymous_namespace() {
                         return Err(ConvertErrorFromCpp::TypedefToTypeInAnonymousNamespace);
                     }
                     encountered.insert(new_tn.clone());

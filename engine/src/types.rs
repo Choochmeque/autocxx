@@ -59,6 +59,18 @@ impl Namespace {
     pub(crate) fn to_cpp_path(&self) -> String {
         self.0.join("::")
     }
+
+    /// Whether this is, or is inside, an anonymous namespace. C++ has no
+    /// spelling for one, and bindgen calls it `_bindgen_mod_<id>`.
+    pub(crate) fn is_within_anonymous_namespace(&self) -> bool {
+        self.iter().any(is_anonymous_namespace_segment)
+    }
+}
+
+/// Whether a namespace segment is the module bindgen invents for an anonymous
+/// namespace.
+fn is_anonymous_namespace_segment(segment: &str) -> bool {
+    segment.starts_with("_bindgen_mod_")
 }
 
 impl Display for Namespace {
@@ -246,6 +258,28 @@ impl QualifiedName {
                 .chain(std::iter::once(self.1.as_str()))
                 .join("::"),
         }
+    }
+
+    /// Whether this is declared in an anonymous namespace, directly or
+    /// through namespaces nested in one.
+    pub(crate) fn is_in_anonymous_namespace(&self) -> bool {
+        self.0.is_within_anonymous_namespace()
+    }
+
+    /// The C++ name for a message, with each anonymous namespace written the
+    /// way clang writes it: `foo::(anonymous namespace)::A`.
+    pub(crate) fn to_cpp_name_for_diagnostics(&self) -> String {
+        self.0
+            .iter()
+            .map(|segment| {
+                if is_anonymous_namespace_segment(segment) {
+                    "(anonymous namespace)"
+                } else {
+                    segment
+                }
+            })
+            .chain(std::iter::once(self.1.as_str()))
+            .join("::")
     }
 
     /// Generates a type path prefixed with `output::`

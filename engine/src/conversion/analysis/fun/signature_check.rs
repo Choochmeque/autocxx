@@ -251,12 +251,6 @@ fn leaves_the_address_alone(attribute: &str) -> bool {
     ATTRIBUTES_THE_CHECK_COMPILES_BESIDE.contains(&attribute)
 }
 
-/// Whether a namespace autocxx names is, or is inside, an unnamed one, which
-/// bindgen calls `_bindgen_mod_*` and C++ cannot name at all.
-fn in_unnamed_namespace(ns: &Namespace) -> bool {
-    ns.iter().any(|segment| segment.starts_with("_bindgen_mod"))
-}
-
 impl FnAnalyzer<'_> {
     /// The check for a function autocxx bound, or `None` where no position
     /// names a specialization or the function cannot be named unambiguously.
@@ -309,7 +303,7 @@ impl FnAnalyzer<'_> {
         let target = match kind {
             FnKind::Function => {
                 let ns = name.name.get_namespace();
-                if in_unnamed_namespace(ns)
+                if ns.is_within_anonymous_namespace()
                     || self.bindgen_declarations.get(&(
                         DeclarationScope::Namespace(ns.clone()),
                         cpp_name.to_string(),
@@ -340,7 +334,7 @@ impl FnAnalyzer<'_> {
                     | MethodKind::Virtual(_)
                     | MethodKind::PureVirtual(_),
             } => {
-                if in_unnamed_namespace(impl_for.get_namespace())
+                if impl_for.is_in_anonymous_namespace()
                     || self.types_in_anonymous_namespace.contains(impl_for)
                     || self.is_generic_type(impl_for)
                     || receiver_class(fun).as_ref() != Some(impl_for)

@@ -357,6 +357,9 @@ impl Refusal {
     fn into_error(self, member: String) -> ConvertErrorFromCpp {
         match self {
             Self::Kind(kind) => ConvertErrorFromCpp::UnrepresentableDataMember(member, kind),
+            Self::NotNameable(ty) if ty.is_in_anonymous_namespace() => {
+                ConvertErrorFromCpp::TypeInAnonymousNamespace(ty)
+            }
             Self::NotNameable(ty) => {
                 ConvertErrorFromCpp::DataMemberOfNonAllowlistedType(member, ty)
             }

@@ -216,6 +216,12 @@ impl ByValueChecker {
                         None => byvalue_checker.ingest_nonpod_type(name.clone()),
                     }
                 }
+                Api::Enum { name, .. } if name.name.is_in_anonymous_namespace() => {
+                    byvalue_checker.results.insert(
+                        name.name.clone(),
+                        StructDetails::new(anonymous_namespace_problem(&name.name)),
+                    );
+                }
                 Api::Enum { .. } | Api::ExternCppType { pod: true, .. } => {
                     byvalue_checker
                         .results
@@ -344,7 +350,9 @@ impl ByValueChecker {
         // struct re-exports those accessors as they stand, and they read and
         // write the bits without any of what `volatile` asked for. The walk
         // below only ever replaces this with a problem of its own.
-        let mut field_safety_problem = if self.volatile_bitfields.contains(&tyname) {
+        let mut field_safety_problem = if tyname.is_in_anonymous_namespace() {
+            anonymous_namespace_problem(&tyname)
+        } else if self.volatile_bitfields.contains(&tyname) {
             PodState::UnsafeToBePod(format!(
                 "Type {tyname} could not be POD because it has a `volatile` bitfield. Rust \
                  has no volatile type, only volatile reads and writes, so the accessors \
@@ -744,6 +752,16 @@ fn marker_field_reason(
     Some(format!(
         "Type {tyname} could not be POD because {subject} {detail}. `generate!` still \
          binds {tyname}; only holding it by value is out."
+    ))
+}
+
+/// Why a type in an anonymous namespace cannot be POD: the generated C++
+/// which checks that it may be would have to name it.
+fn anonymous_namespace_problem(tyname: &QualifiedName) -> PodState {
+    PodState::UnsafeToBePod(format!(
+        "Type {} could not be POD. {}",
+        tyname.to_cpp_name_for_diagnostics(),
+        ConvertErrorFromCpp::TypeInAnonymousNamespace(tyname.clone())
     ))
 }
 
