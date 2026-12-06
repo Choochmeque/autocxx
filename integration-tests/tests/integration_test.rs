@@ -2493,10 +2493,11 @@ fn test_enum_style_newtype_subclass_argument() {
     );
 }
 
-/// A map copies a newtype enum out as it is: a value C++ stored which is none
-/// of its enumerators comes back rather than panicking, as a key and as a
-/// mapped value, and one over a character type comes back as its newtype. One
-/// over `bool` is copied out and checked.
+/// A map copies a newtype enum out as it is, and hands out references to a
+/// mapped one: a value C++ stored which is none of its enumerators comes back
+/// rather than panicking, as a key and as a mapped value, and one over a
+/// character type comes back as its newtype. One over `bool` is copied out
+/// and checked, and no reference to it is handed out.
 #[test]
 fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
     let hdr = indoc! {"
@@ -2527,8 +2528,11 @@ fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
         assert!(m.get_copied(&c_int(1)) == Some(ffi::nt_Colour::Green));
         ffi::nt_store_raw(m.pin_mut(), 2, 99);
         assert!(m.get_copied(&c_int(2)) == Some(ffi::nt_Colour(99)));
+        assert!(m.get(&c_int(2)) == Some(&ffi::nt_Colour(99)));
+        *m.pin_mut().index_mut(&c_int(2)).unwrap() = ffi::nt_Colour(98);
+        assert!(m.get(&c_int(2)) == Some(&ffi::nt_Colour(98)));
         let items: Vec<(i32, u32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
-        assert_eq!(items, vec![(1, 1), (2, 99)]);
+        assert_eq!(items, vec![(1, 1), (2, 98)]);
         let keyed = ffi::nt_keyed();
         let keys: Vec<(u32, i32)> = keyed.iter().map(|(k, v)| (k.0, v.0)).collect();
         assert_eq!(keys, vec![(9, 4)]);
@@ -2551,7 +2555,6 @@ fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
         None,
         Some(make_checks(vec![make_string_finder(vec![
             "C++ hands over the stored value as its underlying integer, any value of which the enum holds.".to_string(),
-            "the mapped type `nt_Colour` is an enum; no reference to it is handed out: get_copied copies the value out".to_string(),
             "the mapped type `nt_Flag` is an enum; no reference to it is handed out: get_copied copies the value out and checks it".to_string(),
         ])])),
         None,
@@ -2655,6 +2658,7 @@ fn test_enum_style_mismatched_across_blocks_does_not_build() {
             #hexathorpe include "input.h"
             name!(ffi2)
             safety!(unsafe_ffi)
+            enum_style!(RustifiedEnum, "E")
             generate!("valued")
             extern_cpp_type!("E", crate::ffi::E)
         }
@@ -2719,6 +2723,179 @@ fn test_enum_layout_mismatch_fails_the_build() {
             "wanted {expected:?} in {reported}"
         );
     }
+}
+
+/// A value no enumerator names flows through every path an enum takes by
+/// default: a return value, a field, a variable, an array element, a vector,
+/// list and set element, a pair member, a map value by reference, a thrown
+/// value and a subclass argument.
+#[test]
+fn test_enum_values_no_enumerator_names_reach_rust() {
+    let cxx = "extern const Hue odd_static = static_cast<Hue>(52);";
+    let hdr = indoc! {"
+        #include <array>
+        #include <cstdint>
+        #include <list>
+        #include <map>
+        #include <memory>
+        #include <set>
+        #include <utility>
+        #include <vector>
+        enum class Hue : int32_t { Red = 0, Blue = 1 };
+        inline Hue odd_hue() { return static_cast<Hue>(42); }
+        struct Paint {
+            Hue hue;
+            uint32_t n;
+        };
+        inline Paint odd_paint() { return Paint{static_cast<Hue>(43), 1}; }
+        extern const Hue odd_static;
+        inline std::array<Hue, 2> odd_array() { return {{Hue::Red, static_cast<Hue>(44)}}; }
+        inline const std::vector<Hue>* odd_vector() {
+            static const std::vector<Hue> v{Hue::Blue, static_cast<Hue>(45)};
+            return &v;
+        }
+        inline const std::list<Hue>* odd_list() {
+            static const std::list<Hue> l{static_cast<Hue>(46)};
+            return &l;
+        }
+        inline const std::set<Hue>* odd_set() {
+            static const std::set<Hue> s{static_cast<Hue>(47)};
+            return &s;
+        }
+        inline const std::pair<int32_t, Hue>* odd_pair() {
+            static const std::pair<int32_t, Hue> p{1, static_cast<Hue>(48)};
+            return &p;
+        }
+        inline std::unique_ptr<std::map<int32_t, Hue>> odd_map() {
+            std::unique_ptr<std::map<int32_t, Hue>> m(new std::map<int32_t, Hue>());
+            (*m)[1] = static_cast<Hue>(49);
+            return m;
+        }
+        inline void throw_odd() { throw static_cast<Hue>(50); }
+        class Watcher {
+        public:
+            Watcher() {}
+            virtual ~Watcher() {}
+            virtual int32_t seen(Hue h) const = 0;
+        };
+        inline int32_t notify(const Watcher& w) { return w.seen(static_cast<Hue>(51)); }
+    "};
+    let rs = quote! {
+        fn name(hue: ffi::Hue) -> &'static str {
+            match hue {
+                ffi::Hue::Red => "red",
+                ffi::Hue::Blue => "blue",
+                _ => "other",
+            }
+        }
+        assert_eq!(ffi::odd_hue().0, 42);
+        assert_eq!(name(ffi::odd_hue()), "other");
+        assert_eq!(name(ffi::Hue::Blue), "blue");
+        assert_eq!(ffi::odd_paint().hue.0, 43);
+        assert_eq!(unsafe { ffi::odd_static }.0, 52);
+        assert_eq!(ffi::odd_array()[1].0, 44);
+        let vector = unsafe { &*ffi::odd_vector() };
+        assert_eq!(vector.iter().map(|h| h.0).collect::<Vec<_>>(), [1, 45]);
+        let list = unsafe { &*ffi::odd_list() };
+        assert_eq!(list.iter().map(|h| h.0).collect::<Vec<_>>(), [46]);
+        let set = unsafe { &*ffi::odd_set() };
+        assert_eq!(set.iter().map(|h| h.0).collect::<Vec<_>>(), [47]);
+        let pair = unsafe { &*ffi::odd_pair() };
+        assert_eq!(pair.second().0, 48);
+        let map = ffi::odd_map();
+        assert!(map.get(&autocxx::c_int(1)) == Some(&ffi::Hue(49)));
+        let mut e = ffi::throw_odd().err().unwrap();
+        assert!(e.take_as::<ffi::Hue>() == Some(ffi::Hue(50)));
+        let watcher = MyWatcher::new_rust_owned(MyWatcher { cpp_peer: Default::default() });
+        assert_eq!(ffi::notify(watcher.borrow().as_ref()), 51);
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        quote! {
+            generate!("odd_hue")
+            generate!("odd_static")
+            generate!("odd_array")
+            generate!("odd_vector")
+            generate!("odd_list")
+            generate!("odd_set")
+            generate!("odd_pair")
+            generate!("odd_map")
+            generate!("throw_odd")
+            generate!("notify")
+            generate!("odd_paint")
+            generate_pod!("Paint")
+            throws!("throw_odd")
+            exception!("Hue")
+            subclass!("Watcher", MyWatcher)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Watcher_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyWatcher {}
+            impl Watcher_methods for MyWatcher {
+                fn seen(&self, hue: ffi::Hue) -> i32 {
+                    hue.0
+                }
+            }
+        }),
+    );
+}
+
+/// A struct holding only newtype enums and integers derives `Default`, which
+/// is the zero of each; one holding a native Rust enum gets none.
+#[test]
+fn test_enum_default_of_a_struct_holding_one() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class Hue : int32_t { Red = 1, Blue = 2 };
+        enum class Mode : int32_t { On = 1, Off = 2 };
+        struct Paint {
+            Hue hue;
+            uint32_t n;
+        };
+        struct Switch {
+            Mode mode;
+        };
+        inline int32_t paint_hue(Paint p) { return static_cast<int32_t>(p.hue); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::Paint::default().hue.0, 0);
+        assert_eq!(ffi::paint_hue(ffi::Paint::default()), 0);
+        static_assertions::assert_not_impl_any!(ffi::Switch: Default);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["paint_hue"],
+            &["Paint", "Switch"],
+            Some(quote! { enum_style!(RustifiedEnum, "Mode") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// The enumerators of an anonymous enum are constants of its integer.
+#[test]
+fn test_anonymous_enum_enumerators_are_constants() {
+    let hdr = indoc! {"
+        enum { anon_a = 3, anon_b = 4 };
+        inline int anon_sum() { return anon_a + anon_b; }
+    "};
+    let rs = quote! {
+        assert_eq!(i64::from(ffi::anon_a), 3);
+        assert_eq!(i64::from(ffi::anon_b), 4);
+        assert_eq!(ffi::anon_sum(), autocxx::c_int(7));
+    };
+    run_test("", hdr, rs, &["anon_sum", "anon_a", "anon_b"], &[]);
 }
 
 /// An enum over `wchar_t` binds in either style on every target, whatever
@@ -6636,11 +6813,12 @@ fn test_map_lookup_member_enum_keys_with_user_ordering_are_withheld() {
 
 /// Member classes as keys and a pointer to a member class inside a vector:
 /// the map binds, and `get` and `iter` are withheld for the reasons given for
-/// ones declared in a namespace. A member enum value is copied out, as one
+/// ones declared in a namespace. A member native Rust enum value is copied out, as one
 /// declared in a namespace is, and its `get` stub names it as C++ does.
 #[test]
 fn test_map_lookup_member_class_keys_are_withheld_and_enum_values_copied() {
-    run_map_fixture_test(
+    run_map_fixture_test_with(
+        "std_map_",
         MAP_MEMBER_FIXTURES,
         &[
             "make_by_key",
@@ -6651,6 +6829,7 @@ fn test_map_lookup_member_class_keys_are_withheld_and_enum_values_copied() {
             "count_lists",
         ],
         &[],
+        Some(quote! { enum_style!(RustifiedEnum, "mb::Outer_Kind") }),
         quote! {
             assert_eq!(ffi::count_by_key(&ffi::make_by_key()), 100);
             assert_eq!(ffi::count_kinds(&ffi::make_kinds()), 100);
@@ -6673,7 +6852,7 @@ fn test_map_lookup_member_class_keys_are_withheld_and_enum_values_copied() {
     );
 }
 
-/// A member enum value: `get_copied` and iteration copy it out, insertion
+/// A member native Rust enum value: `get_copied` and iteration copy it out, insertion
 /// takes it by value, and a value C++ stored which is no enumerator panics
 /// with the enum's C++ name, not its flattened one.
 #[test]
@@ -6693,7 +6872,7 @@ fn test_map_lookup_member_enum_value() {
             m[k] = static_cast<Outer::Kind>(raw);
         }
     "};
-    run_test(
+    run_test_ex(
         "",
         hdr,
         quote! {
@@ -6713,8 +6892,14 @@ fn test_map_lookup_member_enum_value() {
                 Some("C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators")
             );
         },
-        &["make_kinds", "store_raw_kind", "Outer_Kind"],
-        &[],
+        directives_from_lists(
+            &["make_kinds", "store_raw_kind", "Outer_Kind"],
+            &[],
+            Some(quote! { enum_style!(RustifiedEnum, "Outer_Kind") }),
+        ),
+        None,
+        None,
+        None,
     );
 }
 
@@ -8961,6 +9146,19 @@ fn run_map_fixture_test_for(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
+    run_map_fixture_test_with(prefix, hdr, generate, pods, None, rust, extra)
+}
+
+/// [`run_map_fixture_test_for`] with `directives` besides the lists.
+fn run_map_fixture_test_with(
+    prefix: &str,
+    hdr: &str,
+    generate: &[&str],
+    pods: &[&str],
+    directives: Option<TokenStream>,
+    rust: TokenStream,
+    extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
+) {
     for builder_modifier in [
         None,
         Some(Box::new(ForceWrapperGeneration) as BuilderModifier),
@@ -8971,7 +9169,7 @@ fn run_map_fixture_test_for(
             "",
             hdr,
             rust.clone(),
-            directives_from_lists(generate, pods, None),
+            directives_from_lists(generate, pods, directives.clone()),
             builder_modifier,
             Some(make_checks(checks)),
             None,
@@ -9299,7 +9497,12 @@ fn test_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
 /// `block!` for the one class [`MAP_WITHHELD_FIXTURES`] blocks, where the
 /// map `make_<name>` makes names it.
 fn withheld_extra_directives(name: &str) -> Option<TokenStream> {
-    (name == "blocked_value").then(|| quote! { block!("wh::Blocked") })
+    match name {
+        "blocked_value" => Some(quote! { block!("wh::Blocked") }),
+        // A native Rust enum, which is never handed out by reference.
+        "enum_value" => Some(quote! { enum_style!(RustifiedEnum, "wh::Colour") }),
+        _ => None,
+    }
 }
 
 /// Calling `get` on the map `make_<name>` makes does not compile: the stub
@@ -10060,9 +10263,9 @@ fn test_unordered_map_lookup_enum_key() {
             assert!(m.pin_mut().erase(&ffi::uk::Colour::Blue));
             assert!(!m.pin_mut().erase(&ffi::uk::Colour::Blue));
             assert_eq!(m.len(), 2);
-            let mut items: Vec<(u32, u32)> = m.iter().map(|(k, v)| (k as u32, v.0)).collect();
+            let mut items: Vec<(u32, u32)> = m.iter().map(|(k, v)| (k.0 as u32, v.0)).collect();
             items.sort();
-            assert_eq!(items, vec![(ffi::uk::Colour::Red as u32, 10), (ffi::uk::Colour::Green as u32, 6)]);
+            assert_eq!(items, vec![(ffi::uk::Colour::Red.0 as u32, 10), (ffi::uk::Colour::Green.0 as u32, 6)]);
             let shades = ffi::make_shades();
             assert_eq!(shades.get(&ffi::Shade::Dark), Some(&autocxx::c_uint(7)));
             assert_eq!(shades.get(&ffi::Shade::Light), None);
@@ -10697,8 +10900,14 @@ const MAP_ENUM_VALUE_GENERATE: &[&str] = &[
     "Flag",
 ];
 
-/// `get` and `index_mut` of an enum mapped value are stubs pointing at
-/// `get_copied`.
+/// The enums of `MAP_ENUM_VALUE_FIXTURES` as native Rust enums, whose values
+/// a map copies out and checks.
+fn map_enum_value_rustified() -> Option<TokenStream> {
+    Some(quote! { enum_style!(RustifiedEnum, "ev::Colour", "Plain", "Small", "Big", "Flag") })
+}
+
+/// `get` and `index_mut` of a native Rust enum mapped value are stubs
+/// pointing at `get_copied`.
 const MAP_ENUM_VALUE_REASON: &str = "the mapped type `ev::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it";
 
 fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
@@ -10733,10 +10942,12 @@ fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
 /// value; and a map with an enum key and an enum value.
 #[test]
 fn test_map_lookup_enum_value() {
-    run_map_fixture_test(
+    run_map_fixture_test_with(
+        "std_map_",
         MAP_ENUM_VALUE_FIXTURES,
         MAP_ENUM_VALUE_GENERATE,
         &[],
+        map_enum_value_rustified(),
         quote! {
             use ffi::ev::Colour;
             let mut m = ffi::make_colour_values();
@@ -10792,10 +11003,12 @@ fn test_map_lookup_enum_value() {
 /// The same over std::unordered_map, with an `int64_t` enum.
 #[test]
 fn test_unordered_map_lookup_enum_value() {
-    run_map_fixture_test(
+    run_map_fixture_test_with(
+        "std_map_",
         MAP_ENUM_VALUE_FIXTURES,
         MAP_ENUM_VALUE_GENERATE,
         &[],
+        map_enum_value_rustified(),
         quote! {
             use ffi::ev::Colour;
             let mut m = ffi::make_ucolour_values();
@@ -10832,12 +11045,12 @@ fn test_unordered_map_lookup_enum_value() {
     );
 }
 
-/// A value C++ stored which is no enumerator panics `get_copied` and the
-/// iterator reaching it, naming the value and the enum; other entries read
-/// as before.
+/// A value C++ stored which is no enumerator of a native Rust enum panics
+/// `get_copied` and the iterator reaching it, naming the value and the enum;
+/// other entries read as before.
 #[test]
 fn test_map_lookup_enum_value_not_an_enumerator_panics() {
-    run_test(
+    run_test_ex(
         "",
         MAP_ENUM_VALUE_FIXTURES,
         quote! {
@@ -10865,8 +11078,10 @@ fn test_map_lookup_enum_value_not_an_enumerator_panics() {
             );
             assert!(both.get_copied(&ffi::ev::Colour::Blue) == Some(ffi::Small::Top));
         },
-        MAP_ENUM_VALUE_GENERATE,
-        &[],
+        directives_from_lists(MAP_ENUM_VALUE_GENERATE, &[], map_enum_value_rustified()),
+        None,
+        None,
+        None,
     );
 }
 
@@ -12933,9 +13148,9 @@ impl CodeCheckerFns for StringKeyDispatch {
 
 /// [`StringKeyDispatch`] for the methods of [`MAP_STRING_KEY_FIXTURES`]'s
 /// maps, and each C++ string shim written once per map that has the method:
-/// `counts` has all of them, `nested` no insertion, `colours` only
-/// `get_copied`, insertion and `erase`, and `inner` extra maps alike
-/// `counts` (the inner `std::map` of a `std::unordered_map`).
+/// `counts` has all of them, `nested` no insertion, `colours` all of them
+/// and `get_copied`, and `inner` extra maps alike `counts` (the inner
+/// `std::map` of a `std::unordered_map`).
 fn map_string_key_checks(inner: usize) -> Vec<autocxx_integration_tests::CodeChecker> {
     vec![
         Box::new(StringKeyDispatch(&[
@@ -12946,12 +13161,12 @@ fn map_string_key_checks(inner: usize) -> Vec<autocxx_integration_tests::CodeChe
             "insert_or_assign",
             "erase",
         ])),
-        Box::new(CppLineCount(&["inline ", "_autocxx_get_0x", "::key_type& key)"], 2 + inner)),
-        Box::new(CppLineCount(&["inline ", "_autocxx_get_str_0x", "::rust::Str key)"], 2 + inner)),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_0x", "::key_type& key)"], 3 + inner)),
+        Box::new(CppLineCount(&["inline ", "_autocxx_get_str_0x", "::rust::Str key)"], 3 + inner)),
         Box::new(CppLineCount(&["inline ", "_autocxx_get_copied_str_0x", "::rust::Str key"], 1)),
         Box::new(CppLineCount(
             &["inline ", "_autocxx_index_mut_str_0x", "::rust::Str key)"],
-            2 + inner,
+            3 + inner,
         )),
         Box::new(CppLineCount(
             &["inline ", "_autocxx_try_insert_str_0x", "::rust::Str key"],
@@ -18220,36 +18435,32 @@ fn test_unordered_map_new_class_value_without_default_constructor() {
     check_map_new_class_value(&UMAP_NEW);
 }
 
-/// `get` is withheld from an enum value; `new` is not.
-fn check_map_new_withheld_get(case: &'static MapNewCase) {
+/// A map of enum values gets `new`, and `get` hands out a reference to the
+/// value.
+fn check_map_new_enum_value_get(case: &'static MapNewCase) {
     let holder = quote::format_ident!("{}", case.colour);
     run_map_new_test(
         case,
         &["colour_count"],
         quote! {
-            let m = ffi::#holder::new();
+            let mut m = ffi::#holder::new();
             assert!(m.is_empty());
             assert_eq!(ffi::nw::colour_count(&m), 0);
+            assert!(m.pin_mut().try_insert(&autocxx::c_int(1), ffi::nw::Colour::Green));
+            assert!(m.get(&autocxx::c_int(1)) == Some(&ffi::nw::Colour::Green));
         },
-        || {
-            let mut checks = map_new_checks(case, case.colour);
-            checks.push(Box::new(MapStubWithheld(
-                "get",
-                "the mapped type `nw::Colour` is an enum",
-            )));
-            checks
-        },
+        || map_new_checks(case, case.colour),
     );
 }
 
 #[test]
-fn test_map_new_withheld_get() {
-    check_map_new_withheld_get(&MAP_NEW);
+fn test_map_new_enum_value_get() {
+    check_map_new_enum_value_get(&MAP_NEW);
 }
 
 #[test]
-fn test_unordered_map_new_withheld_get() {
-    check_map_new_withheld_get(&UMAP_NEW);
+fn test_unordered_map_new_enum_value_get() {
+    check_map_new_enum_value_get(&UMAP_NEW);
 }
 
 /// A user comparator or hasher gets a stub with the reason and no C++ behind
@@ -62997,7 +63208,7 @@ fn test_derive_on_enum() {
         enum class fx_Colour { Red, Green };
     "};
     let rs = quote! {
-        assert_eq!(format!("{:?}", ffi::fx_Colour::Green), "Green");
+        assert_eq!(format!("{:?}", ffi::fx_Colour::Green), "fx_Colour(1)");
         assert_eq!(ffi::fx_Colour::Red.clone(), ffi::fx_Colour::Red);
     };
     run_test_ex(
@@ -63085,9 +63296,10 @@ fn test_derive_on_non_pod_refused() {
     );
 }
 
-/// `Default` on an enum is refused rather than emitted: nothing makes one
-/// enumerator of a C++ enum the default, which is why bindgen's own `Default`
-/// is stripped from every enum, and a derived one would not compile.
+/// `Default` on a native Rust enum is refused rather than emitted: nothing
+/// makes one enumerator of a C++ enum the default, which is why bindgen's own
+/// `Default` is stripped from every Rust enum, and a derived one would not
+/// compile.
 #[test]
 fn test_derive_default_on_enum_refused() {
     let hdr = indoc! {"
@@ -63099,6 +63311,7 @@ fn test_derive_default_on_enum_refused() {
         quote! {},
         quote! {
             generate!("fx_Shade")
+            enum_style!(RustifiedEnum, "fx_Shade")
             derive!("fx_Shade", "Default")
         },
         "DeriveDefaultOnEnum",
@@ -76228,6 +76441,9 @@ fn value_exception_directives() -> TokenStream {
         exception!("size_t")
         exception!("tv_Scoped")
         exception!("tv_Unscoped")
+        // A native Rust enum, whose thrown values are checked; `tv_Unscoped`
+        // is the default newtype.
+        enum_style!(RustifiedEnum, "tv_Scoped")
         exception!("tv_Error")
     }
 }
@@ -76522,7 +76738,8 @@ fn test_exception_value_exact_type() {
     );
 }
 
-/// A thrown enum value, scoped or not, is taken by value as the Rust enum.
+/// A thrown enum value, a native Rust enum or the default newtype, is taken
+/// by value.
 #[test]
 fn test_exception_value_enums() {
     run_value_exception_test(quote! {
@@ -76545,8 +76762,8 @@ fn test_exception_value_enums() {
     });
 }
 
-/// A thrown value which is none of the enum's enumerators has no Rust enum
-/// value to stand for it, so it is not kept as the enum.
+/// A thrown value which is none of a native Rust enum's enumerators has no
+/// Rust enum value to stand for it, so it is not kept as the enum.
 #[test]
 fn test_exception_value_enum_out_of_range() {
     run_value_exception_test(quote! {
@@ -76919,8 +77136,8 @@ fn test_exception_value_refusals() {
     }
 }
 
-/// An enum with no enumerators has no Rust value to hand over and is
-/// refused.
+/// A native Rust enum with no enumerators has no Rust value to hand over and
+/// is refused.
 #[test]
 fn test_exception_value_enum_without_enumerators_refused() {
     let hdr = indoc! {"
@@ -76936,6 +77153,7 @@ fn test_exception_value_enum_without_enumerators_refused() {
             generate!("tv_nothing")
             throws!("tv_nothing")
             exception!("tv_Empty")
+            enum_style!(RustifiedEnum, "tv_Empty")
         },
         "it has no enumerators",
     );
@@ -77431,7 +77649,7 @@ fn test_iterable_in_two_blocks() {
     do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
-/// `iterable!` refuses a range of enums.
+/// `iterable!` refuses a range of native Rust enums.
 #[test]
 fn test_iterable_enum_elements_refused() {
     let hdr = indoc! {"
@@ -77449,7 +77667,10 @@ fn test_iterable_enum_elements_refused() {
         "",
         hdr,
         quote! {},
-        quote! { iterable!("Palette") },
+        quote! {
+            iterable!("Palette")
+            enum_style!(RustifiedEnum, "Colour")
+        },
         "iterable!(\"Palette\") names a range of the enum Colour",
     );
 }
@@ -80063,8 +80284,8 @@ fn test_std_container_inside_a_user_template() {
     );
 }
 
-/// A container of enums, of pointers or of a class nothing else in the
-/// block binds stays usable as it was and gets no iteration: its
+/// A container of native Rust enums, of pointers or of a class nothing else
+/// in the block binds stays usable as it was and gets no iteration: its
 /// documentation says why, and no C++ is generated to iterate it.
 #[test]
 fn test_std_container_iteration_withheld() {
@@ -80104,7 +80325,7 @@ fn test_std_container_iteration_withheld() {
         directives_from_lists(
             &["Odd", "count_colours", "count_pointers", "count_items"],
             &[],
-            None,
+            Some(quote! { enum_style!(RustifiedEnum, "Colour") }),
         ),
         None,
         Some(make_checks(vec![
@@ -80194,8 +80415,8 @@ fn test_iterable_on_a_std_container_adds_nothing() {
     );
 }
 
-/// `iterable!` naming a container of enums, which iterates with no
-/// directive no more than through one, reports why as it always has.
+/// `iterable!` naming a container of native Rust enums, which iterates with
+/// no directive no more than through one, reports why as it always has.
 #[test]
 fn test_iterable_on_a_std_container_of_enums_is_refused() {
     let hdr = indoc! {"
@@ -80211,6 +80432,7 @@ fn test_iterable_on_a_std_container_of_enums_is_refused() {
         quote! {
             generate!("count")
             iterable!("std::set<Colour>")
+            enum_style!(RustifiedEnum, "Colour")
         },
         "iterable!(\"std::set<Colour>\") names a range of the enum Colour",
     );
@@ -80559,7 +80781,8 @@ fn test_std_containers_len_and_is_empty() {
     );
 }
 
-/// A container whose iteration is withheld still has `len` and
+/// A container whose iteration is withheld, here one of native Rust enums,
+/// still has `len` and
 /// `is_empty`: they do not touch its elements.
 #[test]
 fn test_std_container_size_without_iteration() {
@@ -80576,7 +80799,11 @@ fn test_std_container_size_without_iteration() {
         "",
         hdr,
         rs,
-        directives_from_lists(&["colours"], &[], None),
+        directives_from_lists(
+            &["colours"],
+            &[],
+            Some(quote! { enum_style!(RustifiedEnum, "Colour") }),
+        ),
         None,
         Some(make_checks(vec![
             Box::new(CppLineCount(&["struct ", "_autocxx_cursor_0x"], 0)),
@@ -80980,9 +81207,9 @@ fn test_std_pair_members_of_every_kind() {
     );
 }
 
-/// A member which is an enum, a pointer or a class nothing else in the block
-/// binds costs the pair that accessor alone, saying why; the other stays, and
-/// a container of such pairs still iterates.
+/// A member which is a native Rust enum, a pointer or a class nothing else in
+/// the block binds costs the pair that accessor alone, saying why; the other
+/// stays, and a container of such pairs still iterates.
 #[test]
 fn test_std_pair_accessor_withheld() {
     let hdr = format!(
@@ -81023,7 +81250,11 @@ fn test_std_pair_accessor_withheld() {
         "",
         &hdr,
         rs,
-        directives_from_lists(&["Odd", "Item", "others"], &[], None),
+        directives_from_lists(
+            &["Odd", "Item", "others"],
+            &[],
+            Some(quote! { enum_style!(RustifiedEnum, "Colour") }),
+        ),
         None,
         Some(make_checks(vec![
             make_string_finder(vec![
