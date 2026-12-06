@@ -814,8 +814,11 @@ aliases of the one type. See [Maps](maps.md).)
 A type autocxx binds its own way keeps that route however it is spelled:
 `std::vector<int, std::allocator<int>>` is a `CxxVector`. In a function's
 parameters and return type `std::basic_string<char>` is `std::string`, a
-`CxxString`, with or without its default arguments written out.
-`std::basic_string_view<char>` is refused rather than named a second way.
+`CxxString`, with or without its default arguments written out, and
+`std::basic_string_view<char>` is `std::string_view`. A field spelled
+`std::basic_string<char>` gets no accessor, and one spelled
+`std::basic_string_view<char>` also costs its class the constructors autocxx
+would otherwise generate.
 
 These are refused, with an error saying why:
 
