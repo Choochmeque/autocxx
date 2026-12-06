@@ -82176,6 +82176,86 @@ fn test_concrete_directive_naming_its_text() {
     );
 }
 
+/// Class templates with a non-type and with a template template parameter.
+const NON_TYPE_TEMPLATES: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    template <int N> struct Buffer {
+        int32_t data;
+        int32_t size() const { return N; }
+    };
+    template <template <class> class C> struct Holder {
+        int32_t x;
+        bool less(int32_t a, int32_t b) const { return C<int32_t>()(a, b); }
+    };
+"};
+
+/// A directive naming an instantiation with a non-type or a template template
+/// argument names its text: the C++ typedef is that text, and the type is
+/// generated and owned under the chosen name.
+#[test]
+fn test_concrete_directive_with_non_type_arguments_names_its_text() {
+    run_test_ex(
+        "",
+        NON_TYPE_TEMPLATES,
+        quote! {
+            let buffer: cxx::UniquePtr<ffi::Buf16> = ffi::Buf16::new();
+            assert!(!buffer.is_null());
+            let holder: cxx::UniquePtr<ffi::LessHolder> = ffi::LessHolder::new();
+            assert!(!holder.is_null());
+        },
+        quote! {
+            concrete!("Buffer<16>", Buf16)
+            concrete!("Holder<std::less>", LessHolder)
+            instantiable!("Buf16")
+            instantiable!("LessHolder")
+        },
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["typedef Buffer<16> Buf16;"], 1)),
+            Box::new(CppLineCount(&["typedef Holder<std::less> LessHolder;"], 1)),
+        ])),
+        None,
+    );
+}
+
+/// bindgen cannot name such an instantiation in a signature, so a function
+/// using one stays unbound beside the directive, rather than reaching another
+/// Rust type for it.
+#[test]
+fn test_concrete_directive_with_non_type_arguments_leaves_signatures_unbound() {
+    for (function, directive) in [
+        ("size_of", quote! { concrete!("Buffer<16>", Buf16) }),
+        (
+            "holder_less",
+            quote! { concrete!("Holder<std::less>", LessHolder) },
+        ),
+    ] {
+        let hdr = format!(
+            "{NON_TYPE_TEMPLATES}{}",
+            indoc! {"
+                inline int32_t size_of(const Buffer<16>& b) { return b.size(); }
+                inline bool holder_less(const Holder<std::less>& h) { return h.less(1, 2); }
+            "}
+        );
+        let directives = quote! {
+            generate!(#function)
+            #directive
+        };
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives,
+            None,
+            &[
+                &format!("directive for '{function}' did not result in any usable code"),
+                "bindgen could not name this C++ type",
+            ],
+        );
+    }
+}
+
 /// A directive naming an instantiation through an alias template which
 /// bindgen sees through names the type the alias template stands for.
 #[test]
