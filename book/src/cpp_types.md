@@ -560,7 +560,10 @@ anything `volatile`; and a type autocxx binds as a `cxx` type, such as
 template. A directive naming one
 over an argument the headers only declare still gets its `UniquePtr` support,
 which the C++ compiler refuses if destroying the type needs the argument
-complete.
+complete. An instantiation with a non-type or template template argument, such
+as `concrete!("Buffer<16>", Buf16)`, is generated under the chosen name and
+can be owned, but a signature using it stays unbound: bindgen cannot name such
+an instantiation in a signature.
 
 These are refused, each with an error naming the directive:
 

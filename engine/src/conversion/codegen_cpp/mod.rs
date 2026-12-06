@@ -2488,7 +2488,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// and then `emplace` only for an absent key; a rehash invalidates
     /// iterators, not references, and no Rust reference into the map is live
     /// across the call, which takes `Pin<&mut Self>`. A failed allocation
-    /// aborts, as cxx's thunks are `noexcept`.
+    /// aborts, as cxx's thunks are `noexcept`. These and `erase` exist only
+    /// for `std::allocator` of the map's value type: any other allocator's
+    /// hooks run code autocxx cannot see while Rust holds `Pin<&mut Self>`.
     ///
     /// A class `movable!` names arrives in a `std::unique_ptr`, which Rust
     /// checked is not null; the node is constructed, or the value assigned,

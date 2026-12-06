@@ -119,6 +119,9 @@ pub(crate) struct MapArguments {
     pub(crate) value_mut: MutableValue,
     /// Whether the mapped type is a map's specialization.
     pub(crate) value_is_map: bool,
+    /// The allocator's spelling, where it is not `std::allocator` of the
+    /// map's value type.
+    pub(crate) user_allocator: Option<String>,
 }
 
 /// The key and mapped type `get` and `iter` are generated over for the
@@ -136,7 +139,10 @@ pub(crate) fn lookup_arguments(
         key: (key, key_cpp),
         value: (value, value_cpp),
         functors,
+        allocator,
     } = spelled_arguments(map, container)?;
+    let user_allocator = (!is_value_type_allocator(&allocator, (key, &key_cpp), &value_cpp))
+        .then(|| allocator.1.clone());
     let string_key = matches!(kind(key, &key_cpp), Kind::String);
     let key = match kind(key, &key_cpp) {
         Kind::Integral => LookupArgument {
@@ -214,15 +220,50 @@ pub(crate) fn lookup_arguments(
         string_key,
         value_mut,
         value_is_map,
+        user_allocator,
     })
 }
 
-/// A map specialization's key, mapped type and functors, each with its C++
-/// spelling.
+/// Whether `allocator` is `std::allocator<std::pair<const Key, T>>` of the
+/// map whose key is `key` and whose mapped type is spelled `value_cpp`: the
+/// only allocator whose node allocation, construction and destruction run no
+/// code of the header's.
+fn is_value_type_allocator(
+    (allocator, _): &(&Type, String),
+    (key, key_cpp): (&Type, &str),
+    value_cpp: &str,
+) -> bool {
+    let Some(arguments) = std_arguments(allocator, "allocator") else {
+        return false;
+    };
+    let [pair] = arguments.as_slice() else {
+        return false;
+    };
+    let Some((pair, _)) = cpp_name_parts(pair) else {
+        return false;
+    };
+    let Some(members) = std_arguments(pair, "pair") else {
+        return false;
+    };
+    let [first, second] = members.as_slice() else {
+        return false;
+    };
+    // Spelled as the specialization's completion spells a const type.
+    let const_key = match key {
+        Type::Ptr(_) => format!("{key_cpp} const"),
+        _ => format!("const {key_cpp}"),
+    };
+    cpp_name_parts(first).is_some_and(|(_, spelling)| spelling == const_key)
+        && cpp_name_parts(second).is_some_and(|(_, spelling)| spelling == value_cpp)
+}
+
+/// A map specialization's key, mapped type, functors and allocator, each with
+/// its C++ spelling.
 struct SpelledArguments<'a> {
     key: (&'a Type, String),
     value: (&'a Type, String),
     functors: Vec<(&'a Type, String)>,
+    allocator: (&'a Type, String),
 }
 
 fn spelled_arguments(
@@ -230,12 +271,12 @@ fn spelled_arguments(
     container: MapContainer,
 ) -> Result<SpelledArguments<'_>, MapLookupRefusal> {
     let arguments = template_arguments(map);
-    let (key, value, functors) = match (container, arguments.as_slice()) {
-        (MapContainer::Ordered, [key, value, comparator, _allocator]) => {
-            (*key, *value, vec![*comparator])
+    let (key, value, functors, allocator) = match (container, arguments.as_slice()) {
+        (MapContainer::Ordered, [key, value, comparator, allocator]) => {
+            (*key, *value, vec![*comparator], *allocator)
         }
-        (MapContainer::Unordered, [key, value, hasher, equality, _allocator]) => {
-            (*key, *value, vec![*hasher, *equality])
+        (MapContainer::Unordered, [key, value, hasher, equality, allocator]) => {
+            (*key, *value, vec![*hasher, *equality], *allocator)
         }
         _ => {
             return Err(MapLookupRefusal::OtherKey(
@@ -249,10 +290,12 @@ fn spelled_arguments(
         .into_iter()
         .map(|functor| cpp_name_parts(functor).ok_or_else(|| unspelled(functor)))
         .collect::<Result<Vec<_>, _>>()?;
+    let allocator = cpp_name_parts(allocator).ok_or_else(|| unspelled(allocator))?;
     Ok(SpelledArguments {
         key,
         value,
         functors,
+        allocator,
     })
 }
 
@@ -380,8 +423,16 @@ fn destruction_checks(
 
 /// The standard library templates a bound map's functor or allocator can
 /// specialize besides `std::hash`, each of which C++ can destroy whatever it
-/// is specialized over. A map over any other is not bound.
-const STD_FUNCTION_OBJECTS: &[&str] = &["less", "equal_to", "allocator"];
+/// is specialized over. A held map over a specialization of any other
+/// template withholds its holder's `new`.
+const STD_FUNCTION_OBJECTS: &[&str] = &[
+    "less",
+    "greater",
+    "less_equal",
+    "greater_equal",
+    "equal_to",
+    "allocator",
+];
 
 /// Adds to `checks` what destroying the held `container` specialization
 /// `map`, spelled `spelling`, waits on beyond its key and mapped type: every
@@ -1221,6 +1272,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             enum_key: _,
             value_enum,
             mapped_class,
+            allocator_refusal,
         } => {
             let ordering = key_comparison(&key_cpp, container, operators, specializations);
             MapLookup::Typed {
@@ -1236,6 +1288,7 @@ pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
                 enum_key: Some(Box::new(spelled_as(copied, &key_cpp))),
                 value_enum,
                 mapped_class,
+                allocator_refusal,
             }
         }
         lookup => lookup,
@@ -1519,11 +1572,28 @@ mod tests {
         super::cpp_name_parts(ty).unwrap().1
     }
 
-    /// `std::map<K, V, C>`, with an allocator nothing reads.
+    /// `std::map<K, V, C>`, with `std::allocator` of its value type.
     fn map(key: &Type, value: &Type, comparator: &Type) -> Type {
+        map_with(key, value, comparator, &value_allocator(key, value))
+    }
+
+    fn map_with(key: &Type, value: &Type, comparator: &Type, allocator: &Type) -> Type {
+        parse_quote! { root::std::map<#key, #value, #comparator, #allocator> }
+    }
+
+    /// `std::allocator<std::pair<const K, V>>`, for a key which is no pointer.
+    fn value_allocator(key: &Type, value: &Type) -> Type {
+        let (key_ty, key_spelling) = super::cpp_name_parts(key).unwrap();
+        let constant = format!("const {key_spelling}");
+        let pair = format!("std::pair<{constant}, {}>", spelling(value));
+        let allocator = format!("std::allocator<{pair}>");
         parse_quote! {
-            root::std::map<#key, #value, #comparator,
-                __bindgen_marker_CppName<root::std::allocator<::std::os::raw::c_int>, "std::allocator<int>">>
+            __bindgen_marker_CppName<root::std::allocator<
+                __bindgen_marker_CppName<root::std::pair<
+                    __bindgen_marker_CppName<__bindgen_marker_Const<#key_ty>, #constant>,
+                    #value,
+                >, #pair>
+            >, #allocator>
         }
     }
 
@@ -1576,6 +1646,99 @@ mod tests {
         assert!(!string_key(int()));
         assert!(!string_key(
             parse_quote! { __bindgen_marker_CppName<bool, "bool"> }
+        ));
+    }
+
+    /// Only `std::allocator<std::pair<const Key, T>>` is the standard
+    /// allocator: any other is named.
+    #[test]
+    fn an_allocator_other_than_the_value_types_is_named() {
+        let user_allocator = |allocator: &Type| {
+            lookup_arguments(
+                &map_with(&int(), &string(), &less(&int()), allocator),
+                MapContainer::Ordered,
+            )
+            .unwrap()
+            .user_allocator
+        };
+        assert_eq!(user_allocator(&value_allocator(&int(), &string())), None);
+        let pool: Type = parse_quote! { __bindgen_marker_CppName<root::Pool, "Pool"> };
+        assert_eq!(user_allocator(&pool).as_deref(), Some("Pool"));
+        // `std::allocator` of another type, which C++ rebinds.
+        assert_eq!(
+            user_allocator(&allocator()).as_deref(),
+            Some("std::allocator<int>")
+        );
+        // The pair's key not `const`.
+        let pair = format!("std::pair<int, {}>", spelling(&string()));
+        let allocator_spelling = format!("std::allocator<{pair}>");
+        let string = string();
+        let mutable_key: Type = parse_quote! {
+            __bindgen_marker_CppName<root::std::allocator<
+                __bindgen_marker_CppName<root::std::pair<
+                    __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
+                    #string,
+                >, #pair>
+            >, #allocator_spelling>
+        };
+        assert_eq!(
+            user_allocator(&mutable_key).as_deref(),
+            Some(allocator_spelling.as_str())
+        );
+        // The pair's mapped type another.
+        assert!(user_allocator(&value_allocator(&int(), &int())).is_some());
+        let unordered_allocator = lookup_arguments(
+            &unordered_with(
+                &int(),
+                &int(),
+                &std_functor("hash", &int()),
+                &std_functor("equal_to", &int()),
+                &pool,
+            ),
+            MapContainer::Unordered,
+        )
+        .unwrap()
+        .user_allocator;
+        assert_eq!(unordered_allocator.as_deref(), Some("Pool"));
+    }
+
+    /// An allocator of the header's own withholds the methods inserting and
+    /// erasing, and only those.
+    #[test]
+    fn a_user_allocator_withholds_insertion_and_erase() {
+        let lookup = MapLookup::Typed {
+            key: Box::new(parse_quote! { ::std::os::raw::c_int }),
+            value: Box::new(parse_quote! { ::std::os::raw::c_int }),
+            value_class: None,
+            value_is_map: false,
+            value_cpp: "int".to_string(),
+            deps: Default::default(),
+            get_withheld: None,
+            string_key: false,
+            value_mut: MutableValue::Plain,
+            enum_key: None,
+            value_enum: None,
+            mapped_class: Box::new(MappedClass::Unstated),
+            allocator_refusal: Some(Box::new(MapLookupRefusal::UserAllocator(
+                "Pool".to_string(),
+            ))),
+        };
+        let safe = UnsafePolicy::AllFunctionsSafe;
+        let (get, iter) = lookup.operations(&safe);
+        assert!(get.is_ok() && iter.is_ok());
+        assert!(lookup.index_mut(&safe).is_ok());
+        let named = |refusal: MapLookupRefusal| {
+            assert!(matches!(&refusal, MapLookupRefusal::UserAllocator(a) if a == "Pool"));
+            assert!(refusal
+                .to_string()
+                .starts_with("the allocator `Pool` is not std::allocator of the map's value type"));
+        };
+        named(lookup.insertion(&safe).unwrap_err());
+        named(lookup.erase(&safe).unwrap_err());
+        // The wrapped-references policy's reason comes first.
+        assert!(matches!(
+            lookup.erase(&UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            Err(MapLookupRefusal::WrappedReferences(_))
         ));
     }
 
@@ -1729,6 +1892,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -1768,6 +1932,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(lookup.get_str(&safe).is_none());
@@ -1800,6 +1965,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
+            allocator_refusal: None,
         }
     }
 
@@ -2052,6 +2218,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
+            allocator_refusal: None,
         };
         assert!(matches!(
             insertion(&withheld),
@@ -2078,11 +2245,21 @@ mod tests {
         parse_quote! { __bindgen_marker_CppName<root::std::#template<#of>, #spelling> }
     }
 
-    /// `std::unordered_map<K, V, H, E>`, with an allocator nothing reads.
+    /// `std::unordered_map<K, V, H, E>`, with `std::allocator` of its value
+    /// type.
     fn unordered(key: &Type, value: &Type, hasher: &Type, equality: &Type) -> Type {
+        unordered_with(key, value, hasher, equality, &value_allocator(key, value))
+    }
+
+    fn unordered_with(
+        key: &Type,
+        value: &Type,
+        hasher: &Type,
+        equality: &Type,
+        allocator: &Type,
+    ) -> Type {
         parse_quote! {
-            root::std::unordered_map<#key, #value, #hasher, #equality,
-                __bindgen_marker_CppName<root::std::allocator<::std::os::raw::c_int>, "std::allocator<int>">>
+            root::std::unordered_map<#key, #value, #hasher, #equality, #allocator>
         }
     }
 
@@ -2586,6 +2763,7 @@ mod tests {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(mapped_class),
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         let destructible = lookup(MappedClass::Unstated);
@@ -2737,8 +2915,8 @@ mod tests {
             ordered_new(&int(), &by_long, &less(&int()), &allocator()),
             MapConstruction::Generated
         ));
-        // Specialization completion leaves a map over `std::greater` unbound;
-        // were one to reach here it would be refused, not guessed at.
+        // `std::greater`, as any standard ordering function object, C++ can
+        // destroy whatever it is specialized over.
         let greater: Type = parse_quote! {
             __bindgen_marker_CppName<root::std::greater<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::greater<int>">
         };
@@ -2746,10 +2924,10 @@ mod tests {
         let descending: Type = parse_quote! {
             __bindgen_marker_CppName<#descending, "std::map<int, int, std::greater<int>>">
         };
-        assert!(
-            refusal_text(ordered_new(&int(), &descending, &less(&int()), &allocator()))
-                .starts_with("destroying a `std::map<int, int, std::greater<int>>` destroys its comparator `std::greater<int>`")
-        );
+        assert!(matches!(
+            ordered_new(&int(), &descending, &less(&int()), &allocator()),
+            MapConstruction::Generated
+        ));
         let my_cmp: Type = parse_quote! {
             __bindgen_marker_CppName<root::MyCmp<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "MyCmp<int>">
         };
@@ -3044,6 +3222,7 @@ mod tests {
                 enum_key: None,
                 value_enum: None,
                 mapped_class: Box::new(MappedClass::Unstated),
+                allocator_refusal: None,
             }),
         }
     }
@@ -3478,6 +3657,7 @@ mod tests {
             enum_key: None,
             value_enum: Some(Box::new(colour_enum())),
             mapped_class: Box::new(MappedClass::Unstated),
+            allocator_refusal: None,
         };
         let safe = UnsafePolicy::AllFunctionsSafe;
         assert!(matches!(
@@ -3517,6 +3697,7 @@ mod tests {
                 enum_key: None,
                 value_enum: Some(Box::new(colour_enum())),
                 mapped_class: Box::new(MappedClass::Unstated),
+                allocator_refusal: None,
             }),
         };
         let settled = settle_key(unsettled, &enum_with(&[]));
