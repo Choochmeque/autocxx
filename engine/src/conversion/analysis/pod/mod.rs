@@ -240,7 +240,7 @@ pub(crate) fn pod_safe_types(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> 
 
 fn analyze_enum(
     name: ApiName,
-    item: crate::minisyn::ItemEnum,
+    item: crate::conversion::api::EnumDefinition,
     parse_callback_results: &ParseCallbackResults,
 ) -> Result<Box<dyn Iterator<Item = Api<PodPhase>>>, ConvertErrorWithContext> {
     check_for_fatal_attrs(parse_callback_results, &name.name)?;

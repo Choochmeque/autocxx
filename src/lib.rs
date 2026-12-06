@@ -899,9 +899,11 @@ macro_rules! throws {
 ///   `const char*` and `char*` mean the same here: either keeps a thrown
 ///   string literal as well as a thrown `char*`. `take_as::<CxxString>()`
 ///   gives the text of a thrown string of any kind the block registers.
-/// * A C++ enum, scoped or not, named like a class: the Rust enum autocxx
+/// * A C++ enum, scoped or not, named like a class: the type autocxx
 ///   generates for it, by value. Registering it generates it. A thrown value
-///   which is none of its enumerators is not handed over.
+///   which is none of its enumerators is handed over as it is, except for a
+///   native Rust enum (see [`enum_style`]) or an enum over `bool`, for which
+///   it is not handed over. An enum over `wchar_t` cannot be registered.
 /// * `bool`, `char`, the sized integer typedefs from `int8_t` to `uint64_t`,
 ///   `signed char`, `unsigned char`, `short`, `int`, `long`, `long long` and
 ///   their `unsigned` forms, `size_t`, `float` and `double`: the value, as
@@ -1028,7 +1030,8 @@ macro_rules! exception {
 /// * dereferencing the iterator yields a value or a proxy, such as
 ///   `std::vector<bool>`'s, rather than an lvalue reference;
 /// * the elements are `volatile`;
-/// * the elements are enums, or anything else besides a class or typedef
+/// * the elements are enums which keep the checks (see [`enum_style`]), or
+///   anything else besides a class or typedef
 ///   autocxx binds, `std::string`, `bool`, an integer type, `float` or
 ///   `double`;
 /// * the range or the element type is a protected or private member of a
@@ -1221,40 +1224,42 @@ macro_rules! returns_borrow_from {
 
 /// Chooses how a C++ `enum` is rendered in Rust.
 ///
-/// By default every C++ enum becomes a native Rust `enum`, which is ideal
-/// for enumerations whose values are a closed set. It is a poor fit for flag
-/// enums. Combining two enumerators in C++ yields an `int` - the operands are
-/// promoted, unless the enum overloads `operator|` - and converting that back
-/// to the enum type is ordinary practice: a C++ enum object may hold values no
-/// enumerator names. For an enum with a fixed underlying type, such as
-/// `enum Flags : int`, that is every value the type can represent; for one
-/// without, every value in the bit range its enumerators span. A Rust `enum`
-/// may not, since a value which is none of its variants is instant undefined
-/// behaviour. Use this directive to pick a representation that suits each
-/// enum.
+/// By default an enum is an integer newtype with an associated constant per
+/// enumerator, because a C++ enum object may hold values no enumerator names:
+/// combining two flags and converting the result back to the enum type is
+/// ordinary C++. `.0` is the value as the fixed-width integer of the
+/// underlying type's width and signedness as the C++ compiler sees it - `i32`
+/// for `enum E : int` - or `bool`, or for `char16_t`, `char32_t`, `char8_t`
+/// and `wchar_t` autocxx's wrapper of that type, such as [`c_char16_t`]. An
+/// unscoped enum with no fixed underlying type has no portable answer: MSVC
+/// gives it `int`, while gcc and clang give one whose enumerators are all
+/// non-negative `unsigned int`. The newtype is `Copy`, `Clone`, `PartialEq`,
+/// `Eq`, `Hash` and `Default`, so its constants also work as `match`
+/// patterns, beside a wildcard arm.
+///
+/// `E(raw)` builds any value. An enum with a fixed underlying type, which
+/// every scoped enum has, holds every value of that type; one without holds
+/// only the values in the bit range its enumerators span, and passing C++
+/// any other value is undefined behaviour in C++.
 ///
 /// The syntax is:
 /// `enum_style!(StyleName, "FirstEnum", "SecondEnum")`
 ///
 /// The styles are:
-/// * `BitfieldEnum` - an integer newtype whose variants are associated
-///   constants, plus the bitwise operators `&`, `|`, `^` and `!`. This is
+/// * `NewtypeEnum` - the newtype above. This is the default, so naming it
+///   changes nothing.
+/// * `BitfieldEnum` - the same newtype, plus `|`, `&`, `|=` and `&=`. This is
 ///   what you want for flags.
-/// * `NewtypeEnum` - the same newtype without the operators.
-///
-/// The integer either newtype wraps is the enum's underlying type as the C++
-/// compiler sees it, so `flags.0` is a `c_int` for `enum Flags : int` and a
-/// `c_uint` for `enum Flags : unsigned`. An unscoped enum with no fixed
-/// underlying type has no portable answer: the compiler picks, and it may
-/// pick differently from one target or set of flags to the next. On the
-/// targets autocxx tests, MSVC gives it `int`, while gcc and clang give one
-/// whose enumerators are all non-negative `unsigned int`. Name the underlying
-/// type in C++ if you intend to write `.0`'s type down.
-/// * `RustifiedEnum` - a native Rust `enum`. This is the default, so naming
-///   it is only useful for emphasis.
+/// * `RustifiedEnum` - a native Rust `enum`, which can be matched
+///   exhaustively and cast with `as`. Asking for it is a promise that C++
+///   only ever stores one of the enumerators: a Rust `enum` holding any other
+///   value is undefined behaviour. Values copied out of maps and exceptions
+///   are checked against the enumerators, and no reference to one is handed
+///   out of a container, a pair, a map or [`iterable`].
 /// * `RustifiedNonExhaustiveEnum` - a native Rust `enum` marked
 ///   `#[non_exhaustive]`, so that your `match`es must have a catch-all arm
-///   and adding a variant on the C++ side isn't a breaking change.
+///   and adding a variant on the C++ side isn't a breaking change. It makes
+///   the same promise.
 ///
 /// Name each enum exactly as you would in [`generate`] - so a namespaced enum
 /// is `"ns::Thing"`, and an enum nested inside a class is `"Outer_Inner"`,
@@ -1262,15 +1267,20 @@ macro_rules! returns_borrow_from {
 /// different styles to different enums. Asking for two different styles for
 /// the same enum is an error, as is anything that isn't a plain name.
 ///
-/// # `BitfieldEnum` and `NewtypeEnum` need [`generate_pod`]
+/// # Enums which keep the checks
 ///
-/// These two styles reach Rust as a `struct`, not an `enum`, and their
-/// variants are associated constants on it. autocxx only re-exports the
-/// generated type - constants and all - for types it holds by value, so
-/// those two styles must be requested with [`generate_pod`]. A plain
-/// [`generate`] gives you an opaque type with no constants on it, which is
-/// unlikely to be what you wanted. The two rustified styles work with
-/// either.
+/// Three kinds of newtype enum keep the checks a native Rust enum has. An
+/// enum over `bool` holds only `false` and `true`. An enum another
+/// `include_cpp!` block generates, taken here with [`extern_cpp_type`], is
+/// checked against its enumerators when copied out unless it is a
+/// `BitfieldEnum`, so a value which is none of them panics, and no reference
+/// to one is handed out, as this block cannot see the other block's type. An
+/// enum over `wchar_t`, whose width and signedness differ by target, is not
+/// copied out of maps or exceptions and no reference to one is handed out of
+/// a container.
+///
+/// A C++ variable named as a newtype enum in the same scope is not bound: the
+/// newtype's constructor holds that name in Rust.
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.
@@ -1306,9 +1316,10 @@ macro_rules! enum_style {
 /// Rust must not look inside it - so there would be nothing for a derive to
 /// work from, and asking is an error rather than a no-op.
 ///
-/// `Default` on an enum is refused too. Nothing makes one enumerator of a C++
-/// enum the default, and a derived `Default` on an enum with no variant marked
-/// `#[default]` does not compile.
+/// `Default` on a native Rust enum is refused too. Nothing makes one
+/// enumerator of a C++ enum the default, and a derived `Default` on an enum
+/// with no variant marked `#[default]` does not compile. A newtype enum (see
+/// [`enum_style`]) derives `Default` already, as the zero of its integer.
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.
@@ -1625,10 +1636,41 @@ unsafe impl cxx::ExternType for c_void {
 #[cfg(feature = "c-type-vectors")]
 mod c_type_vectors;
 
+/// The bitwise operators of a character type wrapper, which a
+/// [`BitfieldEnum`](enum_style) over that character type combines values with.
+macro_rules! character_bitwise_ops {
+    ($($ty:ident),*) => {$(
+        impl ::std::ops::BitOr for $ty {
+            type Output = Self;
+            fn bitor(self, other: Self) -> Self {
+                Self(self.0 | other.0)
+            }
+        }
+        impl ::std::ops::BitOrAssign for $ty {
+            fn bitor_assign(&mut self, other: Self) {
+                self.0 |= other.0;
+            }
+        }
+        impl ::std::ops::BitAnd for $ty {
+            type Output = Self;
+            fn bitand(self, other: Self) -> Self {
+                Self(self.0 & other.0)
+            }
+        }
+        impl ::std::ops::BitAndAssign for $ty {
+            fn bitand_assign(&mut self, other: Self) {
+                self.0 &= other.0;
+            }
+        }
+    )*};
+}
+
+character_bitwise_ops!(c_char16_t, c_wchar_t, c_char32_t, c_char8_t);
+
 /// A C++ `char16_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_char16_t(pub u16);
@@ -1746,7 +1788,7 @@ pub type wchar_t = i32;
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`]. That integer is
 /// [`wchar_t`], which is chosen per target.
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_wchar_t(pub wchar_t);
@@ -1781,7 +1823,7 @@ impl ::std::fmt::Display for c_wchar_t {
 /// A C++ `char32_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_char32_t(pub u32);
@@ -1816,7 +1858,7 @@ impl ::std::fmt::Display for c_char32_t {
 /// A C++20 `char8_t`. Like the other C type wrappers here, this is a
 /// transparent newtype over the Rust integer of the same width, so a value
 /// crosses between the two with `.0` or [`From`].
-#[derive(Debug, Eq, Copy, Clone, PartialEq, Hash)]
+#[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
 pub struct c_char8_t(pub u8);
@@ -1868,6 +1910,19 @@ mod ctype_tests {
         assert_eq!(c_char32_t(0x1F600).to_string(), "128512");
         assert_eq!(c_wchar_t(65).to_string(), "65");
         assert_eq!(format!("{:04}", c_wchar_t(7)), "0007");
+    }
+
+    #[test]
+    fn character_wrappers_combine_bitwise() {
+        assert_eq!(c_char16_t(0x41) | c_char16_t(0x2), c_char16_t(0x43));
+        assert_eq!(c_char8_t(0x6) & c_char8_t(0x3), c_char8_t(0x2));
+        let mut c = c_char32_t(0x10);
+        c |= c_char32_t(0x1);
+        c &= c_char32_t(0x11);
+        assert_eq!(c, c_char32_t(0x11));
+        let mut w = c_wchar_t(0x4);
+        w |= c_wchar_t(0x1);
+        assert_eq!(w & c_wchar_t(0x5), c_wchar_t(0x5));
     }
 
     #[test]
