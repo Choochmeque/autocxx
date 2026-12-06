@@ -304,8 +304,12 @@ Not supported yet, and refused with a note saying which part is the problem:
 * other templates over a function type, such as `std::packaged_task` or a
   `Callback<void(int)>` of your own;
 * a member of an overload set reached through a derived class, which is
-  reached through the base instead, and a Rust subclass's override of a
-  virtual method taking a `std::function`;
+  reached through the base instead;
+* a Rust subclass's override of a virtual method taking or returning a
+  `std::function`: the method stays
+  callable from Rust, a subclass leaves it to the superclass's own
+  implementation and a `subclass!` of a class declaring one pure virtual is
+  refused;
 * the `unsafe_references_wrapped` safety policy, under which a reference
   handed to a closure would arrive as a `CppRef` the closure could keep.
 

@@ -7721,6 +7721,16 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
         Some(ConvertErrorFromCpp::OverrideOfConversionOperator)
     } else if fun.is_call_operator {
         Some(ConvertErrorFromCpp::OverrideOfCallOperator)
+    } else if fun
+        .function_type_params
+        .iter()
+        .flatten()
+        .chain(&fun.function_type_return)
+        .any(|function_type| function_type.signature.is_closure_target())
+    {
+        // An override would receive or return the function value itself,
+        // which crosses only into and out of calls Rust makes.
+        Some(ConvertErrorFromCpp::OverrideWithFunctionType)
     } else {
         None
     }
