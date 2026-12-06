@@ -369,6 +369,12 @@ pub(crate) struct SubclassAnalysis {
     /// A virtual method of the superclass whose `_super` helper C++ cannot
     /// resolve, if there is one; the directive is refused.
     pub(crate) ambiguous_super_call: Option<AmbiguousSuperCall>,
+    /// Each pure virtual method of any class which no override can be
+    /// generated for, with the class declaring it: why a pure virtual the
+    /// superclass inherits unimplemented cannot be overridden either. See
+    /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
+    pub(crate) inherited_unoverridable_pure_virtuals:
+        Vec<(QualifiedName, UnoverridablePureVirtual)>,
 }
 
 /// A generated override of a pure virtual method.
@@ -581,6 +587,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// subclassed or not, and handed to each `subclass!` of one by
     /// [`Self::add_subclass_constructors`].
     unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
+    /// Every pure virtual method no override can be generated for, with the
+    /// class declaring it, for subclasses of classes inheriting one.
+    all_unoverridable_pure_virtuals: Vec<(QualifiedName, UnoverridablePureVirtual)>,
     /// By superclass, a virtual method whose `_super` helper C++ cannot
     /// resolve.
     ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
@@ -780,6 +789,7 @@ impl<'a> FnAnalyzer<'a> {
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
+            all_unoverridable_pure_virtuals: Vec::new(),
             ambiguous_super_calls: HashMap::new(),
             specialization_by_value: None,
             specialization_by_rvalue_reference: None,
@@ -1818,6 +1828,9 @@ impl<'a> FnAnalyzer<'a> {
                             .cloned(),
                         ambiguous_super_call: self.ambiguous_super_calls.get(&superclass).cloned(),
                         pure_virtual_overrides,
+                        inherited_unoverridable_pure_virtuals: self
+                            .all_unoverridable_pure_virtuals
+                            .clone(),
                     },
                     superclass,
                 })))
@@ -1890,12 +1903,15 @@ impl<'a> FnAnalyzer<'a> {
             Some(err),
         ) = (&analysis.kind, &override_refusal)
         {
+            let unoverridable = UnoverridablePureVirtual {
+                method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                err: err.clone(),
+            };
+            self.all_unoverridable_pure_virtuals
+                .push((sup.clone(), unoverridable.clone()));
             self.unoverridable_pure_virtuals
                 .entry(sup.clone())
-                .or_insert_with(|| UnoverridablePureVirtual {
-                    method: name.cpp_name().to_string_for_cpp_generation().to_string(),
-                    err: err.clone(),
-                });
+                .or_insert(unoverridable);
         }
         let subclass_source = match &analysis.kind {
             FnKind::Method {

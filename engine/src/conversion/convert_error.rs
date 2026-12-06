@@ -95,6 +95,8 @@ pub enum ConvertErrorFromCpp {
         function: String,
         class: String,
     },
+    #[error("It is declared by {0}, a base of the superclass, and autocxx generates a Rust subclass's overrides only for the virtual methods the superclass declares itself.")]
+    InheritedPureVirtual(String),
     #[error("This method takes or returns a std::function, and a Rust subclass cannot override a method which does: a closure or a function value crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
     OverrideWithFunctionType,
     #[error("Function {0} returns a reference, and a Rust subclass cannot override a method which does. The override is given the Rust object borrowed only for the duration of the call, so a reference into that object could not outlive the override which returned it.")]
