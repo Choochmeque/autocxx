@@ -6,7 +6,9 @@ You can:
 * Declare that Rust types should be available to C++ using [`extern_rust_type`](https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_type.html)
 * Make Rust functions available to C++ using [`extern_rust_function`](https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_function.html).
 * Allow Rust subclasses of C++ classes.
-* Pass a Rust closure where a C++ function takes a `std::function`.
+* Pass a Rust closure where a C++ function takes a `std::function`, or a Rust
+  function or a closure which captures nothing where it takes a function
+  pointer. See [callbacks](#callbacks).
 
 This latter option is most commonly used for implementing "listeners" or ["observers"](https://en.wikipedia.org/wiki/Observer_pattern), so is often in practice how C++ will call into Rust. More details below.
 
@@ -226,7 +228,26 @@ Older releases did not write that impl. If you filled the gap with an
 `impl Dinosaur_methods for Dinosaur` of your own, delete it when you upgrade:
 Rust rejects the two together with `E0119`, conflicting implementations.
 
-## Closures as `std::function`
+## Callbacks
+
+A C++ function which takes a callback takes it as a `std::function` or as a
+plain function pointer. Either is passed a Rust closure, through the same
+signature rules:
+
+| | `std::function<R(A...)>` | function pointer `R (*)(A...)` |
+|---|---|---|
+| Passed | a closure, `impl Fn(A...) -> R + Send + Sync + 'static` | the same, but it must capture nothing: a function or a non-capturing closure |
+| Second entry point, `name_fn` | a function value C++ made, by reference | an `Option<unsafe extern "C" fn(A...) -> R>`, `None` for null; always `unsafe` |
+| Arguments and return | as [below](#closures-as-stdfunction) | the same, but no plain `char` by value and, in this release, no references |
+| `noexcept` | refused | part of the type, and kept |
+| A closure returning a raw pointer | makes the call `unsafe` | makes the call `unsafe` |
+| A panic in the closure | aborts the process | aborts the process |
+| Overriding a virtual method taking one | no override; a pure virtual one refuses the subclass | the same |
+
+A function value cannot be passed where a function pointer is wanted: a
+`std::function` may hold state, and a function pointer has nowhere to keep it.
+
+### Closures as `std::function`
 
 A C++ function, method or constructor which takes a `std::function` by value
 or by `const` reference can be passed a Rust closure. Given
@@ -266,7 +287,8 @@ a `const` reference to one of those scalars or to a class these bindings
 include as `&T`, a `const std::string&` as `&CxxString` and a raw pointer as a
 raw pointer. An enum arrives as its newtype, by value or as `&E` for a `const`
 reference, whatever value C++ passes. The closure returns nothing, one of the
-scalars or an enum.
+scalars, an enum or a raw pointer; returning a raw pointer makes the call
+`unsafe`, as passing C++ one does.
 
 C++ owns the closure once it has it. It may copy the `std::function`, call
 the copies from several threads at once and destroy the last copy on any
@@ -300,8 +322,9 @@ Not supported yet, and refused with a note saying which part is the problem:
 * `char16_t`, `char32_t` and `wchar_t`, by value or by reference;
 * signatures taking a class by value, a non-`const` reference, an rvalue
   reference, another `std::function` or a class template specialization such
-  as a `std::set` (even one named with `concrete!`); returning a class, a reference or
-  anything but a scalar; C-variadic, `noexcept` and qualified function types;
+  as a `std::set` (even one named with `concrete!`); returning a class, a
+  reference or anything but a scalar, an enum or a raw pointer; C-variadic,
+  `noexcept` and qualified function types;
 * a `std::function` taken by non-`const` reference, by rvalue reference or
   through a pointer, returned by non-`const` reference or read as a field;
 * other templates over a function type, such as `std::packaged_task` or a
@@ -418,4 +441,117 @@ needs no annotations. A constructor gets no second entry point.
 A `const` reference to a typedef of a `std::function` which names the function
 value type of its signature, as above, is a reference to that type, so a
 function value is passed there as it is.
+
+### Function pointers
+
+A C++ function, method or constructor which takes a pointer to a function by
+value can be passed a Rust function or a closure which captures nothing. The
+pointer may be written out or named by a `typedef` or `using` alias, through
+any number of aliases.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+typedef int32_t (*Transform)(int32_t);
+inline int32_t apply(Transform t, int32_t v) { return t ? t(v) : -1; }
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("apply")
+}
+
+fn double(v: i32) -> i32 {
+    v * 2
+}
+
+unsafe extern "C" fn triple(v: i32) -> i32 {
+    v * 3
+}
+
+fn main() {
+    assert_eq!(ffi::apply(double, 21), 42);
+    assert_eq!(ffi::apply(|v| v + 1, 1), 2);
+    // The raw entry point: `None` reaches C++ as a null pointer.
+    assert_eq!(unsafe { ffi::apply_fn(Some(triple), 2) }, 6);
+    assert_eq!(unsafe { ffi::apply_fn(None, 2) }, -1);
+}
+}
+)
+```
+
+The parameter of the first entry point is `impl Fn(A...) -> R + Send + Sync +
+'static`, as for a `std::function`, with the same argument and return types,
+and the closure's type must also take up no memory. C++ receives the address
+of a function autocxx generates for the closure's type, which calls it; a
+plain function pointer has nowhere to keep anything the closure captured. A
+closure which captures something fails to compile with
+
+```text
+a C++ function pointer cannot carry captured state: pass a function, or a closure which captures nothing
+```
+
+Keep the state somewhere else - a `static`, or an object C++ passes the
+callback a pointer to - or take a `std::function` in C++ instead.
+
+The second entry point, `name_fn`, takes the type C++'s pointer has in Rust:
+an `Option<unsafe extern "C" fn(A...) -> R>`, with each scalar as the C type
+autocxx's raw bindings use (`std::os::raw::c_int`, `i32`) and each class and
+enum by its name in these bindings. A struct field holding a function pointer
+has that type too, so a callback C++ put in a struct can be handed back
+through it. It is named and numbered as the `_fn` entry point of a function
+taking a `std::function` is. A constructor gets only the first entry point.
+
+`name_fn` is an `unsafe fn` under every [`safety!`](safety.md) policy. That
+the signature matches says nothing about what the function does with any
+argument C++ may pass, on any thread, at any later time: where C++ keeps the
+pointer, the caller vouches for every call C++ makes through it. The first
+entry point follows the block's policy, as a closure passed as a
+`std::function` does: the closure is safe Rust which accepts every argument
+of its types, and `Send + Sync + 'static` covers C++ calling it later from
+any thread.
+
+Under either kind of callback, a closure which returns a raw pointer makes
+the call `unsafe`, the way passing C++ a raw pointer does: C++ goes on to
+use the pointer the closure returned.
+
+A panic in the closure cannot unwind into C++: the process aborts.
+
+What a function pointer's signature may have is what a closure passed as a
+`std::function` may have, plus `noexcept`, with these refused, each with a
+note saying which part is the problem:
+
+* plain `char` by value: whether it is signed is a compiler option Rust
+  cannot see, and the caller widens it to a register by that answer.
+  `signed char`, `unsigned char` and pointers to `char` are fine;
+* a reference, in this release;
+* another function pointer, or a pointer or array of them, anywhere in the
+  signature;
+* a C-variadic function type, and a calling convention other than the
+  target's default one;
+* everything refused for a `std::function`: a class by value, `long double`,
+  128-bit integers, `char16_t`, `char32_t`, `wchar_t` and an enum which
+  [keeps the checks](cpp_types.md#enums-which-keep-the-checks).
+
+The parameter itself is refused where it is a reference to a function,
+which a `None` could not be passed as, or a pointer to member function,
+which needs an object to call and is not a plain function pointer. A pointer
+or reference to a function pointer, or an array of them, is not a callback
+parameter and stays refused.
+
+The C++ side receives the pointer cast to the exact type the parameter
+declares, `noexcept` included, so a function overloaded on a function
+pointer, a `noexcept` one and a `std::function` binds each under its own name
+and each calls its own declaration.
+
+Rust hands C++ the pointer through a `void*`, which compiles only where a
+function pointer and a data pointer are the same size, and is checked to.
+That holds on the targets autocxx is tested on: Linux on x86-64, macOS on
+AArch64 and Windows on x86-64 with MSVC and with the GNU toolchain. Builds
+with pointer authentication (`arm64e`) or control-flow integrity
+instrumentation are not tested.
 
