@@ -587,6 +587,17 @@ enum Maps {
     Completed,
 }
 
+/// Whether an argument may be a specialization of a class template other
+/// than [`STD_TEMPLATES`]'.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Templates {
+    /// No: a key, a mapped type, or within either.
+    None,
+    /// One declared in a namespace, whose arguments are allowed in turn: a
+    /// map's comparator, hasher, key equality or allocator, or within one.
+    User,
+}
+
 /// Whether every element of a `container` specialization's tuple
 /// `arguments` is [`allowed`], a map's specialization `maps` allows only in
 /// the mapped type and the allocator.
@@ -612,7 +623,13 @@ fn allowed_map_arguments(
             } else {
                 Maps::None
             };
-            allowed(argument, None, unordered, maps, names)
+            // Past the key and the mapped type.
+            let templates = if index >= 2 {
+                Templates::User
+            } else {
+                Templates::None
+            };
+            allowed(argument, None, unordered, maps, templates, names)
         })
 }
 
@@ -676,6 +693,7 @@ fn allowed_arguments(
     within: Option<&str>,
     unordered: bool,
     maps: Maps,
+    templates: Templates,
     names: ReportedCppName,
 ) -> bool {
     let Type::Tuple(arguments) = arguments else {
@@ -685,7 +703,7 @@ fn allowed_arguments(
         && arguments
             .elems
             .iter()
-            .all(|argument| allowed(argument, within, unordered, maps, names))
+            .all(|argument| allowed(argument, within, unordered, maps, templates, names))
 }
 
 /// Whether the tuple element `argument`, `__bindgen_marker_CppName<T,
@@ -703,7 +721,9 @@ fn allowed_arguments(
 /// [`UNORDERED_STD_TEMPLATES`]' if `unordered`; `void`
 /// as `std::less`'s argument, or as `std::equal_to`'s if `unordered`; or a
 /// pointer to any but `void` and pointers, with `const` at either level; a
-/// map's specialization where `maps` allows one. bindgen marks only classes and enums it
+/// map's specialization where `maps` allows one; a specialization of a class
+/// template declared in a namespace, with arguments allowed in turn, where
+/// `templates` allows one. bindgen marks only classes and enums it
 /// found complete, declared in a named or global namespace, directly or as
 /// public members of classes which are not templates, and not hidden.
 fn allowed(
@@ -711,6 +731,7 @@ fn allowed(
     within: Option<&str>,
     unordered: bool,
     maps: Maps,
+    templates: Templates,
     names: ReportedCppName,
 ) -> bool {
     let Type::Path(argument) = argument else {
@@ -732,7 +753,7 @@ fn allowed(
     else {
         return false;
     };
-    expected_spelling(ty, within, unordered, maps, names)
+    expected_spelling(ty, within, unordered, maps, templates, names)
         .is_some_and(|expected| expected == spelling.value())
 }
 
@@ -754,6 +775,7 @@ fn expected_spelling(
     within: Option<&str>,
     unordered: bool,
     maps: Maps,
+    templates: Templates,
     names: ReportedCppName,
 ) -> Option<String> {
     match ty {
@@ -762,7 +784,9 @@ fn expected_spelling(
         }) => {
             let pointee = match &**elem {
                 Type::Ptr(_) => return None,
-                pointee => expected_spelling(pointee, None, unordered, Maps::None, names)?,
+                pointee => {
+                    expected_spelling(pointee, None, unordered, Maps::None, Templates::None, names)?
+                }
             };
             if pointee == "void" {
                 return None;
@@ -778,8 +802,14 @@ fn expected_spelling(
                 let (Some(GenericArgument::Type(inner)), None) = (args.next(), args.next()) else {
                     return None;
                 };
-                let inner_spelling =
-                    expected_spelling(inner, within, unordered, Maps::None, names)?;
+                let inner_spelling = expected_spelling(
+                    inner,
+                    within,
+                    unordered,
+                    Maps::None,
+                    Templates::None,
+                    names,
+                )?;
                 return Some(match inner {
                     Type::Ptr(_) => format!("{inner_spelling} const"),
                     _ => format!("const {inner_spelling}"),
@@ -798,7 +828,13 @@ fn expected_spelling(
                 ));
             }
             if let Some((written, arguments)) = marker_parts(typ) {
-                return std_specialization_spelling(written, arguments, unordered, maps, names);
+                return std_specialization_spelling(written, arguments, unordered, maps, names)
+                    .or_else(|| match templates {
+                        Templates::User => {
+                            user_specialization_spelling(written, arguments, unordered, names)
+                        }
+                        Templates::None => None,
+                    });
             }
             if typ.qself.is_some() {
                 return None;
@@ -926,12 +962,68 @@ fn std_specialization_spelling(
         _ => Maps::None,
     };
     if tuple.elems.len() != count
-        || !allowed_arguments(arguments, Some(name), unordered, maps, names)
+        || !allowed_arguments(
+            arguments,
+            Some(name),
+            unordered,
+            maps,
+            Templates::None,
+            names,
+        )
     {
         return None;
     }
     Some(format!(
         "std::{name}<{}>",
+        argument_spellings(arguments)?.join(", ")
+    ))
+}
+
+/// The spelling of the nested marker `written`, `arguments`, if it is a
+/// specialization of a class template declared directly in a named or the
+/// global namespace outside `std`, with arguments [`allowed`] in turn: the
+/// template's path, which a member template's flattened name does not match,
+/// and its arguments. `unordered` as for [`allowed`].
+fn user_specialization_spelling(
+    written: &Type,
+    arguments: &Type,
+    unordered: bool,
+    names: ReportedCppName,
+) -> Option<String> {
+    let Type::Path(written) = written else {
+        return None;
+    };
+    let segments: Vec<_> = written.path.segments.iter().collect();
+    let (last, enclosing) = segments.split_last()?;
+    if written.qself.is_some()
+        || enclosing.first().is_none_or(|first| first.ident != "root")
+        || enclosing.iter().any(|s| !s.arguments.is_empty())
+    {
+        return None;
+    }
+    let path: Vec<String> = segments[1..].iter().map(|s| s.ident.to_string()).collect();
+    let template = QualifiedName::from_type_path(written);
+    if path.first().is_none_or(|first| first == "std")
+        || RESERVED_NAMES.contains(&last.ident.to_string().as_str())
+        || known_types().is_known_type(&template)
+        || known_types().is_identity_template(&template)
+        || names(&template).is_some_and(|cpp| cpp.contains("::"))
+    {
+        return None;
+    }
+    if !allowed_arguments(
+        arguments,
+        None,
+        unordered,
+        Maps::None,
+        Templates::User,
+        names,
+    ) {
+        return None;
+    }
+    Some(format!(
+        "{}<{}>",
+        path.join("::"),
         argument_spellings(arguments)?.join(", ")
     ))
 }
@@ -1758,7 +1850,7 @@ mod tests {
     }
 
     /// The standard library's other ordering function objects are allowed as
-    /// a comparator, over the key or transparent; a user template is not.
+    /// a comparator, over the key or transparent.
     #[test]
     fn standard_ordering_functors_are_completed() {
         for template in ["greater", "less_equal", "greater_equal"] {
@@ -1773,10 +1865,6 @@ mod tests {
             "map",
             &[std_int_functor("not_equal_to", "int")]
         ));
-        let user = "__bindgen_marker_CppName<__bindgen_marker_Specialization<root::Desc, \
-             (__bindgen_marker_CppName<::std::os::raw::c_int, \"int\">,)>, \"Desc<int>\">"
-            .to_string();
-        assert!(!completed_map("map", &[user]));
     }
 
     /// `std::hash` and `std::equal_to` are allowed in a `std::unordered_map`'s
@@ -1786,5 +1874,111 @@ mod tests {
         assert!(!completed_map("map", &[std_int_functor("equal_to", "int")]));
         assert!(!completed_map("map", &[std_int_functor("hash", "int")]));
         assert!(completed_map("map", &[std_int_functor("less", "int")]));
+    }
+
+    /// `path<arguments>`, a specialization of a class template, spelled
+    /// `spelling`.
+    fn user_template(path: &str, arguments: &[&str], spelling: &str) -> String {
+        format!(
+            "__bindgen_marker_CppName<__bindgen_marker_Specialization<{path}, ({},)>, \"{spelling}\">",
+            arguments.join(", ")
+        )
+    }
+
+    /// A specialization of a class template declared in a namespace, over
+    /// arguments allowed in turn, may be a map's comparator, hasher, key
+    /// equality or allocator: with every argument spelled as clang spells it.
+    #[test]
+    fn user_template_functors_are_completed() {
+        let less = std_int_functor("less", "int");
+        let hash = std_int_functor("hash", "int");
+        let equal_to = std_int_functor("equal_to", "int");
+        assert!(completed_map(
+            "map",
+            &[user_template("root::Desc", &[INT], "Desc<int>")]
+        ));
+        assert!(completed_map(
+            "map",
+            &[user_template("root::ns::Desc", &[INT], "ns::Desc<int>")]
+        ));
+        // Written with the arguments bindgen keeps.
+        assert!(completed_map(
+            "map",
+            &[user_template(
+                "root::Desc<::std::os::raw::c_int>",
+                &[INT],
+                "Desc<int>"
+            )]
+        ));
+        assert!(completed_map(
+            "unordered_map",
+            &[
+                user_template("root::MyHash", &[INT], "MyHash<int>"),
+                user_template("root::MyEq", &[INT], "MyEq<int>"),
+            ]
+        ));
+        // Nested: a user template's and a standard functor's specialization
+        // as arguments.
+        let wrapped = user_template("root::Wrap", &[INT], "Wrap<int>");
+        assert!(completed_map(
+            "map",
+            &[user_template(
+                "root::Reverse",
+                &[&wrapped],
+                "Reverse<Wrap<int>>"
+            )]
+        ));
+        assert!(completed_map(
+            "map",
+            &[user_template(
+                "root::Reverse",
+                &[&less],
+                "Reverse<std::less<int>>"
+            )]
+        ));
+        assert!(completed_map(
+            "unordered_map",
+            &[
+                user_template("root::Salted", &[&hash], "Salted<std::hash<int>>"),
+                equal_to,
+            ]
+        ));
+    }
+
+    /// What the marker cannot vouch for stays refused: a spelling other than
+    /// the path's, as a member template's is; an argument which is no
+    /// spelled type; `void`; a template in `std` outside the list; a user
+    /// template as the key or the mapped type.
+    #[test]
+    fn other_template_functors_are_written_back() {
+        for functor in [
+            user_template("root::Outer_Desc", &[INT], "Outer::Desc<int>"),
+            user_template("root::Desc", &[INT], "Desc<long>"),
+            user_template("root::Desc", &[INT], "Other<int>"),
+            user_template("root::Desc", &["::std::os::raw::c_int"], "Desc<int>"),
+            user_template(
+                "root::Desc",
+                &["__bindgen_marker_CppName<::std::os::raw::c_void, \"void\">"],
+                "Desc<void>",
+            ),
+            user_template("root::std::function", &[INT], "std::function<int>"),
+        ] {
+            assert!(
+                !completed_map("map", std::slice::from_ref(&functor)),
+                "{functor}"
+            );
+        }
+        // As the key or the mapped type.
+        let wrapped = user_template("root::Wrap", &[INT], "Wrap<int>");
+        for (key, value) in [(wrapped.as_str(), INT), (INT, wrapped.as_str())] {
+            let map: syn::Type = syn::parse_str(&format!(
+                "__bindgen_marker_Specialization<root::std::map, ({key}, {value}, {}, {},)>",
+                std_int_functor("less", "int"),
+                user_template("root::Alloc", &[INT], "Alloc<int>"),
+            ))
+            .unwrap();
+            let text = analysed(taker(parse_quote! { *const #map }));
+            assert!(!text.contains("root :: std :: map <"), "{text}");
+        }
     }
 }

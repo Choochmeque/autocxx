@@ -423,7 +423,8 @@ fn destruction_checks(
 
 /// The standard library templates a bound map's functor or allocator can
 /// specialize besides `std::hash`, each of which C++ can destroy whatever it
-/// is specialized over. A map over any other is not bound.
+/// is specialized over. A held map over a specialization of any other
+/// template withholds its holder's `new`.
 const STD_FUNCTION_OBJECTS: &[&str] = &[
     "less",
     "greater",
