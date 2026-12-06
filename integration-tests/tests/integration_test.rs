@@ -2721,6 +2721,143 @@ fn test_enum_layout_mismatch_fails_the_build() {
     }
 }
 
+/// An enum over `wchar_t` binds in either style on every target, whatever
+/// `wchar_t`'s width and signedness there. A map does not copy a newtype one
+/// out, as no integer converts to `autocxx::c_wchar_t` on every target.
+#[test]
+fn test_enum_over_wchar_t_binds_in_either_style() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        enum nt_WideDefault : wchar_t { nt_wd_a = 1, nt_wd_b = 2 };
+        enum class nt_WideNew : wchar_t { A = 1, B = 2 };
+        inline int nt_wide_default_value(nt_WideDefault e) { return static_cast<int>(e); }
+        inline int nt_wide_new_value(nt_WideNew e) { return static_cast<int>(e); }
+        inline std::map<int32_t, nt_WideNew> nt_wide_map() {
+            return std::map<int32_t, nt_WideNew>{{1, nt_WideNew::B}};
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(
+            ffi::nt_wide_default_value(ffi::nt_WideDefault::nt_wd_b),
+            autocxx::c_int(2)
+        );
+        assert_eq!(ffi::nt_wide_new_value(ffi::nt_WideNew::B), autocxx::c_int(2));
+        assert!(ffi::nt_WideNew::A | ffi::nt_WideNew::B != ffi::nt_WideNew::A);
+        let _ = ffi::nt_wide_map();
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["nt_wide_default_value", "nt_wide_new_value", "nt_wide_map"],
+            &[],
+            Some(quote! { enum_style!(BitfieldEnum, "nt_WideNew") }),
+        ),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "the mapped type `nt_WideNew` is an enum which cannot be copied out: its underlying type is wchar_t, whose width and signedness differ by target".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A newtype enum over `char` reads its value at the signedness the C++
+/// compiler gives `char`, which `-funsigned-char` changes for C++ alone.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_enum_style_newtype_over_char_follows_unsigned_char() {
+    let hdr = indoc! {"
+        enum class nt_Byte : char { A = 'a' };
+        inline nt_Byte nt_byte_from(int v) { return static_cast<nt_Byte>(static_cast<char>(v)); }
+        enum nt_DefaultByte : char { nt_db_a = 'a' };
+        inline int nt_default_byte_value(nt_DefaultByte e) { return static_cast<int>(e); }
+    "};
+    let rs = quote! {
+        assert_eq!(i32::from(ffi::nt_byte_from(autocxx::c_int(255)).0), 255);
+        assert_eq!(
+            ffi::nt_default_byte_value(ffi::nt_DefaultByte::nt_db_a),
+            autocxx::c_int(97)
+        );
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["nt_byte_from", "nt_default_byte_value"],
+            &[],
+            Some(quote! { enum_style!(NewtypeEnum, "nt_Byte") }),
+        ),
+        make_clang_arg_adder(&["-funsigned-char"]),
+        None,
+        None,
+    );
+}
+
+/// A newtype enum whose underlying type is a typedef of `char16_t` has
+/// autocxx's `char16_t` wrapper as its field, constants included.
+#[test]
+fn test_enum_style_newtype_over_a_typedef_of_char16_t() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        typedef char16_t CodeUnit;
+        enum class nt_Unit : CodeUnit { A = 65 };
+        inline uint32_t nt_unit_value(nt_Unit e) { return static_cast<uint32_t>(e); }
+    "};
+    let rs = quote! {
+        assert_eq!(u16::from(ffi::nt_Unit::A.0), 65);
+        assert_eq!(ffi::nt_unit_value(ffi::nt_Unit::A), 65);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["nt_Unit", "CodeUnit", "nt_unit_value"],
+            &[],
+            Some(quote! { enum_style!(NewtypeEnum, "nt_Unit") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A bitfield enum over `char16_t` under a plain `generate!` combines its
+/// values with each of its operators.
+#[test]
+fn test_enum_style_bitfield_over_char16_t() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class nt_Bits : char16_t { One = 1, Two = 2 };
+        inline uint32_t nt_bits_value(nt_Bits e) { return static_cast<uint32_t>(e); }
+    "};
+    let rs = quote! {
+        let both = ffi::nt_Bits::One | ffi::nt_Bits::Two;
+        assert_eq!(ffi::nt_bits_value(both.clone()), 3);
+        assert_eq!(ffi::nt_bits_value(both.clone() & ffi::nt_Bits::Two), 2);
+        let mut bits = ffi::nt_Bits::One;
+        bits |= ffi::nt_Bits::Two;
+        bits &= ffi::nt_Bits::One;
+        assert_eq!(ffi::nt_bits_value(bits), 1);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["nt_bits_value"],
+            &[],
+            Some(quote! { enum_style!(BitfieldEnum, "nt_Bits") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
 /// An enum over a 128-bit integer is refused, naming the enum, in either
 /// style: Rust would read its values at another width.
 #[test]
