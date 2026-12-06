@@ -6307,6 +6307,7 @@ impl<'a> FnAnalyzer<'a> {
                         conversion_target: None,
                         is_call_operator: false,
                         default_calling_convention: true,
+                        defaulted_parameters: 0,
                     }),
                 )
             })
@@ -6624,6 +6625,7 @@ fn template_member_function(
         conversion_target: None,
         is_call_operator: false,
         default_calling_convention: true,
+        defaulted_parameters: 0,
         // A class may declare both qualifications of one name, and the shim
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),

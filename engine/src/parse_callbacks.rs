@@ -516,6 +516,7 @@ pub(crate) struct UnindexedParseCallbackResults {
     exception_specifications: HashMap<DiscoveredItemId, ExceptionSpecifications>,
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
+    default_arguments: HashMap<DiscoveredItemId, usize>,
     /// The methods bindgen generated for conversion functions, with what each
     /// converts to.
     conversion_function_methods: HashMap<DiscoveredItemId, ConversionTarget>,
@@ -896,6 +897,14 @@ impl ParseCallbackResults {
     pub(crate) fn is_explicit_object_member(&self, name: &QualifiedName) -> bool {
         self.id_by_name(name)
             .is_some_and(|id| self.results.explicit_object_members.contains(&id))
+    }
+
+    /// How many trailing parameters of a function bindgen generated have a
+    /// default argument.
+    pub(crate) fn defaulted_parameters(&self, name: &QualifiedName) -> usize {
+        self.id_by_name(name)
+            .and_then(|id| self.results.default_arguments.get(&id).copied())
+            .unwrap_or_default()
     }
 
     /// Whether C++ declared a member function `volatile`.
@@ -1385,6 +1394,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_volatile_member(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().volatile_members.insert(id);
+    }
+
+    fn denote_default_arguments(&self, id: DiscoveredItemId, count: usize) {
+        self.results
+            .borrow_mut()
+            .default_arguments
+            .insert(id, count);
     }
 
     fn denote_class_key(&self, id: DiscoveredItemId, class_key: ClassKey) {

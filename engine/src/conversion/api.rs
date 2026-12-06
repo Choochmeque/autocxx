@@ -1739,6 +1739,9 @@ pub(crate) struct FuncToConvert {
     /// Whether it has the target's default calling convention for its kind,
     /// which a pointer to it declared without one can hold.
     pub(crate) default_calling_convention: bool,
+    /// How many of its parameters, counting back from the last, have a
+    /// default argument.
+    pub(crate) defaulted_parameters: usize,
 }
 
 /// The type a conversion function converts to, as C++ spells it.

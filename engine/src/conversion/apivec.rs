@@ -384,6 +384,7 @@ mod tests {
                 conversion_target: None,
                 is_call_operator: false,
                 default_calling_convention: true,
+                defaulted_parameters: 0,
             }),
             analysis: (),
         }

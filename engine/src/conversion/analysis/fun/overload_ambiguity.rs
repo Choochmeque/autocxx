@@ -13,7 +13,10 @@
 //! does, leaves C++ overload resolution to pick the callee. Where a sibling
 //! differs only in taking a parameter by value instead of by reference, and
 //! both bind the argument passed, both bind it as an identity conversion and
-//! no tie-breaker applies ([over.ics.rank]), so the call is ambiguous. A private or deleted sibling counts: access and
+//! no tie-breaker applies ([over.ics.rank]), so the call is ambiguous. So it
+//! is where a sibling takes the same parameters followed by ones with default
+//! arguments: the call matches both with the same conversions, and nothing
+//! prefers the shorter. A private or deleted sibling counts: access and
 //! deletion are checked after resolution.
 //!
 //! A refusal needs every fact below to be definite; any other input is
@@ -22,8 +25,8 @@
 //! | Fact | Definite when |
 //! |---|---|
 //! | the call is emitted by name | an externally callable function whose wrapper body is a placement new or a call by name; a `_super` helper the analysis made for a method not itself refused |
-//! | same overload set | same namespace, owner and C++ name, or both constructors of one class, a using-declared import calling through its base resolving among the base's members; not an explicit object member function; same arity, every declared parameter converted and none added |
-//! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified, the object being an lvalue ([over.match.funcs], [over.call.func]); never two instance members, whose `volatile` is not reported |
+//! | same overload set | same namespace, owner and C++ name, or both constructors of one class, a using-declared import calling through its base resolving among the base's members; not an explicit object member function; same arity, or the sibling longer by parameters bindgen reports default arguments for; every declared parameter converted and none added |
+//! | receivers do not rank the pair | no receiver (free function, constructor), or one side static and the instance side not `&&`-qualified, the object being an lvalue ([over.match.funcs], [over.call.func]); two instance members only for a default-argument tie, with the same `const`, `volatile` and ref-qualifier |
 //! | parameter types are the same C++ type | equal converted spelling, with no `volatile` anywhere, any `std::array` marked and no `c_void`, which `void*` and `std::nullptr_t` share |
 //! | value category of the argument passed | read from the conversion; `autocxx_move_or_copy` only where the class has a callable `T(T&&)` and no `T(const T&&)` |
 //! | each side binds that argument | by value or `const&`: always; `&`, `&&`, `const&&`: only for a definite matching category |
@@ -42,7 +45,7 @@ use crate::{
                     CppFunctionBody, PointerCppConversion, TypeConversionPolicy, WholeCppConversion,
                 },
                 implicit_constructors::ItemsFound,
-                ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1, MethodKind,
+                ArgumentAnalysis, FnAnalysis, FnKind, FnPrePhase1, MethodKind, ReceiverMutability,
             },
             type_converter::{Annotated, TypeKind, UnwrittenVolatile},
         },
@@ -179,8 +182,12 @@ enum Argument {
 enum Receiver {
     /// A free function, a constructor or a static member.
     None,
-    /// An instance member, and whether it is `&&`-qualified.
-    Instance { rvalue_only: bool },
+    /// An instance member, whether it is `&&`-qualified, and the
+    /// qualifiers of its implicit object.
+    Instance {
+        rvalue_only: bool,
+        qualifiers: (Option<ReceiverMutability>, bool, CppRefQualifier),
+    },
 }
 
 /// The overload set a function belongs to.
@@ -199,6 +206,11 @@ struct Overload<'a> {
     calls_into: Option<OverloadKey>,
     receiver: Receiver,
     params: Vec<&'a ArgumentAnalysis>,
+    /// How many of `params`, counting back from the last, have a default
+    /// argument.
+    defaulted: usize,
+    /// The name it is bound under.
+    rust_name: &'a str,
 }
 
 fn overload<'a>(
@@ -232,6 +244,14 @@ fn overload<'a>(
     let receiver = if cpp_name.is_some() && has_object {
         Receiver::Instance {
             rvalue_only: matches!(fun.ref_qualifier, CppRefQualifier::RValue),
+            qualifiers: (
+                analysis
+                    .param_details
+                    .iter()
+                    .find_map(|p| p.self_type.as_ref().map(|(_, mutability)| *mutability)),
+                fun.is_volatile,
+                fun.ref_qualifier,
+            ),
         }
     } else {
         Receiver::None
@@ -260,6 +280,8 @@ fn overload<'a>(
         calls_into,
         receiver,
         params,
+        defaulted: fun.defaulted_parameters,
+        rust_name: &analysis.rust_name,
     })
 }
 
@@ -407,23 +429,50 @@ fn super_argument(param: &ArgumentAnalysis) -> Option<Argument> {
     }
 }
 
-/// The parameter of `this` at which `other` ties with it for a call passing
-/// `argument` of each parameter, where that is proven. Both are of one
-/// overload set.
+/// Why a call by name passing every parameter of one overload cannot select
+/// it from another.
+enum Tie {
+    /// The two take the parameter named by value and by reference.
+    ValueOrReference(String),
+    /// The other, bound under the name given, takes the same parameters
+    /// followed by this many with default arguments.
+    DefaultArguments { other: String, defaulted: usize },
+}
+
+/// How `other` ties with `this` for a call passing `argument` of each
+/// parameter of `this`, where that is proven. Both are of one overload set.
+///
+/// `other` may be longer, where every parameter past those of `this` has a
+/// default argument: the call then matches `other` too, with the same
+/// conversions, and no tie-breaker prefers the shorter.
 fn ambiguous_parameter(
     this: &Overload,
     other: &Overload,
     argument: &dyn Fn(&ArgumentAnalysis) -> Option<Argument>,
-) -> Option<String> {
-    if this.params.len() != other.params.len() {
+) -> Option<Tie> {
+    let omitted = other.params.len().checked_sub(this.params.len())?;
+    if omitted > other.defaulted {
         return None;
     }
     // Every generated call is made on an lvalue, if on an object at all.
     let receivers_tie = match (this.receiver, other.receiver) {
-        (Receiver::Instance { rvalue_only: true }, _) => false,
+        (
+            Receiver::Instance {
+                rvalue_only: true, ..
+            },
+            _,
+        ) => false,
         (Receiver::None | Receiver::Instance { .. }, Receiver::None) => true,
-        (Receiver::None, Receiver::Instance { rvalue_only }) => !rvalue_only,
-        (Receiver::Instance { .. }, Receiver::Instance { .. }) => false,
+        (Receiver::None, Receiver::Instance { rvalue_only, .. }) => !rvalue_only,
+        // Identically qualified, the implicit objects bind alike; this is
+        // asked only where a default argument ties the parameters.
+        (
+            Receiver::Instance { qualifiers, .. },
+            Receiver::Instance {
+                qualifiers: other_qualifiers,
+                ..
+            },
+        ) => omitted > 0 && qualifiers == other_qualifiers,
     };
     if !receivers_tie {
         return None;
@@ -448,7 +497,14 @@ fn ambiguous_parameter(
         }
         ambiguous_at.get_or_insert_with(|| mine.name.to_token_stream().to_string());
     }
-    ambiguous_at
+    match ambiguous_at {
+        _ if omitted > 0 => Some(Tie::DefaultArguments {
+            other: other.rust_name.to_string(),
+            defaulted: omitted,
+        }),
+        Some(parameter) => Some(Tie::ValueOrReference(parameter)),
+        None => None,
+    }
 }
 
 /// Whether some position of the set is declared by value in one member and
@@ -470,31 +526,55 @@ fn may_tie(members: &[&Overload]) -> bool {
     seen.values().any(|(value, reference)| *value && *reference)
 }
 
+/// Whether some member of the set has a default argument a call passing
+/// fewer parameters than it declares could leave out for another member.
+fn may_tie_through_defaults(members: &[&Overload]) -> bool {
+    members.iter().any(|member| {
+        member.defaulted > 0
+            && members.iter().any(|other| {
+                other.params.len() < member.params.len()
+                    && member.params.len() - other.params.len() <= member.defaulted
+            })
+    })
+}
+
 /// The refusal of `analysis`, which `ambiguous_parameter` cannot select.
-fn refusal(analysis: &FnAnalysis, parameter: String) -> ConvertErrorWithContext {
+fn refusal(analysis: &FnAnalysis, tie: Tie) -> ConvertErrorWithContext {
     let rust_name = make_ident(&analysis.rust_name);
+    let (constructor_err, call_err) = match tie {
+        Tie::ValueOrReference(parameter) => (
+            ConvertErrorFromCpp::AmbiguousConstructorOverload {
+                parameter: parameter.clone(),
+            },
+            ConvertErrorFromCpp::AmbiguousOverloadCall { parameter },
+        ),
+        Tie::DefaultArguments { other, defaulted } => (
+            ConvertErrorFromCpp::AmbiguousConstructorDefaultArguments {
+                other: other.clone(),
+                defaulted,
+            },
+            ConvertErrorFromCpp::AmbiguousCallDefaultArguments { other, defaulted },
+        ),
+    };
     match &analysis.kind {
         FnKind::Method {
             impl_for,
             method_kind: MethodKind::Constructor { .. },
         } => ConvertErrorWithContext(
-            ConvertErrorFromCpp::AmbiguousConstructorOverload { parameter },
+            constructor_err,
             Some(ErrorContext::new_for_method(
                 impl_for.get_final_ident(),
                 rust_name,
             )),
         ),
         FnKind::Method { impl_for, .. } => ConvertErrorWithContext(
-            ConvertErrorFromCpp::AmbiguousOverloadCall { parameter },
+            call_err,
             Some(ErrorContext::new_for_method(
                 impl_for.get_final_ident(),
                 rust_name,
             )),
         ),
-        _ => ConvertErrorWithContext(
-            ConvertErrorFromCpp::AmbiguousOverloadCall { parameter },
-            Some(ErrorContext::new_for_item(rust_name)),
-        ),
+        _ => ConvertErrorWithContext(call_err, Some(ErrorContext::new_for_item(rust_name))),
     }
 }
 
@@ -589,7 +669,7 @@ pub(crate) fn refuse_ambiguous_overloads(
             .iter()
             .filter_map(|i| overloads[*i].as_ref())
             .collect();
-        members.len() > 1 && may_tie(&members)
+        members.len() > 1 && (may_tie(&members) || may_tie_through_defaults(&members))
     });
     let ambiguous = |index: usize, argument: &dyn Fn(&ArgumentAnalysis) -> Option<Argument>| {
         let this = overloads[index].as_ref()?;
@@ -617,12 +697,23 @@ pub(crate) fn refuse_ambiguous_overloads(
                     .get(&name.name)
                     .is_some_and(|helpers| helpers.iter().any(|h| emitted.contains(h)));
                 if helper_emitted && !super_calls.contains_key(impl_for) {
-                    if let Some(parameter) = ambiguous(index, &super_argument) {
+                    if let Some(tie) = ambiguous(index, &super_argument) {
+                        let err = match tie {
+                            Tie::ValueOrReference(parameter) => {
+                                ConvertErrorFromCpp::AmbiguousOverloadCall { parameter }
+                            }
+                            Tie::DefaultArguments { other, defaulted } => {
+                                ConvertErrorFromCpp::AmbiguousCallDefaultArguments {
+                                    other,
+                                    defaulted,
+                                }
+                            }
+                        };
                         super_calls.insert(
                             impl_for.clone(),
                             AmbiguousSuperCall {
                                 method: name.cpp_name().to_string_for_cpp_generation().to_string(),
-                                err: ConvertErrorFromCpp::AmbiguousOverloadCall { parameter },
+                                err,
                             },
                         );
                     }

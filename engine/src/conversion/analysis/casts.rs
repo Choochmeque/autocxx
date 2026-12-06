@@ -126,6 +126,7 @@ fn create_cast(from: &QualifiedName, to: &QualifiedName, mutable: CastMutability
             conversion_target: None,
             is_call_operator: false,
             default_calling_convention: true,
+            defaulted_parameters: 0,
         }),
         analysis: (),
     }
