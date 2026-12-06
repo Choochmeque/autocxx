@@ -1831,8 +1831,10 @@ impl<'a> CppCodeGenerator<'a> {
                     let underlying_function_call = self
                         .original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation());
+                    // Qualified, so that argument-dependent lookup adds no
+                    // candidate whose signature does not compile.
                     (
-                        format!("{underlying_function_call}({arg_list})"),
+                        format!("::{underlying_function_call}({arg_list})"),
                         "".to_string(),
                         false,
                     )
