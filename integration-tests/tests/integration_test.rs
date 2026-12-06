@@ -2123,12 +2123,9 @@ fn test_enum_style_several_enums() {
 
 #[test]
 /// `NewtypeEnum` and `BitfieldEnum` reach Rust as a struct whose enumerators
-/// are associated constants, and autocxx only re-exports the generated type
-/// with those constants for types it holds by value. So a plain `generate!`
-/// gives an opaque type with nothing on it, and naming an enumerator fails to
-/// compile. This is documented in `enum_style!` and in the book; pin it here
-/// so the documentation can't quietly go stale.
-fn test_enum_style_newtype_needs_generate_pod() {
+/// are associated constants. autocxx binds it as an enum, so a plain
+/// `generate!` keeps the constants and passes the type by value.
+fn test_enum_style_newtype_under_plain_generate() {
     let hexathorpe = Token![#](Span::call_site());
     let rs = quote! {
         use autocxx::prelude::*;
@@ -2137,14 +2134,603 @@ fn test_enum_style_newtype_needs_generate_pod() {
             safety!(unsafe_ffi)
             enum_style!(NewtypeEnum, "Flags")
             generate!("Flags")
+            generate!("count_flags")
         }
 
         fn main() {
-            let _ = ffi::Flags::FLAG_A;
+            assert_eq!(ffi::Flags::FLAG_B.0, 0x4);
+            let both = ffi::Flags(ffi::Flags::FLAG_A.0 | ffi::Flags::FLAG_C.0);
+            assert_eq!(ffi::count_flags(both), 2);
         }
     };
-    do_run_test_manual("", flags_header(), rs, None, None)
-        .expect_err("a newtype enum behind generate! should not offer its enumerators");
+    do_run_test_manual("", flags_header(), rs, None, None).unwrap();
+}
+
+#[test]
+/// A bitfield enum under a plain `generate!` keeps its operators, and
+/// `derive!` may give it `Default`, the zero of its integer.
+fn test_enum_style_bitfield_under_plain_generate_derives_default() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            enum_style!(BitfieldEnum, "Flags")
+            derive!("Flags", "Default")
+            generate!("count_flags")
+        }
+
+        fn main() {
+            assert_eq!(ffi::Flags::default().0, 0);
+            assert_eq!(ffi::count_flags(ffi::Flags::default()), 0);
+            let both = ffi::Flags::FLAG_A | ffi::Flags::FLAG_B;
+            assert_eq!(ffi::count_flags(both), 2);
+        }
+    };
+    do_run_test_manual("", flags_header(), rs, None, None).unwrap();
+}
+
+/// Newtype enums over each kind of underlying type, with negative, duplicate
+/// and extreme enumerators, crossing by value both ways.
+#[test]
+fn test_enum_style_newtype_underlying_types() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class nt_Bool : bool { No = false, Yes = true };
+        enum class nt_Char : char { A = 'a', Z = 'z' };
+        enum class nt_Char16 : char16_t { A = 1, High = 0xfffe };
+        enum class nt_I64 : int64_t {
+            Min = -9223372036854775807LL - 1,
+            Max = 9223372036854775807LL
+        };
+        enum class nt_U64 : uint64_t { Top = 0xffffffffffffffffULL };
+        enum nt_Neg : int { nt_neg_a = -5, nt_neg_b = -1, nt_neg_alias = -5 };
+        inline bool nt_bool_value(nt_Bool e) { return static_cast<bool>(e); }
+        inline int nt_char_value(nt_Char e) { return static_cast<int>(static_cast<char>(e)); }
+        inline uint32_t nt_char16_value(nt_Char16 e) { return static_cast<uint32_t>(e); }
+        inline int64_t nt_i64_value(nt_I64 e) { return static_cast<int64_t>(e); }
+        inline nt_I64 nt_i64_from(int64_t v) { return static_cast<nt_I64>(v); }
+        inline uint64_t nt_u64_value(nt_U64 e) { return static_cast<uint64_t>(e); }
+        inline int nt_neg_value(nt_Neg e) { return static_cast<int>(e); }
+    "};
+    let rs = quote! {
+        assert!(ffi::nt_Bool::Yes.0);
+        assert!(ffi::nt_bool_value(ffi::nt_Bool::Yes));
+        assert!(!ffi::nt_bool_value(ffi::nt_Bool::No));
+        assert_eq!(ffi::nt_Char::Z.0 as u8, b'z');
+        assert_eq!(ffi::nt_char_value(ffi::nt_Char::A), autocxx::c_int(i32::from(b'a')));
+        assert_eq!(u16::from(ffi::nt_Char16::High.0), 0xfffe);
+        assert_eq!(ffi::nt_char16_value(ffi::nt_Char16::High), 0xfffe);
+        assert_eq!(ffi::nt_i64_value(ffi::nt_I64::Min), i64::MIN);
+        assert_eq!(ffi::nt_i64_value(ffi::nt_I64::Max), i64::MAX);
+        assert_eq!(ffi::nt_i64_from(42).0 as i64, 42);
+        assert_eq!(ffi::nt_i64_value(ffi::nt_i64_from(-7)), -7);
+        assert_eq!(ffi::nt_U64::Top.0 as u64, u64::MAX);
+        assert_eq!(ffi::nt_u64_value(ffi::nt_U64::Top), u64::MAX);
+        assert_eq!(ffi::nt_Neg::nt_neg_a.0 as i32, -5);
+        assert!(ffi::nt_Neg::nt_neg_alias == ffi::nt_Neg::nt_neg_a);
+        assert_eq!(ffi::nt_neg_value(ffi::nt_Neg::nt_neg_b), autocxx::c_int(-1));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "nt_bool_value",
+                "nt_char_value",
+                "nt_char16_value",
+                "nt_i64_value",
+                "nt_i64_from",
+                "nt_u64_value",
+                "nt_neg_value",
+            ],
+            &[],
+            Some(quote! {
+                enum_style!(
+                    NewtypeEnum,
+                    "nt_Bool",
+                    "nt_Char",
+                    "nt_Char16",
+                    "nt_I64",
+                    "nt_U64",
+                    "nt_Neg"
+                )
+            }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// An enum with no enumerators, an opaque one, one nested in a class and one
+/// reached through a typedef are each a newtype autocxx binds.
+#[test]
+fn test_enum_style_newtype_empty_opaque_nested_and_typedefd() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class nt_Empty : int {};
+        enum class nt_Opaque : uint16_t;
+        inline nt_Opaque nt_make_opaque(uint16_t v) { return static_cast<nt_Opaque>(v); }
+        inline uint16_t nt_opaque_value(nt_Opaque e) { return static_cast<uint16_t>(e); }
+        inline int nt_empty_value(nt_Empty e) { return static_cast<int>(e); }
+        struct nt_Holder {
+            enum nt_Inner : int { nt_inner_a = 3 };
+        };
+        inline int nt_inner_value(nt_Holder::nt_Inner e) { return static_cast<int>(e); }
+        enum class nt_Colour : int { Red, Green };
+        typedef nt_Colour nt_ColourAlias;
+        inline int nt_alias_value(nt_ColourAlias e) { return static_cast<int>(e); }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::nt_empty_value(ffi::nt_Empty(7)), autocxx::c_int(7));
+        assert_eq!(ffi::nt_opaque_value(ffi::nt_make_opaque(9)), 9);
+        assert_eq!(
+            ffi::nt_inner_value(ffi::nt_Holder_nt_Inner::nt_inner_a),
+            autocxx::c_int(3)
+        );
+        assert_eq!(ffi::nt_alias_value(ffi::nt_ColourAlias::Green), autocxx::c_int(1));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "nt_make_opaque",
+                "nt_opaque_value",
+                "nt_empty_value",
+                "nt_inner_value",
+                "nt_alias_value",
+            ],
+            &[],
+            Some(quote! {
+                enum_style!(
+                    NewtypeEnum,
+                    "nt_Empty",
+                    "nt_Opaque",
+                    "nt_Holder_nt_Inner",
+                    "nt_Colour"
+                )
+            }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// An anonymous enum bindgen makes a newtype - `enum_style!` reaches one by
+/// an enumerator's name - is left out as an anonymous Rust enum is, without
+/// disturbing the rest of the block.
+#[test]
+fn test_enum_style_newtype_anonymous_enum() {
+    let hdr = indoc! {"
+        enum { nt_anon_a = 3, nt_anon_b = 4 };
+        inline int nt_anon_sum() { return nt_anon_a + nt_anon_b; }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::nt_anon_sum(), autocxx::c_int(7));
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["nt_anon_sum"],
+            &[],
+            Some(quote! { enum_style!(NewtypeEnum, "nt_anon_a") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A newtype enum's enumerators hide an inherited member of the same name, as
+/// a Rust enum's variants do.
+#[test]
+fn test_enum_style_newtype_enumerator_hides_an_inherited_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class inh_Base {
+        public:
+            uint32_t foo() const { return 1; }
+        };
+        class inh_Derived : public inh_Base {
+        public:
+            enum inh_E : int { foo = 2 };
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let _d = ffi::inh_Derived::new().within_unique_ptr();
+        },
+        directives_from_lists(
+            &["inh_Derived"],
+            &[],
+            Some(quote! { enum_style!(NewtypeEnum, "inh_Derived_inh_E") }),
+        ),
+        None,
+        Some(Box::new(NoMethodNamed {
+            ty: "inh_Derived",
+            method: "foo",
+        })),
+        None,
+    );
+}
+
+/// A newtype enum is a static's type, a `std::array` element, a POD field
+/// and a class member with a by-value getter, as a Rust enum is.
+#[test]
+fn test_enum_style_newtype_in_statics_arrays_and_fields() {
+    let cxx = "extern const nt_Mode nt_current = nt_Mode::Busy;";
+    let hdr = indoc! {"
+        #include <array>
+        #include <cstdint>
+        enum class nt_Mode : int { Idle = 0, Busy = 1 };
+        extern const nt_Mode nt_current;
+        inline std::array<nt_Mode, 2> nt_modes() { return {{nt_Mode::Busy, nt_Mode::Idle}}; }
+        inline bool nt_starts_busy(std::array<nt_Mode, 2> a) { return a[0] == nt_Mode::Busy; }
+        struct nt_Pod {
+            nt_Mode mode;
+            uint32_t n;
+        };
+        inline int nt_pod_sum(nt_Pod p) { return static_cast<int>(p.mode) + static_cast<int>(p.n); }
+        class nt_Class {
+        public:
+            nt_Class() : mode(nt_Mode::Busy) {}
+            ~nt_Class() {}
+            nt_Mode mode;
+        };
+    "};
+    let rs = quote! {
+        assert!(unsafe { ffi::nt_current.clone() } == ffi::nt_Mode::Busy);
+        assert!(ffi::nt_starts_busy(ffi::nt_modes()));
+        let pod = ffi::nt_Pod { mode: ffi::nt_Mode::Busy, n: 5 };
+        assert_eq!(ffi::nt_pod_sum(pod), autocxx::c_int(6));
+        let class = ffi::nt_Class::new().within_unique_ptr();
+        assert!(class.mode() == ffi::nt_Mode::Busy);
+    };
+    run_test_ex(
+        cxx,
+        hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "nt_Mode",
+                "nt_current",
+                "nt_modes",
+                "nt_starts_busy",
+                "nt_pod_sum",
+                "nt_Class",
+            ],
+            &["nt_Pod"],
+            Some(quote! { enum_style!(NewtypeEnum, "nt_Mode") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `volatile` member of a newtype enum keeps its by-value getter.
+#[test]
+fn test_enum_style_newtype_volatile_member_keeps_its_getter() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum Mode : int { Idle = 0, Busy = 1 };
+        struct Dev {
+            Dev() : mode(Busy), plain(2) {}
+            volatile Mode mode;
+            uint32_t plain;
+        };
+    "};
+    let rs = quote! {
+        let dev = ffi::Dev::new().within_unique_ptr();
+        assert!(dev.mode() == ffi::Mode::Busy);
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["Dev", "Mode"],
+            &[],
+            Some(quote! { enum_style!(NewtypeEnum, "Mode") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A Rust subclass receives a newtype enum by value, including a value which
+/// is none of its enumerators.
+#[test]
+fn test_enum_style_newtype_subclass_argument() {
+    let hdr = indoc! {"
+        enum class nt_Mode : int { Idle = 0, Busy = 1 };
+        class nt_Observer {
+        public:
+            nt_Observer() {}
+            virtual int seen(nt_Mode m) const = 0;
+            virtual ~nt_Observer() {}
+        };
+        inline int nt_notify(const nt_Observer& o) {
+            return o.seen(nt_Mode::Busy) + o.seen(static_cast<nt_Mode>(40));
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { cpp_peer: Default::default() });
+            assert_eq!(ffi::nt_notify(obs.borrow().as_ref()), autocxx::c_int(41));
+        },
+        quote! {
+            generate!("nt_notify")
+            enum_style!(NewtypeEnum, "nt_Mode")
+            subclass!("nt_Observer", MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::nt_Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {}
+            impl nt_Observer_methods for MyObserver {
+                fn seen(&self, m: ffi::nt_Mode) -> autocxx::c_int {
+                    autocxx::c_int(m.0)
+                }
+            }
+        }),
+    );
+}
+
+/// A map copies a newtype enum out as it is: a value C++ stored which is none
+/// of its enumerators comes back rather than panicking, as a key and as a
+/// mapped value. One over `bool` is copied out and checked.
+#[test]
+fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        enum class nt_Colour : uint32_t { Red, Green };
+        enum class nt_Flag : bool { No = false, Yes = true };
+        inline std::map<int32_t, nt_Colour> nt_colours() {
+            return std::map<int32_t, nt_Colour>{{1, nt_Colour::Green}};
+        }
+        inline void nt_store_raw(std::map<int32_t, nt_Colour>& m, int32_t key, uint32_t value) {
+            m[key] = static_cast<nt_Colour>(value);
+        }
+        inline std::map<nt_Colour, int32_t> nt_keyed() {
+            return std::map<nt_Colour, int32_t>{{static_cast<nt_Colour>(9), 4}};
+        }
+        inline std::map<int32_t, nt_Flag> nt_flags() {
+            return std::map<int32_t, nt_Flag>{{1, nt_Flag::Yes}};
+        }
+    "};
+    let rs = quote! {
+        use autocxx::c_int;
+        let mut m = ffi::nt_colours();
+        assert!(m.get_copied(&c_int(1)) == Some(ffi::nt_Colour::Green));
+        ffi::nt_store_raw(m.pin_mut(), 2, 99);
+        assert!(m.get_copied(&c_int(2)) == Some(ffi::nt_Colour(99)));
+        let items: Vec<(i32, u32)> = m.iter().map(|(k, v)| (k.0, v.0)).collect();
+        assert_eq!(items, vec![(1, 1), (2, 99)]);
+        let keyed = ffi::nt_keyed();
+        let keys: Vec<(u32, i32)> = keyed.iter().map(|(k, v)| (k.0, v.0)).collect();
+        assert_eq!(keys, vec![(9, 4)]);
+        let flags = ffi::nt_flags();
+        assert!(flags.get_copied(&c_int(1)) == Some(ffi::nt_Flag::Yes));
+        assert!(flags.get_copied(&c_int(2)).is_none());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["nt_colours", "nt_store_raw", "nt_keyed", "nt_flags"],
+            &[],
+            Some(quote! { enum_style!(NewtypeEnum, "nt_Colour", "nt_Flag") }),
+        ),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "C++ hands over the stored value as its underlying integer, any value of which the enum holds.".to_string(),
+            "the mapped type `nt_Colour` is an enum; no reference to it is handed out: get_copied copies the value out".to_string(),
+            "the mapped type `nt_Flag` is an enum; no reference to it is handed out: get_copied copies the value out and checks it".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// A thrown newtype enum is handed over as it is, including a value which is
+/// none of its enumerators.
+#[test]
+fn test_enum_style_newtype_exception_value() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class nt_Kind : int16_t { First = 1, Second = 2 };
+        inline void nt_throw_kind(int16_t v) { throw static_cast<nt_Kind>(v); }
+    "};
+    let rs = quote! {
+        let mut e = ffi::nt_throw_kind(2).err().unwrap();
+        assert!(e.is::<ffi::nt_Kind>());
+        assert!(e.take_as::<ffi::nt_Kind>() == Some(ffi::nt_Kind::Second));
+        let mut e = ffi::nt_throw_kind(42).err().unwrap();
+        assert!(e.is::<ffi::nt_Kind>());
+        assert!(e.take_as::<ffi::nt_Kind>() == Some(ffi::nt_Kind(42)));
+        assert!(!e.is::<ffi::nt_Kind>());
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("nt_throw_kind")
+            throws!("nt_throw_kind")
+            exception!("nt_Kind")
+            enum_style!(NewtypeEnum, "nt_Kind")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+const NEWTYPE_IMPORT_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <map>
+    enum class E : uint32_t { A, B, C };
+    inline std::map<int32_t, E> valued() { return std::map<int32_t, E>{{1, E::B}}; }
+    inline void store_raw(std::map<int32_t, E>& m, int32_t key, uint32_t value) {
+        m[key] = static_cast<E>(value);
+    }
+"};
+
+/// A newtype enum another block generates is an enum in the block importing
+/// it too, where a map copies it out checked against its enumerators: the
+/// importing block cannot see the defining block's type.
+#[test]
+fn test_enum_style_newtype_imported_from_another_block() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            enum_style!(NewtypeEnum, "E")
+            generate!("valued")
+            generate!("store_raw")
+            extern_cpp_type!("E", crate::ffi::E)
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            enum_style!(NewtypeEnum, "E")
+            generate!("E")
+        }
+        fn main() {
+            use autocxx::c_int;
+            let mut valued = ffi2::valued();
+            assert!(valued.get_copied(&c_int(1)) == Some(ffi::E::B));
+            ffi2::store_raw(valued.pin_mut(), 9, 99);
+            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                valued.get_copied(&c_int(9));
+            }))
+            .expect_err("no panic");
+            assert_eq!(
+                payload.downcast_ref::<String>().unwrap(),
+                "C++ stored 99 in a `E`, which is not one of its enumerators"
+            );
+        }
+    };
+    do_run_test_manual("", NEWTYPE_IMPORT_HDR, rs, None, None).unwrap();
+}
+
+/// Two blocks giving an imported enum different styles do not build: the
+/// importing block copies it out as the shape its own style gives it, which
+/// the defining block's type is not.
+#[test]
+fn test_enum_style_mismatched_across_blocks_does_not_build() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("valued")
+            extern_cpp_type!("E", crate::ffi::E)
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            enum_style!(NewtypeEnum, "E")
+            generate!("E")
+        }
+        fn main() {
+            let _ = ffi2::valued();
+        }
+    };
+    do_run_test_manual("", NEWTYPE_IMPORT_HDR, rs, None, None)
+        .expect_err("an imported enum in another style should not build");
+}
+
+/// The C++ half of an enum's layout assertion fails the build where the
+/// compiler disagrees with what clang read: here clang reads a signed
+/// underlying type of the same width, and then a wider one.
+#[test]
+fn test_enum_layout_mismatch_fails_the_build() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #if defined(NT_BINDGEN_SIGNED)
+        enum class nt_Mode : int32_t { A = 1 };
+        #elif defined(NT_BINDGEN_WIDE)
+        enum class nt_Mode : uint64_t { A = 1 };
+        #else
+        enum class nt_Mode : uint32_t { A = 1 };
+        #endif
+        inline uint32_t nt_value(nt_Mode m) { return static_cast<uint32_t>(m); }
+    "};
+    for (define, style, expected) in [
+        (
+            "-DNT_BINDGEN_SIGNED",
+            quote! {},
+            "autocxx reads and writes values of nt_Mode as a signed 4-byte integer",
+        ),
+        (
+            "-DNT_BINDGEN_WIDE",
+            quote! { enum_style!(NewtypeEnum, "nt_Mode") },
+            "autocxx sized nt_Mode at 8 bytes",
+        ),
+    ] {
+        let err = do_run_test(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&["nt_value"], &[], Some(style)),
+            make_bindgen_only_clang_arg_adder(&[define]),
+            None,
+            None,
+            "unsafe_ffi",
+            None,
+        )
+        .expect_err("the C++ build should have failed");
+        let reported = format!("{err:?}");
+        assert!(matches!(err, TestError::CppBuild(_)), "{reported}");
+        assert!(
+            reported.contains(expected),
+            "wanted {expected:?} in {reported}"
+        );
+    }
+}
+
+/// An enum over a 128-bit integer is refused, naming the enum, in either
+/// style: Rust would read its values at another width.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_enum_with_a_128_bit_underlying_type_is_refused() {
+    let hdr = indoc! {"
+        enum class nt_Wide : __int128 { A = 1 };
+    "};
+    for style in [quote! {}, quote! { enum_style!(NewtypeEnum, "nt_Wide") }] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&["nt_Wide"], &[], Some(style)),
+            None,
+            &["The enum nt_Wide is not bound: its underlying type is 16 bytes wide"],
+        );
+    }
 }
 
 #[test]
@@ -9982,7 +10568,9 @@ fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
             "with the enum mapped value copied out of the map and checked, and the other as a reference into the map itself; `for (key, value) in &map` does the same.\\n\\nOne C++ allocation per call, for the cursor; each item is one call into C++. Items borrow the map, not the iterator, so they may outlive it;".to_string(),
         ]),
         Box::new(CppLineCount(&["inline bool ", "_autocxx_get_copied_0x"], 8)),
-        Box::new(CppLineCount(&["is_signed"], 0)),
+        // The map's own assertions are of width alone; signedness is each
+        // enum's layout assertion's.
+        Box::new(CppLineCount(&["is_signed", "_AutocxxConcrete::"], 0)),
         Box::new(CppLineCount(
             &[
                 "static_assert(sizeof(::std::underlying_type<",
