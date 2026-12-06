@@ -2081,6 +2081,39 @@ mod function_pointer_marker_tests {
 }
 
 #[cfg(test)]
+mod function_type_in_another_declaration_tests {
+    //! A function type written out in another function's declaration is read
+    //! from the type, not with that function's parameters.
+
+    use super::bindgen;
+
+    #[test]
+    fn returned_function_types_have_their_own_parameters() {
+        let rs = bindgen::builder()
+            .header_contents(
+                "test.hpp",
+                "struct S { int (*method())(int); virtual int (*virtual_method())(int); };
+                 int (*wider(int, int, int))(int);",
+            )
+            .clang_args(["-x", "c++", "-std=c++17"])
+            .formatter(bindgen::Formatter::None)
+            .use_specific_virtual_function_receiver(true)
+            .generate()
+            .expect("bindgen cannot parse the test header")
+            .to_string()
+            .replace(' ', "");
+        let returned = "->::std::option::Option<unsafeextern\"C\"fn(arg1:::std::os::raw::c_int)->::std::os::raw::c_int>";
+        for function in ["S_method", "S_virtual_method", "wider"] {
+            let start = rs
+                .find(&format!("pubfn{function}("))
+                .unwrap_or_else(|| panic!("no {function}: {rs}"));
+            let decl = &rs[start..start + rs[start..].find(';').unwrap()];
+            assert!(decl.contains(returned), "{decl}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod default_argument_tests {
     //! How many trailing parameters bindgen says have a default argument,
     //! for parameters whose types hold expressions of their own.
