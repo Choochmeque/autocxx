@@ -485,7 +485,9 @@ An instantiation with `begin` and `end` can also be walked from Rust: see
 ### Naming an instantiation: `concrete!`
 
 autocxx names each instantiation it binds after its C++ spelling:
-`Tea<Tapioca>` is `ffi::Tea_Tapioca_AutocxxConcrete`. A
+`Tea<Tapioca>` is `ffi::Tea_Tapioca_AutocxxConcrete`, and a reference among
+the arguments is written out, so `std::pair<A&, B&>` is
+`ffi::std_pair_A_ref_B_ref_AutocxxConcrete`. A
 [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
 directive gives one instantiation a name of your choosing:
 
