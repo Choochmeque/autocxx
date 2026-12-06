@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-d0409dc5.js";
+            window.path_to_searchindex_js = "searchindex-bf922203.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -977,9 +977,14 @@ the generated C++.</p>
 <p>Two <code>include_cpp!</code> blocks may bind the same map specialization, each owning
 it in a <code>UniquePtr</code> if it likes. Each block declares its own Rust type for it,
 so <code>ffi::Map</code> and <code>ffi2::Map</code> are distinct types, each with methods of its own.
-The same holds for any other instantiation and for a holder of one, as
+The same holds for any other instantiation and for a holder of one.</p>
+<p>To share one map type instead, name it with <code>concrete!</code> in one block and
+import it into the others with <code>extern_cpp_opaque_type!("std::map&lt;int, V&gt;", crate::ffi::Map)</code>. Every block then hands out <code>ffi::Map</code>, with the methods
+and the ownership support the defining block generates and no others, as
 <a href="cpp_types.html#in-several-include_cpp-blocks">Generic types</a> describes, along
-with what two blocks still cannot share.</p>
+with what two blocks still cannot share. A map the importing block binds may
+hold the imported map as its mapped type, and <code>get</code> hands it out as
+<code>ffi::Map</code>.</p>
 <p>A class generated in two blocks is another matter. Its smart-pointer support is
 then defined twice, which GNU ld, lld and the MSVC linker reject, as they reject
 one C++ function bound in two blocks. A map over a class generates the class in
