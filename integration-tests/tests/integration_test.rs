@@ -87371,3 +87371,123 @@ fn test_basic_string_view_char_is_string_view() {
         "A std::string_view would have to be handed to Rust here",
     );
 }
+
+/// A class which inherits a pure virtual taking a `std::function`
+/// unimplemented cannot be subclassed from Rust: the `subclass!` directive is
+/// refused with the reason, as for one the superclass declares itself.
+/// Among inherited overloads the one left unimplemented is named. A class
+/// whose intermediate base implements the virtual is subclassed as usual.
+#[test]
+fn test_subclass_of_a_class_inheriting_a_pure_virtual_taking_std_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        struct Base {
+            virtual ~Base() {}
+            virtual void receive(std::function<void(int)>) = 0;
+        };
+        struct Derived : Base {
+            Derived() {}
+            ~Derived() override {}
+        };
+        struct Overloads {
+            virtual ~Overloads() {}
+            virtual void take(std::function<void(int)>) = 0;
+            virtual void take(int) = 0;
+        };
+        struct TakesInt : Overloads {
+            TakesInt() {}
+            void take(int) override {}
+        };
+        struct Mid : Base {
+            void receive(std::function<void(int)> f) override { f(1); }
+        };
+        struct Implemented : Mid {
+            Implemented() {}
+            virtual uint32_t plain() const { return 2; }
+            uint32_t call_plain() const { return plain(); }
+        };
+    "};
+    for (superclass, method) in [("Derived", "receive"), ("TakesInt", "take")] {
+        let subclass = quote::format_ident!("Rust{}", superclass);
+        let methods = quote::format_ident!("{}_methods", superclass);
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! { subclass!(#superclass, #subclass) },
+            Some(quote! {
+                use autocxx::subclass::CppSubclass;
+                use ffi::#methods;
+                #[autocxx::subclass::subclass]
+                pub struct #subclass {}
+                impl #methods for #subclass {}
+            }),
+            &[
+                &format!("The 'subclass' directive for 'Rust{superclass}' cannot be obeyed"),
+                &format!("the pure virtual method {method},"),
+                "This method takes or returns a std::function",
+            ],
+        );
+    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = RustImplemented::new_rust_owned(RustImplemented {
+                cpp_peer: Default::default(),
+            });
+            assert_eq!(o.borrow().as_ref().call_plain(), 20);
+        },
+        quote! { subclass!("Implemented", RustImplemented) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Implemented_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustImplemented {}
+            impl Implemented_methods for RustImplemented {
+                fn plain(&self) -> u32 {
+                    20
+                }
+            }
+        }),
+    );
+}
+
+/// A class which inherits an ordinary pure virtual unimplemented cannot be
+/// subclassed from Rust either, which overrides only the virtuals the
+/// superclass declares: the directive is refused saying so.
+#[test]
+fn test_subclass_of_a_class_inheriting_a_pure_virtual_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct PBase {
+            virtual ~PBase() {}
+            virtual uint32_t plain() = 0;
+        };
+        struct PDerived : PBase {
+            PDerived() {}
+            ~PDerived() override {}
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { subclass!("PDerived", RustP) },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::PDerived_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustP {}
+            impl PDerived_methods for RustP {}
+        }),
+        &[
+            "The 'subclass' directive for 'RustP' cannot be obeyed",
+            "the pure virtual method plain,",
+            "It is declared by PBase, a base of the superclass",
+        ],
+    );
+}
