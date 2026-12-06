@@ -179,7 +179,7 @@ fn resolve(
                     ConvertErrorFromCpp::ExceptionEnumNotCopyable(request.to_string(), why)
                 }
                 MapLookupRefusal::UncopyableNewtypeEnum { why, .. } => {
-                    ConvertErrorFromCpp::ExceptionEnumNotCopyable(request.to_string(), why)
+                    ConvertErrorFromCpp::ExceptionEnumNotCopyable(request.to_string(), why.why())
                 }
                 _ => ConvertErrorFromCpp::ExceptionClassNotAClass(request.to_string()),
             }),

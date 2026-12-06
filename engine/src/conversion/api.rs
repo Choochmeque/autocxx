@@ -442,6 +442,26 @@ pub(crate) struct CopiedEnum {
     pub(crate) construction: EnumConstruction,
 }
 
+/// Why a newtype enum cannot be copied out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UncopyableNewtype {
+    WChar,
+    NoEnumerators,
+}
+
+impl UncopyableNewtype {
+    pub(crate) fn why(self) -> &'static str {
+        match self {
+            Self::WChar => {
+                "its underlying type is wchar_t, whose width and signedness differ by target"
+            }
+            Self::NoEnumerators => {
+                "its values are checked against its enumerators, and it has none"
+            }
+        }
+    }
+}
+
 /// How Rust builds a [`CopiedEnum`] from the integer C++ answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EnumConstruction {
@@ -1050,7 +1070,7 @@ pub(crate) enum MapLookupRefusal {
     UncopyableNewtypeEnum {
         role: &'static str,
         ty: String,
-        why: &'static str,
+        why: UncopyableNewtype,
     },
     ValueNotGenerated {
         value: String,
@@ -1238,7 +1258,8 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::UncopyableNewtypeEnum { role, ty, why } => write!(
                 f,
-                "the {role} `{ty}` is an enum which cannot be copied out: {why}"
+                "the {role} `{ty}` is an enum which cannot be copied out: {}",
+                why.why()
             ),
             Self::ValueNotGenerated { value, why } => {
                 write!(f, "the mapped type `{value}` has no autocxx binding: {why}")

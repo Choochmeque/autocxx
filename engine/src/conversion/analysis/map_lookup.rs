@@ -26,7 +26,7 @@ use crate::conversion::{
         Api, CopiedEnum, DestroyedFunctor, EnumConstruction, EnumDefinition, EnumRepr, EnumShape,
         FunctorRefusal, HolderSurface, ImportedDefinition, MapConstruction, MapConstructionChecks,
         MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue,
-        TypeKind,
+        TypeKind, UncopyableNewtype,
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
@@ -1212,15 +1212,12 @@ pub(crate) fn copied_enum(
                 ty: cpp.clone(),
                 why,
             };
-            let repr = definition.underlying.repr().ok_or_else(|| {
-                uncopyable(
-                    "its underlying type is wchar_t, whose width and signedness differ by target",
-                )
-            })?;
+            let repr = definition
+                .underlying
+                .repr()
+                .ok_or_else(|| uncopyable(UncopyableNewtype::WChar))?;
             if construction.is_checked() && enumerators.is_empty() {
-                return Err(uncopyable(
-                    "its values are checked against its enumerators, and it has none",
-                ));
+                return Err(uncopyable(UncopyableNewtype::NoEnumerators));
             }
             Ok(CopiedEnum {
                 cpp,
