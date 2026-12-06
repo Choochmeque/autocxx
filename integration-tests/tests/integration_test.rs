@@ -39847,25 +39847,214 @@ fn test_extern_cpp_type_namespace() {
     do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
-/// `extern_cpp_type!` naming a class template instantiation is refused with a
-/// message saying what the directive takes.
+/// `extern_cpp_opaque_type!` takes a class template instantiation as C++
+/// spells it, here one a block of another module names.
 #[test]
-fn test_extern_cpp_type_template_arguments_refused() {
+fn test_extern_cpp_opaque_type_takes_template_arguments() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct fx_Interval { T lo; T hi; };
+        inline const fx_Interval<int32_t>* fx_interval() { static const fx_Interval<int32_t> i{1, 4}; return &i; }
         inline int32_t fx_width(const fx_Interval<int32_t>& i) { return i.hi - i.lo; }
     "};
-    run_test_expect_fail_with_error_ex(
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        pub mod base {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                safety!(unsafe_ffi)
+                name!(ffi_base)
+                concrete!("fx_Interval<int32_t>", FxInterval)
+                generate!("fx_interval")
+            }
+            pub use ffi_base::*;
+        }
+        pub mod user {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                safety!(unsafe_ffi)
+                name!(ffi_user)
+                extern_cpp_opaque_type!("fx_Interval<int>", crate::base::FxInterval)
+                generate!("fx_width")
+            }
+            pub use ffi_user::*;
+        }
+        fn main() {
+            // SAFETY: a static which is never mutated.
+            let i: &base::FxInterval = unsafe { &*base::fx_interval() };
+            assert_eq!(user::fx_width(i), 3);
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// `extern_cpp_type!` takes an instantiation too, with what it promises for
+/// any type: a Rust type laid out as the C++ one is, which by-value returns
+/// are constructed into. A type of the user's own keeps that working.
+#[test]
+fn test_extern_cpp_type_instantiation_of_the_users_own_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Vec2 { T x; T y; };
+        inline fx_Vec2<double> fx_make() { return fx_Vec2<double>{1.5, 2.5}; }
+        inline double fx_y(const fx_Vec2<double>& v) { return v.y; }
+    "};
+    run_test_ex(
         "",
         hdr,
-        quote! {},
+        quote! {
+            let v = ffi::fx_make().within_box();
+            assert_eq!(v.x, 1.5);
+            assert_eq!(ffi::fx_y(&v), 2.5);
+        },
+        quote! {
+            generate!("fx_make")
+            generate!("fx_y")
+            extern_cpp_type!("fx_Vec2<double>", crate::FxVec2d)
+        },
+        None,
+        None,
+        Some(quote! {
+            #[repr(C)]
+            pub struct FxVec2d {
+                pub x: f64,
+                pub y: f64,
+            }
+
+            unsafe impl cxx::ExternType for FxVec2d {
+                type Id = cxx::type_id!("FxVec2d");
+                type Kind = cxx::kind::Trivial;
+            }
+        }),
+    );
+}
+
+/// Two typedefs of one instantiation, each taken by its own name as a type of
+/// the user's own: neither is matched to the instantiation, so each keeps its
+/// own Rust type, as before instantiations were matched at all.
+#[test]
+fn test_extern_cpp_type_two_typedefs_of_one_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Pair { T a; T b; };
+        typedef fx_Pair<int32_t> fx_Left;
+        typedef fx_Pair<int32_t> fx_Right;
+        inline int32_t fx_left_a(const fx_Left& p) { return p.a; }
+        inline int32_t fx_right_b(const fx_Right& p) { return p.b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let l = FxLeft { a: 1, b: 2 };
+            let r = FxRight { a: 3, b: 4 };
+            assert_eq!((ffi::fx_left_a(&l), ffi::fx_right_b(&r)), (1, 4));
+        },
+        quote! {
+            generate!("fx_left_a")
+            generate!("fx_right_b")
+            extern_cpp_type!("fx_Left", crate::FxLeft)
+            extern_cpp_type!("fx_Right", crate::FxRight)
+        },
+        None,
+        None,
+        Some(quote! {
+            #[repr(C)]
+            pub struct FxLeft {
+                pub a: i32,
+                pub b: i32,
+            }
+            unsafe impl cxx::ExternType for FxLeft {
+                type Id = cxx::type_id!("fx_Left");
+                type Kind = cxx::kind::Trivial;
+            }
+            #[repr(C)]
+            pub struct FxRight {
+                pub a: i32,
+                pub b: i32,
+            }
+            unsafe impl cxx::ExternType for FxRight {
+                type Id = cxx::type_id!("fx_Right");
+                type Kind = cxx::kind::Trivial;
+            }
+        }),
+    );
+}
+
+/// A `concrete!` directive and a typedef of the same instantiation taken by
+/// its own name: the typedef is the imported type and every other spelling
+/// of the instantiation is the directive's, as two types.
+#[test]
+fn test_concrete_directive_beside_an_imported_typedef_of_its_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Interval { T lo; T hi; };
+        typedef fx_Interval<int32_t> fx_Alias;
+        inline int32_t fx_width(const fx_Interval<int32_t>& i) { return i.hi - i.lo; }
+        inline int32_t fx_alias_width(const fx_Alias& i) { return i.hi - i.lo; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let alias = FxAlias { lo: 1, hi: 5 };
+            assert_eq!(ffi::fx_alias_width(&alias), 4);
+            let _ = |own: &ffi::Own| ffi::fx_width(own);
+        },
         quote! {
             generate!("fx_width")
-            extern_cpp_type!("fx_Interval<int32_t>", crate::fx_Interval_int32_t)
+            generate!("fx_alias_width")
+            concrete!("fx_Interval<int>", Own)
+            extern_cpp_type!("fx_Alias", crate::FxAlias)
         },
-        "extern_cpp_type!(\"fx_Interval<int32_t>\") names an instantiation of a class template",
+        None,
+        None,
+        Some(quote! {
+            #[repr(C)]
+            pub struct FxAlias {
+                pub lo: i32,
+                pub hi: i32,
+            }
+            unsafe impl cxx::ExternType for FxAlias {
+                type Id = cxx::type_id!("fx_Alias");
+                type Kind = cxx::kind::Trivial;
+            }
+        }),
     );
+}
+
+/// `extern_cpp_type!` of an instantiation another block names, whose Rust
+/// type is opaque and zero-sized, fails to compile pointing to
+/// `extern_cpp_opaque_type!`, rather than constructing a by-value return into
+/// storage too small for it.
+#[test]
+fn test_extern_cpp_type_of_an_opaque_instantiation_fails() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("std::set<Item>", ItemSet)
+            generate!("set_size")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("std::set<Item>", crate::ffi::ItemSet)
+            generate!("copy_set")
+        }
+        fn main() {}
+    };
+    match do_run_test_manual("", SHARED_SET, rs, None, None) {
+        Err(TestError::RsBuild(diagnostics)) => assert!(
+            diagnostics.contains("extern_cpp_type! promises that crate::ffi::ItemSet is laid out as the C++ type is, and it is zero-sized")
+                && diagnostics.contains("extern_cpp_opaque_type! imports"),
+            "{diagnostics}"
+        ),
+        other => panic!("expected a Rust build failure, got {other:?}"),
+    }
 }
 
 #[test]
@@ -77992,7 +78181,15 @@ fn test_std_containers_in_two_blocks() {
             let (typed_one, typed_two) = unsafe { (&*ffi::typed_one(), &*ffi2::typed_two()) };
             assert_eq!(values(typed_one.iter()), [1, 2]);
             assert_eq!(values(typed_two.iter()), [1, 2]);
+            // Importing the typedef leaves the block's own type for the
+            // instantiation, with its own methods.
+            let _: &ffi::ItemSet = typed_two;
+            let two: &ffi2::std_set_Item_std_less_Item_std_allocator_Item_AutocxxConcrete = two;
+            assert_eq!(two.len(), 2);
         }
+        trait Distinct {}
+        impl Distinct for ffi::ItemSet {}
+        impl Distinct for ffi2::std_set_Item_std_less_Item_std_allocator_Item_AutocxxConcrete {}
     };
     do_run_test_manual("", &hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
 }
@@ -82411,4 +82608,390 @@ fn test_concrete_names_in_inline_namespaces() {
         ))])),
         None,
     );
+}
+
+/// The header the tests of an instantiation one block names and another
+/// imports share: `std::set<Item>`, made, measured and copied.
+const SHARED_SET: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    #include <set>
+    struct Item {
+        explicit Item(int32_t v) : value(v) {}
+        bool operator<(const Item& other) const { return value < other.value; }
+        int32_t value;
+    };
+    inline std::set<Item> make_set() { return {Item(1), Item(2)}; }
+    inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+    inline uint32_t set_size_elsewhere(const std::set<Item, std::less<Item>>& s) {
+        return static_cast<uint32_t>(s.size());
+    }
+    inline std::unique_ptr<std::set<Item>> owned_set() {
+        return std::unique_ptr<std::set<Item>>(new std::set<Item>{Item(3)});
+    }
+    inline std::set<Item> copy_set(const std::set<Item>& s) { return s; }
+"};
+
+/// An instantiation one block names with `concrete!` and another imports
+/// with `extern_cpp_opaque_type!`, by any spelling: the second block's signatures
+/// take and return the first block's type, by reference, in a `UniquePtr` and
+/// by value, and nothing is defined twice.
+#[test]
+fn test_imported_instantiation_by_reference_and_owned() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("std::set<Item>", ItemSet)
+            generate!("Item")
+            generate!("make_set")
+            generate!("set_size")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Item", crate::ffi::Item)
+            extern_cpp_opaque_type!("std::set<Item, std::less<Item> >", crate::ffi::ItemSet)
+            generate!("set_size_elsewhere")
+            generate!("owned_set")
+            generate!("copy_set")
+        }
+        fn main() {
+            let made: cxx::UniquePtr<ffi::ItemSet> = ffi::make_set();
+            assert_eq!(ffi2::set_size_elsewhere(&made), 2);
+            let owned: cxx::UniquePtr<ffi::ItemSet> = ffi2::owned_set();
+            assert_eq!(ffi::set_size(&owned), 1);
+            let copied: cxx::UniquePtr<ffi::ItemSet> = ffi2::copy_set(&made);
+            assert_eq!(copied.len(), 2);
+        }
+    };
+    do_run_test_manual(
+        "",
+        SHARED_SET,
+        rs,
+        None,
+        Some(Box::new(NoBridgeSymbolTwice)),
+    )
+    .unwrap();
+}
+
+/// Where the block naming an instantiation makes no `UniquePtr` support for
+/// it, a block importing it cannot own one either: its by-value return fails
+/// to compile, saying that the type is not a `UniquePtrTarget`.
+#[test]
+fn test_imported_instantiation_owned_needs_the_defining_blocks_support() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            exclude_impls!()
+            concrete!("std::set<Item>", ItemSet)
+            generate!("set_size")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+            generate!("copy_set")
+        }
+        fn main() {}
+    };
+    match do_run_test_manual("", SHARED_SET, rs, None, None) {
+        Err(TestError::RsBuild(diagnostics)) => assert!(
+            diagnostics.contains("UniquePtrTarget") && diagnostics.contains("ItemSet"),
+            "{diagnostics}"
+        ),
+        other => panic!("expected a Rust build failure, got {other:?}"),
+    }
+}
+
+/// Three instantiations one block names and another imports, the importing
+/// block reaching them through a typedef, as an argument of a pair and of a
+/// map it binds itself, and as returns it hands to the defining block's
+/// methods.
+#[test]
+fn test_imported_instantiations_inside_other_instantiations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <set>
+        #include <utility>
+        struct Item {
+            explicit Item(int32_t v) : value(v) {}
+            bool operator<(const Item& other) const { return value < other.value; }
+            int32_t value;
+        };
+        template <typename T> struct Interval { T first; T last; };
+        using Span = Interval<int32_t>;
+        inline const Interval<int32_t>* the_interval() {
+            static const Interval<int32_t> i{2, 9};
+            return &i;
+        }
+        inline int32_t span_width(const Span& s) { return s.last - s.first; }
+        inline const std::set<Item>* the_set() {
+            static const std::set<Item> s{Item(1), Item(2), Item(3)};
+            return &s;
+        }
+        inline const std::map<int32_t, int32_t>* the_numbers() {
+            static const std::map<int32_t, int32_t> m{{1, 10}, {2, 20}};
+            return &m;
+        }
+        inline const std::pair<int32_t, std::set<Item>>* the_pair() {
+            static const std::pair<int32_t, std::set<Item>> p{7, {Item(4)}};
+            return &p;
+        }
+        inline const std::map<int32_t, std::map<int32_t, int32_t>>* map_of_numbers() {
+            static const std::map<int32_t, std::map<int32_t, int32_t>> m{{1, {{3, 30}}}};
+            return &m;
+        }
+        inline const std::map<int32_t, int32_t>* more_numbers() { return the_numbers(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("std::set<Item>", ItemSet)
+            concrete!("std::map<int32_t, int32_t>", Numbers)
+            concrete!("Interval<int32_t>", IntInterval)
+            generate!("Item")
+            generate!("the_interval")
+            generate!("the_set")
+            generate!("the_numbers")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Item", crate::ffi::Item)
+            extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+            extern_cpp_opaque_type!("std::map<int, int>", crate::ffi::Numbers)
+            extern_cpp_opaque_type!("Interval<int>", crate::ffi::IntInterval)
+            generate!("span_width")
+            generate!("the_pair")
+            generate!("map_of_numbers")
+            generate!("more_numbers")
+        }
+        fn main() {
+            // SAFETY: statics which are never mutated.
+            let (interval, pair, nested, numbers) = unsafe {
+                (&*ffi::the_interval(), &*ffi2::the_pair(), &*ffi2::map_of_numbers(), &*ffi2::more_numbers())
+            };
+            assert_eq!(ffi2::span_width(interval), 7);
+            let second: &ffi::ItemSet = pair.second();
+            assert_eq!((*pair.first(), second.len()), (c_int(7), 1));
+            let inner: &ffi::Numbers = nested.get(&c_int(1)).unwrap();
+            assert_eq!(inner.get(&c_int(3)), Some(&c_int(30)));
+            let numbers: &ffi::Numbers = numbers;
+            assert_eq!(numbers.get(&c_int(2)), Some(&c_int(20)));
+            assert_eq!(numbers.len(), 2);
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A header's typedef of the instantiation by the name a `concrete!`
+/// directive gives it: the defining block's type takes the typedef's place,
+/// and another block imports it by the instantiation's text, beside a
+/// `#[cxx::bridge]` of the user's own. Every spelling in the importing block,
+/// the typedef's included, is the one type.
+#[test]
+fn test_imported_instantiation_named_by_a_header_typedef() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Interval { T first; T last; };
+        typedef Interval<int32_t> IntInterval;
+        inline const IntInterval* interval() { static const IntInterval i{1, 4}; return &i; }
+        inline int32_t width_two(const Interval<int>& i) { return i.last - i.first; }
+        inline int32_t width_typedef(const IntInterval& i) { return i.last - i.first; }
+        inline int32_t width_manual(const Interval<int>& i) { return i.last - i.first; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    for text in ["Interval<int>", "Interval<int32_t>"] {
+        let rs = quote! {
+            use autocxx::prelude::*;
+            include_cpp! {
+                #hexathorpe include "input.h"
+                safety!(unsafe_ffi)
+                concrete!("Interval<int32_t>", IntInterval)
+                generate!("interval")
+            }
+            include_cpp! {
+                #hexathorpe include "input.h"
+                name!(ffi2)
+                safety!(unsafe_ffi)
+                extern_cpp_opaque_type!(#text, crate::ffi::IntInterval)
+                generate!("width_two")
+                generate!("width_typedef")
+            }
+            #[cxx::bridge]
+            mod manual {
+                unsafe extern "C++" {
+                    include!("autocxxgen_ffi.h");
+                    type IntInterval = crate::ffi::IntInterval;
+                    fn width_manual(i: &IntInterval) -> i32;
+                }
+            }
+            fn main() {
+                // SAFETY: a static which is never mutated.
+                let i: &ffi::IntInterval = unsafe { &*ffi::interval() };
+                assert_eq!(ffi2::width_two(i), 3);
+                assert_eq!(ffi2::width_typedef(i), 3);
+                assert_eq!(manual::width_manual(i), 3);
+            }
+        };
+        do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+    }
+}
+
+/// What an importing block refuses, each with an error naming the
+/// directives: one type imported and named, or imported twice; one name for
+/// two types, or one the headers or an iterator autocxx generates have; an
+/// instantiation autocxx cannot identify; and text which names no type.
+#[test]
+fn test_imported_instantiation_conflicts() {
+    let base = format!(
+        "{SHARED_SET}{}",
+        indoc! {"
+            struct Taken { int32_t x; };
+            inline int32_t taken(const Taken& t) { return t.x; }
+            typedef std::set<int32_t> HeaderInts;
+            inline uint32_t header_ints(const HeaderInts& s) { return static_cast<uint32_t>(s.size()); }
+            namespace lib {
+            inline namespace v1 { template <typename T> struct Bin { T one; }; }
+            }
+            template <typename T, int N> struct Fixed { T values[N]; };
+            inline int32_t bin_one(const lib::Bin<int32_t>& b) { return b.one; }
+        "}
+    );
+    let cases: Vec<(TokenStream, &str)> = vec![
+        (
+            quote! {
+                generate!("set_size")
+                concrete!("std::set<Item>", OwnSet)
+                extern_cpp_opaque_type!("std::set<Item, std::less<Item> >", crate::ffi::ItemSet)
+            },
+            "concrete!(\"std::set<Item>\", OwnSet) and extern_cpp_opaque_type!(\"std::set<Item, std::less<Item> >\", crate::ffi::ItemSet) name the same C++ type",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+                extern_cpp_type!("std::set<Item, std::less<Item> >", crate::other::OtherSet)
+            },
+            "name the same C++ type, which takes one name",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                concrete!("std::set<int>", ItemSet)
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+            },
+            "concrete!(\"std::set<int>\", ItemSet) and extern_cpp_opaque_type!(\"std::set<Item>\", crate::ffi::ItemSet) give the name ItemSet to two different C++ types",
+        ),
+        (
+            quote! {
+                generate!("taken")
+                generate!("set_size")
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::Taken)
+            },
+            "extern_cpp_opaque_type!(\"std::set<Item>\", crate::ffi::Taken) declares the type as Taken, which the headers this include_cpp! block includes give a class already",
+        ),
+        (
+            quote! {
+                generate!("header_ints")
+                generate!("set_size")
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::HeaderInts)
+            },
+            "declares the type as HeaderInts, which the headers this include_cpp! block includes give a typedef already",
+        ),
+        (
+            quote! {
+                generate!("header_ints")
+                generate!("set_size")
+                concrete!("std::set<int>", Ints)
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::Ints_autocxx_iterator)
+            },
+            "beside which autocxx generates Ints_autocxx_iterator, and extern_cpp_opaque_type!(\"std::set<Item>\", crate::ffi::Ints_autocxx_iterator) has that name already",
+        ),
+        (
+            quote! {
+                generate!("bin_one")
+                extern_cpp_type!("lib::Bin<int>", crate::ffi::IntBin)
+            },
+            "extern_cpp_type!(\"lib::Bin<int>\", crate::ffi::IntBin) names no instantiation autocxx can identify by its template and arguments",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_type!("Fixed<int, 2>", crate::ffi::Pair)
+            },
+            "extern_cpp_type!(\"Fixed<int, 2>\", crate::ffi::Pair) names no instantiation autocxx can identify",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_type!("std::vector<int>", crate::ffi::Ints)
+            },
+            "extern_cpp_type!(\"std::vector<int>\", crate::ffi::Ints) names no instantiation autocxx can identify",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_type!("Nowhere<int>", crate::ffi::Lost)
+            },
+            "extern_cpp_type!(\"Nowhere<int>\", crate::ffi::Lost) is not a type C++ can name",
+        ),
+    ];
+    for (directives, expected) in cases {
+        run_test_expect_fail_with_errors_ex("", &base, quote! {}, directives, None, &[expected]);
+    }
+}
+
+/// An imported instantiation's name is never one autocxx gives another
+/// instantiation in the importing block: that one takes another name, and
+/// the two stay two types.
+#[test]
+fn test_imported_instantiation_name_equal_to_a_generated_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Slot { T v; };
+        inline const Slot<int16_t>* short_box() { static const Slot<int16_t> b{2}; return &b; }
+        inline int32_t short_value(const Slot<int16_t>& b) { return b.v; }
+        inline const Slot<int32_t>* int_box() { static const Slot<int32_t> b{5}; return &b; }
+        inline int32_t int_value(const Slot<int32_t>& b) { return b.v; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("Slot<short>", Slot_int_AutocxxConcrete)
+            generate!("short_box")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_opaque_type!("Slot<int16_t>", crate::ffi::Slot_int_AutocxxConcrete)
+            generate!("short_value")
+            generate!("int_box")
+            generate!("int_value")
+        }
+        fn main() {
+            // SAFETY: statics which are never mutated.
+            let (s, i) = unsafe { (&*ffi::short_box(), &*ffi2::int_box()) };
+            let _: &ffi2::Slot_int_AutocxxConcrete = s;
+            assert_eq!((ffi2::short_value(s), ffi2::int_value(i)), (2, 5));
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
 }
