@@ -65785,6 +65785,50 @@ fn test_function_pointer_noexcept_return() {
     );
 }
 
+/// A returned function pointer's signature sees through aliases, and its
+/// exception specification is read as a parameter's is.
+#[test]
+fn test_function_pointer_returns_aliases_and_exception_specifications() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rx {
+        using Word = unsigned long;
+        using Callback = Word (*)(Word);
+        inline Word cpp_inc(Word w) { return w + 1; }
+        inline Callback obtain() { return &cpp_inc; }
+        inline int32_t cpp_one() noexcept { return 1; }
+        using Plain = int32_t (*)() noexcept;
+        using True = int32_t (*)() noexcept(true);
+        using False = int32_t (*)() noexcept(false);
+        inline Plain get_plain() { return &cpp_one; }
+        inline True get_true() { return &cpp_one; }
+        inline False get_false() { return &cpp_one; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let inc = ffi::rx::obtain().unwrap();
+            assert_eq!(unsafe { inc(autocxx::c_ulong(1).0) }, 2);
+            assert_eq!(unsafe { ffi::rx::get_plain().unwrap()() }, 1);
+            assert_eq!(unsafe { ffi::rx::get_true().unwrap()() }, 1);
+        },
+        directives_from_lists(&["rx::obtain", "rx::get_plain", "rx::get_true"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+    run_test_expect_fail_with_error_modified(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["rx::get_false"], &[], None),
+        make_cpp17_adder(),
+        "the function type's exception specification is a noexcept(expr)",
+    );
+}
+
 /// The shapes a returned function pointer is refused for.
 #[test]
 fn test_function_pointer_return_refusals() {
@@ -66065,6 +66109,121 @@ fn test_closure_returning_a_pointer() {
         directives_from_lists(&["null_from"], &[], None),
         None,
         &["call to unsafe function"],
+    );
+}
+
+/// An exception specification decides which overload a callback reaches:
+/// `noexcept` and an evaluated `noexcept(true)` are the non-throwing type,
+/// and a `noexcept(expr)` whose value autocxx cannot read is refused rather
+/// than guessed at.
+#[test]
+fn test_function_pointer_exception_specifications() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace ex {
+        inline int32_t pick(int32_t (*cb)() noexcept(false)) { return cb() + 100; }
+        inline int32_t pick(int32_t (*cb)() noexcept) { return cb() + 200; }
+        inline int32_t constant_true(int32_t (*cb)() noexcept(true)) { return cb(); }
+        inline int32_t evaluated(int32_t (*cb)() noexcept(sizeof(int) >= 2)) { return cb(); }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::ex::pick1(|| 1), 201);
+            assert_eq!(ffi::ex::constant_true(|| 3), 3);
+            assert_eq!(ffi::ex::evaluated(|| 4), 4);
+        },
+        directives_from_lists(
+            &["ex::pick", "ex::constant_true", "ex::evaluated"],
+            &[],
+            None,
+        ),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+    run_test_expect_fail_with_error_modified(
+        "",
+        hdr,
+        quote! {
+            ffi::ex::pick(|| 1);
+        },
+        directives_from_lists(&["ex::pick"], &[], None),
+        make_cpp17_adder(),
+        "expected function, found `pick`",
+    );
+}
+
+/// An alias in a callback's signature, through a chain of them, is what it
+/// names: a scalar, a pointer or an enum. The same holds for a
+/// `std::function`.
+#[test]
+fn test_callback_signatures_see_through_aliases() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace al {
+        enum class Level : uint8_t { Low, High };
+        using Word = unsigned long;
+        using Count = Word;
+        using Handle = Count*;
+        using Grade = Level;
+        using Callback = Count (*)(Word, Handle, Grade);
+        inline Count accept(Callback cb) {
+            Count c = 2;
+            return cb(5, &c, Level::High);
+        }
+        inline Count through_function(std::function<Count(Word, Grade)> f) { return f(6, Level::Low); }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let r = ffi::al::accept(|w, h, g| {
+                let extra = unsafe { *h };
+                if g == ffi::al::Level::High {
+                    autocxx::c_ulong(w.0 + extra.0)
+                } else {
+                    autocxx::c_ulong(0)
+                }
+            });
+            assert_eq!(r, autocxx::c_ulong(7));
+            assert_eq!(
+                ffi::al::through_function(|w, _| autocxx::c_ulong(w.0 + 1)),
+                autocxx::c_ulong(7)
+            );
+        },
+        &["al::accept", "al::through_function"],
+        &[],
+    );
+}
+
+/// A top-level `const` on a callback parameter is no part of its type.
+#[test]
+fn test_const_callback_parameters() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace cc {
+        typedef int32_t (*Transform)(int32_t);
+        inline int32_t written(int32_t (*const cb)(int32_t)) { return cb(1); }
+        inline int32_t through_typedef(const Transform cb) { return cb(2); }
+        inline int32_t function_value(const std::function<int32_t(int32_t)> f) { return f(3); }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::cc::written(|v| v * 10), 10);
+            assert_eq!(ffi::cc::through_typedef(|v| v * 10), 20);
+            assert_eq!(ffi::cc::function_value(|v| v * 10), 30);
+        },
+        &["cc::written", "cc::through_typedef", "cc::function_value"],
+        &[],
     );
 }
 

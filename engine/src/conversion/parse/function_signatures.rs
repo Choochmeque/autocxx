@@ -42,6 +42,7 @@ use crate::{
     },
     types::{strip_bindgen_original_suffix, Namespace, QualifiedName},
 };
+use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
 /// The markers' names.
@@ -232,6 +233,8 @@ pub(crate) enum SignatureTypeKind {
 pub(crate) enum UnsupportedSignature {
     CVariadic,
     Noexcept,
+    /// A `noexcept(expr)` whose value bindgen could not say.
+    ComputedNoexcept,
     /// The calling convention bindgen wrote, other than the default `C` one.
     CallingConvention(String),
     /// Plain `char` by value, which a function pointer cannot take or return:
@@ -258,6 +261,12 @@ impl Display for UnsupportedSignature {
         match self {
             Self::CVariadic => write!(f, "the function type is C-variadic"),
             Self::Noexcept => write!(f, "the function type is noexcept"),
+            Self::ComputedNoexcept => write!(
+                f,
+                "the function type's exception specification is a noexcept(expr) whose value \
+                 autocxx cannot read, so it cannot write the type exactly; spell it noexcept, \
+                 or leave it out"
+            ),
             Self::CallingConvention(abi) => write!(
                 f,
                 "the function type has the calling convention `{abi}`, not the default one"
@@ -588,8 +597,18 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Functi
         mods: Vec::new(),
         position: Vec::new(),
         found: Vec::new(),
+        functions: Vec::new(),
+        aliases: HashMap::new(),
     };
     strip.visit_item_mod_mut(module);
+    // Shaped once every alias is known: bindgen names an alias in a function
+    // type as it was written, and its target is what decides the part's kind.
+    for (found, (qualifiers, function)) in strip.found.iter_mut().zip(&strip.functions) {
+        let mut function = function.clone();
+        ResolveAliases(&strip.aliases).visit_type_mut(&mut function);
+        found.signature.shape =
+            shape_with_facts(qualifiers, &function, found.signature.pointer.as_ref());
+    }
     for found in &strip.found {
         log::info!("Function signature: {found}");
     }
@@ -609,22 +628,61 @@ struct MarkerParts {
 
 impl MarkerParts {
     fn signature(&self) -> FunctionSignature {
-        let shape = match (&self.pointer, &self.function) {
-            // bindgen may read a function type written out in a return type
-            // with the parameters of the function returning it, receiver and
-            // all.
-            (Some(pointer), Type::FnPtr(function))
-                if function.inputs.len() != pointer.cpp_params.len() =>
-            {
-                SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
-            }
-            _ => shape_of(&self.qualifiers, &self.function, self.pointer.is_some()),
-        };
         FunctionSignature {
             template: self.template.clone(),
-            shape,
+            shape: shape_with_facts(&self.qualifiers, &self.function, self.pointer.as_ref()),
             pointer: self.pointer.clone(),
         }
+    }
+}
+
+/// [`shape_of`], for a function pointer only where bindgen's function type
+/// has as many parameters as C++'s.
+fn shape_with_facts(
+    qualifiers: &str,
+    function: &Type,
+    pointer: Option<&FunctionPointerFacts>,
+) -> SignatureShape {
+    match (pointer, function) {
+        // bindgen may read a function type written out in a return type with
+        // the parameters of the function returning it, receiver and all.
+        (Some(pointer), Type::FnPtr(function))
+            if function.inputs.len() != pointer.cpp_params.len() =>
+        {
+            SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+        }
+        _ => shape_of(qualifiers, function, pointer.is_some()),
+    }
+}
+
+/// Replaces each alias bindgen declared, through any chain of them, by its
+/// target, leaving the markers inside alone: a function type names a part by
+/// the alias written, and only the target says what the part is.
+struct ResolveAliases<'a>(&'a HashMap<String, Type>);
+
+impl VisitMut for ResolveAliases<'_> {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if path_ident(ty).is_some_and(|name| name == MARKER || name == POINTER_MARKER) {
+            return;
+        }
+        // Bounded, as a chain of aliases bindgen declared is.
+        for _ in 0..64 {
+            let Type::Path(typ) = &*ty else { break };
+            if typ.qself.is_some() || typ.path.segments.iter().any(|s| !s.arguments.is_empty()) {
+                break;
+            }
+            let key = typ
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .join("::");
+            match self.0.get(&key) {
+                Some(target) => *ty = target.clone(),
+                None => break,
+            }
+        }
+        visit_mut::visit_type_mut(self, ty);
     }
 }
 
@@ -736,6 +794,10 @@ pub(crate) fn closure_referent(ty: &Type) -> Option<&Type> {
 
 /// How `ty`, a parameter or return type, holds a marker directly under it.
 fn passing_of(ty: &Type) -> Passing {
+    // A top-level `const` on a parameter is no part of its type.
+    if let Some(inner) = generic_argument(ty, "__bindgen_marker_Const") {
+        return passing_of(inner);
+    }
     if marker_parts(ty).is_some() {
         return Passing::Value;
     }
@@ -897,6 +959,9 @@ fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape 
     if words.contains(&"variadic") {
         return unsupported(CVariadic);
     }
+    if words.contains(&"noexcept(computed)") {
+        return unsupported(ComputedNoexcept);
+    }
     if words.contains(&"noexcept") && !pointer {
         return unsupported(Noexcept);
     }
@@ -986,6 +1051,11 @@ struct Strip {
     /// Where the visitor is, if at a position [`SignaturePosition`] names.
     position: Vec<SignaturePosition>,
     found: Vec<FoundSignature>,
+    /// Each marker's qualifiers and function type, beside it in `found`.
+    functions: Vec<(String, Type)>,
+    /// Each alias bindgen declared, by its path from `root`, and its target
+    /// with the markers taken off.
+    aliases: HashMap<String, Type>,
 }
 
 impl Strip {
@@ -1018,6 +1088,8 @@ impl VisitMut for Strip {
                 position,
                 signature: parts.signature(),
             });
+            self.functions
+                .push((parts.qualifiers.clone(), parts.function.clone()));
             *ty = parts.inner;
             // Whatever is inside is somewhere other than the position this
             // marker was at.
@@ -1068,6 +1140,50 @@ impl VisitMut for Strip {
             SignaturePosition::Other
         };
         self.with_position(position, |s| s.visit_type_mut(&mut t.ty));
+        if t.generics.params.is_empty() {
+            let path = self
+                .mods
+                .iter()
+                .skip_while(|m| *m != "root")
+                .cloned()
+                .chain(std::iter::once(t.ident.to_string()))
+                .join("::");
+            self.aliases.insert(path, (*t.ty).clone());
+        }
+    }
+
+    // bindgen renames an enum with a `use` rather than a `type`.
+    fn visit_item_use_mut(&mut self, u: &mut syn::ItemUse) {
+        let mut segments = Vec::new();
+        let mut tree = &u.tree;
+        let rename = loop {
+            match tree {
+                syn::UseTree::Path(path) => {
+                    segments.push(path.ident.to_string());
+                    tree = &path.tree;
+                }
+                syn::UseTree::Rename(rename) => {
+                    segments.push(rename.ident.to_string());
+                    break Some(rename.rename.to_string());
+                }
+                _ => break None,
+            }
+        };
+        let (Some(rename), Some(root)) = (rename, segments.iter().position(|s| s == "root")) else {
+            return;
+        };
+        let target = segments[root..].join("::");
+        let Ok(target) = syn::parse_str::<Type>(&target) else {
+            return;
+        };
+        let path = self
+            .mods
+            .iter()
+            .skip_while(|m| *m != "root")
+            .cloned()
+            .chain(std::iter::once(rename))
+            .join("::");
+        self.aliases.insert(path, target);
     }
 
     fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
@@ -1489,6 +1605,53 @@ mod tests {
         assert_eq!(
             reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
             CallingConvention("stdcall".into())
+        );
+    }
+
+    #[test]
+    fn aliases_and_top_level_const_are_seen_through() {
+        let (_, found) = read(parse_quote! {
+            mod bindgen { pub mod root {
+                pub type Word = ::std::os::raw::c_ulong;
+                pub type Count = root::Word;
+                pub use self::super::root::Level as Grade;
+                extern "C" {
+                    pub fn f(cb: __bindgen_marker_Const<__bindgen_marker_FunctionPointer<
+                        ::std::option::Option<unsafe extern "C" fn(arg1: root::Count)>,
+                        "pointer", "", "void (unsigned long)",
+                        unsafe extern "C" fn(arg1: root::Count, arg2: *mut root::Word, arg3: root::Grade),
+                        "Callback", "void", "unsigned long", "unsigned long *", "Level"
+                    >>);
+                }
+            } }
+        });
+        assert_eq!(
+            found[0].position,
+            SignaturePosition::Parameter {
+                function: "f".into(),
+                index: 0,
+                passing: Passing::Value
+            }
+        );
+        let SignatureShape::Supported { params, .. } = &found[0].signature.shape else {
+            panic!("{:?}", found[0].signature.shape)
+        };
+        assert_eq!(
+            params.iter().map(|p| p.kind).collect::<Vec<_>>(),
+            [
+                SignatureTypeKind::Scalar,
+                SignatureTypeKind::Pointer,
+                SignatureTypeKind::Named
+            ]
+        );
+        assert_eq!(params[2].ty.to_token_stream().to_string(), "root :: Level");
+    }
+
+    #[test]
+    fn computed_noexcept_is_refused() {
+        assert_eq!(
+            reason("noexcept(computed)", parse_quote!(unsafe extern "C" fn())),
+            UnsupportedSignature::ComputedNoexcept
         );
     }
 

@@ -289,7 +289,10 @@ include as `&T`, a `const std::string&` as `&CxxString` and a raw pointer as a
 raw pointer. An enum arrives as its newtype, by value or as `&E` for a `const`
 reference, whatever value C++ passes. The closure returns nothing, one of the
 scalars, an enum or a raw pointer; returning a raw pointer makes the call
-`unsafe`, as passing C++ one does.
+`unsafe`, as passing C++ one does. A `typedef` or `using` alias in the
+signature, through any chain of them, is the type it names. A top-level
+`const` on the `std::function` parameter itself, taken by value, changes
+nothing.
 
 C++ owns the closure once it has it. It may copy the `std::function`, call
 the copies from several threads at once and destroy the last copy on any
@@ -526,6 +529,9 @@ What a function pointer's signature may have is what a closure passed as a
 `std::function` may have, plus `noexcept`, with these refused, each with a
 note saying which part is the problem:
 
+* a `noexcept(expr)` autocxx cannot read the value of: any one before C++17,
+  and from C++17 one which evaluates to `false`, which cannot be told from
+  one before C++17. Write `noexcept`, or leave it out;
 * plain `char` by value: whether it is signed is a compiler option Rust
   cannot see, and the caller widens it to a register by that answer.
   `signed char`, `unsigned char` and pointers to `char` are fine;
