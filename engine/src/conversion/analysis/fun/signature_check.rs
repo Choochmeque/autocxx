@@ -224,6 +224,7 @@ const ATTRIBUTES_THE_CHECK_COMPILES_BESIDE: &[&str] = &[
     "const",
     "dllexport",
     "dllimport",
+    "final",
     "flatten",
     "format",
     "hot",
@@ -234,6 +235,7 @@ const ATTRIBUTES_THE_CHECK_COMPILES_BESIDE: &[&str] = &[
     "nonnull",
     "noreturn",
     "nothrow",
+    "override",
     "pure",
     "returns_nonnull",
     "unused",
@@ -321,10 +323,7 @@ impl FnAnalyzer<'_> {
                 if found.declarations != 1
                     || found.has_other_than_functions
                     || found.in_unnamed_namespace
-                    || !found
-                        .attributes
-                        .iter()
-                        .all(|attribute| leaves_the_address_alone(attribute))
+                    || !self.namespace_function_address_may_be_taken(ns, cpp_name)
                 {
                     return None;
                 }
@@ -361,6 +360,41 @@ impl FnAnalyzer<'_> {
             _ => return None,
         };
         Some(SignatureCheck { target, positions })
+    }
+
+    /// Whether C++ lets every function named `name` in `ns` have its address
+    /// taken, as far as `consteval` and the attributes on them and their
+    /// parameters say.
+    pub(super) fn namespace_function_address_may_be_taken(
+        &self,
+        ns: &Namespace,
+        name: &str,
+    ) -> bool {
+        let found = self.parse_callback_results.namespace_scope_name(ns, name);
+        !found.has_consteval
+            && found
+                .attributes
+                .iter()
+                .all(|attribute| leaves_the_address_alone(attribute))
+    }
+
+    /// Whether C++ lets every member function `class` declares under `name`
+    /// have its address taken, as far as `consteval` and the attributes on
+    /// them and their parameters say.
+    pub(super) fn member_function_address_may_be_taken(
+        &self,
+        class: &QualifiedName,
+        name: &str,
+    ) -> bool {
+        self.parse_callback_results
+            .member_address_facts(class, name)
+            .is_none_or(|facts| {
+                !facts.has_consteval
+                    && facts
+                        .attributes
+                        .iter()
+                        .all(|attribute| leaves_the_address_alone(attribute))
+            })
     }
 
     /// Whether `class`, or any class it derives from, has a member function
@@ -511,6 +545,7 @@ mod tests {
                 "const",
                 "dllexport",
                 "dllimport",
+                "final",
                 "flatten",
                 "format",
                 "hot",
@@ -521,6 +556,7 @@ mod tests {
                 "nonnull",
                 "noreturn",
                 "nothrow",
+                "override",
                 "pure",
                 "returns_nonnull",
                 "unused",
