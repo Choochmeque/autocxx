@@ -27,6 +27,7 @@ use std::fmt::{self, Display};
 
 use quote::ToTokens;
 use syn::{
+    parse_quote,
     visit_mut::{self, VisitMut},
     Expr, GenericArgument, ItemMod, Lit, PathArguments, ReturnType, Type, TypeFnPtr,
 };
@@ -385,7 +386,12 @@ pub(crate) struct ParamSignature {
 }
 
 /// Every marker found in one bindgen mod.
-pub(crate) struct FunctionSignatures(Vec<FoundSignature>);
+pub(crate) struct FunctionSignatures(
+    Vec<FoundSignature>,
+    /// Each field which is a pointer to data member, by namespace, class and
+    /// field.
+    Vec<(Namespace, String, String)>,
+);
 
 impl FunctionSignatures {
     /// Each function bindgen declared, with the signature each of its
@@ -489,6 +495,19 @@ impl FunctionSignatures {
             })
             .collect();
         (apis, named)
+    }
+
+    /// Whether field `field` of the class bindgen calls `class` in `ns` is a
+    /// pointer to data member, which bindgen wrote as the blob it now is.
+    pub(crate) fn is_data_member_pointer_field(
+        &self,
+        ns: &Namespace,
+        class: &str,
+        field: &str,
+    ) -> bool {
+        self.1
+            .iter()
+            .any(|(n, c, f)| n == ns && c == class && f == field)
     }
 
     /// The function pointer recorded at field `field` of the class bindgen
@@ -670,6 +689,7 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Functi
         found: Vec::new(),
         functions: Vec::new(),
         aliases: HashMap::new(),
+        data_member_fields: Vec::new(),
     };
     strip.visit_item_mod_mut(module);
     // Shaped once every alias is known: bindgen names an alias in a function
@@ -683,7 +703,7 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Functi
     for found in &strip.found {
         log::info!("Function signature: {found}");
     }
-    FunctionSignatures(strip.found)
+    FunctionSignatures(strip.found, strip.data_member_fields)
 }
 
 /// The parts of a marker: the type it stands for, the template and
@@ -1127,6 +1147,9 @@ struct Strip {
     /// Each alias bindgen declared, by its path from `root`, and its target
     /// with the markers taken off.
     aliases: HashMap<String, Type>,
+    /// Each field which is a pointer to data member, by namespace, class and
+    /// field.
+    data_member_fields: Vec<(Namespace, String, String)>,
 }
 
 impl Strip {
@@ -1146,8 +1169,27 @@ impl Strip {
     }
 }
 
+/// The marker bindgen puts on a pointer to data member, with the blob of its
+/// size and the type as written.
+const DATA_MEMBER_POINTER_MARKER: &str = "__bindgen_marker_DataMemberPointer";
+
+/// The blob a pointer to data member's marker carries, if `ty` is one.
+fn data_member_pointer_blob(ty: &Type) -> Option<&Type> {
+    if path_ident(ty).as_deref() != Some(DATA_MEMBER_POINTER_MARKER) {
+        return None;
+    }
+    generic_argument(ty, DATA_MEMBER_POINTER_MARKER)
+}
+
 impl VisitMut for Strip {
     fn visit_type_mut(&mut self, ty: &mut Type) {
+        // Kept, as the newtype the refusals look for, without the spelling
+        // only the marker's reader wanted.
+        if let Some(blob) = data_member_pointer_blob(ty) {
+            let blob = blob.clone();
+            *ty = parse_quote! { __bindgen_marker_DataMemberPointer<#blob> };
+            return;
+        }
         if let Some(parts) = marker_parts(ty) {
             let position = self
                 .position
@@ -1272,6 +1314,20 @@ impl VisitMut for Strip {
     fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
         let class = s.ident.to_string();
         for field in s.fields.iter_mut() {
+            // A field keeps the space it takes and nothing else.
+            if let Some(blob) = data_member_pointer_blob(
+                generic_argument(&field.ty, "__bindgen_marker_Const").unwrap_or(&field.ty),
+            ) {
+                field.ty = blob.clone();
+                field.attrs.push(parse_quote! {
+                    #[doc = "A C++ pointer to data member, an offset into an object, which autocxx does not bind. It keeps its place in the struct as bytes Rust does not interpret."]
+                });
+                if let Some(ident) = &field.ident {
+                    self.data_member_fields
+                        .push((self.ns(), class.clone(), ident.to_string()));
+                }
+                continue;
+            }
             let position = match &field.ident {
                 Some(ident) if passing_of(&field.ty) == Passing::Value => {
                     SignaturePosition::Field {

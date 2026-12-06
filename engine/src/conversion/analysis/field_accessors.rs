@@ -200,6 +200,20 @@ fn accessor_for(
         .find(|info| info.name.as_deref() == Some(name.as_str()))?;
     let api_name = first_free_name(self_ty, name, names_taken);
     names_taken.insert(api_name.clone());
+    if function_signatures.is_data_member_pointer_field(
+        self_ty.get_namespace(),
+        self_ty.get_final_item(),
+        name,
+    ) {
+        return Some(Api::IgnoredItem {
+            name: ApiName::new_from_qualified_name(api_name),
+            err: ConvertErrorFromCpp::DataMemberPointer,
+            ctx: Some(ErrorContext::new_for_method(
+                self_ty.get_final_ident(),
+                make_ident(name),
+            )),
+        });
+    }
     Some(match member_shape(field, field_info, types) {
         Ok(shape) => Api::Function {
             name: ApiName::new_from_qualified_name_and_cpp_name(

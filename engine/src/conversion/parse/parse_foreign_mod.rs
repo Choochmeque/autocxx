@@ -15,8 +15,8 @@ use crate::conversion::{
     convert_error::ConvertErrorWithContext,
     convert_error::ErrorContext,
     type_helpers::{
-        is_volatile_qualified, mentions_float128, mentions_long_double, mentions_nullptr,
-        strip_const_markers, unwrap_function_pointer,
+        is_volatile_qualified, mentions_data_member_pointer, mentions_float128,
+        mentions_long_double, mentions_nullptr, strip_const_markers, unwrap_function_pointer,
     },
 };
 use crate::minisyn::{minisynize_punctuated, minisynize_vec};
@@ -254,6 +254,9 @@ fn analyze_static(
     }
     if mentions_float128(ty) {
         return Err(ConvertErrorFromCpp::Float128);
+    }
+    if mentions_data_member_pointer(ty) {
+        return Err(ConvertErrorFromCpp::DataMemberPointer);
     }
     if mentions_nullptr(ty) {
         return Err(ConvertErrorFromCpp::NullPtr);
