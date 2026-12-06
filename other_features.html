@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-53391f4a.js";
+            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -432,11 +432,20 @@ do this:</p>
 assert_eq!(std::str::from_utf8(&amp;ffi::BOB).unwrap().trim_end_matches(char::from(0)), "Hello");
 </code></pre>
 <h2 id="stdfunction"><a class="header" href="#stdfunction"><code>std::function</code></a></h2>
-<p><code>bindgen</code> has no way to describe a <code>std::function</code> in Rust, and <code>cxx</code> cannot
-bind one either; its function support stops at
-<a href="https://cxx.rs/binding/fn.html">function pointers</a>. <code>autocxx</code> therefore
-generates nothing which takes or returns one. Only the members which mention
-<code>std::function</code> are lost: the rest of the enclosing class is generated as usual.</p>
+<p>A function, method or constructor taking a <code>std::function</code> by value or by
+<code>const</code> reference is bound, and Rust passes it a closure, as long as the
+signature is one of those described under
+<a href="rust_calls.html#closures-as-stdfunction">closures as <code>std::function</code></a>. A
+<code>std::function</code> returned by value or by <code>const</code> reference with such a
+signature reaches Rust as a type Rust can call and hand back to C++: see
+<a href="rust_calls.html#calling-a-stdfunction-from-rust">calling a <code>std::function</code> from Rust</a>.</p>
+<p><code>bindgen</code> has no way to describe a <code>std::function</code> in Rust and <code>cxx</code> cannot
+bind one; its function support stops at
+<a href="https://cxx.rs/binding/fn.html">function pointers</a>. So nothing else which
+takes or returns one is generated: not one taken by non-<code>const</code> or rvalue
+reference or through a pointer, nor one returned by non-<code>const</code> reference,
+nor one whose signature is beyond what a closure can take. Only those members
+are lost; the rest of the enclosing class is generated as usual.</p>
 <p>A shim which takes a plain C function pointer does not help either: <code>cxx</code> has
 no function pointer type, so <code>autocxx</code> has nothing to declare to it, and a
 function with one in its signature is refused saying so. A <em>struct field</em> of
@@ -445,8 +454,8 @@ whose layout <code>autocxx</code> copies rather than a type crossing the languag
 boundary, so a struct holding one can even be POD, and Rust can put one of its
 own <code>extern "C"</code> functions there for C++ to call. It is passing or returning
 one that has nowhere to go.</p>
-<p>To have C++ call into Rust without that, either subclass a C++ observer class
-from Rust or hand C++ a named Rust function; both are described under
+<p>For anything a closure cannot cover, either subclass a C++ observer class from
+Rust or hand C++ a named Rust function; both are described under
 <a href="rust_calls.html">callbacks into Rust</a>.</p>
 <p>The explanation reaches you through the doc comment of the stub standing in for
 whatever could not be generated, whichever standard library you build against,
