@@ -87972,10 +87972,14 @@ fn test_value_of_class_with_private_destructor() {
 fn test_subclass_of_virtual_taking_class_with_private_destructor() {
     let hdr = indoc! {"
         #include <cstdint>
+        struct Taker;
         class Sealed {
         public:
             Sealed() {}
         private:
+            // Where the callee destroys its by-value parameters, as with
+            // MSVC, Taker::consume needs the destructor to be defined at all.
+            friend struct Taker;
             ~Sealed() {}
         };
         struct Consumer {
