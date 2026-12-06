@@ -1396,6 +1396,23 @@ mod tests {
             .is_none());
     }
 
+    /// bindgen gives a function type a method returns the method's
+    /// receiver; the marker's own parameter count says it was misread.
+    #[test]
+    fn misread_function_pointer_parameters_are_refused() {
+        let ty: Type = parse_quote! {
+            __bindgen_marker_FunctionPointer<
+                T, "pointer", "", "int (int)",
+                unsafe extern "C" fn(this: *mut root::S, arg1: i32) -> i32,
+                "int (*)(int)", "int", "int"
+            >
+        };
+        assert!(matches!(
+            marker_parts(&ty).unwrap().signature().shape,
+            SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+        ));
+    }
+
     #[test]
     fn function_pointer_shapes() {
         use UnsupportedSignature::*;

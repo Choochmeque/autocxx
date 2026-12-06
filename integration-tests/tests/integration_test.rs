@@ -65598,6 +65598,251 @@ fn test_function_pointer_refusals() {
     }
 }
 
+/// The C++ side of the function pointer return tests.
+const FNPTR_RETURN_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    namespace fr {
+    enum class Mode : uint8_t { Off, On };
+    typedef int32_t (*Transform)(int32_t);
+    inline int32_t cpp_double(int32_t v) { return v * 2; }
+    inline int32_t cpp_negate(int32_t v) { return -v; }
+    inline Transform pick(bool doubling) { return doubling ? &cpp_double : &cpp_negate; }
+    inline int32_t (*written(int32_t which))(int32_t) { return which == 0 ? nullptr : &cpp_double; }
+    inline Mode cpp_flip(Mode m) { return m == Mode::Off ? Mode::On : Mode::Off; }
+    inline Mode (*flipper())(Mode) { return &cpp_flip; }
+    inline int32_t apply(Transform t, int32_t v) { return t ? t(v) : -1; }
+    inline Transform checked(int32_t which) {
+        if (which < 0) {
+            throw std::runtime_error(\"negative\");
+        }
+        return &cpp_double;
+    }
+    struct Table {
+        Transform at(int32_t which) const { return which == 0 ? &cpp_double : &cpp_negate; }
+        static Transform first() { return &cpp_double; }
+    };
+    inline Transform overloaded(int32_t) { return &cpp_double; }
+    inline Transform overloaded(int32_t, int32_t) { return &cpp_negate; }
+    }
+"};
+
+/// A function pointer returned by value reaches Rust as the
+/// `Option<unsafe extern \"C\" fn>` a struct field holds, `None` for null,
+/// which is called with `unsafe` and passed back through a `_fn` entry
+/// point; from methods, static methods, overloads and under `throws!`.
+#[test]
+fn test_function_pointer_returns() {
+    let rs = quote! {
+        let f = ffi::fr::pick(true);
+        assert_eq!(unsafe { f.unwrap()(4) }, 8);
+        let g = ffi::fr::pick(false);
+        assert_eq!(unsafe { g.unwrap()(4) }, -4);
+        assert!(ffi::fr::written(0).is_none());
+        assert_eq!(unsafe { ffi::fr::written(1).unwrap()(5) }, 10);
+        let flip = ffi::fr::flipper().unwrap();
+        assert!(unsafe { flip(ffi::fr::Mode::Off) } == ffi::fr::Mode::On);
+        // Round trip.
+        assert_eq!(unsafe { ffi::fr::apply_fn(f, 6) }, 12);
+        assert_eq!(unsafe { ffi::fr::apply_fn(ffi::fr::written(0), 6) }, -1);
+        assert_eq!(unsafe { ffi::fr::checked(1).unwrap().unwrap()(3) }, 6);
+        assert!(ffi::fr::checked(-1).is_err());
+        let table = ffi::fr::Table::new().within_unique_ptr();
+        assert_eq!(unsafe { table.at(1).unwrap()(3) }, -3);
+        assert_eq!(unsafe { ffi::fr::Table::first().unwrap()(3) }, 6);
+        assert_eq!(unsafe { ffi::fr::overloaded(0).unwrap()(3) }, 6);
+        assert_eq!(unsafe { ffi::fr::overloaded1(0, 0).unwrap()(3) }, -3);
+    };
+    run_test_ex(
+        "",
+        FNPTR_RETURN_HDR,
+        rs,
+        directives_from_lists(
+            &[
+                "fr::pick",
+                "fr::written",
+                "fr::flipper",
+                "fr::apply",
+                "fr::checked",
+                "fr::Table",
+                "fr::overloaded",
+            ],
+            &[],
+            Some(quote! { throws!("fr::checked") }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `noexcept` function pointer returned, through an overload set, which
+/// makes the call go through a pointer typed with the declaration.
+#[test]
+fn test_function_pointer_noexcept_return() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t cpp_triple(int32_t v) noexcept { return v * 3; }
+        using Triple = int32_t (*)(int32_t) noexcept;
+        inline Triple pick_noexcept(int32_t) { return &cpp_triple; }
+        inline Triple pick_noexcept(int32_t, int32_t) { return nullptr; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(unsafe { ffi::pick_noexcept(0).unwrap()(2) }, 6);
+            assert!(ffi::pick_noexcept1(0, 0).is_none());
+        },
+        directives_from_lists(&["pick_noexcept"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+}
+
+/// The shapes a returned function pointer is refused for.
+#[test]
+fn test_function_pointer_return_refusals() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rr {
+        struct S { int32_t f(int32_t) { return 0; } };
+        struct Item { int32_t v; };
+        using Fn = int32_t(int32_t);
+        using F = int32_t (*)(int32_t);
+        Fn& reference();
+        int32_t (S::*member())(int32_t);
+        F* storage();
+        void (*returns_char())(char);
+        Item (*returns_class())();
+        F (*factory())();
+        struct Holder {
+            int32_t (*written_in_method())(int32_t) { return nullptr; }
+        };
+        }
+    "};
+    for (function, expected) in [
+        (
+            "rr::reference",
+            "This function returns a reference to a function",
+        ),
+        ("rr::member", "pointer to member function"),
+        (
+            "rr::storage",
+            "A function pointer appears in this signature",
+        ),
+        ("rr::returns_char", "parameter 1 is a plain `char` by value"),
+        ("rr::returns_class", "it returns a class or enum by value"),
+        (
+            "rr::factory",
+            "takes or returns another instantiation over a function type or a function pointer",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// A method returning a function pointer written out is not bound: bindgen
+/// reads the function type with the method's own parameters, receiver and
+/// all. Named through a typedef it is bound, as `test_function_pointer_returns`
+/// shows.
+#[test]
+fn test_function_pointer_written_out_method_return_is_withheld() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Holder {
+            int32_t (*written_in_method())(int32_t) { return nullptr; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {
+            let holder = ffi::Holder::new().within_unique_ptr();
+            let _ = holder.written_in_method();
+        },
+        directives_from_lists(&["Holder"], &[], None),
+        None,
+        &["no method named `written_in_method`"],
+    );
+}
+
+/// A Rust subclass gets no override of a virtual method returning a
+/// function pointer, and inherits the superclass's.
+#[test]
+fn test_function_pointer_returned_by_virtual_method() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline int32_t cpp_double(int32_t v) { return v * 2; }
+        typedef int32_t (*Transform)(int32_t);
+        class Source {
+        public:
+            Source() {}
+            virtual Transform fetch() { return &cpp_double; }
+            virtual int32_t other() { return 7; }
+            virtual ~Source() {}
+        };
+        class PureSource {
+        public:
+            PureSource() {}
+            virtual Transform fetch() = 0;
+            virtual ~PureSource() {}
+        };
+        inline void bar() {}
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let src = MySource::new_rust_owned(MySource { cpp_peer: Default::default() });
+            let mut src = src.borrow_mut();
+            assert_eq!(unsafe { src.pin_mut().fetch().unwrap()(4) }, 8);
+        },
+        quote! {
+            generate!("bar")
+            subclass!("Source", MySource)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Source_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySource {}
+            impl Source_methods for MySource {
+                fn other(&mut self) -> i32 {
+                    8
+                }
+            }
+        }),
+    );
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("bar")
+            subclass!("PureSource", MyPureSource)
+        },
+        Some(quote! {
+            #[autocxx::subclass::subclass]
+            pub struct MyPureSource {}
+        }),
+        &[
+            "SubclassCannotOverridePureVirtual",
+            "because it returns a function pointer",
+        ],
+    );
+}
+
 /// A Rust subclass gets no override of a virtual method taking a function
 /// pointer, and inherits the superclass's; where such a method is pure
 /// virtual the subclass is refused, naming it.
