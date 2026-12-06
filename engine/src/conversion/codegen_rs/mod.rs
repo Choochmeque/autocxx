@@ -5305,6 +5305,7 @@ mod map_surface_tests {
             enum_key: enum_key.map(Box::new),
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unstated),
+            user_allocator: None,
         }
     }
 

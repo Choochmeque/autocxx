@@ -3058,6 +3058,7 @@ impl<'a> TypeConverter<'a> {
             string_key,
             value_mut,
             value_is_map,
+            user_allocator,
         } = match lookup_arguments(map, container) {
             Ok(arguments) => arguments,
             Err(refusal) => return MapLookup::Withheld(refusal),
@@ -3094,6 +3095,7 @@ impl<'a> TypeConverter<'a> {
             enum_key: None,
             value_enum: None,
             mapped_class: Box::new(MappedClass::Unsettled),
+            user_allocator,
         }
     }
 
