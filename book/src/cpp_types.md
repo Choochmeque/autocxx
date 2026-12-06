@@ -189,7 +189,11 @@ What you get:
   element and the type of a variable. Containers, pairs, maps and `iterable!`
   hand out references to it like any other type held by value, and a value
   copied out of a map or a thrown exception is handed over as it is.
-* The enumerators of an anonymous enum are constants of its integer type.
+* The enumerators of an anonymous enum are constants of its integer type. One
+  declared inside a class is named after the class: `LOW` in `struct A { enum {
+  LOW }; }` is `ffi::A_LOW`.
+* The type is generated in your crate, so you can give it methods and traits of
+  your own with an `impl ffi::Colour` block.
 
 [`enum_style!`](https://docs.rs/autocxx/latest/autocxx/macro.enum_style.html)
 picks another representation for particular enums:
@@ -252,6 +256,8 @@ newtype:
   reachable: it is where a value no enumerator names goes.
 * `e as i32` becomes `e.0`, which is the fixed-width integer, `bool` or
   character wrapper described above.
+* `Debug`, where you derive it, prints the value, as in `Colour(1)`, rather
+  than an enumerator's name.
 * Derives which assume a Rust `enum`, such as `num_enum::TryFromPrimitive`,
   need `RustifiedEnum`; a serde derive now (de)serializes the integer rather
   than a variant name.
