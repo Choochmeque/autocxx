@@ -689,6 +689,36 @@ mod tests {
         );
     }
 
+    /// Anonymous namespaces at either end of a name and in its middle.
+    #[test]
+    fn anonymous_namespaces_are_recognised_and_spelled_as_clang_does() {
+        let cases = [
+            ("A", false, "A"),
+            ("outer::A", false, "outer::A"),
+            ("_bindgen_mod_id_4::A", true, "(anonymous namespace)::A"),
+            (
+                "outer::_bindgen_mod_id_4::A",
+                true,
+                "outer::(anonymous namespace)::A",
+            ),
+            (
+                "_bindgen_mod_id_4::inner::A",
+                true,
+                "(anonymous namespace)::inner::A",
+            ),
+            (
+                "_bindgen_mod_id_4::_bindgen_mod_id_5::A",
+                true,
+                "(anonymous namespace)::(anonymous namespace)::A",
+            ),
+        ];
+        for (name, anonymous, spelled) in cases {
+            let name = QualifiedName::new_from_cpp_name(name);
+            assert_eq!(name.is_in_anonymous_namespace(), anonymous, "{name}");
+            assert_eq!(name.to_cpp_name_for_diagnostics(), spelled);
+        }
+    }
+
     #[test]
     fn test_dedup_name_stem_ending_in_underscore() {
         let deduped = strip_bindgen_original_suffix("Range__Range__bindgen_original1");
