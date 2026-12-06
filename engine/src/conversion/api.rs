@@ -1733,6 +1733,9 @@ pub(crate) struct FuncToConvert {
     /// conversion function alike, so this is what tells one from another.
     /// `None` for every other function.
     pub(crate) conversion_target: Option<ConversionTarget>,
+    /// Whether this is a call operator, which bindgen names `operator_call`
+    /// for want of an identifier to name it by.
+    pub(crate) is_call_operator: bool,
     /// For each parameter, by position, the signature carried by its type if
     /// that is an instantiation over a function type, such as `std::function`,
     /// taken directly or through a typedef. Empty where there is none, and for

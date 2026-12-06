@@ -912,6 +912,15 @@ pub(crate) enum CppFunctionBody {
         receiver_mutability: ReceiverMutability,
         signature: Option<Box<MemberSignature>>,
     },
+    /// A call to one of several members of the receiver's class which share a
+    /// name, through a pointer to member whose type is that member's own as
+    /// C++ declares it: neither overload resolution nor default arguments
+    /// take part, and a virtual member still dispatches virtually.
+    ExactMemberCall {
+        class: QualifiedName,
+        method: CppEffectiveName,
+        signature: Box<MemberSignature>,
+    },
     /// Read a data member off the receiver, by the name C++ gives it. This is
     /// the whole body of a synthesized field accessor; see
     /// `analysis::field_accessors`.

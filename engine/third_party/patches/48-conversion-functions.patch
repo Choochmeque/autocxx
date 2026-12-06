@@ -21,10 +21,11 @@ access and the method generated for it if one was. The canonical spelling is
 the one which identifies the function: a typedef in one declaration and the
 type it names in another declare conversion functions to the same type.
 
-`--generate-conversion-functions` makes a method of each one which can be
-called from outside the class: public, not deleted, in a class which is not a
-template. The cursor goes through `Function::parse` as a member function does,
-so the method carries what any method carries - the receiver and its
+`--generate-conversion-functions` makes a method of each one which is not
+deleted, in a class which is not a template. The cursor goes through
+`Function::parse` as a member function does, so a private one is made only
+with `--generate-private-functions`, and the method carries what any method
+carries - the receiver and its
 constness, the ref-qualifier, virtualness, the access and the exception
 specification - and it joins the class's methods. A conversion function's C++
 name is `operator` followed by a type, which is no identifier, so the method is
@@ -35,6 +36,12 @@ consumer shows its users is the consumer's to choose, and the report gives it
 what it needs to choose one. The method is named by its own option rather than
 by `--represent-cxx-operators`, which renames only the operators whose names it
 can spell.
+
+A protected or private conversion function is made a method of as well,
+which a consumer cannot call from outside the class: a pure virtual one still
+leaves the class abstract, and one overriding a base's still makes the
+deriving class concrete, and a consumer which counts the class's methods to
+tell has to see it.
 
 A conversion function is virtual like any other member function, so one now
 counts toward the class having a vtable whether or not a method is made of it.
@@ -330,11 +337,11 @@ With both options off nothing changes at all.
 +                    ci.has_own_virtual_method |= is_virtual;
 +
 +                    // `--generate-conversion-functions` makes a method of one
-+                    // which can be called from outside the class; the method
-+                    // is parsed as any member function is.
++                    // which is not deleted; the method is parsed as any member
++                    // function is, so a private one only where private
++                    // functions are generated at all.
 +                    let function = (ctx.options().generate_conversion_functions &&
 +                        ci.template_params.is_empty() &&
-+                        cur.access_specifier() == CX_CXXPublic &&
 +                        !cur.is_deleted_function_in_any_context())
 +                    .then(|| Item::parse(cur, Some(potential_id), ctx).ok())
 +                    .flatten()
@@ -459,7 +466,7 @@ With both options off nothing changes at all.
      /// Report a class's member function templates through `ParseCallbacks`.
      #[arg(long)]
      report_member_function_templates: bool,
-+    /// Generate a method for each public conversion function of a class.
++    /// Generate a method for each conversion function of a class.
 +    #[arg(long)]
 +    generate_conversion_functions: bool,
 +    /// Report the conversion functions of a class through `ParseCallbacks`.
@@ -492,12 +499,12 @@ With both options off nothing changes at all.
              use_distinct_wchar_t,
 --- a/options/mod.rs
 +++ b/options/mod.rs
-@@ -255,6 +255,60 @@ options! {
+@@ -255,6 +255,62 @@ options! {
          as_args: "--report-member-function-templates",
      },
  
-+    /// Generate a method for each public conversion function of a class,
-+    /// which bindgen otherwise passes over.
++    /// Generate a method for each conversion function of a class, which
++    /// bindgen otherwise passes over.
 +    ///
 +    /// A conversion function's C++ name is `operator` followed by a type, so
 +    /// the method is named `operator_conversion`, numbered as any overloaded
@@ -506,16 +513,18 @@ With both options off nothing changes at all.
 +    /// [`ParseCallbacks::denote_conversion_function`] says which conversion
 +    /// function each one is.
 +    ///
-+    /// Only a conversion function which can be called from outside the class:
-+    /// a public one, not deleted, of a class which is not a template. A
-+    /// conversion function template is not one either way.
++    /// Only a conversion function which is not deleted, of a class which is not
++    /// a template; a private one only with `--generate-private-functions`, as
++    /// for any member function. A protected or private one is generated
++    /// because it still counts toward the class being abstract or overriding
++    /// a base's. A conversion function template is not one either way.
 +    ///
 +    /// [`ParseCallbacks::denote_conversion_function`]:
 +    ///     callbacks::ParseCallbacks::denote_conversion_function
 +    generate_conversion_functions: bool {
 +        methods: {
-+            /// If this is true, generate a method for each public conversion
-+            /// function of a class.
++            /// If this is true, generate a method for each conversion function
++            /// of a class.
 +            pub fn generate_conversion_functions(mut self, doit: bool) -> Builder {
 +                self.options.generate_conversion_functions = doit;
 +                self

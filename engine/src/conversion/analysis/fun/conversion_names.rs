@@ -25,7 +25,7 @@
 
 use indexmap::map::IndexMap as HashMap;
 
-use crate::conversion::generated_names;
+use crate::conversion::{generated_names, ConversionTarget};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Token<'a> {
@@ -242,9 +242,56 @@ pub(super) fn conversion_names<'a>(
     names
 }
 
+/// A spelling with no space beside punctuation, so that `const Unit &` and
+/// `const Unit&` compare equal.
+pub(crate) fn compact(spelling: &str) -> String {
+    let mut out = String::new();
+    let mut pending_space = false;
+    for c in spelling.chars() {
+        if c.is_whitespace() {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        let word_char = |c: char| c.is_alphanumeric() || c == '_';
+        if pending_space && word_char(c) && out.ends_with(word_char) {
+            out.push(' ');
+        }
+        pending_space = false;
+        out.push(c);
+    }
+    out
+}
+
+/// The C++ names a conversion function answers to: `operator` and the target
+/// type, as the declaration spells it or as the canonical type, each with or
+/// without the spaces beside punctuation. A typedef and the type it names
+/// declare conversion functions to one type, so either names it.
+pub(crate) fn conversion_function_names(target: &ConversionTarget) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for spelling in [&target.written, &target.canonical] {
+        for name in [
+            format!("operator {spelling}"),
+            format!("operator {}", compact(spelling)),
+        ] {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{conversion_names, full_name, globally_qualified, short_name};
+    use super::{compact, conversion_names, full_name, globally_qualified, short_name};
+
+    #[test]
+    fn test_compact() {
+        assert_eq!(compact("const Unit &"), "const Unit&");
+        assert_eq!(compact("unsigned  int"), "unsigned int");
+        assert_eq!(compact("ns::Box<int, char> *"), "ns::Box<int,char>*");
+        assert_eq!(compact("operator unsigned int"), "operator unsigned int");
+    }
 
     #[test]
     fn test_globally_qualified() {

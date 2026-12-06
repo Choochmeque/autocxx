@@ -19899,11 +19899,9 @@ fn test_conversion_operator_to_a_string_is_bound() {
     );
 }
 
-/// A call operator. bindgen parses the member and then drops it for want of a
-/// name to generate it under, which left a callable class looking exactly like
-/// one which is not callable.
+/// A call operator, bound as a method named `call`.
 #[test]
-fn test_call_operator_is_noted() {
+fn test_call_operator_is_bound() {
     let hdr = indoc! {"
         #include <cstdint>
         class Adder {
@@ -19919,14 +19917,15 @@ fn test_call_operator_is_noted() {
         quote! {
             let a = ffi::Adder::new().within_unique_ptr();
             assert_eq!(a.plain(), 12);
+            assert_eq!(a.call(2, 3), 5);
         },
         quote! {
             generate!("Adder")
         },
         None,
-        Some(make_string_finder(vec![
-            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "C++ declares a call operator here, with parameters of its own (2 of them)".to_string(),
+        Some(make_string_absence_finder(vec![
+            "call_operator".to_string(),
+            "call operator".to_string(),
         ])),
         None,
     );
@@ -19934,9 +19933,8 @@ fn test_call_operator_is_noted() {
 
 /// One class declaring both kinds of operator twice over, beside a method
 /// which binds. The conversion operators are bound, each named after its own
-/// target type. Every call operator leaves a note, the second numbered by the
-/// overload tracker which numbers the bound methods, and the method beside
-/// them is unaffected.
+/// target type, and the call operators as `call` and `call1`. The method
+/// beside them is unaffected.
 #[test]
 fn test_a_class_with_every_kind_of_operator() {
     let hdr = indoc! {"
@@ -19959,16 +19957,16 @@ fn test_a_class_with_every_kind_of_operator() {
             assert_eq!(e.plain(), 12);
             assert_eq!(e.to_long_long(), autocxx::c_longlong(1));
             assert!(e.to_bool());
+            e.call();
+            e.call1(7);
         },
         quote! {
             generate!("Everything")
         },
         None,
-        Some(make_string_finder(vec![
-            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "fn call_operator1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-            "C++ declares a call operator here, with parameters of its own (0 of them)".to_string(),
-            "C++ declares a call operator here, with parameters of its own (1 of them)".to_string(),
+        Some(make_string_absence_finder(vec![
+            "call_operator".to_string(),
+            "call operator".to_string(),
         ])),
         None,
     );
@@ -20053,9 +20051,7 @@ fn test_other_operators_get_no_note() {
     );
 }
 
-/// Operators on a class in a namespace: the conversion operator is bound on
-/// the class there, and the call operator's note is filed under the class's
-/// own namespace rather than the root.
+/// Operators on a class in a namespace: both are bound on the class there.
 #[test]
 fn test_operators_in_a_namespace() {
     let hdr = indoc! {"
@@ -20077,14 +20073,15 @@ fn test_operators_in_a_namespace() {
             let n = ffi::fx_ns::Nested::new().within_unique_ptr();
             assert_eq!(n.plain(), 12);
             assert_eq!(n.to_long_long(), autocxx::c_longlong(1));
+            n.call();
         },
         quote! {
             generate!("fx_ns::Nested")
         },
         None,
-        Some(make_string_finder(vec![
-            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
-        ])),
+        Some(make_string_absence_finder(
+            vec!["call_operator".to_string()],
+        )),
         None,
     );
 }
@@ -20925,6 +20922,985 @@ fn test_conversion_operator_to_an_rvalue_reference_is_noted() {
             "C++ declares a conversion operator to Unit && here, which autocxx cannot bind"
                 .to_string(),
         ])),
+        None,
+    );
+}
+
+/// A const and a non-const call operator of one class, bound as `call` and
+/// `call1`, each documented with the declaration it binds.
+#[test]
+fn test_const_and_mutable_call_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Counter {
+        public:
+            Counter() : n(0) {}
+            uint32_t operator()(uint32_t a) const { return a + n; }
+            uint32_t operator()(uint32_t a, uint32_t b) { n += a + b; return n; }
+        private:
+            uint32_t n;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut c = ffi::Counter::new().within_unique_ptr();
+            assert_eq!(c.call(1), 1);
+            assert_eq!(c.pin_mut().call1(2, 3), 5);
+            assert_eq!(c.call(1), 6);
+        },
+        quote! {
+            generate!("Counter")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "C++: overload `operator()(uint32_t) const`.".to_string(),
+            "C++: overload `operator()(uint32_t, uint32_t)`.".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A method C++ declares under the name `call` keeps it, and the call operator
+/// beside it takes the first numbered form of the name instead.
+#[test]
+fn test_call_operator_beside_a_method_named_call() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Dialer {
+        public:
+            Dialer() {}
+            uint32_t operator()(uint32_t a) const { return a + 1; }
+            uint32_t call(uint32_t a) const { return a + 100; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Dialer::new().within_unique_ptr();
+            assert_eq!(d.call(1), 101);
+            assert_eq!(d.call1(1), 2);
+        },
+        quote! {
+            generate!("Dialer")
+        },
+        None,
+        Some(make_string_finder(vec!["C++: `operator()`.".to_string()])),
+        None,
+    );
+}
+
+/// A call operator taking a `std::string` and returning a class by value, of a
+/// class nested in another inside a namespace.
+#[test]
+fn test_call_operator_of_a_nested_class_returning_a_class() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace shapes {
+        struct Point {
+            Point() : x(0) {}
+            uint32_t x;
+        };
+        struct Outer {
+            struct Measure {
+                Measure() {}
+                Point operator()(const std::string& s) const {
+                    Point p;
+                    p.x = static_cast<uint32_t>(s.length());
+                    return p;
+                }
+            };
+        };
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let m = ffi::shapes::Outer_Measure::new().within_unique_ptr();
+            cxx::let_cxx_string!(s = "four");
+            let p = m.call(&s).within_unique_ptr();
+            assert_eq!(p.x(), 4);
+        },
+        quote! {
+            generate!("shapes::Point")
+            generate!("shapes::Outer")
+            generate!("shapes::Outer::Measure")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A call operator with a default argument, which the binding takes like any
+/// other parameter.
+#[test]
+fn test_call_operator_with_a_default_argument() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Scaler {
+        public:
+            Scaler() {}
+            uint32_t operator()(uint32_t a, uint32_t factor = 2) const { return a * factor; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::Scaler::new().within_unique_ptr();
+            assert_eq!(s.call(3, 5), 15);
+        },
+        quote! {
+            generate!("Scaler")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A virtual call operator called through a reference to the base reaches the
+/// deriving class's override.
+#[test]
+fn test_virtual_call_operator_dispatches() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Shape {
+        public:
+            Shape() {}
+            virtual ~Shape() {}
+            virtual uint32_t operator()(uint32_t a) const { return a + 1; }
+        };
+        class Square : public Shape {
+        public:
+            Square() {}
+            uint32_t operator()(uint32_t a) const override { return a * a; }
+        };
+        inline const Shape& as_shape(const Square& s) { return s; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let sq = ffi::Square::new().within_unique_ptr();
+            assert_eq!(sq.call(3), 9);
+            assert_eq!(ffi::as_shape(&sq).call(3), 9);
+            let sh = ffi::Shape::new().within_unique_ptr();
+            assert_eq!(sh.call(3), 4);
+        },
+        quote! {
+            generate!("Shape")
+            generate!("Square")
+            generate!("as_shape")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A pure virtual call operator makes its class abstract, and a class deriving
+/// from it stays abstract until it overrides that call operator rather than
+/// another overload. The test is that the bindings compile: autocxx generates
+/// no constructor for an abstract class, and C++ refuses one.
+///
+/// The using-declaration keeps the base's call operator visible beside the
+/// deriving class's own, which GCC would otherwise warn `-Woverloaded-virtual`
+/// that it hides.
+#[test]
+fn test_pure_virtual_call_operator_makes_a_class_abstract() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Abstract {
+        public:
+            Abstract() {}
+            virtual ~Abstract() {}
+            virtual uint32_t operator()(uint32_t a) const = 0;
+        };
+        class StillAbstract : public Abstract {
+        public:
+            StillAbstract() {}
+            using Abstract::operator();
+            virtual uint32_t operator()(uint32_t a, uint32_t b) const { return a + b; }
+        };
+        class Concrete : public Abstract {
+        public:
+            Concrete() {}
+            uint32_t operator()(uint32_t a) const override { return a + 3; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::Concrete::new().within_unique_ptr();
+            assert_eq!(c.call(1), 4);
+        },
+        quote! {
+            generate!("Abstract")
+            generate!("StillAbstract")
+            generate!("Concrete")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A call operator a class inherits is bound on the deriving class too, each
+/// of a base's overloads among them, and one a using-declaration brings in
+/// beside the deriving class's own overload joins it there.
+#[test]
+fn test_inherited_call_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            uint32_t operator()(uint32_t a) const { return a + 5; }
+        };
+        class Plain : public Base {
+        public:
+            Plain() {}
+        };
+        class Widened : public Base {
+        public:
+            Widened() {}
+            using Base::operator();
+            uint32_t operator()(uint32_t a, uint32_t b) const { return a * b; }
+        };
+        class Overloaded {
+        public:
+            Overloaded() {}
+            uint32_t operator()(uint32_t a) const { return a + 10; }
+            uint32_t operator()(uint32_t a, uint32_t b) const { return a - b; }
+        };
+        class Family : public Overloaded {
+        public:
+            Family() {}
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p = ffi::Plain::new().within_unique_ptr();
+            assert_eq!(p.call(1), 6);
+            let w = ffi::Widened::new().within_unique_ptr();
+            assert_eq!(w.call(2, 3), 6);
+            assert_eq!(w.call1(1), 6);
+            let f = ffi::Family::new().within_unique_ptr();
+            assert_eq!(f.call(1), 11);
+            assert_eq!(f.call1(5, 3), 2);
+        },
+        quote! {
+            generate!("Base")
+            generate!("Plain")
+            generate!("Widened")
+            generate!("Overloaded")
+            generate!("Family")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A Rust subclass of a class with a virtual call operator gets no override
+/// for it: the superclass's own implementation stands, and the subclass's
+/// other overrides are unaffected.
+#[test]
+fn test_subclass_of_a_class_with_a_virtual_call_operator() {
+    let hdr = indoc! {"
+    #include <cstdint>
+
+    class Observer {
+    public:
+        Observer() {}
+        virtual void foo() const = 0;
+        virtual uint32_t operator()(uint32_t a) const { return a + 7; }
+        virtual ~Observer() {}
+    };
+    inline uint32_t invoke(const Observer& o) { return o(1); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let obs = MyObserver::new_rust_owned(MyObserver { a: 3, cpp_peer: Default::default() });
+            assert_eq!(ffi::invoke(obs.borrow().as_ref()), 8);
+        },
+        quote! {
+            generate!("invoke")
+            subclass!("Observer",MyObserver)
+        },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Observer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MyObserver {
+                a: u32
+            }
+            impl Observer_methods for MyObserver {
+                fn foo(&self) {
+                }
+            }
+        }),
+    );
+}
+
+/// `throws!` designates a call operator by its C++ name, and the binding of
+/// that one returns a `Result`.
+#[test]
+fn test_throws_designates_a_call_operator() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class Checked {
+        public:
+            Checked() {}
+            uint32_t operator()(uint32_t a) const {
+                if (a == 0) {
+                    throw std::runtime_error(\"zero\");
+                }
+                return a;
+            }
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::Checked::new().within_unique_ptr();
+            assert_eq!(c.call(3).unwrap(), 3);
+            assert!(c.call(0).is_err());
+            assert_eq!(c.plain(), 12);
+        },
+        quote! {
+            generate!("Checked")
+            throws!("Checked::operator()")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The call operators autocxx cannot bind, each leaving a note under the name
+/// its binding would have had which says why. A deleted one, which bindgen
+/// generates nothing for, keeps the note it always had.
+#[test]
+fn test_unbindable_call_operators_are_noted() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Refused {
+        public:
+            Refused() {}
+            uint32_t operator()(uint32_t a) const volatile { return a; }
+            uint32_t operator()(uint32_t a, uint32_t b) && { return a + b; }
+            uint32_t operator()(uint32_t a, uint32_t b, uint32_t c, ...) const { return a + b + c; }
+            void operator()(uint16_t) const = delete;
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let r = ffi::Refused::new().within_unique_ptr();
+            assert_eq!(r.plain(), 12);
+        },
+        quote! {
+            generate!("Refused")
+        },
+        None,
+        Some(make_string_finder(vec![
+            "fn call (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn call1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "fn call2 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a call operator here, which autocxx cannot bind: This member function is declared `volatile`".to_string(),
+            "fn call_operator (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+            "C++ declares a call operator here, with parameters of its own (1 of them), and bindgen generated no function for it".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A C++23 static call operator is bound as an associated function, and a call
+/// operator with an explicit object parameter is refused with a note.
+/// Generation only: not every C++ compiler the tests build with accepts either.
+#[test]
+fn test_cpp23_call_operators() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Stateless {
+            static uint32_t operator()(uint32_t a) { return a + 1; }
+        };
+        struct Explicit {
+            uint32_t operator()(this const Explicit&, uint32_t a) { return a + 2; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Stateless")
+            generate!("Explicit")
+        },
+        make_bindgen_only_clang_arg_adder(&["-std=c++23"]),
+        Some(make_checks_without_building(vec![make_string_finder(
+            vec![
+                "pub fn call (a : u32) -> u32".to_string(),
+                "C++ declares a call operator here, which autocxx cannot bind".to_string(),
+            ],
+        )])),
+        None,
+    );
+}
+
+/// A closure type gets neither a method nor a note for its call operator when
+/// a data member stores one: it has no name for either to be filed under. The
+/// lambda is made in an inline function so that its closure type has external
+/// linkage, which a member of a class defined in a header needs (GCC's
+/// `-Wsubobject-linkage`).
+#[test]
+fn test_lambda_call_operators_are_not_bound() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        inline auto make_increment() {
+            return [](uint32_t x) { return x + 1; };
+        }
+        struct HoldsLambda {
+            decltype(make_increment()) f = make_increment();
+            uint32_t plain() const { return 12; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::HoldsLambda::new().within_unique_ptr().plain(), 12);
+        },
+        quote! {
+            generate!("HoldsLambda")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "fn call".to_string(),
+            "call operator".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// A call operator beside overloads of a method named `call` takes a name
+/// none of them had: `call` and `call1` keep binding the methods they bound
+/// before, whichever is declared first.
+#[test]
+fn test_call_operator_beside_numbered_methods_named_call() {
+    for operator_first in [false, true] {
+        let operator = "uint32_t operator()(uint32_t a) const { return a + 1; }";
+        let methods = "uint32_t call() const { return 100; }\n            uint32_t call(uint32_t a) const { return a + 200; }";
+        let (first, second) = if operator_first {
+            (operator, methods)
+        } else {
+            (methods, operator)
+        };
+        let hdr = format!(
+            "
+        #include <cstdint>
+        class Dialer {{
+        public:
+            Dialer() {{}}
+            {first}
+            {second}
+        }};
+    "
+        );
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                let d = ffi::Dialer::new().within_unique_ptr();
+                assert_eq!(d.call(), 100);
+                assert_eq!(d.call1(1), 201);
+                assert_eq!(d.call2(1), 2);
+            },
+            quote! {
+                generate!("Dialer")
+            },
+            None,
+            None,
+            None,
+        );
+    }
+}
+
+/// A call operator of a class whose base supplies `call` and `call1` takes a
+/// name neither had on the deriving class.
+#[test]
+fn test_call_operator_beside_methods_named_call_on_a_base() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            uint32_t call() const { return 100; }
+            uint32_t call(uint32_t a) const { return a + 200; }
+        };
+        class Derived : public Base {
+        public:
+            Derived() {}
+            uint32_t operator()(uint32_t a) const { return a + 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let d = ffi::Derived::new().within_unique_ptr();
+            assert_eq!(d.call(), 100);
+            assert_eq!(d.call1(1), 201);
+            assert_eq!(d.call2(1), 2);
+        },
+        quote! {
+            generate!("Base")
+            generate!("Derived")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A conversion operator beside overloads of a method named after its target
+/// takes a name none of them had.
+#[test]
+fn test_conversion_operator_beside_numbered_methods_of_its_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Gauge {
+        public:
+            Gauge() {}
+            double to_double() const { return 10.0; }
+            double to_double(uint32_t a) const { return static_cast<double>(a) + 20.0; }
+            operator double() const { return 1.5; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let g = ffi::Gauge::new().within_unique_ptr();
+            assert_eq!(g.to_double(), 10.0);
+            assert_eq!(g.to_double1(1), 21.0);
+            assert_eq!(g.to_double2(), 1.5);
+        },
+        quote! {
+            generate!("Gauge")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Call operators a call by name could not tell apart, a default argument
+/// making the shorter one's call match the longer one too: each binding calls
+/// exactly its own declaration, by value or returning a class.
+#[test]
+fn test_call_operators_with_overlapping_default_arguments() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Point {
+            Point() : x(0) {}
+            uint32_t x;
+        };
+        class Pair {
+        public:
+            Pair() {}
+            uint32_t operator()(uint32_t a) const { return a + 1; }
+            uint32_t operator()(uint32_t a, uint32_t b = 0) const { return a + b + 100; }
+        };
+        class Triple {
+        public:
+            Triple() {}
+            uint32_t operator()(uint32_t a) const { return a + 1; }
+            uint32_t operator()(uint32_t a, uint32_t b = 0) const { return a + b + 100; }
+            uint32_t operator()(uint32_t a, uint32_t b, uint32_t c = 0) const { return a + b + c + 1000; }
+        };
+        class Maker {
+        public:
+            Maker() {}
+            Point operator()(uint32_t a) const { Point p; p.x = a; return p; }
+            Point operator()(uint32_t a, uint32_t b = 0) const { Point p; p.x = a + b + 100; return p; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let p = ffi::Pair::new().within_unique_ptr();
+            assert_eq!(p.call(1), 2);
+            assert_eq!(p.call1(1, 2), 103);
+            let t = ffi::Triple::new().within_unique_ptr();
+            assert_eq!(t.call(1), 2);
+            assert_eq!(t.call1(1, 2), 103);
+            assert_eq!(t.call2(1, 2, 3), 1006);
+            let m = ffi::Maker::new().within_unique_ptr();
+            assert_eq!(m.call(1).within_unique_ptr().x(), 1);
+            assert_eq!(m.call1(1, 2).within_unique_ptr().x(), 103);
+        },
+        quote! {
+            generate!("Point")
+            generate!("Pair")
+            generate!("Triple")
+            generate!("Maker")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A method really named `operator_call`, which is what bindgen names a call
+/// operator, neither overrides a pure virtual call operator nor is overridden
+/// by one, so a class implementing only the other stays abstract. The same for
+/// `operator_conversion` and a conversion operator. The test is that the
+/// bindings compile: a class autocxx wrongly took for concrete would get a
+/// constructor C++ refuses.
+#[test]
+fn test_methods_named_like_operators_do_not_override_them() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class CallBase {
+        public:
+            CallBase() {}
+            virtual ~CallBase() {}
+            virtual uint32_t operator()(uint32_t a) const = 0;
+        };
+        class NamedCall : public CallBase {
+        public:
+            NamedCall() {}
+            virtual uint32_t operator_call(uint32_t a) const { return a; }
+        };
+        class NamedCallBase {
+        public:
+            NamedCallBase() {}
+            virtual ~NamedCallBase() {}
+            virtual uint32_t operator_call(uint32_t a) const = 0;
+        };
+        class RealCall : public NamedCallBase {
+        public:
+            RealCall() {}
+            uint32_t operator()(uint32_t a) const { return a; }
+        };
+        class ConversionBase {
+        public:
+            ConversionBase() {}
+            virtual ~ConversionBase() {}
+            virtual operator double() const = 0;
+        };
+        class NamedConversion : public ConversionBase {
+        public:
+            NamedConversion() {}
+            virtual double operator_conversion() const { return 1.0; }
+        };
+        class NamedConversionBase {
+        public:
+            NamedConversionBase() {}
+            virtual ~NamedConversionBase() {}
+            virtual double operator_conversion() const = 0;
+        };
+        class RealConversion : public NamedConversionBase {
+        public:
+            RealConversion() {}
+            operator double() const { return 1.0; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("CallBase")
+            generate!("NamedCall")
+            generate!("NamedCallBase")
+            generate!("RealCall")
+            generate!("ConversionBase")
+            generate!("NamedConversion")
+            generate!("NamedConversionBase")
+            generate!("RealConversion")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A private or protected pure virtual conversion operator or call operator
+/// still makes its class abstract, and a class overriding it is concrete. The
+/// test is that the bindings compile: autocxx generates no constructor for an
+/// abstract class, and C++ refuses one. Nothing is bound or noted for the
+/// operators which are not public.
+#[test]
+fn test_nonpublic_pure_virtual_operators_make_a_class_abstract() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class PrivateConversion {
+        public:
+            PrivateConversion() {}
+            virtual ~PrivateConversion() {}
+            uint32_t plain() const { return 12; }
+        private:
+            virtual operator uint32_t() const = 0;
+        };
+        class ProtectedConversion {
+        public:
+            ProtectedConversion() {}
+            virtual ~ProtectedConversion() {}
+        protected:
+            virtual operator double() const = 0;
+        };
+        class PrivateCall {
+        public:
+            PrivateCall() {}
+            virtual ~PrivateCall() {}
+        private:
+            virtual uint32_t operator()(uint32_t a) const = 0;
+        };
+        class ProtectedCall {
+        public:
+            ProtectedCall() {}
+            virtual ~ProtectedCall() {}
+        protected:
+            virtual uint32_t operator()(uint32_t a) const = 0;
+        };
+        class ImplementsPrivateConversion : public PrivateConversion {
+        public:
+            ImplementsPrivateConversion() {}
+            operator uint32_t() const override { return 3; }
+        };
+        class ImplementsProtectedConversion : public ProtectedConversion {
+        public:
+            ImplementsProtectedConversion() {}
+            operator double() const override { return 4.5; }
+        };
+        class ImplementsPrivateCall : public PrivateCall {
+        public:
+            ImplementsPrivateCall() {}
+            uint32_t operator()(uint32_t a) const override { return a + 5; }
+        };
+        class ImplementsProtectedCall : public ProtectedCall {
+        private:
+            uint32_t operator()(uint32_t a) const override { return a + 6; }
+        public:
+            ImplementsProtectedCall() {}
+            uint32_t plain() const { return 13; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a = ffi::ImplementsPrivateConversion::new().within_unique_ptr();
+            assert_eq!(a.to_uint32_t(), 3);
+            let b = ffi::ImplementsProtectedConversion::new().within_unique_ptr();
+            assert_eq!(b.to_double(), 4.5);
+            let c = ffi::ImplementsPrivateCall::new().within_unique_ptr();
+            assert_eq!(c.call(1), 6);
+            let d = ffi::ImplementsProtectedCall::new().within_unique_ptr();
+            assert_eq!(d.plain(), 13);
+        },
+        quote! {
+            generate!("PrivateConversion")
+            generate!("ProtectedConversion")
+            generate!("PrivateCall")
+            generate!("ProtectedCall")
+            generate!("ImplementsPrivateConversion")
+            generate!("ImplementsProtectedConversion")
+            generate!("ImplementsPrivateCall")
+            generate!("ImplementsProtectedCall")
+        },
+        None,
+        Some(make_string_absence_finder(vec![
+            "C++ declares a conversion operator".to_string(),
+            "C++ declares a call operator".to_string(),
+            "This method is private".to_string(),
+            "to_double1".to_string(),
+        ])),
+        None,
+    );
+}
+
+/// `throws!` designates one of a class's conversion operators by its C++ name,
+/// as the declaration spells the target type or as the canonical type: only
+/// that binding returns a `Result`. A conversion operator to a reference to
+/// `const` is designated with or without the spaces around `&`.
+#[test]
+fn test_throws_designates_one_conversion_operator() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        struct Unit {
+            Unit() : id(3) {}
+            uint32_t id;
+        };
+        class Length {
+        public:
+            Length() {}
+            operator uint32_t() const { throw std::runtime_error(\"no\"); }
+            operator double() const { return 1.5; }
+            operator int16_t() const { throw std::runtime_error(\"no\"); }
+            operator const Unit&() const { throw std::runtime_error(\"no\"); }
+        private:
+            Unit unit;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let l = ffi::Length::new().within_unique_ptr();
+            assert!(l.to_uint32_t().is_err());
+            assert_eq!(l.to_double(), 1.5);
+            assert!(l.to_int16_t().is_err());
+            assert!(l.to_Unit().is_err());
+        },
+        quote! {
+            generate!("Unit")
+            generate!("Length")
+            throws!("Length::operator uint32_t")
+            throws!("Length::operator short")
+            throws!("Length::operator const Unit&")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The name bindgen generates every conversion operator under designates
+/// nothing.
+#[test]
+fn test_throws_does_not_designate_by_the_internal_conversion_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Length {
+        public:
+            Length() {}
+            operator uint32_t() const { return 1; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Length")
+            throws!("Length::operator_conversion")
+        },
+        None,
+        &["Length::operator_conversion"],
+    );
+}
+
+/// `using Base::operator T;` brings one conversion operator of the base into
+/// the deriving class, written with the typedef or with the type it names,
+/// beside a conversion operator the deriving class declares itself.
+#[test]
+fn test_using_declared_conversion_operator_is_imported() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Base {
+        public:
+            Base() {}
+            operator uint32_t() const { return 5; }
+            operator double() const { return 2.5; }
+        };
+        class ByTypedef : private Base {
+        public:
+            ByTypedef() {}
+            using Base::operator uint32_t;
+        };
+        class ByCanonical : private Base {
+        public:
+            ByCanonical() {}
+            using Base::operator unsigned int;
+            operator bool() const { return true; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let t = ffi::ByTypedef::new().within_unique_ptr();
+            assert_eq!(t.to_uint32_t(), 5);
+            let c = ffi::ByCanonical::new().within_unique_ptr();
+            assert_eq!(c.to_uint32_t(), 5);
+            assert!(c.to_bool());
+        },
+        quote! {
+            generate!("Base")
+            generate!("ByTypedef")
+            generate!("ByCanonical")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Directives name a conversion operator however they space its target type
+/// out: `throws!`, `block_functions!` and `returns_borrow_from!`.
+#[test]
+fn test_directives_name_conversion_operators_spaced_either_way() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        namespace ns {
+        template <typename A, typename B> struct Box { A a; B b; };
+        }
+        struct Unit {
+            Unit() : id(3) {}
+            uint32_t id;
+        };
+        class Holder {
+        public:
+            Holder() {}
+            operator ns::Box<int, char> *() const { throw std::runtime_error(\"no\"); }
+            operator const Unit &() const { return unit; }
+            operator uint32_t() const { return 4; }
+        private:
+            Unit unit;
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let h = ffi::Holder::new().within_unique_ptr();
+            assert!(h.to_Box().is_err());
+            let _ = h.to_Unit();
+        },
+        quote! {
+            generate!("Unit")
+            generate!("Holder")
+            throws!("Holder::operator ns::Box<int,char>*")
+            returns_borrow_from!("Holder::operator const  Unit&", "self")
+            block_functions!("Holder::operator  uint32_t")
+        },
+        None,
+        None,
         None,
     );
 }

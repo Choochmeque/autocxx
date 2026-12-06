@@ -27,9 +27,14 @@ of two overloads for `using Base::foo;`, and the copy and move constructors,
 which are precisely the ones C++ does not inherit, for `using Base::Base;`. And
 clang names an inherited-constructor declaration after the *derived* class
 rather than the base, so `UsingDeclarationInfo::name` says so.
+
+The base is read off the `CXCursor_TypeRef` children written before the name,
+the nested-name-specifier's. The name of a conversion function holds one of its
+own: `using Base::operator uint32_t;` has a `TypeRef` to `uint32_t` after the
+one to `Base`.
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -341,6 +341,28 @@
+@@ -341,6 +341,28 @@ pub trait ParseCallbacks: fmt::Debug {
      ) {
      }
  
@@ -58,7 +63,7 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
      /// Report that C++ marked a function or method deprecated, along with the
      /// message the attribute was written with.
      ///
-@@ -583,6 +605,35 @@
+@@ -583,6 +605,35 @@ pub struct DataMemberInfo<'a> {
      pub has_default_member_initializer: Option<bool>,
  }
  
@@ -96,20 +101,18 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
  pub enum Virtualness {
 --- a/clang.rs
 +++ b/clang.rs
-@@ -1401,11 +1401,19 @@
-         } else {
-             None
+@@ -1403,9 +1403,17 @@ impl Type {
          }
-+    }
-+
+     }
+ 
 +    /// This type's name as clang spells it, qualification and all.
 +    ///
 +    /// [`Type::spelling`] takes the qualification off again; a caller which
 +    /// has to say *which* `Base` a name came from needs it kept.
 +    pub(crate) fn qualified_spelling(&self) -> String {
 +        unsafe { cxstring_into_string(clang_getTypeSpelling(self.x)) }
-     }
- 
++    }
++
      /// Get a raw display name for this type.
      pub(crate) fn spelling(&self) -> String {
 -        let s = unsafe { cxstring_into_string(clang_getTypeSpelling(self.x)) };
@@ -119,7 +122,7 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
          if s.split("::").all(is_valid_identifier) {
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -2391,6 +2391,7 @@
+@@ -2391,6 +2391,7 @@ impl CodeGenerator for CompInfo {
          });
  
          utils::report_data_members(ctx, id, self);
@@ -127,7 +130,7 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
  
          // Don't output classes with template parameters that aren't types, and
          // also don't output template specializations, neither total or partial.
-@@ -5772,7 +5773,9 @@
+@@ -5785,7 +5786,9 @@ pub(crate) mod utils {
      use super::helpers::BITFIELD_UNIT;
      use super::serialize::CSerialize;
      use super::{error, CodegenError, CodegenResult, ToRustTyOrOpaque};
@@ -138,13 +141,10 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
      use crate::ir::comp::{CompInfo, Field, FieldMethods};
      use crate::ir::context::BindgenContext;
      use crate::ir::context::TypeId;
-@@ -6539,6 +6542,27 @@
-                     unit.bitfields().iter().for_each(|bf| report(bf));
-                 }
-             }
-+        }
-+    }
-+
+@@ -6555,6 +6558,27 @@ pub(crate) mod utils {
+         }
+     }
+ 
 +    /// Report the class-scope using-declarations of a struct or class through
 +    /// [`crate::callbacks::ParseCallbacks::denote_using_declaration`].
 +    pub(super) fn report_using_declarations(
@@ -163,12 +163,15 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
 +                    },
 +                );
 +            });
-         }
-     }
- 
++        }
++    }
++
+     pub(super) fn callback_with_cpp_name(
+         ctx: &BindgenContext,
+         item: &Item,
 --- a/ir/comp.rs
 +++ b/ir/comp.rs
-@@ -90,6 +90,60 @@
+@@ -90,6 +90,65 @@ pub enum SpecialMemberKind {
      AssignmentOperator,
  }
  
@@ -193,11 +196,16 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
 +    /// nested-name-specifier: `clang_getNumOverloadedDecls` looks like the
 +    /// better answer and is not one, because for an overload set it hands back
 +    /// a proper subset of the declarations the using-declaration actually
-+    /// introduces.
++    /// introduces. Only a `CXCursor_TypeRef` written before the name counts:
++    /// the name of a conversion function, `operator T`, holds one of its own
++    /// for `T`.
 +    fn from_cursor(cursor: &clang::Cursor) -> Self {
++        let name_offset = cursor.location().location().3;
 +        let mut source_scope = None;
 +        cursor.visit(|child| {
-+            if child.kind() == clang_sys::CXCursor_TypeRef {
++            if child.kind() == clang_sys::CXCursor_TypeRef &&
++                child.location().location().3 < name_offset
++            {
 +                source_scope = Some(child.cur_type().qualified_spelling());
 +            }
 +            clang_sys::CXChildVisit_Continue
@@ -229,17 +237,17 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
  /// A struct representing a C++ method, either static, normal, or virtual.
  #[derive(Debug)]
  pub(crate) struct Method {
-@@ -1115,6 +1169,9 @@
- 
+@@ -1116,6 +1175,9 @@ pub(crate) struct CompInfo {
      /// Set of static constants declared inside this class.
      inner_vars: Vec<VarId>,
-+
+ 
 +    /// The `using Base::foo;` declarations written in this class.
 +    using_declarations: Vec<UsingDeclaration>,
- 
++
      /// Whether this type should generate an vtable (TODO: Should be able to
      /// look at the virtual methods and ditch this field).
-@@ -1167,6 +1224,7 @@
+     has_own_virtual_method: bool,
+@@ -1167,6 +1229,7 @@ impl CompInfo {
              base_members: vec![],
              inner_types: vec![],
              inner_vars: vec![],
@@ -247,19 +255,19 @@ rather than the base, so `UsingDeclarationInfo::name` says so.
              has_own_virtual_method: false,
              has_destructor: false,
              has_nonempty_base: false,
-@@ -1344,6 +1402,11 @@
-     /// The set of types that this one inherits from.
-     pub(crate) fn base_members(&self) -> &[Base] {
+@@ -1346,6 +1409,11 @@ impl CompInfo {
          &self.base_members
-+    }
-+
+     }
+ 
 +    /// The `using Base::foo;` declarations written in this class.
 +    pub(crate) fn using_declarations(&self) -> &[UsingDeclaration] {
 +        &self.using_declarations
-     }
- 
++    }
++
      /// Construct a new compound type from a Clang type.
-@@ -1669,6 +1732,10 @@
+     pub(crate) fn from_ty(
+         potential_id: ItemId,
+@@ -1669,6 +1737,10 @@ impl CompInfo {
                          ci.inner_vars.push(item.as_var_id_unchecked());
                      }
                  }
