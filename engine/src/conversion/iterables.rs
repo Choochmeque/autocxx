@@ -1336,10 +1336,17 @@ fn element_problem(item: &Type, apis: &ApiVec<FnPhase>) -> Option<ElementProblem
                 forward_declaration: true,
                 ..
             } => Some(ElementProblem::ForwardDeclared(name.to_cpp_name())),
+            // This block cannot see which Rust type another block gave an
+            // imported enum.
+            Api::ExternCppType {
+                definition: ImportedDefinition::Enum(_),
+                ..
+            } => Some(ElementProblem::Enum(name.to_cpp_name())),
             Api::Struct { .. }
             | Api::OpaqueTypedef { .. }
             | Api::ConcreteType { .. }
             | Api::ExternCppType { .. } => None,
+            Api::Enum { item, .. } if item.holds_every_value() => None,
             Api::Enum { .. } => Some(ElementProblem::Enum(name.to_cpp_name())),
             Api::IgnoredItem { err, .. } => {
                 Some(if matches!(err, ConvertErrorFromCpp::NonPublicNestedType) {
@@ -2358,12 +2365,12 @@ mod tests {
             ),
         ] {
             for item in [
-                imported(ImportedDefinition::Enum(Box::new(
+                imported(ImportedDefinition::Enum(Box::new(syn::ItemEnum::into(
                     parse_quote! { pub enum Item { A } },
-                ))),
+                )))),
                 Api::Enum {
                     name: name("Item"),
-                    item: parse_quote! { pub enum Item { A } },
+                    item: syn::ItemEnum::into(parse_quote! { pub enum Item { A } }),
                 },
             ] {
                 let mut apis = ApiVec::new();

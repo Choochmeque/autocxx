@@ -6,10 +6,11 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use crate::minisyn::ItemEnum;
-
 use super::{
-    api::{AnalysisPhase, Api, ApiName, FuncToConvert, StructDetails, SubclassName, TypedefKind},
+    api::{
+        AnalysisPhase, Api, ApiName, EnumDefinition, FuncToConvert, StructDetails, SubclassName,
+        TypedefKind,
+    },
     apivec::ApiVec,
     convert_error::{ConvertErrorWithContext, ErrorContext},
     ConvertErrorFromCpp,
@@ -82,7 +83,7 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
     ) -> Result<Box<dyn Iterator<Item = Api<B>>>, ConvertErrorWithContext>,
     EF: FnMut(
         ApiName,
-        ItemEnum,
+        EnumDefinition,
     ) -> Result<Box<dyn Iterator<Item = Api<B>>>, ConvertErrorWithContext>,
     TF: FnMut(
         ApiName,
@@ -137,9 +138,15 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
             Api::StringConstructor { name } => {
                 Ok(Box::new(std::iter::once(Api::StringConstructor { name })))
             }
-            Api::Const { name, const_item } => {
-                Ok(Box::new(std::iter::once(Api::Const { name, const_item })))
-            }
+            Api::Const {
+                name,
+                const_item,
+                written,
+            } => Ok(Box::new(std::iter::once(Api::Const {
+                name,
+                const_item,
+                written,
+            }))),
             Api::Static {
                 name,
                 cpp_ty,
