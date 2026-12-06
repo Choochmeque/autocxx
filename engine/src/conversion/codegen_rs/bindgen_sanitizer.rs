@@ -198,6 +198,24 @@
 //! checking. If a future bindgen writes some different shape, the
 //! worst it can do is stop matching, which brings the lint back and
 //! fails the test that brought us here.
+//!
+//! # Newtype enum fields
+//!
+//! bindgen writes a newtype enum's field as the C type of its underlying
+//! type, and that is not always the type autocxx reads it as. `c_char` is
+//! Rust's view of the target's `char`, which options such as
+//! `-funsigned-char` change for C++ and not for Rust; a typedef of the
+//! underlying type is written as the typedef. So the field becomes the
+//! fixed-width integer of the signedness and width clang reported, or for a
+//! character type other than `char` autocxx's newtype of it
+//! (`autocxx::c_char16_t`), in which case bindgen's bare integer in each
+//! enumerator's constant is wrapped in that newtype too. The enum also
+//! derives `Copy`, which bindgen leaves to `derive_copy` for every type.
+//! A variable C++ declares with the enum's name in the same scope is
+//! dropped: the tuple struct's constructor holds that name in Rust's value
+//! namespace, and the parse phase keeps the name for the enum. A bitfield of
+//! the enum's type is stored by the newtype's field, as bindgen's
+//! `val as _` casts only a Rust enum.
 
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -242,6 +260,238 @@ pub(super) fn remove_unbound_type_aliases(bindgen_mod: &mut ItemMod) {
 /// own `Default`, and is the reason we turn `derive_default` on at all.
 ///
 /// See the module documentation for the rationale.
+/// The field type autocxx gives a newtype enum, and whether each enumerator's
+/// integer has to be wrapped to be one.
+pub(super) struct NewtypeEnumField {
+    pub(super) ty: Type,
+    pub(super) wrapped: bool,
+}
+
+/// Give each newtype enum in `fields` its field type, wrapping its constants'
+/// integers where that type is a newtype. See the module documentation.
+pub(super) fn normalise_newtype_enums(
+    bindgen_mod: &mut ItemMod,
+    fields: &HashMap<QualifiedName, NewtypeEnumField>,
+) {
+    if fields.is_empty() {
+        return;
+    }
+    let Some((_, items)) = &mut bindgen_mod.content else {
+        return;
+    };
+    for item in items {
+        if let Item::Mod(root_mod) = item {
+            if root_mod.ident == "root" {
+                let mut aliases = HashMap::new();
+                collect_type_aliases(root_mod, &Namespace::new(), &mut aliases);
+                let enums = NewtypeEnums { fields, aliases };
+                normalise_newtype_enums_in_mod(root_mod, &Namespace::new(), &enums);
+            }
+        }
+    }
+}
+
+/// The newtype enums of a bindgen mod, and its aliases, by which a typedef
+/// of one names it.
+struct NewtypeEnums<'a> {
+    fields: &'a HashMap<QualifiedName, NewtypeEnumField>,
+    aliases: HashMap<QualifiedName, QualifiedName>,
+}
+
+impl NewtypeEnums<'_> {
+    /// The newtype enum `ty` names, through any chain of aliases.
+    fn field_of_type(&self, ty: &Type) -> Option<&NewtypeEnumField> {
+        let Type::Path(path) = ty else {
+            return None;
+        };
+        if path.qself.is_some() {
+            return None;
+        }
+        let mut name = QualifiedName::from_type_path(path);
+        let mut followed = HashSet::new();
+        loop {
+            if let Some(field) = self.fields.get(&name) {
+                return Some(field);
+            }
+            if !followed.insert(name.clone()) {
+                return None;
+            }
+            name = self.aliases.get(&name)?.clone();
+        }
+    }
+}
+
+/// Every alias in `item_mod`, which is `ns`, and the mods within: a
+/// `pub type`, or the `pub use .. as` bindgen writes for an alias of an enum.
+fn collect_type_aliases(
+    item_mod: &ItemMod,
+    ns: &Namespace,
+    aliases: &mut HashMap<QualifiedName, QualifiedName>,
+) {
+    let Some((_, items)) = &item_mod.content else {
+        return;
+    };
+    for item in items {
+        match item {
+            Item::Type(alias) if alias.generics.params.is_empty() => {
+                if let Type::Path(target) = &*alias.ty {
+                    if target.qself.is_none() {
+                        aliases.insert(
+                            QualifiedName::new(ns, make_ident(alias.ident.to_string())),
+                            QualifiedName::from_type_path(target),
+                        );
+                    }
+                }
+            }
+            Item::Use(item_use) => {
+                let mut segments = Vec::new();
+                let mut tree = &item_use.tree;
+                while let UseTree::Path(path) = tree {
+                    segments.push(path.ident.clone());
+                    tree = &path.tree;
+                }
+                if let UseTree::Rename(rename) = tree {
+                    let segments: Vec<&Ident> = segments
+                        .iter()
+                        .skip_while(|seg| *seg == "self" || *seg == "super")
+                        .collect();
+                    if segments.first().is_some_and(|seg| *seg == "root") {
+                        let target = segments[1..]
+                            .iter()
+                            .fold(Namespace::new(), |ns, seg| ns.push(seg.to_string()));
+                        aliases.insert(
+                            QualifiedName::new(ns, make_ident(rename.rename.to_string())),
+                            QualifiedName::new(&target, make_ident(rename.ident.to_string())),
+                        );
+                    }
+                }
+            }
+            Item::Mod(m) => collect_type_aliases(m, &ns.push(m.ident.to_string()), aliases),
+            _ => {}
+        }
+    }
+}
+
+fn normalise_newtype_enums_in_mod(item_mod: &mut ItemMod, ns: &Namespace, enums: &NewtypeEnums) {
+    let Some((_, items)) = &mut item_mod.content else {
+        return;
+    };
+    let field_of = |ident: &Ident| {
+        enums
+            .fields
+            .get(&QualifiedName::new(ns, make_ident(ident.to_string())))
+    };
+    for item in items.iter_mut() {
+        match item {
+            Item::Struct(s) => {
+                if let (Some(field), syn::Fields::Unnamed(unnamed)) =
+                    (field_of(&s.ident), &mut s.fields)
+                {
+                    if let Some(only) = unnamed.unnamed.first_mut() {
+                        only.ty = field.ty.clone();
+                    }
+                    s.attrs.push(parse_quote! { #[derive(Copy)] });
+                }
+            }
+            Item::Impl(imp) if imp.trait_.is_none() => {
+                for impl_item in &mut imp.items {
+                    if let ImplItem::Fn(f) = impl_item {
+                        cast_newtype_enum_bitfields(f, enums);
+                    }
+                }
+                let field = match &*imp.self_ty {
+                    Type::Path(path) => path
+                        .path
+                        .segments
+                        .last()
+                        .and_then(|seg| field_of(&seg.ident)),
+                    _ => None,
+                };
+                let Some(field) = field.filter(|field| field.wrapped) else {
+                    continue;
+                };
+                let ty = &field.ty;
+                for impl_item in &mut imp.items {
+                    if let ImplItem::Const(c) = impl_item {
+                        if let Expr::Call(call) = &mut c.expr {
+                            if let Some(arg) = call.args.first_mut() {
+                                *arg = parse_quote! { #ty { 0: #arg } };
+                            }
+                        }
+                    }
+                }
+            }
+            // A variable named as the enum is: the tuple struct's constructor
+            // takes its name in Rust's value namespace. No API is made for it
+            // either, as the enum holds the name.
+            Item::ForeignMod(foreign) => foreign.items.retain(|item| match item {
+                syn::ForeignItem::Static(s) => field_of(&s.ident).is_none(),
+                _ => true,
+            }),
+            // An enumerator of an anonymous enum, which bindgen writes at the
+            // level of the enclosing namespace.
+            Item::Const(c) => {
+                if let Some(field) = enums.field_of_type(&c.ty).filter(|field| field.wrapped) {
+                    let ty = &field.ty;
+                    if let Expr::Call(call) = &mut *c.expr {
+                        if let Some(arg) = call.args.first_mut() {
+                            *arg = parse_quote! { #ty { 0: #arg } };
+                        }
+                    }
+                }
+            }
+            Item::Mod(m) => {
+                let inner = ns.push(m.ident.to_string());
+                normalise_newtype_enums_in_mod(m, &inner, enums)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// In a bitfield setter or constructor, store a newtype enum by its field:
+/// bindgen writes `let val: u32 = val as _;`, which only a Rust enum casts.
+fn cast_newtype_enum_bitfields(f: &mut ImplItemFn, enums: &NewtypeEnums) {
+    let params: HashMap<String, bool> = f
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(pat) => match &*pat.pat {
+                Pat::Ident(ident) => enums
+                    .field_of_type(&pat.ty)
+                    .map(|field| (ident.ident.to_string(), field.wrapped)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    if params.is_empty() {
+        return;
+    }
+    struct Casts(HashMap<String, bool>);
+    impl syn::visit_mut::VisitMut for Casts {
+        fn visit_expr_cast_mut(&mut self, cast: &mut syn::ExprCast) {
+            syn::visit_mut::visit_expr_cast_mut(self, cast);
+            if !matches!(*cast.ty, Type::Infer(_)) {
+                return;
+            }
+            let Expr::Path(path) = &*cast.expr else {
+                return;
+            };
+            let Some(ident) = path.path.get_ident() else {
+                return;
+            };
+            match self.0.get(&ident.to_string()) {
+                Some(false) => *cast.expr = parse_quote! { #ident.0 },
+                Some(true) => *cast.expr = parse_quote! { #ident.0.0 },
+                None => {}
+            }
+        }
+    }
+    syn::visit_mut::VisitMut::visit_block_mut(&mut Casts(params), &mut f.block);
+}
+
 pub(super) fn remove_zero_filling_defaults(bindgen_mod: &mut ItemMod) {
     if let Some((_, items)) = &mut bindgen_mod.content {
         items.retain(|item| !is_zero_filling_default_impl(item));

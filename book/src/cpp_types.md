@@ -139,45 +139,78 @@ Neither check looks at where the fields of a class are, only at the whole.
 
 ## Enums
 
-A C++ `enum` becomes a native Rust `enum` by default. That's the right shape
-for an enumeration whose values are a closed set - a colour, a state, an error
-code - and it lets you `match` on it exhaustively.
+A C++ enum object may hold values no enumerator names - `FLAG_A | FLAG_B`
+converted back to the enum type is ordinary C++ - so `autocxx` binds an enum
+as a newtype over its underlying type, with an associated constant per
+enumerator:
 
-It is the wrong shape for a flag enum. Writing `FLAG_A | FLAG_B` in C++ gives
-you an `int` - the operands are promoted, unless the enum has an overloaded
-`operator|` - but converting that back to the enum type is ordinary, deliberate
-C++, and the result is a perfectly good enum object. A C++ enum object may hold
-values no enumerator names: for an enum with a fixed underlying type, such as
-`enum Flags : int`, every value that type can represent; for one without, every
-value in the bit range its enumerators span. A Rust `enum` may not - a value
-which is none of its variants is instant undefined behaviour - so the
-combination has no representation at all.
+```rust,ignore
+// enum class Colour : int { Red, Green };
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Colour(pub i32);
+impl Colour {
+    pub const Red: Colour = Colour(0);
+    pub const Green: Colour = Colour(1);
+}
+```
 
-Use [`enum_style!`](https://docs.rs/autocxx/latest/autocxx/macro.enum_style.html)
-to pick a different representation for particular enums:
+What you get:
+
+* `ffi::Colour::Red` is a constant, not a variant. Constants compare with `==`
+  and work as patterns, so a `match` works as long as it has a wildcard arm,
+  which is reached by any value that is none of the enumerators:
+
+  ```rust,ignore
+  match colour {
+      ffi::Colour::Red => "red",
+      ffi::Colour::Green => "green",
+      _ => "something else",
+  }
+  ```
+
+* `.0` is the value as the fixed-width integer of the underlying type's width
+  and signedness as the C++ compiler sees it: `i32` for `enum E : int`, `u8`
+  for `enum E : unsigned char`. An enum over `bool` holds a `bool`, and one
+  over `char16_t`, `char32_t`, `char8_t` or `wchar_t` holds `autocxx`'s
+  wrapper of that type, such as `autocxx::c_char16_t`. An enum with no fixed
+  underlying type gets whatever type the compiler picks, which differs between
+  targets: MSVC picks `int`, while gcc and clang pick `unsigned int` for one
+  whose enumerators are all non-negative. Name the underlying type in C++ if
+  you intend to write `.0`'s type down.
+* `ffi::Colour(7)` builds any value. C++ can hold every value of the underlying
+  type in an enum with a fixed underlying type, which every `enum class` has.
+  An enum without one holds only the values in the bit range its enumerators
+  span, and passing it any other value is undefined behaviour in C++: that is
+  yours to avoid.
+* The enum is `Copy`, `Clone`, `PartialEq`, `Eq`, `Hash` and `Default` (the
+  zero of its integer). [`derive!`](#extra-derives) adds more.
+* It passes by value, is a field of a `generate_pod!` struct, a `std::array`
+  element and the type of a variable. Containers, pairs, maps and `iterable!`
+  hand out references to it like any other type held by value, and a value
+  copied out of a map or a thrown exception is handed over as it is.
+* The enumerators of an anonymous enum are constants of its integer type. One
+  declared inside a class is named after the class: `LOW` in `struct A { enum {
+  LOW }; }` is `ffi::A_LOW`.
+* The type is generated in your crate, so you can give it methods and traits of
+  your own with an `impl ffi::Colour` block.
+
+[`enum_style!`](https://docs.rs/autocxx/latest/autocxx/macro.enum_style.html)
+picks another representation for particular enums:
 
 | Style | What you get | Good for |
 | ----- | ------------ | -------- |
-| `RustifiedEnum` | A native Rust `enum`. This is the default. | Closed sets of values |
+| `NewtypeEnum` | The newtype above. This is the default, so naming it changes nothing. | Values which may be arbitrary integers |
+| `BitfieldEnum` | The same newtype, plus `|`, `&`, `|=` and `&=` | Flags |
+| `RustifiedEnum` | A native Rust `enum` | Closed sets of values |
 | `RustifiedNonExhaustiveEnum` | The same, marked `#[non_exhaustive]`, so your `match`es need a catch-all arm | Closed sets which C++ may extend later |
-| `NewtypeEnum` | An integer newtype whose enumerators are associated constants | Values which may be arbitrary integers |
-| `BitfieldEnum` | The same newtype, plus `&`, `|`, `^` and `!` | Flags |
-
-The integer the two newtype styles wrap is the enum's underlying type as the
-C++ compiler sees it, so `flags.0` is a `c_int` for `enum Flags : int` and a
-`c_uint` for `enum Flags : unsigned`. An unscoped enum with no fixed underlying
-type has no portable answer: the compiler picks, and it may pick differently
-from one target or set of flags to the next. On the targets autocxx tests, MSVC
-gives it `int`, while gcc and clang give one whose enumerators are all
-non-negative `unsigned int`. Name the underlying type in C++ if you intend to
-write `.0`'s type down.
 
 The directive takes the style first, then any number of enum names, and may be
 repeated to give different styles to different enums:
 
 ```rust,ignore
 enum_style!(BitfieldEnum, "FileFlags", "WindowFlags")
-enum_style!(RustifiedNonExhaustiveEnum, "ErrorCode")
+enum_style!(RustifiedEnum, "ErrorCode")
 ```
 
 Name each enum exactly as you would in `generate!` - so a namespaced enum is
@@ -185,17 +218,58 @@ Name each enum exactly as you would in `generate!` - so a namespaced enum is
 is the name `bindgen` gives it. Asking for two different styles for the same
 enum is an error, as is anything that isn't a plain name.
 
-### `NewtypeEnum` and `BitfieldEnum` need `generate_pod!`
+### Native Rust enums
 
-These two styles reach Rust as a `struct`, not an `enum`, and their
-enumerators are associated constants on it. `autocxx` only re-exports the
-generated type - constants and all - for types it holds by value, so those two
-styles have to be asked for with
-[`generate_pod!`](https://docs.rs/autocxx/latest/autocxx/macro.generate_pod.html).
-A plain [`generate!`](https://docs.rs/autocxx/latest/autocxx/macro.generate.html)
-gives you an opaque type with no constants on it, which is unlikely to be what
-you wanted. The two rustified styles work with either, since a Rust `enum` is
-POD regardless.
+`RustifiedEnum` makes the enum a Rust `enum`, which you can `match`
+exhaustively and cast with `as`. In asking for it you promise that C++ only
+ever stores one of the enumerators: a Rust `enum` holding any other value is
+undefined behaviour. `autocxx` keeps the checks it can make. A value copied out
+of a map or a thrown exception is checked against the enumerators, and a map
+panics, naming the value, where it is none of them. No reference to one is
+handed out of a container, pair, map or `iterable!`, and a struct holding one
+gets no zero-filled `Default`.
+
+### Enums which keep the checks
+
+Three kinds of newtype enum keep the checks a Rust enum has:
+
+* an enum over `bool`, which holds only `false` and `true`;
+* an enum another `include_cpp!` block generates, taken with
+  `extern_cpp_type!`, whose values are checked against its enumerators when
+  copied out, unless it is a `BitfieldEnum`: this block cannot see which type
+  the other one made of it, so no reference to one is handed out either;
+* an enum over `wchar_t`, whose width and signedness differ by target, which is
+  not copied out of maps or exceptions, and no reference to which is handed
+  out of a container.
+
+A C++ variable named as an enum in the same scope is not bound: the newtype's
+constructor holds that name in Rust.
+
+### Upgrading from Rust enums
+
+Before this version an enum was a native Rust `enum` by default. With the
+newtype:
+
+* `ffi::E::A` is a constant, not a variant, so `use ffi::E::*` no longer
+  brings the enumerators into scope; name them as `E::A`.
+* A `match` needs a wildcard arm, and an existing wildcard arm becomes
+  reachable: it is where a value no enumerator names goes.
+* `e as i32` becomes `e.0`, which is the fixed-width integer, `bool` or
+  character wrapper described above.
+* `Debug`, where you derive it, prints the value, as in `Colour(1)`, rather
+  than an enumerator's name.
+* Derives which assume a Rust `enum`, such as `num_enum::TryFromPrimitive`,
+  need `RustifiedEnum`; a serde derive now (de)serializes the integer rather
+  than a variant name.
+* `Option<E>` is no longer the size of `E`: the newtype has no niche.
+* Hashing and equality follow the integer. Ordering, where you derive it, does
+  too.
+
+To keep a native Rust `enum` for a particular enum, name it with
+`enum_style!(RustifiedEnum, "E")`, and see [above](#native-rust-enums) for what
+that promises.
+
+### A bitfield enum
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -214,7 +288,6 @@ include_cpp! {
     #include "input.h"
     safety!(unsafe_ffi)
     enum_style!(BitfieldEnum, "FileFlags")
-    generate_pod!("FileFlags")
     generate!("is_writable")
 }
 
@@ -249,9 +322,10 @@ The trait goes onto the type `autocxx` re-exports, which means `derive!` works
 for a `generate_pod!` type or an enum, and is refused for anything else -
 everything else is an opaque type with no fields, precisely because Rust must
 not look inside it, so there would be nothing for a derive to work from.
-`Default` on an enum is refused too: nothing makes one enumerator of a C++ enum
-the default, and a derived `Default` on an enum with no variant marked
-`#[default]` does not compile.
+`Default` on a native Rust enum is refused too: nothing makes one enumerator of
+a C++ enum the default, and a derived `Default` on an enum with no variant
+marked `#[default]` does not compile. A newtype enum derives `Default` already,
+as the zero of its integer, so asking for it again changes nothing.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -423,9 +497,11 @@ one. Two exceptions:
 An accessor is left out, never refused, where it cannot be generated. The pair
 stays as usable as it was and its documentation says what is missing and why:
 
-* a member which is an enum, a pointer, an array, a character type or
-  `volatile` costs the pair that member's accessor alone: `std::pair<int,
-  Colour>` keeps `first()`. A typedef is seen through: a member whose type is
+* a member which is an enum that [keeps the checks](#enums-which-keep-the-checks)
+  (a native Rust enum, one over `bool` or `wchar_t`, or one imported from
+  another block), a pointer, an array, a character type or `volatile` costs
+  the pair that member's accessor alone: `std::pair<int, Colour>` with a
+  native Rust `Colour` keeps `first()`. A typedef is seen through: a member whose type is
   `using Register = volatile int;` is `volatile`;
 * so does a member class nothing else in the block binds, or a class or
   instantiation the member needs in turn. Name a class in `generate!` or take
