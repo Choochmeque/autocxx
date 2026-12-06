@@ -143,6 +143,7 @@ pub(super) fn create_subclass_fn_wrapper(
         is_volatile: false,
         conversion_target: None,
         is_call_operator: false,
+        default_calling_convention: true,
     })
 }
 
@@ -421,6 +422,7 @@ pub(super) fn create_subclass_constructor(
         is_volatile: false,
         conversion_target: None,
         is_call_operator: false,
+        default_calling_convention: true,
     });
     let subclass_constructor_name = ApiName::new_with_cpp_name(
         &Namespace::new(),

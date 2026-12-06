@@ -8,11 +8,12 @@
 
 //! Refuses an overload whose generated C++ call cannot select it.
 //!
-//! A wrapper calls the function it wraps by name, so C++ overload resolution
-//! picks the callee. Where a sibling differs only in taking a parameter by
-//! value instead of by reference, and both bind the argument passed, both bind
-//! it as an identity conversion and no tie-breaker applies ([over.ics.rank]),
-//! so the call is ambiguous. A private or deleted sibling counts: access and
+//! A wrapper which calls the function it wraps by name, as one for a
+//! constructor or for an overload whose type autocxx cannot write exactly
+//! does, leaves C++ overload resolution to pick the callee. Where a sibling
+//! differs only in taking a parameter by value instead of by reference, and
+//! both bind the argument passed, both bind it as an identity conversion and
+//! no tie-breaker applies ([over.ics.rank]), so the call is ambiguous. A private or deleted sibling counts: access and
 //! deletion are checked after resolution.
 //!
 //! A refusal needs every fact below to be definite; any other input is

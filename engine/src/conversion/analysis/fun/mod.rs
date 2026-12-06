@@ -4085,6 +4085,19 @@ impl<'a> FnAnalyzer<'a> {
         } else {
             Err(InexactSignature::Unspellable("return type".to_string()))
         };
+        let receiverless_signature = match kind {
+            FnKind::Function
+            | FnKind::Method {
+                method_kind: MethodKind::Static,
+                ..
+            } if return_converted => {
+                exact_signature(fun, &param_details, None, &return_analysis, |ty| {
+                    self.type_converter.declared_type_spelling(ty)
+                })
+                .ok()
+            }
+            _ => None,
+        };
         let mut deps = params_deps;
         deps.extend(return_analysis.deps.drain(..));
         let declared_return = return_analysis.declared.take();
@@ -4499,24 +4512,100 @@ impl<'a> FnAnalyzer<'a> {
         // have: through a pointer typed with the target's signature, which
         // picks the same overload a call by name may find ambiguous.
         let call_through_typed_pointer = may_throw && !wrapper_needed_for_cxx;
-        // A call by name chooses among a class's call operators by overload
-        // resolution, which default arguments can make ambiguous:
-        // `operator()(int)` beside `operator()(int, int = 0)`.
-        let selects_among_call_operators = fun.is_call_operator
-            && !matches!(
-                kind,
-                FnKind::Method {
-                    method_kind: MethodKind::Static,
-                    ..
+        // A call by name chooses among the declarations sharing it by
+        // overload resolution, which default arguments can make ambiguous:
+        // `foo(int)` beside `foo(int, int = 0)`.
+        let overloaded = self
+            .bindgen_declarations
+            .get(&(
+                signature_check::declaration_scope(&name, fun),
+                signature_check::member_key(&name, fun),
+            ))
+            .is_some_and(|count| *count > 1);
+        let is_static = matches!(
+            kind,
+            FnKind::Method {
+                method_kind: MethodKind::Static,
+                ..
+            }
+        );
+        let selects_among_call_operators = fun.is_call_operator && !is_static && overloaded;
+        // Through a pointer typed with this declaration. Where its type cannot
+        // be written exactly, the call by name stays.
+        let exact_overload_call = if !overloaded
+            || fun.is_call_operator
+            || fun.conversion_target.is_some()
+            // The pointer is declared with the default convention.
+            || !fun.default_calling_convention
+        {
+            None
+        } else {
+            match &kind {
+                // `&f` and `&C::f` are refused for some attributes,
+                // `pass_object_size` on a parameter for one.
+                FnKind::Function
+                    if !self.namespace_function_address_may_be_taken(
+                        ns,
+                        underlying_cpp_function_name.to_string_for_cpp_generation(),
+                    ) =>
+                {
+                    None
                 }
-            )
-            && self
-                .bindgen_declarations
-                .get(&(
-                    signature_check::declaration_scope(&name, fun),
-                    signature_check::member_key(&name, fun),
-                ))
-                .is_some_and(|count| *count > 1);
+                FnKind::Method { impl_for, .. }
+                    if !self.member_function_address_may_be_taken(
+                        impl_for,
+                        underlying_cpp_function_name.to_string_for_cpp_generation(),
+                    ) =>
+                {
+                    None
+                }
+                FnKind::Function => receiverless_signature.map(|signature| {
+                    (
+                        CppFunctionBody::ExactFunctionCall {
+                            ns: ns.clone(),
+                            class: None,
+                            function: underlying_cpp_function_name.clone(),
+                            signature: Box::new(signature),
+                        },
+                        CppFunctionKind::Function,
+                    )
+                }),
+                FnKind::Method {
+                    impl_for,
+                    method_kind: MethodKind::Static,
+                } => receiverless_signature.map(|signature| {
+                    (
+                        CppFunctionBody::ExactFunctionCall {
+                            ns: ns.clone(),
+                            class: Some(impl_for.clone()),
+                            function: underlying_cpp_function_name.clone(),
+                            signature: Box::new(signature),
+                        },
+                        CppFunctionKind::Function,
+                    )
+                }),
+                // No construction can be told which constructor to call.
+                FnKind::Method {
+                    method_kind: MethodKind::Constructor { .. },
+                    ..
+                } => None,
+                FnKind::Method { .. } => {
+                    let class = param_details.iter().find_map(|pd| pd.self_type.clone());
+                    match (&member_signature, class) {
+                        (Ok(exact), Some((class, _))) => Some((
+                            CppFunctionBody::ExactMemberCall {
+                                class,
+                                method: underlying_cpp_function_name.clone(),
+                                signature: Box::new(exact.clone()),
+                            },
+                            CppFunctionKind::Method,
+                        )),
+                        _ => None,
+                    }
+                }
+                FnKind::TraitMethod { .. } => None,
+            }
+        };
 
         let cpp_wrapper = if wrapper_function_needed {
             // Generate a new layer of C++ code to wrap/unwrap parameters
@@ -4566,7 +4655,8 @@ impl<'a> FnAnalyzer<'a> {
                 .as_ref()
                 .cloned()
                 .or(conversion_call)
-                .or(exact_call_operator);
+                .or(exact_call_operator)
+                .or(exact_overload_call);
             // The pointer's type is this function's own, as converted here.
             if let Some((
                 CppFunctionBody::InheritedOverloadCall {
@@ -6216,6 +6306,7 @@ impl<'a> FnAnalyzer<'a> {
                         is_volatile: false,
                         conversion_target: None,
                         is_call_operator: false,
+                        default_calling_convention: true,
                     }),
                 )
             })
@@ -6532,6 +6623,7 @@ fn template_member_function(
         is_volatile: member.is_volatile,
         conversion_target: None,
         is_call_operator: false,
+        default_calling_convention: true,
         // A class may declare both qualifications of one name, and the shim
         // would call whichever the lvalue it holds selects.
         ref_qualifier: member.ref_qualifier.into(),
@@ -7048,6 +7140,21 @@ fn member_signature(
         return Err(InexactSignature::ExplicitObject);
     }
     let receiver = receiver_mutability.ok_or(InexactSignature::NoReceiver)?;
+    exact_signature(fun, param_details, Some(receiver), ret, spell)
+}
+
+/// The type of `fun` as [`member_signature`] describes it, `receiver` being
+/// `None` for a free function or a static member.
+fn exact_signature(
+    fun: &FuncToConvert,
+    param_details: &[ArgumentAnalysis],
+    receiver: Option<ReceiverMutability>,
+    ret: &ReturnTypeAnalysis,
+    spell: impl Fn(&DeclaredCppType) -> Option<String>,
+) -> Result<MemberSignature, InexactSignature> {
+    if fun.explicit_object {
+        return Err(InexactSignature::ExplicitObject);
+    }
     if fun.is_volatile {
         return Err(InexactSignature::VolatileMember);
     }
@@ -7065,7 +7172,7 @@ fn member_signature(
         .filter(|param| param.self_type.is_none() && !param.is_placement_return_destination)
         .collect();
     // `this` is the one input which is not a parameter.
-    if params.len() + 1 != fun.inputs.len() {
+    if params.len() + usize::from(receiver.is_some()) != fun.inputs.len() {
         return Err(InexactSignature::UnconvertedParameter);
     }
     let exact = |ty: Option<&DeclaredCppType>, what: String| {
@@ -7095,7 +7202,7 @@ fn member_signature(
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .unzip();
-    let is_const = matches!(receiver, ReceiverMutability::Const);
+    let is_const = matches!(receiver, Some(ReceiverMutability::Const));
     let lvalue_ref_qualified = matches!(fun.ref_qualifier, CppRefQualifier::LValue);
     Ok(MemberSignature {
         ret,
