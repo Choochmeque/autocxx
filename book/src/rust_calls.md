@@ -690,14 +690,6 @@ fn main() {
 )
 ```
 
-A function returning a function pointer written out in its declaration,
-`int32_t (*pick(bool))(int32_t)`, is bound only where it has no more
-parameters than the returned function type, and a non-static method doing so is not:
-the bindings generator reads that function type with the parameters of the
-function returning it, a method's receiver included, so the signature it
-gives cannot be trusted otherwise. Name the type with a `typedef` or `using`
-alias and it is bound.
-
 A function pointer held in a variable or a field is read the way a returned
 one is:
 
