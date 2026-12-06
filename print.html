@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3ee82318.js";
+            window.path_to_searchindex_js = "searchindex-53391f4a.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -1301,10 +1301,10 @@ named in <code>iterable!</code>.
 (<code>std::map</code> and <code>std::unordered_map</code> are different: their typedefs are Rust
 aliases of the one type. See <a href="#maps">Maps</a>.)</p>
 <p>A type autocxx binds its own way keeps that route however it is spelled:
-<code>std::vector&lt;int, std::allocator&lt;int&gt;&gt;</code> is a <code>CxxVector</code>. <code>std::string</code> and
-<code>std::string_view</code> spelled through their templates, as
-<code>std::basic_string&lt;char&gt;</code>, are refused as they always were rather than named a
-second way.</p>
+<code>std::vector&lt;int, std::allocator&lt;int&gt;&gt;</code> is a <code>CxxVector</code>. In a function’s
+parameters and return type <code>std::basic_string&lt;char&gt;</code> is <code>std::string</code>, a
+<code>CxxString</code>, with or without its default arguments written out.
+<code>std::basic_string_view&lt;char&gt;</code> is refused rather than named a second way.</p>
 <p>These are refused, with an error saying why:</p>
 <ul>
 <li>taking one by value or returning one by <code>const</code> value, which could only be
