@@ -86912,3 +86912,79 @@ fn test_value_return_of_class_with_deleted_destructor() {
         None,
     );
 }
+
+/// `std::function<int(int)>` and `std::function<int32_t(int32_t)>` are one
+/// type where `int32_t` is `int`, as on every platform tested: one function
+/// value type, which a typedef of either spelling names and a `concrete!`
+/// directive of either spelling names.
+#[test]
+fn test_function_value_one_type_for_one_canonical_signature() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace one {
+        inline std::function<int(int)> make_int() { return [](int x) { return x + 1; }; }
+        inline std::function<int32_t(int32_t)> make_i32() { return [](int32_t x) { return x + 2; }; }
+        inline int32_t apply_i32(const std::function<int32_t(int32_t)>& f, int32_t v) { return f(v); }
+        inline int apply_int(std::function<int(int)> f, int v) { return f(v); }
+        }
+    "};
+    let rs = quote! {
+        let a = ffi::one::make_int();
+        let b = ffi::one::make_i32();
+        let _: [&cxx::UniquePtr<_>; 2] = [&a, &b];
+        assert_eq!(ffi::one::apply_i32_fn(&a, 1), 2);
+        assert_eq!(ffi::one::apply_int_fn(&b, autocxx::c_int(1)).unwrap(), autocxx::c_int(3));
+        assert_eq!(ffi::one::apply_i32(|v| v * 2, 4), 8);
+        assert_eq!(ffi::one::apply_int(|v| autocxx::c_int(v.0 * 3), autocxx::c_int(4)), autocxx::c_int(12));
+    };
+    run_test(
+        "",
+        hdr,
+        rs.clone(),
+        &[
+            "one::make_int",
+            "one::make_i32",
+            "one::apply_i32",
+            "one::apply_int",
+        ],
+        &[],
+    );
+    let typedef_hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace one {
+        using Callback = std::function<int32_t(int32_t)>;
+        inline int32_t apply_callback(const Callback& f, int32_t v) { return f(v); }
+        inline std::function<int(int)> make_int() { return [](int x) { return x + 1; }; }
+        }
+    "};
+    run_test(
+        "",
+        typedef_hdr,
+        quote! {
+            let a: cxx::UniquePtr<ffi::one::Callback> = ffi::one::make_int();
+            assert_eq!(ffi::one::apply_callback(&a, 1), 2);
+        },
+        &["one::apply_callback", "one::make_int"],
+        &[],
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a: cxx::UniquePtr<ffi::Increment> = ffi::one::make_int();
+            let b: cxx::UniquePtr<ffi::Increment> = ffi::one::make_i32();
+            let one = autocxx::c_int(1);
+            assert_eq!(a.call(one).unwrap().0 + b.call(one).unwrap().0, 5);
+        },
+        quote! {
+            concrete!("std::function<int(int)>", Increment)
+            generate!("one::make_int")
+            generate!("one::make_i32")
+        },
+        None,
+        None,
+        None,
+    );
+}
