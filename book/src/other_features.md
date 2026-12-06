@@ -227,9 +227,10 @@ reach for when synchronization is what you want.
 
 The handle appears only where the pointee is of built-in type, because that is
 where Rust is the side reading it. `read` is a `read_volatile`, which needs a
-`Copy` type: a class is not, and neither is a C++ enumeration, whose generated
-Rust counterpart does not implement `Copy`. (A `volatile` enumeration *member*
-is bound, because there C++ does the copying.) A pointer-valued pointee is left
+`Copy` type: a class is not, and a native Rust enum for a C++ enumeration is
+not either, so an enumeration pointee is left out whatever its style. (A
+`volatile` enumeration *member* is bound, because there C++ does the
+copying.) A pointer-valued pointee is left
 out for a second reason - a qualifier written on a pointer binds to the
 declarator rather than reading left to right, so `T* const volatile` is not
 `const volatile T*`, and the generated C++ cannot name it by putting the

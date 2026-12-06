@@ -68,9 +68,10 @@ use super::{
     api::{
         bridge_alias_name, holder_companion_base, is_named_by_directive, map_cursor_name,
         map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CopiedEnum, CustomPtrShim, HolderSurface, ImportedDefinition, InsertedValue,
-        MapConstruction, MapContainer, MapLookup, MapShim, MutableValue, SharedPtrShim,
-        SubclassName, TypeKind, UniquePtrShim, VectorShim, WeakPtrShim,
+        CopiedEnum, CustomPtrShim, EnumConstruction, EnumUnderlying, HolderSurface,
+        ImportedDefinition, InsertedValue, MapConstruction, MapContainer, MapLookup, MapShim,
+        MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
+        WeakPtrShim,
     },
     convert_error::ErrorContextType,
     derives::DeriveRequests,
@@ -318,6 +319,8 @@ pub(crate) struct RsCodeGenerator<'a> {
     config: &'a IncludeCppConfig,
     header_name: Option<String>,
     names_duplicated_by_bindgen: &'a HashSet<QualifiedName>,
+    /// See [`crate::conversion::ParseObservations::newtype_enums`].
+    newtype_enums: &'a HashMap<QualifiedName, EnumUnderlying>,
     bridge_type_names: &'a BridgeTypeNames,
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
@@ -355,6 +358,7 @@ impl<'a> RsCodeGenerator<'a> {
             config,
             header_name,
             names_duplicated_by_bindgen: &inputs.parse_observations.names_duplicated_by_bindgen,
+            newtype_enums: &inputs.parse_observations.newtype_enums,
             bridge_type_names: inputs.bridge_type_names,
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
@@ -377,6 +381,7 @@ impl<'a> RsCodeGenerator<'a> {
         let types_with_no_rust_storage = find_types_with_no_rust_storage(&all_apis);
         let array_element_witnesses = array_element_witnesses(&all_apis);
         let layout_assertions = layout_assertions(&all_apis);
+        let newtype_enum_fields = newtype_enum_fields(self.newtype_enums);
         let closures = closure_glue(&all_apis);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
@@ -511,6 +516,7 @@ impl<'a> RsCodeGenerator<'a> {
         );
         bindgen_sanitizer::remove_unbound_type_aliases(&mut self.bindgen_mod);
         bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
+        bindgen_sanitizer::normalise_newtype_enums(&mut self.bindgen_mod, &newtype_enum_fields);
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
         self.bindgen_mod.vis = parse_quote! {};
@@ -1633,6 +1639,14 @@ impl<'a> RsCodeGenerator<'a> {
                 },
                 self.exception_copies().as_ref(),
             ),
+            Api::Const {
+                const_item,
+                written: true,
+                ..
+            } => RsCodegenResult {
+                output_mod_items: vec![Item::Const(const_item.into())],
+                ..Default::default()
+            },
             Api::Const { .. } => RsCodegenResult {
                 output_mod_items: vec![Self::generate_bindgen_use_stmt(&name)],
                 ..Default::default()
@@ -1780,14 +1794,15 @@ impl<'a> RsCodeGenerator<'a> {
                 )
             }
             Api::Enum { item, .. } => {
-                let doc_attrs = get_doc_attrs(&item.attrs);
+                let doc_attrs = get_doc_attrs(item.attrs());
                 self.generate_type(
                     &name,
                     bridge_id,
                     TypeKind::Pod,
                     true,
                     true,
-                    || Some(Item::Enum(item.into())),
+                    // Read for generics only, which an enum has none of.
+                    || None,
                     doc_attrs,
                     associated_methods,
                     0,
@@ -3058,7 +3073,10 @@ impl<'a> RsCodeGenerator<'a> {
                                 fn #str_id(self_: &#bridge_id, key: &str, value: &mut #repr) -> bool;
                             });
                         }
-                        let doc = key_doc(map_get_copied_doc(container));
+                        let doc = key_doc(map_get_copied_doc(
+                            container,
+                            copied.construction.is_checked(),
+                        ));
                         let raw = Ident::new("value", Span::call_site());
                         let checked = checked_enum(value, copied, &raw);
                         let key_param = key_param(key);
@@ -3513,11 +3531,17 @@ impl<'a> RsCodeGenerator<'a> {
                 result
                     .output_mod_items
                     .push(into_iterator_impl(&holder, &item_type, &iter_type));
+                let checked = [copied_key, copied_value]
+                    .into_iter()
+                    .flatten()
+                    .any(|copied| copied.construction.is_checked());
                 let doc = match (copied_key, copied_value) {
                     (None, None) => map_iter_doc(container),
-                    (Some(_), None) => map_iter_copied_doc(container, "key"),
-                    (None, Some(_)) => map_iter_copied_doc(container, "mapped value"),
-                    (Some(_), Some(_)) => map_iter_copied_doc(container, "key and mapped value"),
+                    (Some(_), None) => map_iter_copied_doc(container, "key", checked),
+                    (None, Some(_)) => map_iter_copied_doc(container, "mapped value", checked),
+                    (Some(_), Some(_)) => {
+                        map_iter_copied_doc(container, "key and mapped value", checked)
+                    }
                 };
                 parse_quote! {
                     #[doc = #doc]
@@ -4854,14 +4878,19 @@ fn map_get_doc(container: MapContainer) -> String {
     )
 }
 
-fn map_get_copied_doc(container: MapContainer) -> String {
-    format!(
-        "A copy of the enum value stored under `key`, found by one `{}::find`, \
-         or `None`.\n\n\
-         C++ hands over the stored value as its underlying integer, and Rust \
+fn map_get_copied_doc(container: MapContainer, checked: bool) -> String {
+    let handover = if checked {
+        "C++ hands over the stored value as its underlying integer, and Rust \
          matches it against the enum's enumerators.\n\n\
          # Panics\n\n\
-         If C++ stored a value which is not one of the enum's enumerators.",
+         If C++ stored a value which is not one of the enum's enumerators."
+    } else {
+        "C++ hands over the stored value as its underlying integer, any value \
+         of which the enum holds."
+    };
+    format!(
+        "A copy of the enum value stored under `key`, found by one `{}::find`, \
+         or `None`.\n\n{handover}",
         container.cpp_name()
     )
 }
@@ -5092,41 +5121,50 @@ fn map_iter_doc(container: MapContainer) -> String {
     )
 }
 
-fn map_iter_copied_doc(container: MapContainer, copied: &str) -> String {
+fn map_iter_copied_doc(container: MapContainer, copied: &str, checked: bool) -> String {
     let order = match container {
         MapContainer::Ordered => "in the map's own order (its comparator's)",
         MapContainer::Unordered => {
             "in an unspecified order (the hash table's, which inserting may change)"
         }
     };
+    let copied_out = if checked {
+        "copied out of the map and checked"
+    } else {
+        "copied out of the map"
+    };
     let (items, lifetime) = if copied == "key and mapped value" {
         (
-            "copied out of the map and checked",
+            copied_out.to_string(),
             "Items are copies, so they may outlive the iterator and the map.",
         )
     } else {
         (
-            "copied out of the map and checked, and the other as a reference into \
-             the map itself",
+            format!("{copied_out}, and the other as a reference into the map itself"),
             "Items borrow the map, not the iterator, so they may outlive it; while \
              any reference is live C++ must not mutate or destroy the map.",
         )
+    };
+    let panics = if checked {
+        "\n\n# Panics\n\n\
+         The iterator panics on reaching an entry where C++ stored a value which \
+         is not one of the enum's enumerators."
+    } else {
+        ""
     };
     format!(
         "Every entry, {order}, with the enum {copied} {items}; \
          `for (key, value) in &map` does the same.\n\n\
          One C++ allocation per call, for the cursor; each item is one call into \
-         C++. {lifetime}\n\n\
-         # Panics\n\n\
-         The iterator panics on reaching an entry where C++ stored a value which \
-         is not one of the enum's enumerators."
+         C++. {lifetime}{panics}"
     )
 }
 
 /// The `ExceptionType` impl of an enum `exception!` registers, kept in entry
 /// `index` of the holders `classes_static` describes. The holder keeps the
-/// value C++ threw, which is checked against each variant before it is read
-/// as the enum: a value which is none of them is not handed over.
+/// value C++ threw. Where `copied` is checked, the value is matched against
+/// each enumerator before it is read as the enum: a value which is none of
+/// them is not handed over.
 fn exception_enum_impl(
     id: &Ident,
     copied: &CopiedEnum,
@@ -5134,19 +5172,63 @@ fn exception_enum_impl(
     classes_static: &Ident,
 ) -> Item {
     let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
-    let variants = &copied.variants;
-    let arms = copied.variants.iter().map(|variant| {
-        quote! {
-            raw if raw == Self::#variant as ::core::primitive::#repr => {
-                ::core::option::Option::Some(Self::#variant)
+    let read_raw = quote! {
+        let raw = unsafe {
+            copy.as_ptr().cast::<::core::primitive::#repr>().read_unaligned()
+        };
+    };
+    let (holds, take) = if copied.construction.is_checked() {
+        let values: Vec<Expr> = copied
+            .variants
+            .iter()
+            .map(|variant| {
+                enumerator_integer(&parse_quote! { Self::#variant }, copied.construction, &repr)
+            })
+            .collect();
+        let arms = copied.variants.iter().zip(&values).map(|(variant, value)| {
+            quote! {
+                raw if raw == #value => {
+                    ::core::option::Option::Some(Self::#variant)
+                }
             }
-        }
-    });
+        });
+        (
+            quote! {
+                // SAFETY: `copy` points at the thrown value, which the holder
+                // need not align as Rust would. Reading it changes nothing.
+                #read_raw
+                false #(|| raw == #values)*
+            },
+            quote! {
+                // SAFETY: `copy` points at the thrown value, which the holder
+                // need not align as Rust would.
+                #read_raw
+                match raw {
+                    #(#arms)*
+                    _ => ::core::option::Option::None,
+                }
+            },
+        )
+    } else {
+        (
+            quote! {
+                let _ = copy;
+                true
+            },
+            quote! {
+                // SAFETY: `copy` points at the thrown value, which the holder
+                // need not align as Rust would.
+                #read_raw
+                ::core::option::Option::Some(Self { 0: ::core::convert::From::from(raw) })
+            },
+        )
+    };
     parse_quote! {
         // SAFETY: entry `#index` of this block's holder is null or points at
         // the thrown value, kept in the holder as the C++ enum, whose size is
-        // that of `#repr`. It is only read as the enum after it is matched to
-        // a variant, and needs no destroying.
+        // that of `#repr`. A checked enum is only read as the enum after it is
+        // matched to an enumerator; an unchecked one holds any value of `#repr`.
+        // Neither needs destroying.
         unsafe impl autocxx::ExceptionType for cxxbridge::#id {
             type Taken = Self;
             fn __autocxx_exception_entry(
@@ -5158,45 +5240,48 @@ fn exception_enum_impl(
             unsafe fn __autocxx_exception_holds(
                 copy: ::core::ptr::NonNull<::core::ffi::c_void>,
             ) -> bool {
-                // SAFETY: `copy` points at the thrown value, which the holder
-                // need not align as Rust would. Reading it changes nothing.
-                let raw = unsafe {
-                    copy.as_ptr().cast::<::core::primitive::#repr>().read_unaligned()
-                };
-                false #(|| raw == Self::#variants as ::core::primitive::#repr)*
+                #holds
             }
             unsafe fn __autocxx_exception_take(
                 copy: ::core::ptr::NonNull<::core::ffi::c_void>,
             ) -> ::core::option::Option<Self> {
-                // SAFETY: `copy` points at the thrown value, which the holder
-                // need not align as Rust would.
-                let raw = unsafe {
-                    copy.as_ptr().cast::<::core::primitive::#repr>().read_unaligned()
-                };
-                match raw {
-                    #(#arms)*
-                    _ => ::core::option::Option::None,
-                }
+                #take
             }
         }
     }
 }
 
-/// `raw`, an integer C++ wrote an enum `ty` as, as that Rust enum, or a panic
-/// naming the value. Matched against each variant cast back, so nothing
-/// reads the integer as the enum unchecked.
+/// `raw`, an integer C++ wrote an enum `ty` as, as that enum, or a panic
+/// naming the value where `copied` is checked. A checked value is matched
+/// against each enumerator cast back, so nothing reads the integer as the enum
+/// unchecked.
 fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
     let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+    let ty_path: Option<&syn::Path> = match ty {
+        Type::Path(typ) if typ.qself.is_none() => Some(&typ.path),
+        _ => None,
+    };
+    if copied.construction == EnumConstruction::Unchecked {
+        // A struct expression, unlike a call, also reaches through an alias.
+        return match ty_path {
+            Some(path) => parse_quote! { #path { 0: ::core::convert::From::from(#raw) } },
+            None => parse_quote! {{
+                type Enum = #ty;
+                Enum { 0: ::core::convert::From::from(#raw) }
+            }},
+        };
+    }
     let arms = copied.variants.iter().map(|variant| {
-        let path: Expr = match ty {
-            Type::Path(typ) if typ.qself.is_none() => {
-                let mut path = typ.path.clone();
+        let path: Expr = match ty_path {
+            Some(path) => {
+                let mut path = path.clone();
                 path.segments.push(variant.clone().into());
                 parse_quote! { #path }
             }
-            _ => parse_quote! { <#ty>::#variant },
+            None => parse_quote! { <#ty>::#variant },
         };
-        quote! { #raw if #raw == #path as ::core::primitive::#repr => #path, }
+        let value = enumerator_integer(&path, copied.construction, &repr);
+        quote! { #raw if #raw == #value => #path, }
     });
     let message = format!(
         "C++ stored {{}} in a `{}`, which is not one of its enumerators",
@@ -5207,6 +5292,35 @@ fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
             #(#arms)*
             #raw => ::core::panic!(#message, #raw),
         }
+    }
+}
+
+/// The field type of each newtype enum: see
+/// [`bindgen_sanitizer::normalise_newtype_enums`].
+fn newtype_enum_fields(
+    newtype_enums: &HashMap<QualifiedName, EnumUnderlying>,
+) -> HashMap<QualifiedName, bindgen_sanitizer::NewtypeEnumField> {
+    newtype_enums
+        .iter()
+        .map(|(name, underlying)| {
+            let (ty, wrapped) = underlying.rust_field();
+            (
+                name.clone(),
+                bindgen_sanitizer::NewtypeEnumField { ty, wrapped },
+            )
+        })
+        .collect()
+}
+
+/// The enumerator `path` names as the integer `repr`: a Rust enum's variant
+/// cast, a newtype's field converted, which a character type's newtype field
+/// cannot be cast from.
+fn enumerator_integer(path: &Expr, construction: EnumConstruction, repr: &Ident) -> Expr {
+    match construction {
+        EnumConstruction::Variants => parse_quote! { #path as ::core::primitive::#repr },
+        EnumConstruction::CheckedConstants | EnumConstruction::Unchecked => parse_quote! {
+            <::core::primitive::#repr as ::core::convert::From<_>>::from(#path.0)
+        },
     }
 }
 
@@ -5419,8 +5533,8 @@ fn test_maybe_unsafes_to_tokens() {
 mod map_surface_tests {
     use super::{RsCodeGenerator, RsCodegenResult};
     use crate::conversion::api::{
-        CopiedEnum, EnumRepr, MapConstruction, MapContainer, MapLookup, MapLookupRefusal,
-        MappedClass, MutableValue,
+        CopiedEnum, EnumConstruction, EnumRepr, MapConstruction, MapContainer, MapLookup,
+        MapLookupRefusal, MappedClass, MutableValue,
     };
     use crate::conversion::apivec::ApiVec;
     use crate::conversion::codegen_cpp::type_to_cpp::CppNameMap;
@@ -5462,6 +5576,7 @@ mod map_surface_tests {
         let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
+        let newtype_enums = indexmap::IndexMap::new();
         let generator = RsCodeGenerator {
             unsafe_policy: &policy,
             include_list: &[],
@@ -5470,6 +5585,7 @@ mod map_surface_tests {
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
+            newtype_enums: &newtype_enums,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
@@ -5545,6 +5661,8 @@ mod map_surface_tests {
             cpp: "E".to_string(),
             repr: EnumRepr::from_rust("u32").unwrap(),
             variants: Vec::new(),
+            construction: EnumConstruction::Variants,
+            by_reference: false,
         })));
         let items = surface(&copied, UnsafePolicy::AllFunctionsSafe);
         let impls = into_iterator(&items);
@@ -5564,6 +5682,8 @@ mod map_surface_tests {
             cpp: "E".to_string(),
             repr: EnumRepr::from_rust("u32").unwrap(),
             variants: Vec::new(),
+            construction: EnumConstruction::Variants,
+            by_reference: false,
         };
         let mut copied = int_lookup(Some(Ok(colour.clone())));
         if let MapLookup::Typed { value_enum, .. } = &mut copied {
@@ -5602,6 +5722,7 @@ mod map_surface_tests {
         let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
+        let newtype_enums = indexmap::IndexMap::new();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let no_iterables = Iterables::default();
         let generator = |exception_classes| RsCodeGenerator {
@@ -5612,6 +5733,7 @@ mod map_surface_tests {
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
+            newtype_enums: &newtype_enums,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes,
@@ -5678,6 +5800,7 @@ mod map_surface_tests {
         let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
+        let newtype_enums = indexmap::IndexMap::new();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let entries = ExceptionClasses::for_test(vec![
             ExceptionEntry::Text(vec![
@@ -5694,6 +5817,8 @@ mod map_surface_tests {
                     cpp: "Kind".into(),
                     repr: EnumRepr::I16,
                     variants: vec![parse_quote! { first }, parse_quote! { second }],
+                    construction: EnumConstruction::Variants,
+                    by_reference: false,
                 },
             ),
             ExceptionEntry::Class(QualifiedName::new_from_cpp_name("ParseError")),
@@ -5706,6 +5831,7 @@ mod map_surface_tests {
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
+            newtype_enums: &newtype_enums,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &entries,

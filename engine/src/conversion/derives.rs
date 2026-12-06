@@ -67,6 +67,8 @@ pub(crate) fn resolve_derive_directives(
                     },
                 ..
             } => Some(DeriveTarget::Pod),
+            // A newtype's derived `Default` is the zero of its field.
+            Api::Enum { item, .. } if !item.is_rust_enum() => Some(DeriveTarget::Pod),
             Api::Enum { .. } => Some(DeriveTarget::Enum),
             _ => None,
         };
