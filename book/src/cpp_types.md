@@ -185,17 +185,24 @@ Name each enum exactly as you would in `generate!` - so a namespaced enum is
 is the name `bindgen` gives it. Asking for two different styles for the same
 enum is an error, as is anything that isn't a plain name.
 
-### `NewtypeEnum` and `BitfieldEnum` need `generate_pod!`
+### `NewtypeEnum` and `BitfieldEnum`
 
 These two styles reach Rust as a `struct`, not an `enum`, and their
-enumerators are associated constants on it. `autocxx` only re-exports the
-generated type - constants and all - for types it holds by value, so those two
-styles have to be asked for with
-[`generate_pod!`](https://docs.rs/autocxx/latest/autocxx/macro.generate_pod.html).
-A plain [`generate!`](https://docs.rs/autocxx/latest/autocxx/macro.generate.html)
-gives you an opaque type with no constants on it, which is unlikely to be what
-you wanted. The two rustified styles work with either, since a Rust `enum` is
-POD regardless.
+enumerators are associated constants on it. `autocxx` still binds such a type
+as an enum: a plain
+[`generate!`](https://docs.rs/autocxx/latest/autocxx/macro.generate.html) is
+enough, it passes by value and its constants are kept.
+[`generate_pod!`](https://docs.rs/autocxx/latest/autocxx/macro.generate_pod.html)
+naming one is accepted and changes nothing.
+
+Any value of the integer can be written into such a type in Rust, and C++ may
+hold one no enumerator names, so a value copied out of a map or a thrown
+exception is handed over as it is rather than checked against the enumerators.
+Passing C++ a value it cannot hold is your responsibility: an enum with a fixed
+underlying type, which every scoped enum has, holds every value of that type,
+and one without holds only the values in the bit range its enumerators span.
+An enum over `bool` is the exception: it holds only `false` and `true`, and
+copied values are checked as a Rust enum's are.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
@@ -214,7 +221,6 @@ include_cpp! {
     #include "input.h"
     safety!(unsafe_ffi)
     enum_style!(BitfieldEnum, "FileFlags")
-    generate_pod!("FileFlags")
     generate!("is_writable")
 }
 
@@ -249,9 +255,10 @@ The trait goes onto the type `autocxx` re-exports, which means `derive!` works
 for a `generate_pod!` type or an enum, and is refused for anything else -
 everything else is an opaque type with no fields, precisely because Rust must
 not look inside it, so there would be nothing for a derive to work from.
-`Default` on an enum is refused too: nothing makes one enumerator of a C++ enum
-the default, and a derived `Default` on an enum with no variant marked
-`#[default]` does not compile.
+`Default` on a native Rust enum is refused too: nothing makes one enumerator of
+a C++ enum the default, and a derived `Default` on an enum with no variant
+marked `#[default]` does not compile. On a `NewtypeEnum` or `BitfieldEnum` it
+is the zero of the integer.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(

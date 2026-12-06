@@ -14,8 +14,8 @@ use crate::vendored_bindgen::callbacks::Virtualness;
 use crate::vendored_bindgen::callbacks::{
     BaseClassInfo, BaseKind, CallOperatorInfo, ClassKey, ComparisonOperator,
     ComparisonOperatorInfo, ConversionFunctionInfo, DataMemberInfo, Deprecation, DiscoveredItem,
-    DiscoveredItemId, ExceptionSpecification, ExceptionSpecifications, Explicitness,
-    MemberFunctionTemplateInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
+    DiscoveredItemId, EnumRepresentation, ExceptionSpecification, ExceptionSpecifications,
+    Explicitness, MemberFunctionTemplateInfo, MethodKind, NamespaceScopeOverloadSetMemberInfo,
     OverloadSetMemberKind, RefQualifier, SpecialMemberKind, SpecializedArgument, StandardFunctor,
     StandardFunctorSpecializationInfo, TemplateMemberFunctionInfo, TypeLayout,
     UsingDeclarationInfo, VariableLinkage, Visibility,
@@ -479,6 +479,9 @@ pub(crate) struct UnindexedParseCallbackResults {
     explicitness: HashMap<DiscoveredItemId, Explicitness>,
     discards_template_param: HashSet<DiscoveredItemId>,
     scoped_enums: HashSet<DiscoveredItemId>,
+    /// Every enum bindgen wrote out, whatever its style, with its underlying
+    /// type.
+    enum_representations: HashMap<DiscoveredItemId, EnumRepresentation>,
     /// For each enum, the comparison operators whose two parameters are both
     /// it, as reported: one per declaration.
     enum_comparison_operators: HashMap<DiscoveredItemId, Vec<ComparisonOperator>>,
@@ -1014,6 +1017,14 @@ impl ParseCallbackResults {
             .unwrap_or_default()
     }
 
+    /// The underlying type of this enum, where bindgen wrote it out as one.
+    /// This is what tells an enum bindgen wrote as a newtype struct from a
+    /// struct.
+    pub(crate) fn enum_representation(&self, name: &QualifiedName) -> Option<EnumRepresentation> {
+        self.id_by_name(name)
+            .and_then(|id| self.results.enum_representations.get(&id).copied())
+    }
+
     /// The non-template comparison operators declared over this enum alone,
     /// which replace the built-in comparison of its values; `None` where
     /// nothing reported the enum, so nothing says.
@@ -1423,6 +1434,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
 
     fn denote_scoped_enum(&self, id: DiscoveredItemId) {
         self.results.borrow_mut().scoped_enums.insert(id);
+    }
+
+    fn denote_enum_representation(&self, id: DiscoveredItemId, representation: EnumRepresentation) {
+        self.results
+            .borrow_mut()
+            .enum_representations
+            .insert(id, representation);
     }
 
     fn denote_comparison_operator(

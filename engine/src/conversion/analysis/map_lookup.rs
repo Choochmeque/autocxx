@@ -23,9 +23,10 @@ use syn::{parse_quote, Type};
 
 use crate::conversion::{
     api::{
-        Api, CopiedEnum, DestroyedFunctor, EnumRepr, FunctorRefusal, HolderSurface,
-        ImportedDefinition, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
-        MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue, TypeKind,
+        Api, CopiedEnum, DestroyedFunctor, EnumConstruction, EnumDefinition, EnumRepr, EnumShape,
+        FunctorRefusal, HolderSurface, ImportedDefinition, MapConstruction, MapConstructionChecks,
+        MapContainer, MapLookup, MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue,
+        TypeKind,
     },
     apivec::ApiVec,
     parse::cpp_name_parts,
@@ -1121,12 +1122,12 @@ fn settle_keys(
                 .find(|api| api.name() == &key)
                 .and_then(enum_definition)
             {
-                Some(item) => KeyFacts::Enum {
+                Some((item, imported)) => KeyFacts::Enum {
                     operators: parse_callback_results
                         .enum_comparison_operators(&key)
                         .map(<[_]>::to_vec),
                     specializations: parse_callback_results.enum_functor_specializations(&key),
-                    copied: copied_enum(item, key.to_cpp_name(), "key type"),
+                    copied: copied_enum(item, imported, key.to_cpp_name(), "key type"),
                 },
                 _ => KeyFacts::Other,
             };
@@ -1153,16 +1154,17 @@ fn settle_keys(
         .collect()
 }
 
-/// The Rust enum bindgen wrote for `api`, an enum this block generates or
-/// imports with `extern_cpp_type!`. An imported one is written from this
-/// block's headers, which the block defining it is taken to share.
-fn enum_definition(api: &Api<FnPhase>) -> Option<&syn::ItemEnum> {
+/// The enum bindgen wrote for `api`, an enum this block generates or imports
+/// with `extern_cpp_type!`, and whether it is imported. An imported one is
+/// written from this block's headers, which the block defining it is taken to
+/// share.
+fn enum_definition(api: &Api<FnPhase>) -> Option<(&EnumDefinition, bool)> {
     match api {
-        Api::Enum { item, .. } => Some(item),
+        Api::Enum { item, .. } => Some((item, false)),
         Api::ExternCppType {
             definition: ImportedDefinition::Enum(item),
             ..
-        } => Some(item),
+        } => Some((item, true)),
         _ => None,
     }
 }
@@ -1182,14 +1184,49 @@ pub(crate) enum KeyFacts {
     Other,
 }
 
-/// How a map copies out the Rust enum `item`, spelled `cpp` in C++, standing
-/// as its `role`, or why it cannot.
+/// How a map copies out the enum `definition`, spelled `cpp` in C++, standing
+/// as its `role`, or why it cannot. `imported` says `extern_cpp_type!` takes
+/// it from another block.
+pub(crate) fn copied_enum(
+    definition: &EnumDefinition,
+    imported: bool,
+    cpp: String,
+    role: &'static str,
+) -> Result<CopiedEnum, MapLookupRefusal> {
+    match &definition.shape {
+        EnumShape::Rust(item) => copied_rust_enum(item, cpp, role),
+        EnumShape::Newtype {
+            enumerators,
+            bitfield,
+            ..
+        } => {
+            // The defining block's type is not visible here, so an imported
+            // enum is held to its enumerators unless it is a bitfield.
+            let construction = if definition.has_validity_domain() || (imported && !bitfield) {
+                EnumConstruction::CheckedConstants
+            } else {
+                EnumConstruction::Unchecked
+            };
+            if construction.is_checked() && enumerators.is_empty() {
+                return Err(MapLookupRefusal::EnumWithoutEnumerators { role, ty: cpp });
+            }
+            Ok(CopiedEnum {
+                cpp,
+                repr: definition.underlying.repr(),
+                variants: enumerators.iter().map(|id| id.0.clone()).collect(),
+                construction,
+            })
+        }
+    }
+}
+
+/// [`copied_enum`] for a Rust enum.
 ///
 /// bindgen gives a Rust enum the `repr` of the C++ enum's underlying type's
 /// size and signedness, and makes each enumerator whose value an earlier one
 /// has a constant rather than a variant. An enum without enumerators gets a
 /// placeholder variant, which no C++ value is meant to be.
-pub(crate) fn copied_enum(
+fn copied_rust_enum(
     item: &syn::ItemEnum,
     cpp: String,
     role: &'static str,
@@ -1228,6 +1265,7 @@ pub(crate) fn copied_enum(
         cpp,
         repr,
         variants,
+        construction: EnumConstruction::Variants,
     })
 }
 
@@ -1363,6 +1401,12 @@ fn spelled_as(
                 why,
             })
         }
+        Err(MapLookupRefusal::EnumWithoutEnumerators { role, .. }) => {
+            Err(MapLookupRefusal::EnumWithoutEnumerators {
+                role,
+                ty: cpp.to_string(),
+            })
+        }
         Err(refusal) => Err(refusal),
     }
 }
@@ -1469,8 +1513,8 @@ fn settle_value_class(
     let found = apis.iter().find(|api| api.name() == class);
     let movable = !is_enum(apis, blocked_enums, class) && config.is_movable(value);
     let value = value.to_string();
-    if let Some(item) = found.and_then(enum_definition) {
-        return match copied_enum(item, value, "mapped type") {
+    if let Some((item, imported)) = found.and_then(enum_definition) {
+        return match copied_enum(item, imported, value, "mapped type") {
             Ok(copied) => ValueSettlement::Enum(copied),
             Err(refusal) => ValueSettlement::Refused(refusal),
         };
@@ -1540,8 +1584,9 @@ mod tests {
         mapped_class, settle_construction, settle_key, ClassFacts, KeyFacts, LookupArgument,
     };
     use crate::conversion::api::{
-        CopiedEnum, EnumRepr, InsertedValue, MapConstruction, MapConstructionChecks, MapContainer,
-        MapLookup, MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue, WrappedMethods,
+        CopiedEnum, EnumConstruction, EnumDefinition, EnumRepr, EnumShape, EnumUnderlying,
+        InsertedValue, MapConstruction, MapConstructionChecks, MapContainer, MapLookup,
+        MapLookupRefusal, MapNewRefusal, MappedClass, MutableValue, WrappedMethods,
     };
     use crate::parse_callbacks::FunctorSpecialization;
     use crate::types::QualifiedName;
@@ -3229,11 +3274,12 @@ mod tests {
 
     fn colour_enum() -> CopiedEnum {
         copied_enum(
-            &parse_quote! {
+            &syn::ItemEnum::into(parse_quote! {
                 #[repr(i32)]
                 #[derive(Clone, Hash, PartialEq, Eq)]
                 pub enum Colour { Red = 0, Green = 1 }
-            },
+            }),
+            false,
             "ns::Colour".to_string(),
             "key type",
         )
@@ -3376,7 +3422,7 @@ mod tests {
         );
         let (get, iter) = settled.operations(&UnsafePolicy::AllFunctionsSafe);
         assert!(iter.is_ok());
-        assert!(matches!(get, Err(MapLookupRefusal::EnumValue(_))));
+        assert!(matches!(get, Err(MapLookupRefusal::EnumValue(..))));
         assert!(settled
             .get_copied(&UnsafePolicy::AllFunctionsSafe)
             .unwrap()
@@ -3459,10 +3505,11 @@ mod tests {
             (quote::quote! { i64 }, EnumRepr::I64),
         ] {
             let copied = copied_enum(
-                &parse_quote! {
+                &syn::ItemEnum::into(parse_quote! {
                     #[repr(#repr)]
                     pub enum E { A = 0, B = 2 }
-                },
+                }),
+                false,
                 "E".to_string(),
                 "mapped type",
             )
@@ -3473,6 +3520,78 @@ mod tests {
         }
         assert_eq!(EnumRepr::U8.cpp_name(), "::std::uint8_t");
         assert_eq!(EnumRepr::I64.cpp_name(), "::std::int64_t");
+    }
+
+    /// A newtype enum over `underlying` with `enumerators`.
+    fn newtype_enum(
+        enumerators: &[&str],
+        underlying: EnumUnderlying,
+        bitfield: bool,
+    ) -> EnumDefinition {
+        EnumDefinition {
+            shape: EnumShape::Newtype {
+                item: syn::ItemStruct::into(parse_quote! {
+                    #[repr(transparent)]
+                    pub struct E(pub u32);
+                }),
+                enumerators: enumerators
+                    .iter()
+                    .map(|e| syn::Ident::new(e, proc_macro2::Span::call_site()).into())
+                    .collect(),
+                bitfield,
+            },
+            underlying,
+            layout: None,
+        }
+    }
+
+    #[test]
+    fn copied_newtype_enums_are_checked_only_where_their_type_has_a_validity_domain() {
+        let u32_enum = EnumUnderlying::Integer(EnumRepr::U32);
+        for (definition, imported, construction) in [
+            (
+                newtype_enum(&["A", "B"], u32_enum, false),
+                false,
+                EnumConstruction::Unchecked,
+            ),
+            (
+                newtype_enum(&[], u32_enum, false),
+                false,
+                EnumConstruction::Unchecked,
+            ),
+            (
+                newtype_enum(&["A"], u32_enum, false),
+                true,
+                EnumConstruction::CheckedConstants,
+            ),
+            (
+                newtype_enum(&["A"], u32_enum, true),
+                true,
+                EnumConstruction::Unchecked,
+            ),
+            (
+                newtype_enum(&["No", "Yes"], EnumUnderlying::Bool, false),
+                false,
+                EnumConstruction::CheckedConstants,
+            ),
+        ] {
+            let copied =
+                copied_enum(&definition, imported, "E".to_string(), "mapped type").unwrap();
+            assert_eq!(copied.construction, construction, "{definition:?}");
+            assert_eq!(copied.repr, definition.underlying.repr());
+            assert_eq!(copied.variants.len(), definition.enumerators().len());
+        }
+        let refusal = copied_enum(
+            &newtype_enum(&[], EnumUnderlying::Bool, false),
+            false,
+            "E".to_string(),
+            "key type",
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal.to_string(),
+            "the key type `E` is an enum whose values autocxx checks against its enumerators when copying one out, and it has none"
+        );
     }
 
     #[test]
@@ -3503,7 +3622,8 @@ mod tests {
             ),
         ] {
             let item: syn::ItemEnum = item;
-            let refusal = copied_enum(&item, "E".to_string(), "mapped type").unwrap_err();
+            let refusal =
+                copied_enum(&item.into(), false, "E".to_string(), "mapped type").unwrap_err();
             assert!(
                 refusal
                     .to_string()
@@ -3613,14 +3733,14 @@ mod tests {
         let lookup = colour_valued();
         let (get, iter) = lookup.operations(&safe);
         let refusal = get.unwrap_err();
-        assert!(matches!(&refusal, MapLookupRefusal::EnumValue(v) if v == "ns::Colour"));
+        assert!(matches!(&refusal, MapLookupRefusal::EnumValue(v, _) if v == "ns::Colour"));
         assert_eq!(
             refusal.to_string(),
             "the mapped type `ns::Colour` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it"
         );
         assert!(matches!(
             lookup.index_mut(&safe),
-            Err(MapLookupRefusal::EnumValue(_))
+            Err(MapLookupRefusal::EnumValue(..))
         ));
         assert!(iter.is_ok());
         assert_eq!(lookup.copied(), (None, Some(&colour_enum())));

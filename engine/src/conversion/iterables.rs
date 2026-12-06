@@ -2341,12 +2341,12 @@ mod tests {
             ),
         ] {
             for item in [
-                imported(ImportedDefinition::Enum(Box::new(
+                imported(ImportedDefinition::Enum(Box::new(syn::ItemEnum::into(
                     parse_quote! { pub enum Item { A } },
-                ))),
+                )))),
                 Api::Enum {
                     name: name("Item"),
-                    item: parse_quote! { pub enum Item { A } },
+                    item: syn::ItemEnum::into(parse_quote! { pub enum Item { A } }),
                 },
             ] {
                 let mut apis = ApiVec::new();

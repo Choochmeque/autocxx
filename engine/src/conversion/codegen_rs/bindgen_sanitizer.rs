@@ -198,6 +198,14 @@
 //! checking. If a future bindgen writes some different shape, the
 //! worst it can do is stop matching, which brings the lint back and
 //! fails the test that brought us here.
+//!
+//! # Enumerators of character type
+//!
+//! A newtype enum over `char16_t`, `char32_t`, `char8_t` or `wchar_t` has
+//! as its field the name bindgen invents for that type, which autocxx binds
+//! to its own newtype (`autocxx::c_char16_t`), while bindgen writes each
+//! enumerator's constant with the bare integer as that field. The pass wraps
+//! the integer in the field's type.
 
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
@@ -242,6 +250,63 @@ pub(super) fn remove_unbound_type_aliases(bindgen_mod: &mut ItemMod) {
 /// own `Default`, and is the reason we turn `derive_default` on at all.
 ///
 /// See the module documentation for the rationale.
+/// Write each constant of a newtype enum over a character type as that type.
+/// See the module documentation.
+pub(super) fn wrap_character_enum_constants(bindgen_mod: &mut ItemMod) {
+    let Some((_, items)) = &mut bindgen_mod.content else {
+        return;
+    };
+    let fields: HashMap<Ident, Type> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) => match &s.fields {
+                syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                    let ty = &fields.unnamed[0].ty;
+                    let is_character = match ty {
+                        Type::Path(path) if path.qself.is_none() => {
+                            path.path.segments.last().is_some_and(|seg| {
+                                crate::known_types::CXX_CHARACTER_TYPES
+                                    .iter()
+                                    .any(|(_, bindgen_name, _)| seg.ident == bindgen_name)
+                            })
+                        }
+                        _ => false,
+                    };
+                    is_character.then(|| (s.ident.clone(), ty.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for item in items.iter_mut() {
+        match item {
+            Item::Impl(imp) if imp.trait_.is_none() => {
+                let field = match &*imp.self_ty {
+                    Type::Path(path) => path
+                        .path
+                        .segments
+                        .last()
+                        .and_then(|seg| fields.get(&seg.ident)),
+                    _ => None,
+                };
+                let Some(field) = field else { continue };
+                for impl_item in &mut imp.items {
+                    if let ImplItem::Const(c) = impl_item {
+                        if let Expr::Call(call) = &mut c.expr {
+                            if let Some(arg) = call.args.first_mut() {
+                                *arg = parse_quote! { #field { 0: #arg } };
+                            }
+                        }
+                    }
+                }
+            }
+            Item::Mod(m) => wrap_character_enum_constants(m),
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn remove_zero_filling_defaults(bindgen_mod: &mut ItemMod) {
     if let Some((_, items)) = &mut bindgen_mod.content {
         items.retain(|item| !is_zero_filling_default_impl(item));

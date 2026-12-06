@@ -1262,15 +1262,23 @@ macro_rules! returns_borrow_from {
 /// different styles to different enums. Asking for two different styles for
 /// the same enum is an error, as is anything that isn't a plain name.
 ///
-/// # `BitfieldEnum` and `NewtypeEnum` need [`generate_pod`]
+/// # `BitfieldEnum` and `NewtypeEnum`
 ///
 /// These two styles reach Rust as a `struct`, not an `enum`, and their
-/// variants are associated constants on it. autocxx only re-exports the
-/// generated type - constants and all - for types it holds by value, so
-/// those two styles must be requested with [`generate_pod`]. A plain
-/// [`generate`] gives you an opaque type with no constants on it, which is
-/// unlikely to be what you wanted. The two rustified styles work with
-/// either.
+/// variants are associated constants on it. autocxx still binds such a type
+/// as an enum: a plain [`generate`] is enough, it passes by value, and its
+/// constants are kept. [`generate_pod`] naming one is accepted and changes
+/// nothing. [`derive`] may give it `Default`, which is the zero of its
+/// integer.
+///
+/// Any value of the integer can be written into such a type in Rust, and C++
+/// may hold one no enumerator names, so a value copied out of a map or a
+/// thrown exception is handed over as it is rather than checked against the
+/// enumerators. Passing C++ a value it cannot hold is your responsibility: an
+/// enum with a fixed underlying type, which every scoped enum has, holds every
+/// value of that type, and one without holds only the values in the bit range
+/// its enumerators span. An enum over `bool` is the exception: it holds only
+/// `false` and `true`, and copied values are checked as a Rust enum's are.
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.
@@ -1306,9 +1314,11 @@ macro_rules! enum_style {
 /// Rust must not look inside it - so there would be nothing for a derive to
 /// work from, and asking is an error rather than a no-op.
 ///
-/// `Default` on an enum is refused too. Nothing makes one enumerator of a C++
-/// enum the default, and a derived `Default` on an enum with no variant marked
-/// `#[default]` does not compile.
+/// `Default` on a native Rust enum is refused too. Nothing makes one
+/// enumerator of a C++ enum the default, and a derived `Default` on an enum
+/// with no variant marked `#[default]` does not compile. On an enum styled
+/// `NewtypeEnum` or `BitfieldEnum` (see [`enum_style`]) it is the zero of the
+/// integer.
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.

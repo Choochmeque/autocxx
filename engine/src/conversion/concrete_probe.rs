@@ -717,6 +717,8 @@ enum HeaderItem {
 }
 
 impl HeaderItem {
+    /// An enum bindgen wrote as a newtype struct reads as a class: this goes by
+    /// the item's syntax alone.
     fn of(item: &Item) -> Self {
         match item {
             Item::Type(_) => Self::Typedef,

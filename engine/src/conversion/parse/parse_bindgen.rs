@@ -12,8 +12,8 @@ use indexmap::set::IndexSet as HashSet;
 use crate::{
     conversion::{
         api::{
-            Api, ApiName, ConcreteProvenance, ImportedDefinition, NullPhase, StructDetails,
-            SubclassName, TypedefKind, UnanalyzedApi,
+            Api, ApiName, ConcreteProvenance, EnumDefinition, EnumRepr, EnumShape, EnumUnderlying,
+            ImportedDefinition, NullPhase, StructDetails, SubclassName, TypedefKind, UnanalyzedApi,
         },
         apivec::ApiVec,
         check_for_fatal_attrs,
@@ -25,6 +25,7 @@ use crate::{
     },
     known_types, minisyn,
     types::{Namespace, QualifiedName},
+    vendored_bindgen::callbacks::EnumRepresentation,
     ParseCallbackResults,
 };
 use crate::{
@@ -36,7 +37,7 @@ use crate::{
     types::validate_ident_ok_for_cxx,
 };
 use autocxx_parser::{IncludeCppConfig, RustPath};
-use syn::{parse_quote, Fields, Ident, Item, Type, TypePath, UseTree};
+use syn::{parse_quote, Fields, Ident, ImplItem, Item, Type, TypePath, UseTree};
 
 use super::parse_foreign_mod::ParseForeignMod;
 
@@ -286,9 +287,11 @@ impl<'a> ParseBindgen<'a> {
         let mut mod_converter = ParseForeignMod::new(ns.clone(), self.parse_callback_results);
         let mut more_apis = ApiVec::new();
         let empty_vec = vec![];
-        for item in items.unwrap_or(&empty_vec) {
+        let items = items.unwrap_or(&empty_vec);
+        let impls = ImplFacts::of(items);
+        for item in items {
             report_any_error(&ns, &mut more_apis, || {
-                self.parse_item(item, &mut mod_converter, &ns)
+                self.parse_item(item, &mut mod_converter, &ns, &impls)
             });
         }
         self.apis.append(&mut more_apis);
@@ -320,11 +323,42 @@ impl<'a> ParseBindgen<'a> {
         );
     }
 
+    /// What bindgen reported `name` to be represented as, which only an enum
+    /// has, or why autocxx cannot bind it.
+    fn enum_underlying(&self, name: &ApiName) -> Result<EnumUnderlying, ConvertErrorWithContext> {
+        let why = match self.parse_callback_results.enum_representation(&name.name) {
+            Some(EnumRepresentation::Bool) => return Ok(EnumUnderlying::Bool),
+            Some(EnumRepresentation::Integer { size, signed }) => {
+                match EnumRepr::from_size(size, signed) {
+                    Some(repr) => return Ok(EnumUnderlying::Integer(repr)),
+                    None => format!("its underlying type is {size} bytes wide"),
+                }
+            }
+            Some(EnumRepresentation::Unknown) | None => {
+                "clang reported no underlying type of known width for it".to_string()
+            }
+        };
+        Err(ConvertErrorWithContext(
+            ConvertErrorFromCpp::UnsupportedEnumRepresentation(name.name.clone(), why),
+            Some(ErrorContext::new_for_item(name.name.get_final_ident())),
+        ))
+    }
+
+    /// Record an enum, or keep a blocked one out.
+    fn push_enum(&mut self, name: ApiName, item: EnumDefinition) {
+        if self.config.is_on_blocklist(&name.name.to_cpp_name()) {
+            self.blocked_enums.insert(name.name);
+        } else {
+            self.apis.push(UnanalyzedApi::Enum { name, item });
+        }
+    }
+
     fn parse_item(
         &mut self,
         item: &Item,
         mod_converter: &mut ParseForeignMod,
         ns: &Namespace,
+        impls: &ImplFacts,
     ) -> Result<(), ConvertErrorWithContext> {
         match item {
             Item::ForeignMod(fm) => {
@@ -343,6 +377,29 @@ impl<'a> ParseBindgen<'a> {
                     // This is one of the replacement types, e.g.
                     // root::Str replacing rust::Str or
                     // root::string replacing root::std::string
+                    return Ok(());
+                }
+                // An enum bindgen wrote as a newtype.
+                if self
+                    .parse_callback_results
+                    .enum_representation(&name.name)
+                    .is_some()
+                {
+                    let underlying = self.enum_underlying(&name)?;
+                    let item = EnumDefinition {
+                        shape: EnumShape::Newtype {
+                            item: s.clone().into(),
+                            enumerators: impls
+                                .constants
+                                .get(&s.ident)
+                                .map(|consts| consts.iter().cloned().map(Into::into).collect())
+                                .unwrap_or_default(),
+                            bitfield: impls.bitwise.contains(&s.ident),
+                        },
+                        underlying,
+                        layout: self.parse_callback_results.get_layout(&name.name),
+                    };
+                    self.push_enum(name, item);
                     return Ok(());
                 }
                 let mut err = check_for_fatal_attrs(self.parse_callback_results, &name.name).err();
@@ -391,17 +448,18 @@ impl<'a> ParseBindgen<'a> {
             }
             Item::Enum(e) => {
                 self.note_directives_naming_type(ns, &e.ident);
-                let api = UnanalyzedApi::Enum {
-                    name: api_name_qualified(ns, e.ident.clone(), self.parse_callback_results)?,
-                    item: e.clone().into(),
+                let name = api_name_qualified(ns, e.ident.clone(), self.parse_callback_results)?;
+                let item = EnumDefinition {
+                    shape: EnumShape::Rust(e.clone().into()),
+                    underlying: self.enum_underlying(&name)?,
+                    layout: self.parse_callback_results.get_layout(&name.name),
                 };
-                if self.config.is_on_blocklist(&api.name().to_cpp_name()) {
-                    self.blocked_enums.insert(api.name().clone());
-                } else {
-                    self.apis.push(api);
-                }
+                self.push_enum(name, item);
                 Ok(())
             }
+            // The bitwise operators bindgen implements for a bitfield enum:
+            // their methods are not C++ functions.
+            Item::Impl(imp) if imp.trait_.is_some() && impls.is_enum_trait_impl(imp) => Ok(()),
             Item::Impl(imp) => {
                 // We *mostly* ignore all impl blocks generated by bindgen.
                 // Methods also appear in 'extern "C"' blocks which
@@ -590,6 +648,56 @@ impl<'a> ParseBindgen<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// What the `impl` blocks of one bindgen mod say about the newtype enums in
+/// it, keyed by the type's identifier.
+#[derive(Default)]
+struct ImplFacts {
+    /// The associated constants of each type, in the order bindgen wrote them:
+    /// a newtype enum's enumerators, aliases included.
+    constants: HashMap<Ident, Vec<Ident>>,
+    /// The types bindgen implements the bitwise operators for, which is what
+    /// it writes for a bitfield enum.
+    bitwise: HashSet<Ident>,
+}
+
+impl ImplFacts {
+    fn of(items: &[Item]) -> Self {
+        let mut facts = Self::default();
+        for item in items {
+            let Item::Impl(imp) = item else { continue };
+            let Some(ty) = Self::self_ident(imp) else {
+                continue;
+            };
+            match &imp.trait_ {
+                None => facts.constants.entry(ty.clone()).or_default().extend(
+                    imp.items.iter().filter_map(|item| match item {
+                        ImplItem::Const(c) => Some(c.ident.clone()),
+                        _ => None,
+                    }),
+                ),
+                Some((path, _)) => {
+                    if path.segments.last().is_some_and(|seg| seg.ident == "BitOr") {
+                        facts.bitwise.insert(ty.clone());
+                    }
+                }
+            }
+        }
+        facts
+    }
+
+    fn self_ident(imp: &syn::ItemImpl) -> Option<&Ident> {
+        match &*imp.self_ty {
+            Type::Path(typ) => typ.path.segments.last().map(|seg| &seg.ident),
+            _ => None,
+        }
+    }
+
+    /// Whether `imp` is one of the operator impls of a bitfield enum.
+    fn is_enum_trait_impl(&self, imp: &syn::ItemImpl) -> bool {
+        Self::self_ident(imp).is_some_and(|ty| self.bitwise.contains(ty))
     }
 }
 

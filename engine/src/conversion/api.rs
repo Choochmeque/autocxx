@@ -427,17 +427,124 @@ pub(crate) enum MappedClass {
     Undestroyable { movable: bool, why: String },
 }
 
-/// An enum generated as a Rust enum, which a bound map hands out by value:
-/// C++ answers the stored value as the integer `repr`, and Rust matches it
-/// against `variants`, panicking on any other.
+/// An enum which a bound map or an exception hands out by value: C++ answers
+/// the value as the integer `repr`, and Rust builds the enum from it as
+/// `construction` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CopiedEnum {
     /// Its C++ spelling, for messages.
     pub(crate) cpp: String,
     pub(crate) repr: EnumRepr,
-    /// Every variant of the Rust enum: one per distinct enumerator value, as
-    /// bindgen makes an alias a constant.
+    /// For a Rust enum every variant, one per distinct enumerator value, as
+    /// bindgen makes an alias a constant; for a newtype every enumerator
+    /// constant.
     pub(crate) variants: Vec<syn::Ident>,
+    pub(crate) construction: EnumConstruction,
+}
+
+/// How Rust builds a [`CopiedEnum`] from the integer C++ answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnumConstruction {
+    /// A Rust enum: the integer is matched against each variant cast to
+    /// `repr`, panicking on any other.
+    Variants,
+    /// A newtype whose values are taken to be its enumerators: the integer is
+    /// matched against each constant's field, panicking on any other.
+    CheckedConstants,
+    /// A newtype over an integer, which holds any value of it.
+    Unchecked,
+}
+
+impl EnumConstruction {
+    /// Whether a value which is none of the enumerators is refused.
+    pub(crate) fn is_checked(self) -> bool {
+        !matches!(self, Self::Unchecked)
+    }
+}
+
+/// A C++ enum as bindgen wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EnumDefinition {
+    pub(crate) shape: EnumShape,
+    /// The underlying type clang resolved.
+    pub(crate) underlying: EnumUnderlying,
+    /// The size and alignment bindgen laid the enum out to, where it reported
+    /// them.
+    pub(crate) layout: Option<TypeLayout>,
+}
+
+/// The Rust rendering bindgen chose for an enum by its `enum_style!`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EnumShape {
+    /// A Rust `enum`, which may hold only its variants.
+    Rust(ItemEnum),
+    /// `#[repr(transparent)] struct E(pub <underlying>)`, with an associated
+    /// constant per enumerator, gathered from every inherent `impl` of it.
+    /// A bitfield enum also has the bitwise operator impls.
+    Newtype {
+        item: ItemStruct,
+        enumerators: Vec<Ident>,
+        bitfield: bool,
+    },
+}
+
+/// An enum's underlying type, of a width autocxx can copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnumUnderlying {
+    Bool,
+    Integer(EnumRepr),
+}
+
+impl EnumUnderlying {
+    /// The integer a value is copied across as: `bool` as `u8`.
+    pub(crate) fn repr(self) -> EnumRepr {
+        match self {
+            Self::Bool => EnumRepr::U8,
+            Self::Integer(repr) => repr,
+        }
+    }
+}
+
+/// A Rust enum over `i32`, as a test writes one.
+#[cfg(test)]
+impl From<syn::ItemEnum> for EnumDefinition {
+    fn from(item: syn::ItemEnum) -> Self {
+        Self {
+            shape: EnumShape::Rust(item.into()),
+            underlying: EnumUnderlying::Integer(EnumRepr::I32),
+            layout: None,
+        }
+    }
+}
+
+impl EnumDefinition {
+    pub(crate) fn attrs(&self) -> &[syn::Attribute] {
+        match &self.shape {
+            EnumShape::Rust(item) => &item.attrs,
+            EnumShape::Newtype { item, .. } => &item.attrs,
+        }
+    }
+
+    /// The names of the enumerators Rust can name: a Rust enum's variants,
+    /// which leave out an enumerator repeating an earlier one's value, or a
+    /// newtype's constants, which include it.
+    pub(crate) fn enumerators(&self) -> Vec<&syn::Ident> {
+        match &self.shape {
+            EnumShape::Rust(item) => item.variants.iter().map(|v| &v.ident).collect(),
+            EnumShape::Newtype { enumerators, .. } => enumerators.iter().map(|id| &id.0).collect(),
+        }
+    }
+
+    pub(crate) fn is_rust_enum(&self) -> bool {
+        matches!(self.shape, EnumShape::Rust(_))
+    }
+
+    /// Whether the Rust type may hold only some bit patterns of its size: a
+    /// Rust enum, or a newtype over `bool`. Such an enum keeps every
+    /// restriction protecting that.
+    pub(crate) fn has_validity_domain(&self) -> bool {
+        self.is_rust_enum() || matches!(self.underlying, EnumUnderlying::Bool)
+    }
 }
 
 /// The `repr` bindgen gives a Rust enum: the size and signedness of the C++
@@ -482,6 +589,34 @@ impl EnumRepr {
             Self::U64 => "u64",
             Self::I64 => "i64",
         }
+    }
+
+    /// The representation `size` bytes wide.
+    pub(crate) fn from_size(size: usize, signed: bool) -> Option<Self> {
+        Some(match (size, signed) {
+            (1, false) => Self::U8,
+            (1, true) => Self::I8,
+            (2, false) => Self::U16,
+            (2, true) => Self::I16,
+            (4, false) => Self::U32,
+            (4, true) => Self::I32,
+            (8, false) => Self::U64,
+            (8, true) => Self::I64,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn size(self) -> usize {
+        match self {
+            Self::U8 | Self::I8 => 1,
+            Self::U16 | Self::I16 => 2,
+            Self::U32 | Self::I32 => 4,
+            Self::U64 | Self::I64 => 8,
+        }
+    }
+
+    pub(crate) fn is_signed(self) -> bool {
+        matches!(self, Self::I8 | Self::I16 | Self::I32 | Self::I64)
     }
 
     /// The C++ type cxx maps the Rust primitive to.
@@ -578,7 +713,10 @@ impl MapLookup {
                 ..
             } if !matches!(keyed, Err(MapLookupRefusal::WrappedReferences(_))) => {
                 let get = match value_enum {
-                    Some(copied) => keyed.and(Err(MapLookupRefusal::EnumValue(copied.cpp.clone()))),
+                    Some(copied) => keyed.and(Err(MapLookupRefusal::EnumValue(
+                        copied.cpp.clone(),
+                        copied.construction,
+                    ))),
                     None => keyed,
                 };
                 let iter = match enum_key.as_deref() {
@@ -861,7 +999,13 @@ pub(crate) enum MapLookupRefusal {
     UserHasher(String),
     UserKeyEquality(String),
     TransparentKeyEquality,
-    EnumValue(String),
+    EnumValue(String, EnumConstruction),
+    /// An enum key or mapped type whose values are checked against its
+    /// enumerators, and which has none.
+    EnumWithoutEnumerators {
+        role: &'static str,
+        ty: String,
+    },
     ValueNotGenerated {
         value: String,
         why: String,
@@ -1034,9 +1178,21 @@ impl std::fmt::Display for MapLookupRefusal {
                 f,
                 "the key equality is the transparent std::equal_to<void>; the methods taking a key are generated only for the default std::equal_to<Key>"
             ),
-            Self::EnumValue(v) => write!(
+            Self::EnumValue(v, EnumConstruction::Variants) => write!(
                 f,
                 "the mapped type `{v}` is an enum; its Rust binding is a Rust enum, which cannot represent every value C++ may store, so no reference to it is handed out: get_copied copies the value out and checks it"
+            ),
+            Self::EnumValue(v, EnumConstruction::CheckedConstants) => write!(
+                f,
+                "the mapped type `{v}` is an enum; no reference to it is handed out: get_copied copies the value out and checks it"
+            ),
+            Self::EnumValue(v, EnumConstruction::Unchecked) => write!(
+                f,
+                "the mapped type `{v}` is an enum; no reference to it is handed out: get_copied copies the value out"
+            ),
+            Self::EnumWithoutEnumerators { role, ty } => write!(
+                f,
+                "the {role} `{ty}` is an enum whose values autocxx checks against its enumerators when copying one out, and it has none"
             ),
             Self::ValueNotGenerated { value, why } => {
                 write!(f, "the mapped type `{value}` has no autocxx binding: {why}")
@@ -2168,7 +2324,7 @@ pub(crate) enum Api<T: AnalysisPhase> {
     },
     /// An enum encountered in the
     /// `bindgen` output.
-    Enum { name: ApiName, item: ItemEnum },
+    Enum { name: ApiName, item: EnumDefinition },
     /// A struct encountered in the
     /// `bindgen` output.
     Struct {
@@ -2241,7 +2397,7 @@ pub(crate) enum Api<T: AnalysisPhase> {
 pub(crate) enum ImportedDefinition {
     Class,
     /// An enum, as bindgen wrote it from this block's headers.
-    Enum(Box<ItemEnum>),
+    Enum(Box<EnumDefinition>),
     /// An instantiation of a class template, which the importing block
     /// recognises however a signature spells it. Its Rust type is the
     /// defining block's, which may be owned only where that block made
@@ -2418,7 +2574,7 @@ impl<T: AnalysisPhase> Api<T> {
 
     pub(crate) fn enum_unchanged(
         name: ApiName,
-        item: ItemEnum,
+        item: EnumDefinition,
     ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
     where
         T: 'static,

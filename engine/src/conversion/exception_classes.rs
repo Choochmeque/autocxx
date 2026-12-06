@@ -172,11 +172,17 @@ fn resolve(
                 Ok(ExceptionEntry::Class(name.name.clone()))
             }
         }
-        Api::Enum { name, item } => copied_enum(item, request.to_string(), "thrown value")
+        Api::Enum { name, item } => copied_enum(item, false, request.to_string(), "thrown value")
             .map(|copied| ExceptionEntry::Enum(name.name.clone(), copied))
             .map_err(|refusal| match refusal {
                 MapLookupRefusal::UncopyableEnum { why, .. } => {
                     ConvertErrorFromCpp::ExceptionEnumNotCopyable(request.to_string(), why)
+                }
+                MapLookupRefusal::EnumWithoutEnumerators { .. } => {
+                    ConvertErrorFromCpp::ExceptionEnumNotCopyable(
+                        request.to_string(),
+                        "it has no enumerators",
+                    )
                 }
                 _ => ConvertErrorFromCpp::ExceptionClassNotAClass(request.to_string()),
             }),
