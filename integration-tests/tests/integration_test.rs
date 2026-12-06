@@ -44662,6 +44662,34 @@ fn test_wrapper_call_of_a_global_function_is_qualified() {
     }
 }
 
+/// A directive names a namespace called after a Rust keyword as bindgen
+/// renames it, `type_`; one spelling it as C++ does is told so.
+#[test]
+fn test_directive_in_a_keyword_namespace() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace type { struct Thing { uint32_t x; }; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let thing = ffi::type_::Thing { x: 3 };
+            assert_eq!(thing.x, 3);
+        },
+        &[],
+        &["type_::Thing"],
+    );
+    run_test_expect_fail_with_error(
+        "",
+        hdr,
+        quote! {},
+        &["type::Thing"],
+        &[],
+        "if 'type::Thing' is spelled correctly, write 'type_::Thing' instead",
+    );
+}
+
 #[test]
 fn test_concrete_typedef_of_erased_alias_still_generated() {
     // Cascade boundary: a CONCRETE instantiation (typedef B<3>) of an
