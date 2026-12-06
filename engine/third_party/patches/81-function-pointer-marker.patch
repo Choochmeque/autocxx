@@ -17,7 +17,10 @@ and so do an enum and its underlying type in a typedef chain.
   blob standing in for it;
 - `kind` is `pointer`, `reference`, `rvalue reference` or `member pointer`;
 - `qualifiers` lists what the function type has beyond `R(Args...)`, as the
-  function signature marker does, `noexcept` before C++17 too;
+  function signature marker does, `noexcept` before C++17 too, and
+  `noexcept(computed)` where the specification is a `noexcept(expr)` whose
+  value is not known: before C++17 libclang does not report it, and an
+  evaluated `noexcept(false)` from C++17 cannot be told from one;
 - `canonical` is clang's spelling of the canonical function type;
 - `F` is the function type rendered as bindgen renders a function pointer's
   pointee, `unsafe extern "C" fn(..) -> R`;
@@ -127,17 +130,27 @@ index 731c0d8..bdd5709 100644
                  } else if ctx.options().generate_cxx_nonnull_references &&
                      matches!(self.kind(), TypeKind::Reference(..))
 diff --git a/ir/function.rs b/ir/function.rs
-index 4f475bb..bd8950e 100644
+index 4f475bb..217c08f 100644
 --- a/ir/function.rs
 +++ b/ir/function.rs
-@@ -1616,3 +1616,42 @@ impl ComparisonOperatorDeclaration {
+@@ -1616,3 +1616,64 @@ impl ComparisonOperatorDeclaration {
          &self.parameters
      }
  }
 +
-+/// What the function type `function` has beyond `R(Args...)`: each of
-+/// `variadic`, `noexcept`, `const`, `volatile`, `&` and `&&` it has.
++/// What the function type `function`, written as `written`, has beyond
++/// `R(Args...)`: each of `variadic`, `noexcept`, `const`, `volatile`, `&` and
++/// `&&` it has, or `noexcept(computed)` where whether it may throw is a
++/// `noexcept(expr)` this cannot evaluate.
++///
++/// From C++17 the canonical type carries the exception specification,
++/// evaluated: `noexcept(true)` is `noexcept` and `noexcept(false)` is none.
++/// Before C++17 only the written type carries one, and libclang reports a
++/// `noexcept(expr)` there without saying which way it went - nor which
++/// language mode it is in, so an evaluated `noexcept(false)` in C++17 looks
++/// the same.
 +pub(crate) fn function_type_qualifiers(
++    written: &clang::Type,
 +    function: &clang::Type,
 +) -> Vec<&'static str> {
 +    use clang_sys::*;
@@ -146,14 +159,26 @@ index 4f475bb..bd8950e 100644
 +    if function.is_variadic() {
 +        qualifiers.push("variadic");
 +    }
-+    if matches!(
-+        function.exception_specification(),
-+        CXCursor_ExceptionSpecificationKind_BasicNoexcept |
-+            CXCursor_ExceptionSpecificationKind_ComputedNoexcept |
-+            CXCursor_ExceptionSpecificationKind_DynamicNone |
-+            CXCursor_ExceptionSpecificationKind_NoThrow
-+    ) {
++    let non_throwing = |kind| {
++        matches!(
++            kind,
++            CXCursor_ExceptionSpecificationKind_BasicNoexcept |
++                CXCursor_ExceptionSpecificationKind_DynamicNone |
++                CXCursor_ExceptionSpecificationKind_NoThrow
++        )
++    };
++    let canonical = function.exception_specification();
++    if non_throwing(canonical) {
 +        qualifiers.push("noexcept");
++    } else if canonical == CXCursor_ExceptionSpecificationKind_ComputedNoexcept {
++        qualifiers.push("noexcept(computed)");
++    } else {
++        let written = written.exception_specification();
++        if non_throwing(written) {
++            qualifiers.push("noexcept");
++        } else if written == CXCursor_ExceptionSpecificationKind_ComputedNoexcept {
++            qualifiers.push("noexcept(computed)");
++        }
 +    }
 +    // libclang has no query for a function type's own cv-qualifiers,
 +    // which follow its parameter list in the spelling.
@@ -174,7 +199,7 @@ index 4f475bb..bd8950e 100644
 +    qualifiers
 +}
 diff --git a/ir/template.rs b/ir/template.rs
-index 1e1adbd..1461753 100644
+index 1e1adbd..ba6754f 100644
 --- a/ir/template.rs
 +++ b/ir/template.rs
 @@ -27,6 +27,7 @@
@@ -221,12 +246,12 @@ index 1e1adbd..1461753 100644
          self.function_signature = Some(FunctionSignatureFacts {
              template: qualified_template_name(&template),
 -            qualifiers,
-+            qualifiers: function_type_qualifiers(&function),
++            qualifiers: function_type_qualifiers(&function, &function),
          });
          self
      }
 diff --git a/ir/ty.rs b/ir/ty.rs
-index b04b0d6..a2c10e7 100644
+index b04b0d6..7e705a1 100644
 --- a/ir/ty.rs
 +++ b/ir/ty.rs
 @@ -4,7 +4,7 @@ use super::comp::CompInfo;
@@ -290,7 +315,7 @@ index b04b0d6..a2c10e7 100644
 +        }
 +        // Before C++17 the canonical type drops the exception specification
 +        // a function type written out still carries.
-+        let qualified = if pointee.kind() == CXType_FunctionProto {
++        let written = if pointee.kind() == CXType_FunctionProto {
 +            pointee
 +        } else {
 +            function
@@ -306,7 +331,7 @@ index b04b0d6..a2c10e7 100644
 +        );
 +        Some(FunctionPointerFacts {
 +            kind,
-+            qualifiers: function_type_qualifiers(&qualified),
++            qualifiers: function_type_qualifiers(&written, &function),
 +            canonical: function.qualified_spelling(),
 +            written: ty.qualified_spelling(),
 +            canonical_parts,
