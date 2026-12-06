@@ -65793,25 +65793,55 @@ fn test_function_pointer_static_data_member_is_refused() {
     );
 }
 
-/// A function pointer field of a POD struct whose signature autocxx does not
-/// bind keeps its place and size as an `autocxx::UnboundFunctionPointer`,
-/// which cannot be called; one it binds stays callable.
+/// A function pointer field of a POD struct through which Rust would call
+/// wrongly at the ABI - taking or returning a class not known to be plain
+/// data by value - keeps its place and size as an
+/// `autocxx::UnboundFunctionPointer`, which cannot be called. Every other
+/// field keeps the type it always had and still works: one autocxx binds,
+/// a variadic one, plain `char` by value, a POD struct by value and a
+/// callback taking a callback.
 #[test]
 fn test_pod_function_pointer_fields_are_checked() {
     let hdr = indoc! {"
+        #include <cstdarg>
         #include <cstdint>
+        #include <string>
         namespace pf {
         struct Item {
             int32_t v;
         };
+        struct Plain {
+            int32_t v;
+        };
         inline int32_t cpp_double(int32_t v) { return v * 2; }
         inline void cpp_take_item(Item) {}
+        inline void cpp_take_string(std::string) {}
+        inline int32_t cpp_sum(int32_t count, ...) {
+            va_list args;
+            va_start(args, count);
+            int32_t total = 0;
+            for (int32_t i = 0; i < count; ++i) {
+                total += va_arg(args, int32_t);
+            }
+            va_end(args);
+            return total;
+        }
+        inline char cpp_next(char c) { return static_cast<char>(c + 1); }
+        inline int32_t cpp_plain(Plain p) { return p.v; }
+        inline int32_t cpp_apply(int32_t (*f)(int32_t)) { return f(5); }
         struct Callbacks {
             int32_t (*good)(int32_t);
             void (*by_class)(Item);
-            void (*by_char)(char);
+            void (*by_string)(std::string);
+            int32_t (*sum)(int32_t, ...);
+            char (*next)(char);
+            int32_t (*plain)(Plain);
+            int32_t (*nested)(int32_t (*)(int32_t));
         };
-        inline Callbacks make() { return Callbacks{&cpp_double, &cpp_take_item, nullptr}; }
+        inline Callbacks make() {
+            return Callbacks{&cpp_double, &cpp_take_item, &cpp_take_string, &cpp_sum,
+                             &cpp_next, &cpp_plain, &cpp_apply};
+        }
         }
     "};
     run_test(
@@ -65822,14 +65852,22 @@ fn test_pod_function_pointer_fields_are_checked() {
             assert_eq!(unsafe { c.good.unwrap()(2) }, 4);
             let by_class: autocxx::UnboundFunctionPointer = c.by_class;
             assert!(!by_class.is_null());
-            assert!(c.by_char.is_null());
+            let by_string: autocxx::UnboundFunctionPointer = c.by_string;
+            assert!(!by_string.as_ptr().is_null());
+            assert_eq!(unsafe { c.sum.unwrap()(3, 1i32, 2i32, 3i32) }, 6);
+            assert_eq!(unsafe { c.next.unwrap()(b'a' as std::os::raw::c_char) }, b'b' as std::os::raw::c_char);
+            assert_eq!(unsafe { c.plain.unwrap()(ffi::pf::Plain { v: 7 }) }, 7);
+            unsafe extern "C" fn triple(v: i32) -> i32 {
+                v * 3
+            }
+            assert_eq!(unsafe { c.nested.unwrap()(Some(triple)) }, 15);
             assert_eq!(
                 std::mem::size_of::<ffi::pf::Callbacks>(),
-                3 * std::mem::size_of::<*const ()>()
+                7 * std::mem::size_of::<*const ()>()
             );
         },
         &["pf::make"],
-        &["pf::Callbacks"],
+        &["pf::Callbacks", "pf::Plain"],
     );
 }
 
