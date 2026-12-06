@@ -56749,10 +56749,9 @@ fn test_dropping_an_impl_new_is_diagnosed_with_instructions() {
 /// The C++ side of the closure tests: functions and methods taking a
 /// `std::function`, and a store which keeps one for later calls.
 const CLOSURE_HDR: &str = indoc! {"
-    #include <condition_variable>
+    #include <atomic>
     #include <cstdint>
     #include <functional>
-    #include <mutex>
     #include <string>
     #include <thread>
     #include <utility>
@@ -56792,36 +56791,72 @@ const CLOSURE_HDR: &str = indoc! {"
         t.join();
     }
     inline void clear() { stored() = nullptr; }
-    // Two threads call two copies of the stored function at once: each waits
-    // until both are ready, then calls `times` times.
+    // Calls `first` on one thread and `second` on another, `times` times
+    // each. Each thread waits until both have started, so the calls overlap.
+    // Only atomics are shared, each thread is handed pointers by value and
+    // both are joined before anything they point to goes.
+    template <class F> void on_two_threads_at_once(const F& first, const F& second, int32_t times) {
+        std::atomic<int32_t> ready(0);
+        std::atomic<bool> go(false);
+        auto run = [](const F* call, std::atomic<int32_t>* ready, std::atomic<bool>* go, int32_t times) noexcept {
+            ready->fetch_add(1);
+            while (!go->load()) {
+                std::this_thread::yield();
+            }
+            for (int32_t i = 0; i < times; ++i) {
+                (*call)();
+            }
+        };
+        std::thread t1(run, &first, &ready, &go, times);
+        std::thread t2(run, &second, &ready, &go, times);
+        while (ready.load() != 2) {
+            std::this_thread::yield();
+        }
+        go.store(true);
+        t1.join();
+        t2.join();
+    }
+    // Two threads which each increment one counter once, and nothing else.
+    inline int32_t two_threads_increment_once() {
+        std::atomic<int32_t> count(0);
+        auto increment = [](std::atomic<int32_t>* counter) noexcept { counter->fetch_add(1); };
+        std::thread t1(increment, &count);
+        std::thread t2(increment, &count);
+        t1.join();
+        t2.join();
+        return count.load();
+    }
+    // Two threads call two copies of the stored function at once.
     inline void fire_concurrently(int32_t times) {
         std::function<void(int32_t)> a = stored();
         std::function<void(int32_t)> b = a;
-        std::mutex m;
-        std::condition_variable cv;
-        bool go = false;
-        int ready = 0;
-        auto run = [&](const std::function<void(int32_t)>* f) {
-            {
-                std::unique_lock<std::mutex> lock(m);
-                ++ready;
-                cv.notify_all();
-                cv.wait(lock, [&] { return go; });
-            }
-            for (int32_t i = 0; i < times; ++i) {
-                (*f)(1);
-            }
-        };
-        std::thread t1(run, &a);
-        std::thread t2(run, &b);
-        {
-            std::unique_lock<std::mutex> lock(m);
-            cv.wait(lock, [&] { return ready == 2; });
-            go = true;
-        }
-        cv.notify_all();
-        t1.join();
-        t2.join();
+        std::function<void()> call_a = [&a] { a(1); };
+        std::function<void()> call_b = [&b] { b(1); };
+        on_two_threads_at_once(call_a, call_b, times);
+    }
+    // The same gate and threads with no Rust involved.
+    inline int32_t cpp_callback_on_two_threads(int32_t times) {
+        std::atomic<int32_t> count(0);
+        std::function<void()> call = [&count] { count.fetch_add(1); };
+        on_two_threads_at_once(call, call, times);
+        return count.load();
+    }
+    // Two threads call two copies of `f` at once; the sum of what it returns.
+    inline int64_t call_on_two_threads(std::function<int32_t(int32_t)> f, int32_t times) {
+        std::atomic<int64_t> sum(0);
+        std::function<int32_t(int32_t)> a = f;
+        std::function<int32_t(int32_t)> b = f;
+        std::function<void()> call_a = [&a, &sum] { sum.fetch_add(a(1)); };
+        std::function<void()> call_b = [&b, &sum] { sum.fetch_add(b(1)); };
+        on_two_threads_at_once(call_a, call_b, times);
+        return sum.load();
+    }
+    inline void call_void_on_two_threads(std::function<void(int32_t)> f, int32_t times) {
+        std::function<void(int32_t)> a = f;
+        std::function<void(int32_t)> b = f;
+        std::function<void()> call_a = [&a] { a(1); };
+        std::function<void()> call_b = [&b] { b(1); };
+        on_two_threads_at_once(call_a, call_b, times);
     }
     inline int32_t scalar_references(std::function<int32_t(const bool&, const int32_t&, const double&, char)> f) {
         bool b = true;
@@ -57022,6 +57057,69 @@ fn test_closure_called_from_two_cpp_threads_at_once() {
         None,
         Some(closure_test_helpers()),
     );
+}
+
+/// Two C++ threads with nothing on them but one atomic increment each: the
+/// floor under the concurrent closure tests.
+#[test]
+fn test_closure_two_cpp_threads_alone() {
+    let rs = quote! {
+        assert_eq!(ffi::cb::two_threads_increment_once(), 2);
+    };
+    run_test(
+        "",
+        CLOSURE_HDR,
+        rs,
+        &["cb::two_threads_increment_once"],
+        &[],
+    );
+}
+
+/// The gate and threads of the concurrent closure tests with only C++ on
+/// them: a `std::function` holding a C++ lambda.
+#[test]
+fn test_closure_two_cpp_threads_run_a_cpp_callback() {
+    let rs = quote! {
+        assert_eq!(ffi::cb::cpp_callback_on_two_threads(1000), 2000);
+    };
+    run_test(
+        "",
+        CLOSURE_HDR,
+        rs,
+        &["cb::cpp_callback_on_two_threads"],
+        &[],
+    );
+}
+
+/// The same with a Rust `fn` item, which captures and touches nothing.
+#[test]
+fn test_closure_two_cpp_threads_call_a_rust_fn_item() {
+    let rs = quote! {
+        fn identity(v: i32) -> i32 {
+            v
+        }
+        assert_eq!(ffi::cb::call_on_two_threads(identity, 1000), 2000);
+    };
+    run_test("", CLOSURE_HDR, rs, &["cb::call_on_two_threads"], &[]);
+}
+
+/// The same with a closure which only increments a counter it captures.
+#[test]
+fn test_closure_two_cpp_threads_call_a_capturing_closure() {
+    let rs = quote! {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        ffi::cb::call_void_on_two_threads(
+            move |_| {
+                counted.fetch_add(1, SeqCst);
+            },
+            1000,
+        );
+        assert_eq!(calls.load(SeqCst), 2000);
+    };
+    run_test("", CLOSURE_HDR, rs, &["cb::call_void_on_two_threads"], &[]);
 }
 
 /// Each argument and return kind a closure takes in this version: `bool`,
