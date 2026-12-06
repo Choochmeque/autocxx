@@ -27,7 +27,7 @@ use crate::conversion::type_helpers::extract_pinned_mutable_reference_type;
 use crate::types::{Namespace, QualifiedName};
 use crate::vendored_bindgen::callbacks::{Explicitness, Visibility as CppVisibility};
 
-use super::{ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
+use super::{conversion_names, ArgumentAnalysis, FnAnalyzer, FnKind, Inheritance, MethodKind};
 use crate::parse_callbacks::CALL_OPERATOR;
 
 /// The checks for one function.
@@ -171,7 +171,7 @@ pub(super) fn bindgen_declaration_counts<'a>(
 /// target type, instead.
 pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
     match &fun.conversion_target {
-        Some(target) => format!("operator {}", target.canonical),
+        Some(target) => format!("operator {}", conversion_names::compact(&target.canonical)),
         None if fun.is_call_operator => CALL_OPERATOR.to_string(),
         None => name.cpp_name().to_string_for_cpp_generation().to_string(),
     }

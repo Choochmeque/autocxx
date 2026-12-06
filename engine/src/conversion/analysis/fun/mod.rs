@@ -1975,11 +1975,6 @@ impl<'a> FnAnalyzer<'a> {
             ) {
                 continue;
             }
-            // A using-declaration names a conversion function `operator` and a
-            // type, and bindgen names every one alike, so none is matched.
-            if fun.conversion_target.is_some() {
-                continue;
-            }
             let cpp_name = signature_check::member_key(name, fun);
             if members_named.get(&(base.clone(), cpp_name.clone())) != Some(&1) {
                 continue;
@@ -1989,7 +1984,7 @@ impl<'a> FnAnalyzer<'a> {
                 .get(base)
                 .into_iter()
                 .flatten()
-                .filter(|imported| imported.name == cpp_name)
+                .filter(|imported| using_declaration_names(&imported.name, name, fun))
             {
                 let importer = &imported.importer;
                 let Some(own) = declared.get(&(importer.clone(), cpp_name.clone())) else {
@@ -3389,12 +3384,12 @@ impl<'a> FnAnalyzer<'a> {
             .unwrap_or(&initial_rust_name);
         let diagnostic_name = QualifiedName::new(ns, make_ident(diagnostic_name));
         // The names a directive naming this member on its class designates it
-        // by: its C++ name, which for a call operator is not the one bindgen
-        // reported.
-        let directive_members: Vec<String> = if fun.is_call_operator {
-            vec![CALL_OPERATOR.to_string()]
-        } else {
-            vec![diagnostic_name.get_final_item().to_string()]
+        // by: its C++ name, which for a conversion or call operator is not the
+        // one bindgen reported.
+        let directive_members: Vec<String> = match &fun.conversion_target {
+            Some(target) => conversion_names::conversion_function_names(target),
+            None if fun.is_call_operator => vec![CALL_OPERATOR.to_string()],
+            None => vec![diagnostic_name.get_final_item().to_string()],
         };
 
         // Now let's analyze all the parameters.
@@ -5019,6 +5014,12 @@ impl<'a> FnAnalyzer<'a> {
                 ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present())
             }
             None if fun.is_call_operator => CALL_OPERATOR_RUST_NAME.to_string(),
+            None => match &fun.conversion_target {
+                Some(target) => conversion_names::conversion_names([target.written.as_str()])
+                    .swap_remove(target.written.as_str())
+                    .expect("a name for every target"),
+                None => ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present()),
+            },
             _ => ideal_rust_name(fun.ident.to_string(), name.cpp_name_if_present()),
         }
     }
@@ -6685,6 +6686,12 @@ fn import_member_into(
     );
     let method = if fun.is_call_operator {
         CppEffectiveName::of_call_operator()
+    } else if let Some(target) = fun
+        .conversion_target
+        .as_ref()
+        .and_then(|target| conversion_names::globally_qualified(&target.canonical))
+    {
+        CppEffectiveName::of_conversion_function(&target)
     } else {
         base_method.cpp_name()
     };
@@ -6821,6 +6828,23 @@ fn names_given_to(requested: &[String]) -> HashSet<String> {
         }
     }
     given
+}
+
+/// Whether a using-declaration naming `declared` names this member. bindgen
+/// names a call operator `operator_call` and every conversion function
+/// `operator_conversion`, and a using-declaration spells either by its C++
+/// name.
+fn using_declaration_names(declared: &str, name: &ApiName, fun: &FuncToConvert) -> bool {
+    match &fun.conversion_target {
+        Some(target) => {
+            let declared = conversion_names::compact(declared);
+            conversion_names::conversion_function_names(target)
+                .iter()
+                .any(|own| conversion_names::compact(own) == declared)
+        }
+        None if fun.is_call_operator => declared == CALL_OPERATOR,
+        None => declared == name.cpp_name().to_string_for_cpp_generation(),
+    }
 }
 
 /// The Rust name a call operator asks for.

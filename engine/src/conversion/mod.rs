@@ -639,6 +639,13 @@ impl CppEffectiveName {
         Self(crate::parse_callbacks::CALL_OPERATOR.to_string())
     }
 
+    /// `operator` and a conversion function's target type qualified from the
+    /// global namespace, which names exactly the conversion functions to that
+    /// type in a call written `receiver.operator T()`.
+    fn of_conversion_function(globally_qualified_target: &str) -> CppEffectiveName {
+        Self(format!("operator {globally_qualified_target}"))
+    }
+
     fn from_fully_qualified_name_for_subclass(to_cpp_name: &str) -> CppEffectiveName {
         Self(to_cpp_name.to_string())
     }
