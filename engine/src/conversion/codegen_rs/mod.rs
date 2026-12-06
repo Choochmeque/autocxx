@@ -67,7 +67,7 @@ use super::{
     api::{
         bridge_alias_name, holder_companion_base, is_named_by_directive, map_cursor_name,
         map_iterator_name, named_per_bridge, AnalysisPhase, Api, ConcreteProvenance, ConstRefShim,
-        CopiedEnum, CustomPtrShim, EnumConstruction, EnumDefinition, EnumShape, HolderSurface,
+        CopiedEnum, CustomPtrShim, EnumConstruction, EnumUnderlying, HolderSurface,
         ImportedDefinition, InsertedValue, MapConstruction, MapContainer, MapLookup, MapShim,
         MutableValue, SharedPtrShim, SubclassName, TypeKind, UniquePtrShim, VectorShim,
         WeakPtrShim,
@@ -318,6 +318,8 @@ pub(crate) struct RsCodeGenerator<'a> {
     config: &'a IncludeCppConfig,
     header_name: Option<String>,
     names_duplicated_by_bindgen: &'a HashSet<QualifiedName>,
+    /// See [`crate::conversion::ParseObservations::newtype_enums`].
+    newtype_enums: &'a HashMap<QualifiedName, EnumUnderlying>,
     bridge_type_names: &'a BridgeTypeNames,
     derive_requests: &'a DeriveRequests,
     exception_classes: &'a ExceptionClasses,
@@ -353,6 +355,7 @@ impl<'a> RsCodeGenerator<'a> {
             config,
             header_name,
             names_duplicated_by_bindgen: &inputs.parse_observations.names_duplicated_by_bindgen,
+            newtype_enums: &inputs.parse_observations.newtype_enums,
             bridge_type_names: inputs.bridge_type_names,
             derive_requests: inputs.derive_requests,
             exception_classes: inputs.exception_classes,
@@ -374,7 +377,7 @@ impl<'a> RsCodeGenerator<'a> {
         let types_with_no_rust_storage = find_types_with_no_rust_storage(&all_apis);
         let array_element_witnesses = array_element_witnesses(&all_apis);
         let layout_assertions = layout_assertions(&all_apis);
-        let newtype_enum_fields = newtype_enum_fields(&all_apis);
+        let newtype_enum_fields = newtype_enum_fields(self.newtype_enums);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
             .into_iter()
@@ -5198,26 +5201,16 @@ fn checked_enum(ty: &Type, copied: &CopiedEnum, raw: &Ident) -> Expr {
 /// The field type of each newtype enum: see
 /// [`bindgen_sanitizer::normalise_newtype_enums`].
 fn newtype_enum_fields(
-    apis: &ApiVec<FnPhase>,
+    newtype_enums: &HashMap<QualifiedName, EnumUnderlying>,
 ) -> HashMap<QualifiedName, bindgen_sanitizer::NewtypeEnumField> {
-    apis.iter()
-        .filter_map(|api| match api {
-            Api::Enum {
-                name,
-                item:
-                    EnumDefinition {
-                        shape: EnumShape::Newtype { .. },
-                        underlying,
-                        ..
-                    },
-            } => {
-                let (ty, wrapped) = underlying.rust_field();
-                Some((
-                    name.name.clone(),
-                    bindgen_sanitizer::NewtypeEnumField { ty, wrapped },
-                ))
-            }
-            _ => None,
+    newtype_enums
+        .iter()
+        .map(|(name, underlying)| {
+            let (ty, wrapped) = underlying.rust_field();
+            (
+                name.clone(),
+                bindgen_sanitizer::NewtypeEnumField { ty, wrapped },
+            )
         })
         .collect()
 }
@@ -5486,6 +5479,7 @@ mod map_surface_tests {
         let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
+        let newtype_enums = indexmap::IndexMap::new();
         let generator = RsCodeGenerator {
             unsafe_policy: &policy,
             include_list: &[],
@@ -5494,6 +5488,7 @@ mod map_surface_tests {
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
+            newtype_enums: &newtype_enums,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &ExceptionClasses::default(),
@@ -5629,6 +5624,7 @@ mod map_surface_tests {
         let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
+        let newtype_enums = indexmap::IndexMap::new();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let no_iterables = Iterables::default();
         let generator = |exception_classes| RsCodeGenerator {
@@ -5639,6 +5635,7 @@ mod map_surface_tests {
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
+            newtype_enums: &newtype_enums,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes,
@@ -5704,6 +5701,7 @@ mod map_surface_tests {
         let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
         let derive_requests = DeriveRequests::new();
         let duplicated = HashSet::new();
+        let newtype_enums = indexmap::IndexMap::new();
         let policy = UnsafePolicy::AllFunctionsUnsafe;
         let entries = ExceptionClasses::for_test(vec![
             ExceptionEntry::Text(vec![
@@ -5734,6 +5732,7 @@ mod map_surface_tests {
             config: &config,
             header_name: None,
             names_duplicated_by_bindgen: &duplicated,
+            newtype_enums: &newtype_enums,
             bridge_type_names: &bridge_type_names,
             derive_requests: &derive_requests,
             exception_classes: &entries,

@@ -48,6 +48,17 @@ pub(crate) struct ParseBindgen<'a> {
     apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
     blocked_enums: HashSet<QualifiedName>,
+    newtype_enums: HashMap<QualifiedName, EnumUnderlying>,
+}
+
+/// What [`ParseBindgen::parse_items`] found.
+pub(crate) struct ParsedItems {
+    pub(crate) apis: ApiVec<NullPhase>,
+    /// The enums `block!` kept out of the `Api`s.
+    pub(crate) blocked_enums: HashSet<QualifiedName>,
+    /// Every enum bindgen wrote as a newtype, by the name bindgen gave it,
+    /// anonymous ones and ones no `Api` is made for included.
+    pub(crate) newtype_enums: HashMap<QualifiedName, EnumUnderlying>,
 }
 
 pub(super) fn api_name(
@@ -87,6 +98,7 @@ impl<'a> ParseBindgen<'a> {
             apis: ApiVec::new(),
             parse_callback_results,
             blocked_enums: HashSet::new(),
+            newtype_enums: HashMap::new(),
         }
     }
 
@@ -101,7 +113,7 @@ impl<'a> ParseBindgen<'a> {
         source_file_contents: &str,
         text_directives: &HashSet<String>,
         concrete_names: &ConcreteNames,
-    ) -> Result<(ApiVec<NullPhase>, HashSet<QualifiedName>), ConvertError> {
+    ) -> Result<ParsedItems, ConvertError> {
         let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
         if !self.config.exclude_utilities() {
             generate_utilities(&mut self.apis, self.config);
@@ -113,7 +125,11 @@ impl<'a> ParseBindgen<'a> {
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names);
-        Ok((self.apis, self.blocked_enums))
+        Ok(ParsedItems {
+            apis: self.apis,
+            blocked_enums: self.blocked_enums,
+            newtype_enums: self.newtype_enums,
+        })
     }
 
     /// Some API items are not populated from bindgen output, but instead
@@ -362,7 +378,9 @@ impl<'a> ParseBindgen<'a> {
 
     /// `const_item`, an enumerator bindgen wrote for an anonymous newtype
     /// enum as `pub const X: _bindgen_ty_N = _bindgen_ty_N(value)`, as a
-    /// constant of the enum's integer.
+    /// constant of the enum's integer. An enum nested in a class `A` is
+    /// `A__bindgen_ty_N` and its enumerators `A_X`: an enum is told by the
+    /// marker, on a type whose name no `Api` can have.
     fn anonymous_enumerator(
         &self,
         ns: &Namespace,
@@ -372,9 +390,6 @@ impl<'a> ParseBindgen<'a> {
             return None;
         };
         let enum_ident = &ty.path.segments.last()?.ident;
-        if !enum_ident.to_string().starts_with("_bindgen_ty_") {
-            return None;
-        }
         let syn::Expr::Call(call) = &*const_item.expr else {
             return None;
         };
@@ -426,6 +441,18 @@ impl<'a> ParseBindgen<'a> {
                 self.note_directives_naming_type(ns, &s.ident);
                 if s.ident.to_string().ends_with("__bindgen_vtable") {
                     return Ok(());
+                }
+                let bindgen_name = QualifiedName::new(ns, s.ident.clone().into());
+                if self
+                    .parse_callback_results
+                    .enum_representation(&bindgen_name)
+                    .is_some()
+                {
+                    if let Ok(underlying) = self
+                        .enum_underlying(&ApiName::new_from_qualified_name(bindgen_name.clone()))
+                    {
+                        self.newtype_enums.insert(bindgen_name, underlying);
+                    }
                 }
                 // cxx::bridge can't cope with type aliases to generic
                 // types at the moment.

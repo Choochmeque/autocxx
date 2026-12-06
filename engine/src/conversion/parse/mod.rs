@@ -15,7 +15,7 @@ mod shadowed_types;
 mod specializations;
 
 pub(crate) use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
-pub(crate) use parse_bindgen::ParseBindgen;
+pub(crate) use parse_bindgen::{ParseBindgen, ParsedItems};
 pub(crate) use ref_qualifier::CppRefQualifier;
 pub(crate) use shadowed_types::find_shadowed_types;
 pub(crate) use specializations::{

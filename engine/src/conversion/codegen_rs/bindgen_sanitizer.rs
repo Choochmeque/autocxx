@@ -282,22 +282,105 @@ pub(super) fn normalise_newtype_enums(
     for item in items {
         if let Item::Mod(root_mod) = item {
             if root_mod.ident == "root" {
-                normalise_newtype_enums_in_mod(root_mod, &Namespace::new(), fields);
+                let mut aliases = HashMap::new();
+                collect_type_aliases(root_mod, &Namespace::new(), &mut aliases);
+                let enums = NewtypeEnums { fields, aliases };
+                normalise_newtype_enums_in_mod(root_mod, &Namespace::new(), &enums);
             }
         }
     }
 }
 
-fn normalise_newtype_enums_in_mod(
-    item_mod: &mut ItemMod,
+/// The newtype enums of a bindgen mod, and its aliases, by which a typedef
+/// of one names it.
+struct NewtypeEnums<'a> {
+    fields: &'a HashMap<QualifiedName, NewtypeEnumField>,
+    aliases: HashMap<QualifiedName, QualifiedName>,
+}
+
+impl NewtypeEnums<'_> {
+    /// The newtype enum `ty` names, through any chain of aliases.
+    fn field_of_type(&self, ty: &Type) -> Option<&NewtypeEnumField> {
+        let Type::Path(path) = ty else {
+            return None;
+        };
+        if path.qself.is_some() {
+            return None;
+        }
+        let mut name = QualifiedName::from_type_path(path);
+        let mut followed = HashSet::new();
+        loop {
+            if let Some(field) = self.fields.get(&name) {
+                return Some(field);
+            }
+            if !followed.insert(name.clone()) {
+                return None;
+            }
+            name = self.aliases.get(&name)?.clone();
+        }
+    }
+}
+
+/// Every alias in `item_mod`, which is `ns`, and the mods within: a
+/// `pub type`, or the `pub use .. as` bindgen writes for an alias of an enum.
+fn collect_type_aliases(
+    item_mod: &ItemMod,
     ns: &Namespace,
-    fields: &HashMap<QualifiedName, NewtypeEnumField>,
+    aliases: &mut HashMap<QualifiedName, QualifiedName>,
 ) {
+    let Some((_, items)) = &item_mod.content else {
+        return;
+    };
+    for item in items {
+        match item {
+            Item::Type(alias) if alias.generics.params.is_empty() => {
+                if let Type::Path(target) = &*alias.ty {
+                    if target.qself.is_none() {
+                        aliases.insert(
+                            QualifiedName::new(ns, make_ident(alias.ident.to_string())),
+                            QualifiedName::from_type_path(target),
+                        );
+                    }
+                }
+            }
+            Item::Use(item_use) => {
+                let mut segments = Vec::new();
+                let mut tree = &item_use.tree;
+                while let UseTree::Path(path) = tree {
+                    segments.push(path.ident.clone());
+                    tree = &path.tree;
+                }
+                if let UseTree::Rename(rename) = tree {
+                    let segments: Vec<&Ident> = segments
+                        .iter()
+                        .skip_while(|seg| *seg == "self" || *seg == "super")
+                        .collect();
+                    if segments.first().is_some_and(|seg| *seg == "root") {
+                        let target = segments[1..]
+                            .iter()
+                            .fold(Namespace::new(), |ns, seg| ns.push(seg.to_string()));
+                        aliases.insert(
+                            QualifiedName::new(ns, make_ident(rename.rename.to_string())),
+                            QualifiedName::new(&target, make_ident(rename.ident.to_string())),
+                        );
+                    }
+                }
+            }
+            Item::Mod(m) => collect_type_aliases(m, &ns.push(m.ident.to_string()), aliases),
+            _ => {}
+        }
+    }
+}
+
+fn normalise_newtype_enums_in_mod(item_mod: &mut ItemMod, ns: &Namespace, enums: &NewtypeEnums) {
     let Some((_, items)) = &mut item_mod.content else {
         return;
     };
-    let field_of =
-        |ident: &Ident| fields.get(&QualifiedName::new(ns, make_ident(ident.to_string())));
+    let field_of = |ident: &Ident| {
+        enums
+            .fields
+            .get(&QualifiedName::new(ns, make_ident(ident.to_string())))
+    };
     for item in items.iter_mut() {
         match item {
             Item::Struct(s) => {
@@ -313,7 +396,7 @@ fn normalise_newtype_enums_in_mod(
             Item::Impl(imp) if imp.trait_.is_none() => {
                 for impl_item in &mut imp.items {
                     if let ImplItem::Fn(f) = impl_item {
-                        cast_newtype_enum_bitfields(f, fields);
+                        cast_newtype_enum_bitfields(f, enums);
                     }
                 }
                 let field = match &*imp.self_ty {
@@ -345,9 +428,21 @@ fn normalise_newtype_enums_in_mod(
                 syn::ForeignItem::Static(s) => field_of(&s.ident).is_none(),
                 _ => true,
             }),
+            // An enumerator of an anonymous enum, which bindgen writes at the
+            // level of the enclosing namespace.
+            Item::Const(c) => {
+                if let Some(field) = enums.field_of_type(&c.ty).filter(|field| field.wrapped) {
+                    let ty = &field.ty;
+                    if let Expr::Call(call) = &mut *c.expr {
+                        if let Some(arg) = call.args.first_mut() {
+                            *arg = parse_quote! { #ty { 0: #arg } };
+                        }
+                    }
+                }
+            }
             Item::Mod(m) => {
                 let inner = ns.push(m.ident.to_string());
-                normalise_newtype_enums_in_mod(m, &inner, fields)
+                normalise_newtype_enums_in_mod(m, &inner, enums)
             }
             _ => {}
         }
@@ -356,18 +451,15 @@ fn normalise_newtype_enums_in_mod(
 
 /// In a bitfield setter or constructor, store a newtype enum by its field:
 /// bindgen writes `let val: u32 = val as _;`, which only a Rust enum casts.
-fn cast_newtype_enum_bitfields(
-    f: &mut ImplItemFn,
-    fields: &HashMap<QualifiedName, NewtypeEnumField>,
-) {
+fn cast_newtype_enum_bitfields(f: &mut ImplItemFn, enums: &NewtypeEnums) {
     let params: HashMap<String, bool> = f
         .sig
         .inputs
         .iter()
         .filter_map(|arg| match arg {
-            FnArg::Typed(pat) => match (&*pat.pat, &*pat.ty) {
-                (Pat::Ident(ident), Type::Path(ty)) if ty.qself.is_none() => fields
-                    .get(&QualifiedName::from_type_path(ty))
+            FnArg::Typed(pat) => match &*pat.pat {
+                Pat::Ident(ident) => enums
+                    .field_of_type(&pat.ty)
                     .map(|field| (ident.ident.to_string(), field.wrapped)),
                 _ => None,
             },
