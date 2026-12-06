@@ -1262,12 +1262,20 @@ impl<'a> CppCodeGenerator<'a> {
     /// `std::function` parameter is built from: see
     /// [`crate::conversion::analysis::fun::function_wrapper::ClosureGlue`].
     ///
-    /// Every copy shares one `rust::Box` of the Rust closure through a
-    /// `shared_ptr`, so the closure is dropped once, with the last copy,
-    /// on whichever thread releases it. A call copies the `shared_ptr`
-    /// first and calls through the copy: the closure may release the last
-    /// `std::function` holding this callable, and its captures must outlive
-    /// the call.
+    /// Every copy shares one heap node holding the `rust::Box` of the Rust
+    /// closure and a reference count, so the closure is dropped once, with
+    /// the last copy, on whichever thread releases it. The count is a
+    /// `std::atomic` rather than a `std::shared_ptr`'s, whose libstdc++
+    /// implementation updates it non-atomically when it judges the program
+    /// single-threaded, while C++ may copy and call these from threads the
+    /// standard library did not start. As for `std::shared_ptr` and Rust's
+    /// `Arc`: a new reference is taken relaxed, from a reference already
+    /// held; the last release is acquire-release, so every use by other
+    /// copies happens before the node is deleted. A call takes a reference of
+    /// its own first and releases it after the trampoline returns: the
+    /// closure may release the last `std::function` holding this callable,
+    /// and its captures must outlive the call. A moved-from callable is empty
+    /// and is never called; `std::function` calls only the target it holds.
     fn generate_closures(&mut self, apis: &ApiVec<FnPhase>) -> Result<(), ConvertErrorFromCpp> {
         for glue in closure_glue(apis) {
             let (ret, params) =
@@ -1280,25 +1288,51 @@ impl<'a> CppCodeGenerator<'a> {
                 .enumerate()
                 .map(|(i, ty)| format!("{ty} arg{i}"))
                 .join(", ");
-            let args = std::iter::once("**owner".to_string())
+            let args = std::iter::once("*owner.target->holder".to_string())
                 .chain((0..params.len()).map(|i| format!("arg{i}")))
                 .join(", ");
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!(
                     "struct {holder};\n\
-                     struct {callable} {{\n\
-                     ::std::shared_ptr<::rust::Box<::{holder}>> holder;\n\
-                     static {callable} from(::rust::Box<::{holder}> boxed) {{ return {callable}{{::std::make_shared<::rust::Box<::{holder}>>(::std::move(boxed))}}; }}\n\
+                     class {callable} {{\n\
+                     struct node {{\n\
+                     ::std::atomic<::std::size_t> refs;\n\
+                     ::rust::Box<::{holder}> holder;\n\
+                     explicit node(::rust::Box<::{holder}> boxed) noexcept : refs(1), holder(::std::move(boxed)) {{}}\n\
+                     }};\n\
+                     static void release(node* n) noexcept {{ if (n && n->refs.fetch_sub(1, ::std::memory_order_acq_rel) == 1) delete n; }}\n\
+                     struct reference {{\n\
+                     node* target;\n\
+                     explicit reference(node* n) noexcept : target(n) {{ if (target) target->refs.fetch_add(1, ::std::memory_order_relaxed); }}\n\
+                     ~reference() {{ release(target); }}\n\
+                     reference(const reference&) = delete;\n\
+                     reference& operator=(const reference&) = delete;\n\
+                     }};\n\
+                     node* node_;\n\
+                     explicit {callable}(node* n) noexcept : node_(n) {{}}\n\
+                     public:\n\
+                     static {callable} from(::rust::Box<::{holder}> boxed) {{ return {callable}(new node(::std::move(boxed))); }}\n\
+                     {callable}(const {callable}& other) noexcept : node_(other.node_) {{ if (node_) node_->refs.fetch_add(1, ::std::memory_order_relaxed); }}\n\
+                     {callable}({callable}&& other) noexcept : node_(other.node_) {{ other.node_ = nullptr; }}\n\
+                     {callable}& operator=(const {callable}& other) noexcept {{ if (other.node_) other.node_->refs.fetch_add(1, ::std::memory_order_relaxed); node* old = node_; node_ = other.node_; release(old); return *this; }}\n\
+                     {callable}& operator=({callable}&& other) noexcept {{ if (this != &other) {{ node* old = node_; node_ = other.node_; other.node_ = nullptr; release(old); }} return *this; }}\n\
+                     ~{callable}() {{ release(node_); }}\n\
                      {ret} operator()({declared_params}) const;\n\
                      }};"
                 )),
                 definition: Some(format!(
                     "{ret} {callable}::operator()({declared_params}) const {{\n\
-                     ::std::shared_ptr<::rust::Box<::{holder}>> owner = holder;\n\
+                     reference owner(node_);\n\
                      return ::{trampoline}({args});\n\
                      }}"
                 )),
-                headers: vec![Header::System("memory"), Header::System("functional"), Header::CxxH],
+                headers: vec![
+                    Header::System("atomic"),
+                    Header::System("cstddef"),
+                    Header::System("functional"),
+                    Header::System("utility"),
+                    Header::CxxH,
+                ],
                 cpp_headers: vec![Header::CxxgenH],
                 ..Default::default()
             });
