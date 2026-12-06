@@ -1949,21 +1949,55 @@ mod function_pointer_marker_tests {
         assert!(decl.contains("\"pointer\",\"variadic\","), "{decl}");
     }
 
-    /// Before C++17 an exception specification is no part of the canonical
-    /// type, and is still reported.
+    /// Whether each kind of exception specification is reported as
+    /// `noexcept`, as one whose value is not known, or not at all. From C++17
+    /// the canonical type carries it evaluated; before C++17 only an
+    /// unconditional one is known, and a `noexcept(false)` from C++17 cannot
+    /// be told from one before it.
     #[test]
-    fn noexcept_is_listed_before_cpp17() {
-        let rs = bindgen::builder()
-            .header_contents("test.hpp", "void no_throw(void (*cb)() noexcept);")
-            .clang_args(["-x", "c++", "-std=c++14"])
-            .formatter(bindgen::Formatter::None)
-            .use_function_pointer_marker(true)
-            .generate()
-            .expect("bindgen cannot parse the test header")
-            .to_string()
-            .replace(' ', "");
-        let decl = declaration(&rs, "no_throw");
-        assert!(decl.contains("\"pointer\",\"noexcept\","), "{decl}");
+    fn exception_specifications_are_told_apart() {
+        const SPECIFICATIONS: &str = "
+            void plain(void (*cb)() noexcept);
+            void constant_true(void (*cb)() noexcept(true));
+            void constant_false(void (*cb)() noexcept(false));
+            void evaluated_true(void (*cb)() noexcept(sizeof(int) >= 2));
+            void evaluated_false(void (*cb)() noexcept(sizeof(int) < 2));
+            void dynamic_none(void (*cb)() throw());
+            void (*returned())() noexcept(false);
+        ";
+        let qualifiers = |std: &str, function: &str| {
+            let rs = bindgen::builder()
+                .header_contents("test.hpp", SPECIFICATIONS)
+                .clang_args(["-x", "c++", std])
+                .formatter(bindgen::Formatter::None)
+                .use_function_pointer_marker(true)
+                .generate()
+                .expect("bindgen cannot parse the test header")
+                .to_string()
+                .replace(' ', "");
+            let decl = declaration(&rs, function).to_string();
+            let after = decl
+                .split("\"pointer\",\"")
+                .nth(1)
+                .unwrap_or_else(|| panic!("{decl}"));
+            after[..after.find('"').unwrap()].to_string()
+        };
+        for (function, cpp14, cpp17) in [
+            ("plain", "noexcept", "noexcept"),
+            ("constant_true", "noexcept(computed)", "noexcept"),
+            ("constant_false", "noexcept(computed)", "noexcept(computed)"),
+            ("evaluated_true", "noexcept(computed)", "noexcept"),
+            (
+                "evaluated_false",
+                "noexcept(computed)",
+                "noexcept(computed)",
+            ),
+            ("dynamic_none", "noexcept", "noexcept"),
+            ("returned", "noexcept(computed)", "noexcept(computed)"),
+        ] {
+            assert_eq!(qualifiers("-std=c++14", function), cpp14, "{function}");
+            assert_eq!(qualifiers("-std=c++17", function), cpp17, "{function}");
+        }
     }
 
     #[test]
