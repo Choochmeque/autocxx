@@ -238,7 +238,7 @@ signature rules:
 |---|---|---|
 | Passed | a closure, `impl Fn(A...) -> R + Send + Sync + 'static` | the same, but it must capture nothing: a function or a non-capturing closure |
 | Second entry point, `name_fn` | a function value C++ made, by reference | an `Option<unsafe extern "C" fn(A...) -> R>`, `None` for null; always `unsafe` |
-| Arguments and return | as [below](#closures-as-stdfunction) | the same, but no plain `char` by value and, in this release, no references |
+| Arguments and return | as [below](#closures-as-stdfunction) | the same, but no plain `char` by value; a non-`const` reference argument only through `name_fn` |
 | Returned by C++ | a function value with a `call` method returning a `Result` | an `Option<unsafe extern "C" fn(A...) -> R>`, called with `unsafe` |
 | `noexcept` | refused | part of the type, and kept |
 | A closure returning a raw pointer | makes the call `unsafe` | makes the call `unsafe` |
@@ -529,7 +529,7 @@ note saying which part is the problem:
 * plain `char` by value: whether it is signed is a compiler option Rust
   cannot see, and the caller widens it to a register by that answer.
   `signed char`, `unsigned char` and pointers to `char` are fine;
-* a reference, in this release;
+* an rvalue reference argument, and a reference returned;
 * another function pointer, or a pointer or array of them, anywhere in the
   signature;
 * a C-variadic function type, and a calling convention other than the
@@ -543,6 +543,51 @@ which a `None` could not be passed as, or a pointer to member function,
 which needs an object to call and is not a plain function pointer. A pointer
 or reference to a function pointer, or an array of them, is not a callback
 parameter and stays refused.
+
+A reference argument is a pointer at the machine level, and C++ decides how
+long the object lives and what else may touch it. A `const` reference to a
+scalar, an enum, `std::string` or a class these bindings include reaches a
+closure as `&T`, as it does through a `std::function`, and appears in the
+raw form's type as `*const T`. A non-`const` one appears in the raw form as
+`*mut T`; a closure cannot take one, so a function whose callback takes one
+gets only the `name_fn` entry point, and `name` is left with a note saying
+why. Either way the pointer is never null and is valid for the duration of
+the call only.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+inline int32_t visit(int32_t (*read)(const int32_t&), void (*bump)(int32_t&)) {
+    int32_t v = 1;
+    bump(v);
+    return read(v);
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("visit")
+}
+
+unsafe extern "C" fn read(v: *const i32) -> i32 {
+    unsafe { *v * 10 }
+}
+
+unsafe extern "C" fn bump(v: *mut i32) {
+    unsafe { *v += 1 }
+}
+
+fn main() {
+    // `bump` takes a non-`const` reference, so only `visit_fn` is generated.
+    assert_eq!(unsafe { ffi::visit_fn(Some(read), Some(bump)) }, 20);
+}
+}
+)
+```
 
 A function pointer C++ returns by value reaches Rust as that same
 `Option<unsafe extern "C" fn(A...) -> R>`, `None` for null, under the
