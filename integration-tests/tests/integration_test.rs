@@ -3752,33 +3752,76 @@ fn test_map_ordered_by_another_standard_comparator_binds() {
     );
 }
 
-/// An allocator template of the header's own: a user template's
-/// specialization as an argument, which autocxx does not name, so the map is
-/// refused as it always was.
+/// An allocator template of the header's own, specialized over the map's
+/// value type.
+const COUNTING_ALLOC: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <utility>
+    template <class T> struct CountingAlloc {
+        using value_type = T;
+        CountingAlloc() = default;
+        template <class U> CountingAlloc(const CountingAlloc<U>&) {}
+        T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+        void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
+        template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
+        template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
+    };
+"};
+
+/// The stubs of a map whose allocator is `CountingAlloc<std::pair<const int,
+/// int>>`.
+fn counting_alloc_stubs() -> Vec<autocxx_integration_tests::CodeChecker> {
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = ["try_insert", "insert_or_assign", "erase"]
+        .into_iter()
+        .map(|method| {
+            Box::new(MapStubWithheld(
+                method,
+                "the allocator `CountingAlloc<std::pair<const int, int>>` is not std::allocator of the map's value type",
+            )) as autocxx_integration_tests::CodeChecker
+        })
+        .collect();
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "the allocator `CountingAlloc<std::pair<const int, int>>` is not the standard library's default",
+    )));
+    checks
+}
+
+/// An allocator template of the header's own binds the map as an allocator
+/// class does: lookups and `iter` stay; the methods inserting and erasing
+/// and `new` are stubs naming the allocator's specialization.
 #[test]
-fn test_map_identity_custom_allocator_is_refused() {
-    let hdr = indoc! {"
-        #include <cstddef>
-        #include <cstdint>
-        #include <functional>
-        #include <map>
-        #include <memory>
-        #include <utility>
-        template <class T> struct CountingAlloc {
-            using value_type = T;
-            CountingAlloc() = default;
-            template <class U> CountingAlloc(const CountingAlloc<U>&) {}
-            T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
-            void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
-            template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
-            template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
-        };
-        inline uint32_t count(
-            const std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>>& m) {
-            return static_cast<uint32_t>(m.size() + 40);
-        }
-    "};
-    assert_map_marker_declined(hdr, &["count"], "count");
+fn test_map_identity_custom_allocator_template_binds() {
+    let hdr = format!(
+        "{COUNTING_ALLOC}{}",
+        indoc! {"
+            #include <map>
+            using Counted = std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>>;
+            inline std::unique_ptr<Counted> counted() {
+                std::unique_ptr<Counted> m(new Counted());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline uint32_t count(const Counted& m) { return static_cast<uint32_t>(m.size() + 40); }
+        "}
+    );
+    run_map_test(
+        &hdr,
+        &["counted", "count"],
+        quote! {
+            let m = ffi::counted();
+            assert_eq!(ffi::count(&m), 42);
+            assert_eq!(*m.get(&autocxx::c_int(1)).unwrap(), autocxx::c_int(10));
+            let keys: Vec<i32> = m.iter().map(|(key, _)| key.0).collect();
+            assert_eq!(keys, vec![1, 2]);
+        },
+        &["typedef std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>> "],
+        counting_alloc_stubs,
+    );
 }
 
 /// A `std::vector` as the mapped value, spelled with its allocator.
@@ -15085,31 +15128,210 @@ fn test_unordered_map_identity_void_hash_is_refused() {
     }
 }
 
-/// An allocator template of the header's own is refused as for std::map.
+/// An allocator template of the header's own binds as for std::map.
 #[test]
-fn test_unordered_map_identity_custom_allocator_is_refused() {
-    let hdr = indoc! {"
-        #include <cstddef>
-        #include <cstdint>
-        #include <functional>
-        #include <memory>
-        #include <unordered_map>
-        #include <utility>
-        template <class T> struct CountingAlloc {
-            using value_type = T;
-            CountingAlloc() = default;
-            template <class U> CountingAlloc(const CountingAlloc<U>&) {}
-            T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
-            void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
-            template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
-            template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
-        };
-        inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<int>,
-                                                       CountingAlloc<std::pair<const int, int>>>& m) {
-            return static_cast<uint32_t>(m.size());
+fn test_unordered_map_identity_custom_allocator_template_binds() {
+    let hdr = format!(
+        "{COUNTING_ALLOC}{}",
+        indoc! {"
+            #include <unordered_map>
+            using Counted = std::unordered_map<int, int, std::hash<int>, std::equal_to<int>,
+                                               CountingAlloc<std::pair<const int, int>>>;
+            inline std::unique_ptr<Counted> counted() {
+                std::unique_ptr<Counted> m(new Counted());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline uint32_t count(const Counted& m) { return static_cast<uint32_t>(m.size() + 40); }
+        "}
+    );
+    run_unordered_map_test(
+        "",
+        &hdr,
+        &["counted", "count"],
+        quote! {
+            let m = ffi::counted();
+            assert_eq!(ffi::count(&m), 42);
+            assert_eq!(*m.get(&autocxx::c_int(2)).unwrap(), autocxx::c_int(20));
+            let sum: i32 = m.iter().map(|(_, value)| value.0).sum();
+            assert_eq!(sum, 30);
+        },
+        &["typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, CountingAlloc<std::pair<const int, int>>> "],
+        counting_alloc_stubs,
+    );
+}
+
+/// Function object templates of the header's own, each specialized over
+/// `int` or over another function object.
+const TEMPLATE_FUNCTORS: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    template <class T> struct Desc {
+        bool operator()(const T& a, const T& b) const { return b < a; }
+    };
+    namespace ns {
+    template <class T> struct Desc {
+        bool operator()(const T& a, const T& b) const { return b < a; }
+    };
+    }
+    template <class C> struct Reverse {
+        bool operator()(int a, int b) const { return C()(b, a); }
+    };
+    template <class T> struct Same {
+        bool operator()(const T& a, const T& b) const { return a == b; }
+    };
+    template <class T> struct MyHash {
+        std::size_t operator()(const T& t) const { return std::hash<T>()(t); }
+    };
+    template <class H> struct Salted {
+        std::size_t operator()(int t) const { return H()(t) ^ 1u; }
+    };
+"};
+
+/// The typedef of each map [`test_map_with_template_functors_binds`] binds.
+const TEMPLATE_FUNCTOR_TYPEDEFS: &[&str] = &[
+    "typedef std::map<int, int, Desc<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::map<int, int, ns::Desc<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::map<int, int, Reverse<std::less<int>>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::map<int, int, Reverse<Desc<int>>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::unordered_map<int, int, MyHash<int>, Same<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::unordered_map<int, int, Salted<std::hash<int>>, std::equal_to<int>, std::allocator<std::pair<const int, int>>> ",
+];
+
+/// Maps whose comparator, hasher or key equality is a specialization of a
+/// template of the header's own, in a namespace or over another function
+/// object, bind as maps over a function object class of the header's own:
+/// `len`, `is_empty` and `iter` stay; every method taking a key and `new` are
+/// stubs naming the function object.
+#[test]
+fn test_map_with_template_functors_binds() {
+    let hdr = format!(
+        "{TEMPLATE_FUNCTORS}{}",
+        indoc! {"
+            using ByDesc = std::map<int, int, Desc<int>>;
+            using ByNsDesc = std::map<int, int, ns::Desc<int>>;
+            using ByReverse = std::map<int, int, Reverse<std::less<int>>>;
+            using ByReverseDesc = std::map<int, int, Reverse<Desc<int>>>;
+            using Hashed = std::unordered_map<int, int, MyHash<int>, Same<int>>;
+            using Salt = std::unordered_map<int, int, Salted<std::hash<int>>>;
+            template <class M> std::unique_ptr<M> filled() {
+                std::unique_ptr<M> m(new M());
+                (*m)[1] = 10;
+                (*m)[3] = 30;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline std::unique_ptr<ByDesc> by_desc() { return filled<ByDesc>(); }
+            inline std::unique_ptr<ByNsDesc> by_ns_desc() { return filled<ByNsDesc>(); }
+            inline std::unique_ptr<ByReverse> by_reverse() { return filled<ByReverse>(); }
+            inline std::unique_ptr<ByReverseDesc> by_reverse_desc() { return filled<ByReverseDesc>(); }
+            inline std::unique_ptr<Hashed> hashed() { return filled<Hashed>(); }
+            inline std::unique_ptr<Salt> salt() { return filled<Salt>(); }
+        "}
+    );
+    let rs = quote! {
+        let keys = |keys: Vec<i32>, expected: [i32; 3]| assert_eq!(keys, expected.to_vec());
+        keys(ffi::by_desc().iter().map(|(k, _)| k.0).collect(), [3, 2, 1]);
+        keys(ffi::by_ns_desc().iter().map(|(k, _)| k.0).collect(), [3, 2, 1]);
+        keys(ffi::by_reverse().iter().map(|(k, _)| k.0).collect(), [3, 2, 1]);
+        keys(ffi::by_reverse_desc().iter().map(|(k, _)| k.0).collect(), [1, 2, 3]);
+        let hashed = ffi::hashed();
+        assert_eq!(hashed.len(), 3);
+        assert_eq!(hashed.iter().map(|(_, v)| v.0).sum::<i32>(), 60);
+        let salt = ffi::salt();
+        assert!(!salt.is_empty());
+        assert_eq!(salt.iter().map(|(_, v)| v.0).sum::<i32>(), 60);
+    };
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+    for (role, functor, keyed) in [
+        ("comparator", "Desc<int>", "is not std::less<Key>"),
+        ("comparator", "ns::Desc<int>", "is not std::less<Key>"),
+        (
+            "comparator",
+            "Reverse<std::less<int>>",
+            "is not std::less<Key>",
+        ),
+        ("comparator", "Reverse<Desc<int>>", "is not std::less<Key>"),
+        ("hasher", "MyHash<int>", "is not std::hash<Key>"),
+        ("hasher", "Salted<std::hash<int>>", "is not std::hash<Key>"),
+    ] {
+        for method in [
+            "get",
+            "index_mut",
+            "try_insert",
+            "insert_or_assign",
+            "erase",
+        ] {
+            checks.push(Box::new(MapStubWithheldOwned(
+                method,
+                format!("the {role} `{functor}` {keyed}"),
+            )));
         }
-    "};
-    assert_unordered_map_refused(hdr, &["count"], "count");
+        checks.push(Box::new(MapStubWithheldOwned(
+            "new",
+            format!("the {role} `{functor}` is not the standard library's default"),
+        )));
+    }
+    for typedef in TEMPLATE_FUNCTOR_TYPEDEFS {
+        checks.push(Box::new(CppLineCount(std::slice::from_ref(typedef), 1)));
+    }
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "by_desc",
+                "by_ns_desc",
+                "by_reverse",
+                "by_reverse_desc",
+                "hashed",
+                "salt",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+/// A function object template autocxx cannot name from the marker leaves the
+/// map unbound, as before: one with a non-type parameter, one with a
+/// template template parameter and a member template.
+#[test]
+fn test_map_with_unnamed_template_functors_is_refused() {
+    for functor in ["ByMod<3>", "ByTemplate<std::less>", "Outer::Desc<int>"] {
+        let hdr = format!(
+            "{}{}",
+            indoc! {"
+                #include <cstdint>
+                #include <functional>
+                #include <map>
+                template <int N> struct ByMod {
+                    bool operator()(int a, int b) const { return a % N < b % N || (a % N == b % N && a < b); }
+                };
+                template <template <class> class C> struct ByTemplate {
+                    bool operator()(int a, int b) const { return C<int>()(a, b); }
+                };
+                struct Outer {
+                    template <class T> struct Desc {
+                        bool operator()(const T& a, const T& b) const { return b < a; }
+                    };
+                };
+            "},
+            format!(
+                "inline uint32_t count(const std::map<int, int, {functor}>& m) {{ return static_cast<uint32_t>(m.size()); }}\n"
+            )
+        );
+        assert_map_marker_declined(&hdr, &["count"], "count");
+    }
 }
 
 /// `std::map<int, int>` and `std::unordered_map<int, int>` are two types:
