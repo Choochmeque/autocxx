@@ -72,6 +72,41 @@ fn main() {
 )
 ```
 
+## Anonymous namespaces
+
+autocxx does not bind a type declared in an anonymous namespace, whether that
+namespace is at the top level, inside a named namespace or inside another
+anonymous one, nor a type in a named namespace inside an anonymous one. Nor
+does it bind anything which names such a type: a function, a method or a data
+member's accessor which takes or returns one by value, by reference or through
+a pointer. A template argument naming one counts too, as
+in `std::vector<A>`, `std::unique_ptr<A>` or `std::function<int(const A&)>`.
+
+Each of those appears in the bindings as an item whose documentation names
+the type that stopped it. The rest of the header binds as usual, so a class
+holding one, deriving from one or with a method taking one keeps its other
+members. A `generate!` naming such a function fails with the same reason, as
+does a `generate_pod!` for a struct holding such a type. A `generate!` naming
+the type itself reports that nothing was generated.
+
+A typedef in an anonymous namespace to a type autocxx binds works like any
+other typedef. Functions and variables in an anonymous namespace are not bound
+either, because each file including the header gets its own copy of them.
+
+To use such a type from Rust, move it into a named namespace. Where the header
+cannot change, write a wrapper in C++ which takes and returns only types
+autocxx binds:
+
+```cpp
+namespace {
+struct Reading { int celsius; };
+inline Reading sample() { return Reading{21}; }
+}
+
+// Bound: its signature names nothing from the anonymous namespace.
+inline int sample_celsius() { return sample().celsius; }
+```
+
 ## Nested types
 
 There is support for generating bindings of nested types, with some
