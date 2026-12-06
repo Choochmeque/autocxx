@@ -11,10 +11,13 @@ generated type against the C++ one - has to parse the variation's spelling
 back and cannot tell a guess from what clang said.
 
 Report it through a callback for every enum codegen writes out: `bool`, an
-integer of a given size and signedness, or unknown. The size is the one the
-`#[repr]` translation already uses, the enum's own layout first and the
-underlying type's after it. Off by default like every other `denote_*`, and
-the generated bindings are unchanged.
+integer of a given size and signedness, a character type, or unknown. A
+character type is reported as which one it is rather than as an integer:
+`char`, `wchar_t` and the `charN_t`s are types of their own in C++, and
+`IntKind::is_signed` answers `false` for `wchar_t` whatever the target. The
+size is the one the `#[repr]` translation already uses, the enum's own
+layout first and the underlying type's after it. Off by default like every
+other `denote_*`, and the generated bindings are unchanged.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
@@ -43,7 +46,7 @@ the generated bindings are unchanged.
      /// Report one direct base class of a struct or class.
      ///
      /// Called for every base of every compound type codegen writes out,
-@@ -895,6 +913,25 @@
+@@ -895,6 +913,54 @@
      pub field_type_name: Option<&'a str>,
  }
  
@@ -61,9 +64,38 @@ the generated bindings are unchanged.
 +        /// Whether the integer type is signed.
 +        signed: bool,
 +    },
++    /// The underlying type is a character type of `size` bytes. Each is a
++    /// type of its own in C++, distinct from the integer types of its width,
++    /// and bindgen cannot tell whether `wchar_t` is signed.
++    Character {
++        /// Which character type.
++        character: EnumCharacterType,
++        /// The size in bytes.
++        size: usize,
++    },
 +    /// clang named no underlying type, or one of no known size. bindgen
 +    /// writes `i32` for such an enum.
 +    Unknown,
++}
++
++/// A character type an enumeration may be represented as, as
++/// [`EnumRepresentation::Character`] reports it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum EnumCharacterType {
++    /// `char`, signed or not as the target and the options make it.
++    Char {
++        /// Whether `char` is signed.
++        signed: bool,
++    },
++    /// `wchar_t`.
++    WChar,
++    /// `char8_t`.
++    Char8,
++    /// `char16_t`.
++    Char16,
++    /// `char32_t`.
++    Char32,
 +}
 +
  /// The size and alignment of a type, as [`ParseCallbacks::denote_layout`]
@@ -71,7 +103,7 @@ the generated bindings are unchanged.
  /// bindgen's own answer rather than what C++'s `sizeof` and `alignof` say.
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -5510,6 +5510,35 @@
+@@ -5510,6 +5510,58 @@
              ctx.options()
                  .for_each_callback(|cb| cb.denote_scoped_enum(id));
          }
@@ -83,17 +115,40 @@ the generated bindings are unchanged.
 +                TypeKind::Int(IntKind::Bool) => {
 +                    crate::callbacks::EnumRepresentation::Bool
 +                }
-+                TypeKind::Int(kind) => match layout
-+                    .or_else(|| repr.layout(ctx))
-+                    .map(|layout| layout.size)
-+                    .or_else(|| kind.known_size())
-+                {
-+                    Some(size) => crate::callbacks::EnumRepresentation::Integer {
-+                        size,
-+                        signed: kind.is_signed(),
-+                    },
-+                    None => crate::callbacks::EnumRepresentation::Unknown,
-+                },
++                TypeKind::Int(kind) => {
++                    use crate::callbacks::EnumCharacterType as Character;
++                    let character = match kind {
++                        IntKind::Char { is_signed } => {
++                            Some(Character::Char { signed: is_signed })
++                        }
++                        IntKind::WChar => Some(Character::WChar),
++                        IntKind::Char8 => Some(Character::Char8),
++                        IntKind::Char16 => Some(Character::Char16),
++                        IntKind::Char32 => Some(Character::Char32),
++                        _ => None,
++                    };
++                    match (
++                        layout
++                            .or_else(|| repr.layout(ctx))
++                            .map(|layout| layout.size)
++                            .or_else(|| kind.known_size()),
++                        character,
++                    ) {
++                        (Some(size), Some(character)) => {
++                            crate::callbacks::EnumRepresentation::Character {
++                                character,
++                                size,
++                            }
++                        }
++                        (Some(size), None) => {
++                            crate::callbacks::EnumRepresentation::Integer {
++                                size,
++                                signed: kind.is_signed(),
++                            }
++                        }
++                        (None, _) => crate::callbacks::EnumRepresentation::Unknown,
++                    }
++                }
 +                _ => crate::callbacks::EnumRepresentation::Unknown,
 +            },
 +            None => crate::callbacks::EnumRepresentation::Unknown,
