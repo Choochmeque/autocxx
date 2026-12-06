@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-f147111c.js";
+            window.path_to_searchindex_js = "searchindex-24072854.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -3893,6 +3893,12 @@ operator takes the next free number: <code>to_double1</code> beside a <code>to_d
 </ul>
 <p>Each binding’s doc comment says which conversion operator it calls, such as
 <code>C++: conversion operator `operator double() const`.</code></p>
+<p>Directives name a conversion operator by its C++ name, the target type spelled
+as the declaration spells it or as the type a typedef names, with or without
+spaces beside <code>&amp;</code> and <code>*</code>: <code>throws!("Sloth::operator double")</code>, and
+<code>throws!("Length::operator uint32_t")</code> or <code>throws!("Length::operator unsigned int")</code> for an <code>operator uint32_t()</code>. A using-declaration naming a base’s
+conversion operator, <code>using Base::operator uint32_t;</code>, binds it on the deriving
+class as <code>to_uint32_t</code>.</p>
 <p>An <code>explicit</code> conversion operator is bound like any other. A virtual one
 dispatches to the override. The result comes back as any method’s does: a
 class by value as something to put in a <code>UniquePtr</code> with
@@ -3909,13 +3915,72 @@ converting to a type autocxx cannot represent, such as <code>long double</code> 
 pointer to function - saying why;</li>
 <li>under <code>conversion_operator</code>, for a deleted one;</li>
 <li>on a class deriving from the class which declares it, under the name it has
-on that class. A derived class does not get its bases’ conversion operators. A
-<code>const</code> one is reachable through the derived class’s <code>AsRef</code> impl for the
-base.</li>
+on that class. A derived class does not get its bases’ conversion operators
+unless a using-declaration names them. A <code>const</code> one is reachable through the
+derived class’s <code>AsRef</code> impl for the base.</li>
 </ul>
 <p>A private or protected conversion operator, a conversion operator template and
-a conversion operator of a class template are neither bound nor noted. A Rust
+a conversion operator of a class template are neither bound nor noted; a pure
+virtual private or protected one still makes its class abstract. A Rust
 subclass cannot override a virtual conversion operator.</p>
+<h2 id="call-operators"><a class="header" href="#call-operators">Call operators</a></h2>
+<p>A public call operator is bound as a method called <code>call</code>:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">
+#include &lt;cstdint&gt;
+class Adder {
+public:
+    Adder() : total(0) {}
+    uint32_t operator()(uint32_t a, uint32_t b) const { return a + b; }
+    uint32_t operator()(uint32_t a) { total += a; return total; }
+private:
+    uint32_t total;
+};
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("Adder")
+}
+
+fn main() {
+    let mut adder = ffi::Adder::new().within_unique_ptr();
+    assert_eq!(adder.call(2, 3), 5);
+    assert_eq!(adder.pin_mut().call1(4), 4);
+}
+</code></pre>
+<p>Several call operators of one class are numbered as
+<a href="#overloads---and-identifiers-ending-in-digits">overloads</a> are: <code>call</code>, <code>call1</code>
+and so on, each binding’s doc comment saying which one it calls, such as
+<code>C++: overload `operator()(uint32_t, uint32_t) const`.</code> A method the class
+declares under the name <code>call</code> keeps it, and the call operators take the
+numbered names after it.</p>
+<p>The binding takes the receiver as any method does: by <code>&amp;self</code> for a <code>const</code>
+call operator and by <code>Pin&lt;&amp;mut Self&gt;</code> otherwise. Parameters and the result are
+converted as any method’s are, and a default argument has to be passed
+explicitly. A C++23 static call operator is bound as an associated function. A
+virtual call operator dispatches to the override, and a pure virtual one makes
+its class abstract. A class deriving from one which declares a call operator
+gets it too, unless it declares one of its own, and <code>using Base::operator();</code>
+brings the base’s in beside the deriving class’s own. <code>throws!</code> names a call
+operator by its C++ name: <code>throws!("Adder::operator()")</code>.</p>
+<p>The generated code carries a note where a call operator is not bound:</p>
+<ul>
+<li>under the name its binding would have had, for one autocxx cannot bind - one
+declared <code>volatile</code> or <code>&amp;&amp;</code>, one taking a C++23 explicit object parameter or
+a variadic one - saying why;</li>
+<li>under <code>call_operator</code>, for a deleted one.</li>
+</ul>
+<p>A private or protected call operator, a call operator template (which is what a
+generic lambda has) and a call operator of a class template are neither bound
+nor noted, nor is the call operator of a lambda; a pure virtual private or
+protected one still makes its class abstract. A Rust subclass cannot
+override a virtual call operator.</p>
 <h2 id="member-function-templates"><a class="header" href="#member-function-templates">Member function templates</a></h2>
 <pre><code class="language-cpp">class Sloth {
 public:
