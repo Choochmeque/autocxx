@@ -308,8 +308,9 @@ impl FunctionSignatures {
     /// The function value types named rather than made up: each `concrete!`
     /// directive's in `directives`, then each typedef of a `std::function`
     /// whose signature none of those has, the first declared winning. Such
-    /// a typedef bindgen could only write as a blob, which left it an opaque
-    /// stand-in to be referred to and never owned; it becomes ownable here,
+    /// a typedef was an opaque stand-in, to be referred to and never owned,
+    /// for what bindgen wrote as a blob (libc++, libstdc++) or as the named
+    /// `std::function` autocxx refuses (MSVC's library); it becomes ownable here,
     /// so that it is the function value type of its signature under the name
     /// it had.
     pub(crate) fn adopt_typedefs<P: AnalysisPhase>(
@@ -330,20 +331,18 @@ impl FunctionSignatures {
                     forward_declaration: true,
                     reason: Some(reason),
                 } => {
-                    let adopted =
-                        matches!(*reason.reason, ConvertErrorFromCpp::BindgenOpaqueBlob(_))
-                            .then(|| {
-                                self.at_typedef(
-                                    name.name.get_namespace(),
-                                    name.name.get_final_item(),
-                                )
-                            })
-                            .flatten()
-                            .filter(|signature| {
-                                signature
-                                    .identity()
-                                    .is_some_and(|identity| taken.insert(identity))
-                            });
+                    let adopted = matches!(
+                        *reason.reason,
+                        ConvertErrorFromCpp::BindgenOpaqueBlob(_)
+                            | ConvertErrorFromCpp::UnsupportedStdFunction
+                    )
+                    .then(|| self.at_typedef(name.name.get_namespace(), name.name.get_final_item()))
+                    .flatten()
+                    .filter(|signature| {
+                        signature
+                            .identity()
+                            .is_some_and(|identity| taken.insert(identity))
+                    });
                     match adopted {
                         Some(signature) => {
                             named.push((name.name.clone(), signature.clone()));

@@ -6160,14 +6160,27 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Result<ReturnTypeAnalysis, ConvertErrorFromCpp> {
         let converted = self.convert_return_type(&fun.output, ns, diagnostic_name, sophistication);
         let (Some(function_type), ReturnType::Type(arrow, _)) = (
-            fun.function_type_return.as_ref().filter(|f| {
-                f.signature.is_closure_target()
-                    && matches!(f.passing, Passing::Value | Passing::ConstReference)
-            }),
+            fun.function_type_return
+                .as_ref()
+                .filter(|f| f.signature.is_closure_target()),
             &*fun.output,
         ) else {
             return converted;
         };
+        // Returned any other way, a `std::function` is refused. bindgen names
+        // MSVC's, which converts, so it is refused by name here as it is
+        // wherever else that library's one is met.
+        if !matches!(
+            function_type.passing,
+            Passing::Value | Passing::ConstReference
+        ) {
+            return match converted {
+                Ok(analysis) if analysis.deps.iter().any(is_std_function) => {
+                    Err(ConvertErrorFromCpp::UnsupportedStdFunction)
+                }
+                other => other,
+            };
+        }
         // As for a parameter: a return bound some other way before keeps that
         // binding.
         if let Ok(analysis) = &converted {
