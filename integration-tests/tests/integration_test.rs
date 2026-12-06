@@ -80741,6 +80741,45 @@ fn test_std_pair_const_string_members() {
     );
 }
 
+/// A pair of references spelled directly gets no accessors and is usable
+/// by reference and, returned by value, in a `UniquePtr`.
+#[test]
+fn test_std_pair_of_references_spelled_directly() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        struct A { uint32_t a; };
+        struct B { uint32_t b; };
+        struct Holder {
+            Holder() : x{1}, y{2} {}
+            A x;
+            B y;
+            std::pair<A&, B&> both() { return {x, y}; }
+        };
+        inline uint32_t sum(const std::pair<A&, const B&>& p) { return p.first.a + p.second.b; }
+        inline uint32_t sum_mut(const std::pair<A&, B&>& p) { return p.first.a + p.second.b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let mut holder = ffi::Holder::new().within_unique_ptr();
+            let both = holder.pin_mut().both();
+            assert_eq!(ffi::sum_mut(&both), 3);
+            let _ = ffi::sum;
+        },
+        directives_from_lists(&["A", "B", "Holder", "sum", "sum_mut"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec![
+                "autocxx has not generated `first` for this type, because its member first is a reference".to_string(),
+            ]),
+            Box::new(CppLineCount(&["addressof(pair."], 0)),
+        ])),
+        None,
+    );
+}
+
 /// The accessors of a pair over a class whose name ends in an underscore, and
 /// of one over a class in a namespace named after a Rust keyword, build and
 /// work.
