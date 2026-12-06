@@ -40,6 +40,10 @@ By default, `autocxx` generates non-POD types. You can request a POD type using 
 
 See [the chapter on storage](storage.md) for lots more detail on how you can hold onto non-POD types.
 
+A function pointer field of a POD type is an `Option<unsafe extern "C" fn(..)>`
+where its signature is one autocxx binds, and an `autocxx::UnboundFunctionPointer`
+of the same size where it is not; see [function pointers](rust_calls.md#function-pointers).
+
 ## Construction
 
 Constructing a POD object is simple: call its `new` associated function. [Bob's your uncle!](https://en.wikipedia.org/wiki/Bob%27s_your_uncle)

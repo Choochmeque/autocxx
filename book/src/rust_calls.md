@@ -644,6 +644,70 @@ function returning it, a method's receiver included, so the signature it
 gives cannot be trusted otherwise. Name the type with a `typedef` or `using`
 alias and it is bound.
 
+A function pointer held in a variable or a field is read the way a returned
+one is:
+
+* a variable at namespace scope gets a getter under its own name, returning
+  the `Option<unsafe extern "C" fn(A...) -> R>`. Where C++ may write the
+  variable, the getter is `unsafe`, since nothing orders the read against a
+  write on another thread, and an `unsafe fn set_<name>(..)` taking one
+  writes it. A `const` variable's getter is safe and it has no setter. A
+  static data member of a class is refused, as one of any other type read
+  through a getter is: autocxx cannot say what C++ calls it;
+* a field of a class reaching Rust as an opaque type is read through its
+  accessor, which returns the `Option`;
+* a field of a [POD](cpp_types.md) struct is the `Option` itself, where its
+  signature is one a function pointer parameter may have. Where it is not,
+  the field is an `autocxx::UnboundFunctionPointer` of the same size and
+  alignment instead, documented with the reason: Rust can copy it, see
+  whether it is null and read its address, and cannot call it.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"fv::Transform fv::current = nullptr;",
+"#include <cstdint>
+namespace fv {
+typedef int32_t (*Transform)(int32_t);
+extern Transform current;
+inline int32_t call_current(int32_t v) { return current ? current(v) : -1; }
+struct Hooks {
+    Transform transform;
+    void (*by_char)(char);
+};
+inline int32_t cpp_double(int32_t v) { return v * 2; }
+inline Hooks hooks() { return Hooks{&cpp_double, nullptr}; }
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("fv::current")
+    generate!("fv::call_current")
+    generate!("fv::hooks")
+    generate_pod!("fv::Hooks")
+}
+
+unsafe extern "C" fn plus_one(v: i32) -> i32 {
+    v + 1
+}
+
+fn main() {
+    assert!(unsafe { ffi::fv::current() }.is_none());
+    unsafe { ffi::fv::set_current(Some(plus_one)) };
+    assert_eq!(ffi::fv::call_current(1), 2);
+    let hooks = ffi::fv::hooks();
+    assert_eq!(unsafe { hooks.transform.unwrap()(3) }, 6);
+    // A plain `char` by value is not bound, so this one cannot be called.
+    let by_char: autocxx::UnboundFunctionPointer = hooks.by_char;
+    assert!(by_char.is_null());
+}
+}
+)
+```
+
 The C++ side receives the pointer cast to the exact type the parameter
 declares, `noexcept` included, so a function overloaded on a function
 pointer, a `noexcept` one and a `std::function` binds each under its own name
