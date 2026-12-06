@@ -378,7 +378,7 @@ impl<'a> ParseBindgen<'a> {
     ) -> Result<(), ConvertErrorWithContext> {
         match item {
             Item::ForeignMod(fm) => {
-                mod_converter.convert_foreign_mod_items(&fm.items);
+                mod_converter.convert_foreign_mod_items(&fm.items, &fm.abi);
                 Ok(())
             }
             Item::Struct(s) => {
@@ -658,9 +658,13 @@ impl<'a> ParseBindgen<'a> {
             if !api_names.contains(&generate_directive)
                 && !names_an_overload(&generate_directive, &overloaded_stems)
             {
-                return Err(ConvertErrorFromCpp::DidNotGenerateAnything(
-                    generate_directive,
-                ));
+                return Err(match bindgen_spelling(&generate_directive) {
+                    Some(spelling) => ConvertErrorFromCpp::DidNotGenerateAnythingUnderKeywordName(
+                        generate_directive,
+                        spelling,
+                    ),
+                    None => ConvertErrorFromCpp::DidNotGenerateAnything(generate_directive),
+                });
             }
         }
         Ok(())
@@ -717,6 +721,37 @@ impl ImplFacts {
     }
 }
 
+/// `directive` with each namespace bindgen renames written as bindgen names
+/// it, where there is one. bindgen appends an underscore to a name which is a
+/// Rust keyword or the name of a Rust primitive type, as
+/// `BindgenContext::rust_mangle` does, and matches allowlist entries against
+/// the renamed path. The last segment is left alone: autocxx refuses an item
+/// of such a name whatever the directive says.
+fn bindgen_spelling(directive: &str) -> Option<String> {
+    const RENAMED: &[&str] = &[
+        "abstract", "alignof", "as", "async", "await", "become", "box", "break", "const",
+        "continue", "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for",
+        "gen", "if", "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut",
+        "offsetof", "override", "priv", "proc", "pub", "pure", "ref", "return", "Self", "self",
+        "sizeof", "static", "struct", "super", "trait", "true", "try", "type", "typeof", "unsafe",
+        "unsized", "use", "virtual", "where", "while", "yield", "str", "bool", "f32", "f64",
+        "usize", "isize", "u128", "i128", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8",
+    ];
+    let (namespaces, item) = directive.rsplit_once("::")?;
+    let segments: Vec<String> = namespaces
+        .split("::")
+        .map(|segment| {
+            if RENAMED.contains(&segment) {
+                format!("{segment}_")
+            } else {
+                segment.to_string()
+            }
+        })
+        .collect();
+    let spelling = format!("{}::{item}", segments.join("::"));
+    (spelling != directive).then_some(spelling)
+}
+
 /// Whether `directive` could name one of the overloads of a function whose
 /// name is in `overloaded_stems` - that is, whether it's such a name plus a
 /// numeric suffix.
@@ -735,8 +770,23 @@ fn names_an_overload(directive: &str, overloaded_stems: &HashSet<String>) -> boo
 
 #[cfg(test)]
 mod tests {
-    use super::names_an_overload;
+    use super::{bindgen_spelling, names_an_overload};
     use indexmap::set::IndexSet as HashSet;
+
+    #[test]
+    fn test_bindgen_spelling_renames_keyword_namespaces() {
+        assert_eq!(
+            bindgen_spelling("type::Thing").as_deref(),
+            Some("type_::Thing")
+        );
+        assert_eq!(
+            bindgen_spelling("a::mod::b::Thing").as_deref(),
+            Some("a::mod_::b::Thing")
+        );
+        assert_eq!(bindgen_spelling("ns::Thing"), None);
+        assert_eq!(bindgen_spelling("ns::match"), None);
+        assert_eq!(bindgen_spelling("type"), None);
+    }
 
     #[test]
     fn test_names_an_overload() {

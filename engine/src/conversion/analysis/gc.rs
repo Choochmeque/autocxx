@@ -21,7 +21,11 @@ use crate::{
     types::QualifiedName,
 };
 
-use super::{deps::HasDependencies, fun::FnPhase, tdef::instantiable_concrete_types};
+use super::{
+    deps::HasDependencies,
+    fun::{function_value_types, FnPhase},
+    tdef::instantiable_concrete_types,
+};
 
 /// This is essentially mark-and-sweep garbage collection of the
 /// [Api]s that we've discovered. Why do we do this, you might wonder?
@@ -69,6 +73,9 @@ pub(crate) fn filter_apis_by_following_edges_from_allowlist(
         .map(Api::name)
         .cloned()
         .collect();
+    // A function value type's members are named by no directive; they are
+    // kept with the type, which may be a typedef with nowhere to list them.
+    let function_value_members = function_value_types(&apis);
     let mut by_typename: HashMap<QualifiedName, ApiVec<FnPhase>> = HashMap::new();
     for api in apis.into_iter() {
         let tn = api.name().clone();
@@ -85,6 +92,9 @@ pub(crate) fn filter_apis_by_following_edges_from_allowlist(
             todos.extend(these_apis.iter().flat_map(|api| api.deps().cloned()));
             output.append(&mut these_apis);
         } // otherwise, probably an intrinsic e.g. uint32_t.
+        if let Some(members) = function_value_members.get(&todo) {
+            todos.extend(members.iter().cloned());
+        }
         done.insert(todo);
     }
     retain_std_container_elements(output, by_typename)

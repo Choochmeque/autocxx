@@ -110,6 +110,10 @@ pub(crate) struct PodAnalysis {
     /// std::unique_ptr<A> it would just be std::unique_ptr.
     pub(crate) field_definition_deps: HashSet<QualifiedName>,
     pub(crate) field_info: Vec<FieldInfo>,
+    /// The fields whose type the type converter turned down, each with the
+    /// type bindgen wrote for it. They are members all the same, whose own
+    /// special member functions decide the class's.
+    pub(crate) unconverted_fields: Vec<FieldInfo>,
     /// The class's bitfield members. `field_info` has no entry for one:
     /// bindgen gives a run of bitfields a single allocation unit and accessors
     /// over it, so the only thing which says a bitfield exists, let alone what
@@ -265,6 +269,7 @@ fn analyze_struct(
         deps: field_deps,
         definition_deps: field_definition_deps,
         info: mut field_info,
+        unconverted: mut unconverted_fields,
         errors: field_conversion_errors,
     } = get_struct_field_types(
         type_converter,
@@ -273,6 +278,7 @@ fn analyze_struct(
         extra_apis,
     );
     add_reported_field_facts(&mut field_info, data_members);
+    add_reported_field_facts(&mut unconverted_fields, data_members);
     let bitfields = data_members
         .iter()
         .filter(|member| member.is_bitfield)
@@ -333,6 +339,7 @@ fn analyze_struct(
             field_deps,
             field_definition_deps,
             field_info,
+            unconverted_fields,
             bitfields,
             num_generics,
             in_anonymous_namespace,
@@ -347,7 +354,16 @@ struct FieldFacts {
     deps: HashSet<QualifiedName>,
     definition_deps: HashSet<QualifiedName>,
     info: Vec<FieldInfo>,
+    unconverted: Vec<FieldInfo>,
     errors: Vec<ConvertErrorFromCpp>,
+}
+
+/// Whether bindgen's field `f` stands for a data member, rather than a base
+/// class or padding.
+fn is_member(f: &syn::Field) -> bool {
+    !f.ident.as_ref().is_some_and(|id| {
+        id.to_string().starts_with("_base") || id.to_string().starts_with("__bindgen_padding")
+    })
 }
 
 fn get_struct_field_types(
@@ -360,6 +376,7 @@ fn get_struct_field_types(
         deps: HashSet::new(),
         definition_deps: HashSet::new(),
         info: Vec::new(),
+        unconverted: Vec::new(),
         errors: Vec::new(),
     };
     let struct_type_params = s
@@ -379,15 +396,7 @@ fn get_struct_field_types(
                 // Only those: an `_address` byte, a vtable pointer and an
                 // opaque blob are recorded here, and `bindgen_opaque_data`
                 // below is read off the blob's entry.
-                if !f
-                    .ident
-                    .as_ref()
-                    .map(|id| {
-                        id.to_string().starts_with("_base")
-                            || id.to_string().starts_with("__bindgen_padding")
-                    })
-                    .unwrap_or(false)
-                {
+                if is_member(f) {
                     facts.deps.extend(r.types_encountered);
                     if let Type::Path(typ) = array_element_type(&r.ty) {
                         // Later analyses need to know about the field
@@ -427,7 +436,21 @@ fn get_struct_field_types(
                     });
                 }
             }
-            Err(e) => facts.errors.push(e),
+            Err(e) => {
+                if is_member(f) {
+                    facts.unconverted.push(FieldInfo {
+                        name: f.ident.as_ref().map(|id| id.to_string()),
+                        ty: f.ty.clone(),
+                        type_kind: type_converter::TypeKind::Regular,
+                        is_const: false,
+                        is_volatile: is_volatile_qualified(&f.ty),
+                        holds_std_array: holds_std_array(&f.ty),
+                        has_default_initializer: false,
+                        bindgen_opaque_data: false,
+                    });
+                }
+                facts.errors.push(e)
+            }
         };
     }
     facts

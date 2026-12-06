@@ -6,6 +6,7 @@ You can:
 * Declare that Rust types should be available to C++ using [`extern_rust_type`](https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_type.html)
 * Make Rust functions available to C++ using [`extern_rust_function`](https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_function.html).
 * Allow Rust subclasses of C++ classes.
+* Pass a Rust closure where a C++ function takes a `std::function`.
 
 This latter option is most commonly used for implementing "listeners" or ["observers"](https://en.wikipedia.org/wiki/Observer_pattern), so is often in practice how C++ will call into Rust. More details below.
 
@@ -224,3 +225,194 @@ instance - because there would be nothing for the implementation to call.)
 Older releases did not write that impl. If you filled the gap with an
 `impl Dinosaur_methods for Dinosaur` of your own, delete it when you upgrade:
 Rust rejects the two together with `E0119`, conflicting implementations.
+
+## Closures as `std::function`
+
+A C++ function, method or constructor which takes a `std::function` by value
+or by `const` reference can be passed a Rust closure. Given
+
+```cpp
+#include <cstdint>
+#include <functional>
+#include <string>
+namespace ui {
+void on_change(std::function<void(int32_t)> callback);
+int32_t apply(const std::function<int32_t(int32_t, int32_t)>& op, int32_t a, int32_t b);
+class Button {
+public:
+    void set_handler(std::function<void(const std::string&)> handler);
+};
+}
+```
+
+Rust calls them as
+
+```rust,ignore
+ffi::ui::on_change(move |v| println!("changed to {v}"));
+let sum = ffi::ui::apply(|a, b| a + b, 2, 3);
+button.pin_mut().set_handler(|name| println!("{}", name.to_string_lossy()));
+```
+
+A `std::function` named through a typedef takes a closure as well when it is
+taken by value. A `const` reference to such a typedef keeps what it had
+before: a binding as a reference to an opaque type on libc++ and libstdc++
+and a refusal on MSVC's library.
+
+The parameter is `impl Fn(Args) -> R + Send + Sync + 'static`, so a closure's
+parameters need no annotations and a named `fn` works too. Each argument has
+the type a call into C++ would give that C++ type: `bool`, the fixed-width
+integers, floating point, the C integer types as `autocxx::c_int` and its kin,
+a `const` reference to one of those scalars or to a class these bindings
+include as `&T`, a `const std::string&` as `&CxxString` and a raw pointer as a
+raw pointer. The
+closure returns nothing or one of the scalars.
+
+C++ owns the closure once it has it. It may copy the `std::function`, call
+the copies from several threads at once and destroy the last copy on any
+thread at any time. That is why the closure must be `Sync`, as concurrent
+calls share it; `Send`, as it may be dropped on another thread; `'static`, as
+nothing bounds how long C++ keeps it; and `Fn`, as calls may overlap or
+recurse. Every copy C++ makes shares the one closure, which is dropped once,
+when C++ destroys the last copy. A closure which makes C++ release that last
+copy while it runs - by clearing a stored callback from inside it - keeps its
+captures until it returns.
+
+A reference handed to the closure is valid for that call only. The closure's
+signature is generic over the reference's lifetime, so the compiler rejects a
+closure which tries to keep it.
+
+A panic in the closure, or in a destructor of something it captured, cannot
+unwind into C++: the process aborts.
+
+Release the callbacks C++ has stored before the process ends or the Rust code
+is unloaded. Calling or destroying a stored closure after that is invalid. A
+closure runs on whichever thread C++ calls it on and its thread-local storage
+is that thread's, which may already be gone while the thread or the process
+is shutting down.
+
+Not supported yet, and refused with a note saying which part is the problem:
+
+* enums, by value or by reference: C++ may hold a value in one which is none
+  of its enumerators, which the Rust enum cannot represent;
+* `char16_t`, `char32_t` and `wchar_t`, by value or by reference;
+* signatures taking a class by value, a non-`const` reference, an rvalue
+  reference, another `std::function` or a class template specialization such
+  as a `std::set` (even one named with `concrete!`); returning a class, a reference or
+  anything but a scalar; C-variadic, `noexcept` and qualified function types;
+* a `std::function` taken by non-`const` reference, by rvalue reference or
+  through a pointer, returned by non-`const` reference or read as a field;
+* other templates over a function type, such as `std::packaged_task` or a
+  `Callback<void(int)>` of your own;
+* a member of an overload set reached through a derived class, which is
+  reached through the base instead, and a Rust subclass's override of a
+  virtual method taking a `std::function`;
+* the `unsafe_references_wrapped` safety policy, under which a reference
+  handed to a closure would arrive as a `CppRef` the closure could keep.
+
+### Calling a `std::function` from Rust
+
+A `std::function` which C++ returns by value or by `const` reference reaches
+Rust as an opaque type with a `call` method, where its signature is one a
+closure could have. Given
+
+```cpp
+#include <cstdint>
+#include <functional>
+#include <string>
+namespace ui {
+std::function<int32_t(int32_t, int32_t)> adder();
+class Panel {
+public:
+    const std::function<void(const std::string&)>& handler() const;
+};
+}
+```
+
+Rust calls them as
+
+```rust,ignore
+let add = ffi::ui::adder();
+assert_eq!(add.call(2, 3)?, 5);
+let handler = panel.handler();
+if !handler.is_empty() {
+    handler.call(&name)?;
+}
+```
+
+One returned by value arrives in a `UniquePtr`. One returned by `const`
+reference arrives as a reference under the rules for any reference C++
+returns: a method's is borrowed from the object, so it cannot outlive it. A
+function with no reference parameter to borrow from is not generated.
+
+The type is one per signature in each `include_cpp!`. Its name is the first
+of these:
+
+* the name a `concrete!` directive naming a `std::function` with the same
+  types gives it, which gets the methods below whether or not anything else
+  in the block uses the signature:
+
+  ```rust,ignore
+  concrete!("std::function<int32_t(int32_t, int32_t)>", Adder)
+  ```
+
+* the name of the first typedef of a `std::function` with the same types the
+  headers declare at namespace scope, such as `using Callback =
+  std::function<void(int32_t)>;`. A function returning or taking a
+  `Callback` then hands over or takes the same type as one spelling
+  `std::function<void(int32_t)>` out. Another typedef of that signature stays
+  an opaque type which is only referred to, as before;
+* its C++ spelling, as other template instantiations autocxx makes are named:
+  `std_function_int32_t_int32_t_int32_t_AutocxxConcrete` here.
+
+A signature is identified by its types as the header writes them, so
+`std::function<int(int)>` and `std::function<int32_t(int32_t)>` are two
+types, taking `autocxx::c_int` and `i32`, even where `int32_t` is `int`: what
+autocxx reads of a `std::function` names each type as written and carries no
+canonical spelling to tell that they are one.
+
+It has three methods:
+
+* `call(&self, args...) -> Result<R, autocxx::Exception>` calls it. The
+  arguments are those a call into a C++ function with these parameter types
+  takes, so a raw pointer among them makes `call` an `unsafe fn`. An empty
+  `std::function` throws `std::bad_function_call`, which arrives as an `Err`,
+  as does anything else its target throws, the way it does for a function
+  `throws!` names.
+* `is_empty(&self) -> bool` says whether it holds no target.
+* `copy(&self) -> Result<UniquePtr<Self>, autocxx::Exception>` copies it with
+  its copy constructor, which copies the target and may throw.
+
+The type is neither `Send` nor `Sync`, as no opaque type autocxx generates
+is.
+`call` takes `&self` because C++ declares `operator()` `const`; the target may
+still change state of its own when called.
+
+Calling one which holds a Rust closure handed to C++ earlier runs that
+closure, which may call into C++ in turn. A panic in it aborts the process
+here too.
+
+### Passing one on
+
+Each function and method which takes a closure in place of a `std::function`
+also gets a second entry point taking the function value instead, so a
+`std::function` received from C++ can be handed back:
+
+```rust,ignore
+let add = ffi::ui::adder();
+let sum = ffi::ui::apply_fn(&add, 2, 3);
+```
+
+It is called after the first with `_fn` added, numbered as an overload would
+be where C++ declares that name too. Every parameter which takes a
+closure in the first takes a reference to the function value of its signature
+in the second. Where the function takes its `std::function` by value, C++
+copies the function value, which copies its target and may throw, so that
+entry point returns a `Result` with the error as `call` has it. One taking it
+by `const` reference copies nothing and returns what the function returns.
+The first keeps its `impl Fn` parameter, so a closure passed to it still
+needs no annotations. A constructor gets no second entry point.
+
+A `const` reference to a typedef of a `std::function` which names the function
+value type of its signature, as above, is a reference to that type, so a
+function value is passed there as it is.
+

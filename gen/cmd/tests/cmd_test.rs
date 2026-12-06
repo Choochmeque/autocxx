@@ -191,6 +191,44 @@ include_cpp! {
 fn main() {}
 ";
 
+/// `std::function` in the shape MSVC's library gives it, which no other
+/// platform has: a defined class template over the function type, so bindgen
+/// names each instantiation where libc++ and libstdc++ leave a blob. Nothing
+/// compiles it, which would meet the platform's own `std::function`.
+static MSVC_FUNCTION_H: &str = "
+#pragma once
+#include <cstdint>
+namespace std {
+template <class F> struct _Get_function_impl { struct type { void* p[8]; }; };
+template <class F> class function : public _Get_function_impl<F>::type {
+public:
+    function() {}
+};
+}
+namespace fv {
+struct Item { int32_t v; };
+using Callback = std::function<void(int32_t)>;
+using Listener = std::function<void(int32_t)>;
+Callback make_callback();
+void take_callback(const Callback& c);
+void keep_callback(Callback c);
+void take_listener(const Listener& l);
+std::function<void(int32_t)> recorder();
+std::function<Item()> returns_class();
+std::function<void(int32_t)>& mutable_return();
+}
+";
+static MSVC_FUNCTION_RS: &str = "
+use autocxx::prelude::*;
+include_cpp! {
+    #include \"input.h\"
+    safety!(unsafe_ffi)
+    generate_ns!(\"fv\")
+}
+
+fn main() {}
+";
+
 /// One half of the fixture for the output-collision tests: an `include_cpp!`
 /// with no `name!`, so it takes the default module name and hence the default
 /// output filename.
@@ -684,6 +722,48 @@ fn test_wasm_target_keeps_functions() -> Result<(), Box<dyn std::error::Error>> 
         "no free function was bound for a wasm32 target; the bindings are {} bytes",
         rs.len()
     );
+    Ok(())
+}
+
+/// A typedef of a `std::function` is the function value type of its
+/// signature under its own name with MSVC's library as with the others, and
+/// the shapes refused there are refused with the same notes. Run on every
+/// platform against a header in that library's shape.
+#[test]
+fn test_function_value_in_msvc_shape() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp_dir = tempdir()?;
+    let mut files = HashMap::new();
+    files.insert("input.h", MSVC_FUNCTION_H.as_bytes());
+    files.insert("main.rs", MSVC_FUNCTION_RS.as_bytes());
+    base_test_ex(&tmp_dir, RsGenMode::Single, |_| {}, files, vec!["main.rs"])?;
+    let rs = std::fs::read_to_string(tmp_dir.path().join("autocxx-ffi-default-gen.rs"))?;
+    let tokens = rs.replace(' ', "");
+    for expected in [
+        "implUniquePtr<Callback>{}",
+        "pubfntake_callback(c:&Callback);",
+        "pubfntake_listener(l:&Listener);",
+        "pubfncall(self:&output::fv::Callback,arg0:i32)->Result<(),autocxx::Exception>",
+        "pubfnis_empty(self:&output::fv::Callback)->bool",
+        "pubfncopy(self:&output::fv::Callback)->Result<cxx::UniquePtr<output::fv::Callback>,autocxx::Exception>",
+        "pubfnkeep_callback(c:implFn(i32)+Send+Sync+'static)",
+        "pubfnkeep_callback_fn(c:&output::fv::Callback)->Result<(),autocxx::Exception>",
+    ] {
+        assert!(tokens.contains(expected), "no `{expected}` in {rs}");
+    }
+    // `make_callback`, returning the typedef, and `recorder`, spelling the
+    // signature out, alike.
+    assert_eq!(
+        tokens.matches("()->UniquePtr<Callback>;").count(),
+        2,
+        "{rs}"
+    );
+    assert!(!tokens.contains("AutocxxConcrete"), "{rs}");
+    for note in [
+        "it returns a class or enum by value",
+        "std::function is not supported by bindgen or cxx",
+    ] {
+        assert!(rs.contains(note), "no note saying `{note}` in {rs}");
+    }
     Ok(())
 }
 

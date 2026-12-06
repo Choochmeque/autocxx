@@ -20,7 +20,7 @@ use crate::conversion::generated_names;
 use crate::conversion::iterables::{IterableOrigin, Iterables, MutatorShims};
 use crate::conversion::std_containers::Mutator;
 use crate::{
-    conversion::analysis::fun::{function_wrapper::CppFunctionKind, FnAnalysis},
+    conversion::analysis::fun::{closure_glue, function_wrapper::CppFunctionKind, FnAnalysis},
     types::QualifiedName,
     CppCodegenOptions, CppFilePair,
 };
@@ -34,6 +34,7 @@ use std::borrow::Cow;
 use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
+use crate::conversion::analysis::fun::function_wrapper::MemberSignature;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
@@ -407,6 +408,8 @@ impl<'a> CppCodeGenerator<'a> {
         gen.generate_unshadowing_aliases();
         // Before every wrapper, all of which may call it.
         gen.generate_exception_capture();
+        // Before the wrappers which build `std::function`s from them.
+        gen.generate_closures(apis)?;
         // The 'filter' on the following line is designed to ensure we don't accidentally
         // end up out of sync with needs_cpp_codegen
         gen.add_needs(apis.iter().filter(|api| api.needs_cpp_codegen()))?;
@@ -1262,6 +1265,88 @@ impl<'a> CppCodeGenerator<'a> {
     /// wherever that shim is compiled. See
     /// [`crate::conversion::array_witness::array_element_witnesses`] for why
     /// saying it at all is necessary.
+    /// For each closure signature, the copyable C++ callable which a
+    /// `std::function` parameter is built from: see
+    /// [`crate::conversion::analysis::fun::function_wrapper::ClosureGlue`].
+    ///
+    /// Every copy shares one heap node holding the `rust::Box` of the Rust
+    /// closure and a reference count, so the closure is dropped once, with
+    /// the last copy, on whichever thread releases it. The count is a
+    /// `std::atomic` rather than a `std::shared_ptr`'s, whose libstdc++
+    /// implementation updates it non-atomically when it judges the program
+    /// single-threaded, while C++ may copy and call these from threads the
+    /// standard library did not start. As for `std::shared_ptr` and Rust's
+    /// `Arc`: a new reference is taken relaxed, from a reference already
+    /// held; the last release is acquire-release, so every use by other
+    /// copies happens before the node is deleted. A call takes a reference of
+    /// its own first and releases it after the trampoline returns: the
+    /// closure may release the last `std::function` holding this callable,
+    /// and its captures must outlive the call. A moved-from callable is empty
+    /// and is never called; `std::function` calls only the target it holds.
+    fn generate_closures(&mut self, apis: &ApiVec<FnPhase>) -> Result<(), ConvertErrorFromCpp> {
+        for glue in closure_glue(apis) {
+            let (ret, params) =
+                function_wrapper_cpp::closure_signature(&glue, &self.original_name_map)?;
+            let holder = &glue.holder;
+            let callable = glue.callable();
+            let trampoline = glue.trampoline();
+            let declared_params = params
+                .iter()
+                .enumerate()
+                .map(|(i, ty)| format!("{ty} arg{i}"))
+                .join(", ");
+            let args = std::iter::once("*owner.target->holder".to_string())
+                .chain((0..params.len()).map(|i| format!("arg{i}")))
+                .join(", ");
+            self.additional_functions.push(ExtraCpp {
+                declaration: Some(format!(
+                    "struct {holder};\n\
+                     class {callable} {{\n\
+                     struct node {{\n\
+                     ::std::atomic<::std::size_t> refs;\n\
+                     ::rust::Box<::{holder}> holder;\n\
+                     explicit node(::rust::Box<::{holder}> boxed) noexcept : refs(1), holder(::std::move(boxed)) {{}}\n\
+                     }};\n\
+                     static void release(node* n) noexcept {{ if (n && n->refs.fetch_sub(1, ::std::memory_order_acq_rel) == 1) delete n; }}\n\
+                     struct reference {{\n\
+                     node* target;\n\
+                     explicit reference(node* n) noexcept : target(n) {{ if (target) target->refs.fetch_add(1, ::std::memory_order_relaxed); }}\n\
+                     ~reference() {{ release(target); }}\n\
+                     reference(const reference&) = delete;\n\
+                     reference& operator=(const reference&) = delete;\n\
+                     }};\n\
+                     node* node_;\n\
+                     explicit {callable}(node* n) noexcept : node_(n) {{}}\n\
+                     public:\n\
+                     static {callable} from(::rust::Box<::{holder}> boxed) {{ return {callable}(new node(::std::move(boxed))); }}\n\
+                     {callable}(const {callable}& other) noexcept : node_(other.node_) {{ if (node_) node_->refs.fetch_add(1, ::std::memory_order_relaxed); }}\n\
+                     {callable}({callable}&& other) noexcept : node_(other.node_) {{ other.node_ = nullptr; }}\n\
+                     {callable}& operator=(const {callable}& other) noexcept {{ if (other.node_) other.node_->refs.fetch_add(1, ::std::memory_order_relaxed); node* old = node_; node_ = other.node_; release(old); return *this; }}\n\
+                     {callable}& operator=({callable}&& other) noexcept {{ if (this != &other) {{ node* old = node_; node_ = other.node_; other.node_ = nullptr; release(old); }} return *this; }}\n\
+                     ~{callable}() {{ release(node_); }}\n\
+                     {ret} operator()({declared_params}) const;\n\
+                     }};"
+                )),
+                definition: Some(format!(
+                    "{ret} {callable}::operator()({declared_params}) const {{\n\
+                     reference owner(node_);\n\
+                     return ::{trampoline}({args});\n\
+                     }}"
+                )),
+                headers: vec![
+                    Header::System("atomic"),
+                    Header::System("cstddef"),
+                    Header::System("functional"),
+                    Header::System("utility"),
+                    Header::CxxH,
+                ],
+                cpp_headers: vec![Header::CxxgenH],
+                ..Default::default()
+            });
+        }
+        Ok(())
+    }
+
     fn generate_array_element_witnesses(&mut self, apis: &ApiVec<FnPhase>) {
         for name in array_element_witnesses(apis) {
             let cpp_name = self.original_name_map.map(&name);
@@ -1840,6 +1925,29 @@ impl<'a> CppCodeGenerator<'a> {
         let payload = &details.payload;
         let (mut underlying_function_call, field_assignments, need_allocators) = match payload {
             CppFunctionBody::Cast => (arg_list, "".to_string(), false),
+            CppFunctionBody::FunctionValueCall => (
+                format!(
+                    "({})({arg_list})",
+                    receiver.expect("a call of a std::function with no receiver")
+                ),
+                "".to_string(),
+                false,
+            ),
+            CppFunctionBody::FunctionValueIsEmpty => (
+                format!(
+                    "!({})",
+                    receiver.expect("a std::function test with no receiver")
+                ),
+                "".to_string(),
+                false,
+            ),
+            CppFunctionBody::FunctionValueCopy => (
+                receiver
+                    .expect("a copy of a std::function with no receiver")
+                    .to_string(),
+                "".to_string(),
+                false,
+            ),
             CppFunctionBody::PlacementNew(ns, id) => {
                 let ty_id = QualifiedName::new(ns, id.clone());
                 let ty_id = self.namespaced_name(&ty_id);
@@ -1894,8 +2002,10 @@ impl<'a> CppCodeGenerator<'a> {
                     let underlying_function_call = self
                         .original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation());
+                    // Qualified, so that argument-dependent lookup adds no
+                    // candidate whose signature does not compile.
                     (
-                        format!("{underlying_function_call}({arg_list})"),
+                        format!("::{underlying_function_call}({arg_list})"),
                         "".to_string(),
                         false,
                     )
@@ -2020,7 +2130,11 @@ impl<'a> CppCodeGenerator<'a> {
                     &class,
                     method,
                     signature,
-                    ConvertErrorFromCpp::OverloadedCallOperatorInexact,
+                    if *method == CppEffectiveName::of_call_operator() {
+                        ConvertErrorFromCpp::OverloadedCallOperatorInexact
+                    } else {
+                        ConvertErrorFromCpp::OverloadInexact
+                    },
                 )?;
                 let receiver = receiver.expect("an exact member call with no receiver");
                 (
@@ -2028,6 +2142,29 @@ impl<'a> CppCodeGenerator<'a> {
                     "".to_string(),
                     false,
                 )
+            }
+            CppFunctionBody::ExactFunctionCall {
+                ns,
+                class,
+                function,
+                signature,
+            } => {
+                let target = match class {
+                    Some(class) => format!(
+                        "{}::{}",
+                        self.namespaced_name(class),
+                        function.to_string_for_cpp_generation()
+                    ),
+                    None => self
+                        .original_name_map
+                        .in_namespace(ns, function.to_string_for_cpp_generation()),
+                };
+                callee_declaration = self.typed_function_pointer(
+                    &target,
+                    signature,
+                    ConvertErrorFromCpp::OverloadInexact,
+                )?;
+                (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
             }
             // Not through a pointer to member function: MSVC refuses
             // `&C::operator T` for a class `T` in a function which also
@@ -2282,9 +2419,40 @@ impl<'a> CppCodeGenerator<'a> {
         &self,
         class: &str,
         method: &CppEffectiveName,
-        signature: &crate::conversion::analysis::fun::function_wrapper::MemberSignature,
+        signature: &MemberSignature,
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<String, ConvertErrorFromCpp> {
+        let (ret, params) = self.exact_signature_types(signature, inexact)?;
+        let constness = if signature.is_const { " const" } else { "" };
+        let ref_qualifier = if signature.lvalue_ref_qualified {
+            " &"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{}; ",
+            method.to_string_for_cpp_generation()
+        ))
+    }
+
+    /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
+    fn typed_function_pointer(
+        &self,
+        target: &str,
+        signature: &MemberSignature,
+        inexact: fn(String) -> ConvertErrorFromCpp,
+    ) -> Result<String, ConvertErrorFromCpp> {
+        let (ret, params) = self.exact_signature_types(signature, inexact)?;
+        Ok(format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; "))
+    }
+
+    /// The return type and the parameter list of `signature`, every name
+    /// qualified from the global namespace.
+    fn exact_signature_types(
+        &self,
+        signature: &MemberSignature,
+        inexact: fn(String) -> ConvertErrorFromCpp,
+    ) -> Result<(String, String), ConvertErrorFromCpp> {
         let spell = |ty| {
             let spelled = self.original_name_map.declared_type_to_cpp(ty)?;
             globally_qualified(&spelled)
@@ -2300,16 +2468,7 @@ impl<'a> CppCodeGenerator<'a> {
             .map(spell)
             .collect::<Result<Vec<_>, _>>()?
             .join(", ");
-        let constness = if signature.is_const { " const" } else { "" };
-        let ref_qualifier = if signature.lvalue_ref_qualified {
-            " &"
-        } else {
-            ""
-        };
-        Ok(format!(
-            "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{}; ",
-            method.to_string_for_cpp_generation()
-        ))
+        Ok((ret, params))
     }
 
     fn namespaced_name(&self, name: &QualifiedName) -> String {

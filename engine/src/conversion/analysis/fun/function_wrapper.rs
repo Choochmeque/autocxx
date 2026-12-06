@@ -279,6 +279,47 @@ pub(crate) enum WholeCppConversion {
     FromRustBytesToStringView {
         by_reference: bool,
     },
+    /// Build the `std::function` a parameter takes from the boxed Rust
+    /// closure the bridge carries, through the copyable C++ callable of
+    /// [`ClosureGlue::callable`]. Pairs with
+    /// [`WholeRustConversion::FromClosure`].
+    FromBoxToCallable(Box<ClosureGlue>),
+}
+
+/// What one `std::function` signature needs in one bridge, shared by every
+/// function taking a closure of that signature: a Rust type holding the
+/// boxed closure, an `extern "Rust"` trampoline calling it and a copyable C++
+/// callable which owns the holder and calls the trampoline.
+#[derive(Clone, Debug)]
+pub(crate) struct ClosureGlue {
+    /// The holder's name; the trampoline and the callable are named after it.
+    /// Unique to the bridge, so two bridges with one signature still link.
+    pub(crate) holder: String,
+    /// The closure's parameters, as the Rust side of a call into C++ takes
+    /// each of these types.
+    pub(crate) params: Vec<crate::minisyn::Type>,
+    /// What the closure returns, `None` for `void`.
+    pub(crate) ret: Option<crate::minisyn::Type>,
+}
+
+impl ClosureGlue {
+    /// The `extern "Rust"` function calling the closure.
+    pub(crate) fn trampoline(&self) -> String {
+        crate::conversion::generated_names::companion(&self.holder, "call")
+    }
+
+    /// The C++ callable a `std::function` is built from.
+    pub(crate) fn callable(&self) -> String {
+        crate::conversion::generated_names::companion(&self.holder, "callable")
+    }
+
+    /// Whether a parameter is a raw pointer, which cxx accepts in an
+    /// `extern "Rust"` function only if it is declared `unsafe`.
+    pub(crate) fn takes_pointer(&self) -> bool {
+        self.params
+            .iter()
+            .any(|ty| matches!(ty, crate::minisyn::Type(Type::Ptr(_))))
+    }
 }
 
 impl WholeCppConversion {
@@ -322,6 +363,10 @@ impl WholeCppConversion {
             // turned down rather than given one, by the same reasoning which
             // refuses a `string_view` return.
             Self::FromRustBytesToStringView { .. } => return Option::None,
+            // The way back would be a `std::function` handed to a subclass
+            // override, which would have to become a Rust value; nothing
+            // makes one yet.
+            Self::FromBoxToCallable(_) => return Option::None,
         })
     }
 }
@@ -338,6 +383,10 @@ pub(crate) enum WholeRustConversion {
     ToBoxedUpHolder(SubclassName),
     FromValueParamToPtr,
     FromRValueParamToPtr,
+    /// Take an `impl Fn(..) + Send + Sync + 'static` and box it into the
+    /// holder of [`ClosureGlue::holder`]. Pairs with
+    /// [`WholeCppConversion::FromBoxToCallable`].
+    FromClosure(Box<ClosureGlue>),
 }
 
 /// The pointer standing for a C++ reference which a function returns, out of
@@ -490,6 +539,28 @@ impl TypeConversionPolicy {
                 PointerRustConversion::None
             },
         ))
+    }
+
+    /// A `std::function` parameter passed a Rust closure: the bridge carries
+    /// `Box<Holder>`.
+    pub(crate) fn closure(glue: ClosureGlue) -> Self {
+        let holder = crate::types::make_ident(&glue.holder);
+        Self::whole(
+            parse_quote! { Box<output::#holder> },
+            WholeCppConversion::FromBoxToCallable(Box::new(glue.clone())),
+            WholeRustConversion::FromClosure(Box::new(glue)),
+        )
+    }
+
+    /// The closure glue this parameter needs, if it is passed a closure.
+    pub(crate) fn closure_glue(&self) -> Option<&ClosureGlue> {
+        match self {
+            Self::Whole {
+                cpp: WholeCppConversion::FromBoxToCallable(glue),
+                ..
+            } => Some(glue),
+            _ => None,
+        }
     }
 
     pub(crate) fn new_to_unique_ptr(ty: Type) -> Self {
@@ -727,7 +798,8 @@ pub(crate) enum DeclaredCppType {
 /// A member function's type as C++ declares it, but for its class: return
 /// type (`None` for `void`), parameter types, `const` and an `&`
 /// ref-qualifier. Made only for a member every part of whose type has an
-/// exact spelling; see `FnAnalysis::member_signature`.
+/// exact spelling; see `FnAnalysis::member_signature`. A free or static
+/// function's has neither qualifier.
 #[derive(Clone, Debug)]
 pub(crate) struct MemberSignature {
     pub(crate) ret: Option<DeclaredCppType>,
@@ -850,6 +922,14 @@ pub(crate) enum CppFunctionBody {
         method: CppEffectiveName,
         signature: Box<MemberSignature>,
     },
+    /// As [`Self::ExactMemberCall`], for a free function, or a static member
+    /// of `class`, through a pointer to function.
+    ExactFunctionCall {
+        ns: Namespace,
+        class: Option<QualifiedName>,
+        function: CppEffectiveName,
+        signature: Box<MemberSignature>,
+    },
     /// Read a data member off the receiver, by the name C++ gives it. This is
     /// the whole body of a synthesized field accessor; see
     /// `analysis::field_accessors`.
@@ -865,6 +945,12 @@ pub(crate) enum CppFunctionBody {
     /// can: see `construct_if_prelude`.
     PlacementNewIf(Namespace, Ident, String),
     ConstructSuperclass(QualifiedName),
+    /// Call the receiver, a `std::function`, with the arguments.
+    FunctionValueCall,
+    /// Whether the receiver, a `std::function`, holds no target.
+    FunctionValueIsEmpty,
+    /// A copy of the receiver, a `std::function`.
+    FunctionValueCopy,
     Cast,
     Destructor,
     AllocUninitialized(QualifiedName),
