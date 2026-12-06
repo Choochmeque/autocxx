@@ -392,6 +392,10 @@ pub enum ConvertErrorFromCpp {
     AmbiguousConstructorOverload { parameter: String },
     #[error("Another overload of this name takes the same parameters, except that one of the two takes {parameter} by value and the other by reference. The argument autocxx passes fits both equally well, so C++ overload resolution cannot choose between them, and the C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
     AmbiguousOverloadCall { parameter: String },
+    #[error("Another constructor of this class, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a construction passing these arguments matches both and C++ overload resolution cannot choose between them. A constructor has no name or address to select it by, so no call can reach this one; {other} can be called with every argument written out.")]
+    AmbiguousConstructorDefaultArguments { other: String, defaulted: usize },
+    #[error("Another overload of this name, bound as {other}, takes the same parameters followed by {defaulted} with default arguments, so a call passing these arguments matches both and C++ overload resolution cannot choose between them. The C++ wrapper autocxx generates for this overload calls it by name, which would not compile. Bind a C++ function of your own which calls the overload you want through a cast to its exact function pointer type.")]
+    AmbiguousCallDefaultArguments { other: String, defaulted: usize },
     #[error("The base class {base} declares several members of this name. On this class autocxx binds each public instance member function of them which it can call through a pointer to member typed with that function's exact C++ signature, so neither overload resolution nor default arguments decide what is called; each such binding's doc comment gives the signature it binds. These members are not bound here: {left_out}. Call them on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and calls the member there.")]
     InheritedOverloadsLeftOut {
         /// The base's C++ spelling: bindgen's flattened identifier for a
@@ -404,6 +408,8 @@ pub enum ConvertErrorFromCpp {
     InheritedOverloadInexact(String),
     #[error("This call operator shares its class with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
     OverloadedCallOperatorInexact(String),
+    #[error("This function shares its name with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
+    OverloadInexact(String),
     #[error("The base class {base} declares this name both for itself and through a using-declaration, so its members of that name are a set merged with a base of its own. autocxx inherits a member of a set onto a deriving class only where it knows every declaration the set holds, and bindgen reports the using-declaration without saying which members it brings in. Call the member you want on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and picks the member there; the mutable ones need that route.")]
     InheritedMergedName {
         /// The base's C++ spelling: bindgen's flattened identifier for a
