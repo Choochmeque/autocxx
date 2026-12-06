@@ -117,6 +117,7 @@ impl<'a> ParseForeignMod<'a> {
                     explicit_object: self.parse_callback_results.is_explicit_object_member(&qn),
                     is_volatile: self.parse_callback_results.is_volatile_member(&qn),
                     conversion_target: self.parse_callback_results.conversion_target(&qn),
+                    is_call_operator: self.parse_callback_results.is_call_operator(&qn),
                     function_type_params: Vec::new(),
                     function_type_return: None,
                 });

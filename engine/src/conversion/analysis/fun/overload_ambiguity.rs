@@ -205,7 +205,7 @@ fn overload<'a>(
     fun: &FuncToConvert,
     analysis: &'a FnAnalysis,
 ) -> Option<Overload<'a>> {
-    let cpp_name = || Some(name.cpp_name().to_string_for_cpp_generation().to_string());
+    let cpp_name = || Some(super::signature_check::member_key(name, fun));
     let (owner, cpp_name) = match &analysis.kind {
         FnKind::Function => (None, cpp_name()),
         FnKind::Method {

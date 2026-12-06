@@ -51,6 +51,9 @@ use quote::quote;
 #[derive(PartialEq, PartialOrd, Eq, Hash, Clone, Debug)]
 pub struct CppOriginalName(String);
 
+/// The C++ name of every call operator.
+pub(crate) const CALL_OPERATOR: &str = "operator()";
+
 impl Display for CppOriginalName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -148,6 +151,15 @@ impl CppOriginalName {
     /// it.
     pub(crate) fn from_member_function_template_name(name: &str) -> Self {
         Self(name.to_string())
+    }
+
+    /// `operator()`, the C++ name of a call operator. bindgen reports one under
+    /// the identifier it generated the method under, `operator_call`, so this
+    /// is what says which C++ declaration such a method is. It is no
+    /// identifier, so it goes into messages, docs and directive matching and
+    /// never becomes the name an API is known by.
+    pub(crate) fn of_call_operator() -> Self {
+        Self(CALL_OPERATOR.to_string())
     }
 
     /// Work out what to call a Rust-side API given a C++-side name.
@@ -352,8 +364,9 @@ pub(crate) struct ConversionFunction {
 
 /// One call operator of a class, as bindgen reported it.
 ///
-/// bindgen generates no function for a member C++ calls `operator()`, so this
-/// is the only thing which says a class is callable.
+/// A public one bindgen generated a method for is bound as that method. For
+/// the rest, this is the only thing which says a class is callable, and what a
+/// note about it stands on.
 #[derive(Debug, Clone)]
 pub(crate) struct CallOperator {
     /// How many parameters C++ declared, which is what tells one overload of
@@ -361,6 +374,9 @@ pub(crate) struct CallOperator {
     /// may have a default argument.
     pub(crate) parameters: usize,
     pub(crate) visibility: Visibility,
+    /// Whether bindgen made a method of it. Whether the method then reached
+    /// the generated output is for the caller to find out.
+    pub(crate) generated: bool,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
@@ -490,6 +506,8 @@ pub(crate) struct UnindexedParseCallbackResults {
     /// The methods bindgen generated for conversion functions, with what each
     /// converts to.
     conversion_function_methods: HashMap<DiscoveredItemId, ConversionTarget>,
+    /// The methods bindgen generated for call operators.
+    call_operator_methods: HashSet<DiscoveredItemId>,
     ref_qualifiers: HashMap<DiscoveredItemId, RefQualifier>,
     /// Kept apart from `names`: a variable may share its name with a type in
     /// the same scope, and the index built from `names` answers one item per
@@ -867,6 +885,12 @@ impl ParseCallbackResults {
     pub(crate) fn conversion_target(&self, name: &QualifiedName) -> Option<ConversionTarget> {
         self.id_by_name(name)
             .and_then(|id| self.results.conversion_function_methods.get(&id).cloned())
+    }
+
+    /// Whether bindgen generated this function for a call operator.
+    pub(crate) fn is_call_operator(&self, name: &QualifiedName) -> bool {
+        self.id_by_name(name)
+            .is_some_and(|id| self.results.call_operator_methods.contains(&id))
     }
 
     /// The class-key C++ defined a struct, class or union with.
@@ -1540,14 +1564,18 @@ impl ParseCallbacks for AutocxxParseCallbacks {
     }
 
     fn denote_call_operator(&self, parent: DiscoveredItemId, operator: CallOperatorInfo) {
-        self.results
-            .borrow_mut()
+        let mut results = self.results.borrow_mut();
+        if let Some(id) = operator.function {
+            results.call_operator_methods.insert(id);
+        }
+        results
             .call_operators
             .entry(parent)
             .or_default()
             .push(CallOperator {
                 parameters: operator.parameters,
                 visibility: operator.visibility,
+                generated: operator.function.is_some(),
             });
     }
 

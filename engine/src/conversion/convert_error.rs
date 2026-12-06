@@ -408,6 +408,8 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("This member of an overload set a base class declares is not inherited onto this class: {0}. autocxx calls an inherited member of an overload set only through a pointer to member typed with its exact C++ signature.")]
     InheritedOverloadInexact(String),
+    #[error("This call operator shares its class with others, so autocxx calls it through a pointer typed with its own declaration, which a call by name could confuse with another through a default argument; and it cannot write that type exactly: {0}.")]
+    OverloadedCallOperatorInexact(String),
     #[error("The base class {base} declares this name both for itself and through a using-declaration, so its members of that name are a set merged with a base of its own. autocxx inherits a member of a set onto a deriving class only where it knows every declaration the set holds, and bindgen reports the using-declaration without saying which members it brings in. Call the member you want on a reference to {base} instead - where that base is generated too, its AsRef impl hands you a shared one, which reaches the members callable on a const receiver - or bind a C++ function of your own which takes the deriving class and picks the member there; the mutable ones need that route.")]
     InheritedMergedName {
         /// The base's C++ spelling: bindgen's flattened identifier for a
@@ -448,8 +450,12 @@ pub enum ConvertErrorFromCpp {
     InheritedConversionOperator { base: String, target: String },
     #[error("autocxx does not let a Rust subclass override a conversion operator: the C++ peer class would have to declare it under its C++ name, `operator` and a type, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
     OverrideOfConversionOperator,
-    #[error("C++ declares a call operator here, with parameters of its own ({0} of them). autocxx does not bind one: `operator()` is no name Rust can spell. Add a named C++ method which does what the operator does, and bind that instead.")]
+    #[error("C++ declares a call operator here, with parameters of its own ({0} of them), and bindgen generated no function for it, so autocxx has nothing to bind: it is deleted, or bindgen declined it. Add a named C++ method which does what the operator does, and bind that instead.")]
     CallOperator(usize),
+    #[error("C++ declares a call operator here, which autocxx cannot bind: {0} Add a named C++ method which does what the operator does, and bind that instead.")]
+    CallOperatorNotBound(#[source] Box<ConvertErrorFromCpp>),
+    #[error("autocxx does not let a Rust subclass override a call operator: the C++ peer class would have to declare it as `operator()`, which autocxx does not write. The subclass gets no override for it, and the superclass's own implementation stands where it has one.")]
+    OverrideOfCallOperator,
     #[error("This member function of a class template has a signature which mentions a template parameter, and bindgen reports nothing about a specialization, so autocxx has no way to know what that parameter became in this instantiation. Only the members whose signatures mention no template parameter can be generated for an instantiation. See https://github.com/google/autocxx/issues/723.")]
     TemplateMemberWithDependentSignature,
     #[error("bindgen generated multiple different APIs (functions/types) with this name. autocxx doesn't know how to disambiguate them, so we won't generate bindings for any of them.")]
