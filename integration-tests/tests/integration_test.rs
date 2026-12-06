@@ -66192,28 +66192,29 @@ fn test_function_pointer_return_refusals() {
     }
 }
 
-/// A method returning a function pointer written out is not bound: bindgen
-/// reads the function type with the method's own parameters, receiver and
-/// all. Named through a typedef it is bound, as `test_function_pointer_returns`
-/// shows.
+/// A function pointer written out in a return type is read with its own
+/// parameters, whether a method or a function with more parameters than it
+/// returns it.
 #[test]
-fn test_function_pointer_written_out_method_return_is_withheld() {
+fn test_function_pointer_written_out_returns() {
     let hdr = indoc! {"
         #include <cstdint>
+        inline int32_t cpp_double(int32_t v) { return v * 2; }
         struct Holder {
-            int32_t (*written_in_method())(int32_t) { return nullptr; }
+            int32_t (*written_in_method())(int32_t) { return &cpp_double; }
         };
+        inline int32_t (*wider(int32_t, int32_t, int32_t))(int32_t) { return &cpp_double; }
     "};
-    run_test_expect_fail_with_errors_ex(
+    run_test(
         "",
         hdr,
         quote! {
-            let holder = ffi::Holder::new().within_unique_ptr();
-            let _ = holder.written_in_method();
+            let mut holder = ffi::Holder::new().within_unique_ptr();
+            assert_eq!(unsafe { holder.pin_mut().written_in_method().unwrap()(3) }, 6);
+            assert_eq!(unsafe { ffi::wider(1, 2, 3).unwrap()(4) }, 8);
         },
-        directives_from_lists(&["Holder"], &[], None),
-        None,
-        &["no method named `written_in_method`"],
+        &["Holder", "wider"],
+        &[],
     );
 }
 
