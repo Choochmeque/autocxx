@@ -57287,7 +57287,6 @@ fn test_closure_unsupported_shapes_are_refused() {
         void noexcept_function(std::function<void() noexcept> f);
         inline void by_rvalue(std::function<void()>&& f) { (void)f; }
         inline void by_mutable_reference(std::function<void()>& f) { (void)f; }
-        inline std::function<void()> returned() { return {}; }
     "};
     for (function, expected) in [
         (
@@ -57314,10 +57313,6 @@ fn test_closure_unsupported_shapes_are_refused() {
         ),
         (
             "by_mutable_reference",
-            "std::function is not supported by bindgen or cxx",
-        ),
-        (
-            "returned",
             "std::function is not supported by bindgen or cxx",
         ),
     ] {
@@ -57607,6 +57602,546 @@ fn closure_test_helpers() -> TokenStream {
                 panic!("panicked dropping the closure");
             }
         }
+    }
+}
+
+/// The C++ side of the tests of `std::function` values reaching Rust:
+/// functions returning one of each kind, an object handing one out by
+/// `const` reference and functions taking one back.
+const FUNCTION_VALUE_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    #include <stdexcept>
+    #include <string>
+    #include <utility>
+    namespace fv {
+    struct Item {
+        int32_t v;
+    };
+    inline std::function<int32_t(int32_t, int32_t)> adder() {
+        return [](int32_t a, int32_t b) { return a + b; };
+    }
+    inline std::function<double(bool, int8_t, uint64_t, float, double)> kinds() {
+        return [](bool b, int8_t i, uint64_t u, float f, double d) {
+            return (b ? 1.0 : 0.0) + static_cast<double>(i) + static_cast<double>(u) +
+                static_cast<double>(f) + d;
+        };
+    }
+    inline std::function<int32_t(const Item&, const std::string&)> by_reference() {
+        return [](const Item& item, const std::string& s) {
+            return item.v + static_cast<int32_t>(s.size());
+        };
+    }
+    inline std::function<int32_t(Item*, const char*)> by_pointer() {
+        return [](Item* item, const char* s) {
+            item->v += 1;
+            return static_cast<int32_t>(s[0]);
+        };
+    }
+    inline std::function<bool(int32_t)> is_even() {
+        return [](int32_t v) { return v % 2 == 0; };
+    }
+    inline int32_t& last_seen() {
+        static int32_t v = 0;
+        return v;
+    }
+    inline int32_t seen() { return last_seen(); }
+    inline std::function<void(int32_t)> recorder() {
+        return [](int32_t v) { last_seen() = v; };
+    }
+    inline std::function<void()> empty_function() { return std::function<void()>(); }
+    inline std::function<int32_t()> thrower() {
+        return []() -> int32_t { throw std::runtime_error(\"thrown\"); };
+    }
+    inline std::function<int32_t()> foreign_thrower() {
+        return []() -> int32_t { throw 5; };
+    }
+    class Panel {
+    public:
+        Panel() {}
+        void set(std::function<int32_t(int32_t)> f) { f_ = std::move(f); }
+        const std::function<int32_t(int32_t)>& handler() const { return f_; }
+        int32_t fire(int32_t v) const { return f_(v); }
+    private:
+        std::function<int32_t(int32_t)> f_;
+    };
+    inline int32_t apply(std::function<int32_t(int32_t, int32_t)> f, int32_t a, int32_t b) {
+        return f(a, b);
+    }
+    inline int32_t apply_cref(const std::function<int32_t(int32_t, int32_t)>& f, int32_t a,
+                              int32_t b) {
+        return f(a, b);
+    }
+    inline std::function<void(int32_t)>& slot() {
+        static std::function<void(int32_t)> f;
+        return f;
+    }
+    inline void keep(std::function<void(int32_t)> f) { slot() = std::move(f); }
+    inline std::function<void(int32_t)> kept() { return slot(); }
+    inline void forget() { slot() = nullptr; }
+    using Callback = std::function<void(int32_t)>;
+    inline Callback make_callback() {
+        return [](int32_t v) { last_seen() = v * 2; };
+    }
+    inline void take_callback(const Callback& c) { c(3); }
+    inline void keep_callback(Callback c) { slot() = std::move(c); }
+    using Listener = std::function<void(int32_t)>;
+    inline void take_listener(const Listener& l) { l(4); }
+    // A target whose copy constructor throws once armed.
+    struct ThrowingCopy {
+        static bool& armed() {
+            static bool a = false;
+            return a;
+        }
+        ThrowingCopy() {}
+        ThrowingCopy(const ThrowingCopy&) {
+            if (armed()) {
+                throw std::runtime_error(\"copy\");
+            }
+        }
+        int32_t operator()(int32_t v) const { return v + 1; }
+    };
+    inline std::function<int32_t(int32_t)> copy_thrower() { return ThrowingCopy(); }
+    inline void arm_copies(bool on) { ThrowingCopy::armed() = on; }
+    inline int32_t take_by_value(std::function<int32_t(int32_t)> f) { return f(1); }
+    inline int32_t take_by_cref(const std::function<int32_t(int32_t)>& f) { return f(1); }
+    }
+"};
+
+/// A `std::function` returned by value arrives in a `UniquePtr` and is
+/// called with each kind of argument and return value a closure has.
+#[test]
+fn test_function_value_returned_and_called() {
+    let rs = quote! {
+        let adder = ffi::fv::adder();
+        assert!(!adder.is_empty());
+        assert_eq!(adder.call(2, 3).unwrap(), 5);
+        let kinds = ffi::fv::kinds();
+        assert_eq!(kinds.call(true, -3, 1u64 << 40, 1.5, 2.25).unwrap(), 1099511627777.75);
+        let item = ffi::fv::Item { v: 40 };
+        cxx::let_cxx_string!(text = "ab");
+        assert_eq!(ffi::fv::by_reference().call(&item, &text).unwrap(), 42);
+        let mut item = ffi::fv::Item { v: 7 };
+        let by_pointer = ffi::fv::by_pointer();
+        // Raw pointer arguments make `call` unsafe, as they make any
+        // function: both point at live objects for the whole call.
+        let got = unsafe {
+            by_pointer.call(&mut item, b"xyz\0".as_ptr() as *const std::os::raw::c_char)
+        }
+        .unwrap();
+        assert_eq!(got, 120);
+        assert_eq!(item.v, 8);
+        let is_even = ffi::fv::is_even();
+        assert!(is_even.call(4).unwrap());
+        assert!(!is_even.call(5).unwrap());
+        ffi::fv::recorder().call(9).unwrap();
+        assert_eq!(ffi::fv::seen(), 9);
+        let copy = adder.copy().unwrap();
+        drop(adder);
+        assert_eq!(copy.call(4, 5).unwrap(), 9);
+    };
+    run_test(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        &[
+            "fv::adder",
+            "fv::kinds",
+            "fv::by_reference",
+            "fv::by_pointer",
+            "fv::is_even",
+            "fv::recorder",
+            "fv::seen",
+        ],
+        &["fv::Item"],
+    );
+}
+
+/// A `std::function` an object returns by `const` reference is borrowed
+/// from the object and called there.
+#[test]
+fn test_function_value_by_const_reference_from_an_object() {
+    let rs = quote! {
+        let mut panel = ffi::fv::Panel::new().within_unique_ptr();
+        assert!(panel.handler().is_empty());
+        panel.pin_mut().set(|v| v * 3);
+        let handler = panel.handler();
+        assert!(!handler.is_empty());
+        assert_eq!(handler.call(4).unwrap(), 12);
+        assert_eq!(panel.fire(5), 15);
+    };
+    run_test("", FUNCTION_VALUE_HDR, rs, &["fv::Panel"], &[]);
+}
+
+/// An empty `std::function` says so. Calling it is an error rather than an
+/// abort, as is anything its target throws.
+#[test]
+fn test_function_value_empty_and_throwing() {
+    let rs = quote! {
+        let empty = ffi::fv::empty_function();
+        assert!(empty.is_empty());
+        assert!(empty.call().is_err());
+        assert!(ffi::fv::thrower().call().is_err());
+        assert!(ffi::fv::foreign_thrower().call().is_err());
+    };
+    run_test(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        &["fv::empty_function", "fv::thrower", "fv::foreign_thrower"],
+        &[],
+    );
+}
+
+/// A `std::function` received from C++ goes back to a function taking one
+/// by value or by `const` reference through the second entry point, while
+/// the first still takes a closure whose types are inferred.
+#[test]
+fn test_function_value_passed_back() {
+    let rs = quote! {
+        let adder = ffi::fv::adder();
+        assert_eq!(ffi::fv::apply_fn(&adder, 2, 3).unwrap(), 5);
+        assert_eq!(ffi::fv::apply_cref_fn(&adder, 4, 5), 9);
+        assert_eq!(ffi::fv::apply(|a, b| a * b, 4, 5), 20);
+        assert_eq!(ffi::fv::apply_cref(|a, b| a - b, 4, 5), -1);
+        let mut panel = ffi::fv::Panel::new().within_unique_ptr();
+        let tripler = {
+            let mut source = ffi::fv::Panel::new().within_unique_ptr();
+            source.pin_mut().set(|v| v * 3);
+            source.handler().copy().unwrap()
+        };
+        panel.pin_mut().set_fn(&tripler).unwrap();
+        assert_eq!(panel.fire(2), 6);
+    };
+    run_test(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        &["fv::adder", "fv::apply", "fv::apply_cref", "fv::Panel"],
+        &[],
+    );
+}
+
+/// Handing a function value to a function taking its `std::function` by
+/// value copies it, and a copy which throws is an error rather than an
+/// abort. One taken by `const` reference is not copied, so passing it cannot
+/// fail.
+#[test]
+fn test_function_value_passed_back_copy_throws() {
+    let rs = quote! {
+        let f = ffi::fv::copy_thrower();
+        assert_eq!(ffi::fv::take_by_value_fn(&f).unwrap(), 2);
+        ffi::fv::arm_copies(true);
+        assert!(ffi::fv::take_by_value_fn(&f).is_err());
+        let by_reference: i32 = ffi::fv::take_by_cref_fn(&f);
+        assert_eq!(by_reference, 2);
+        assert!(f.copy().is_err());
+        ffi::fv::arm_copies(false);
+    };
+    run_test(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        &[
+            "fv::copy_thrower",
+            "fv::arm_copies",
+            "fv::take_by_value",
+            "fv::take_by_cref",
+        ],
+        &[],
+    );
+}
+
+/// A Rust closure handed to C++ comes back as a function value. Calling that
+/// runs the closure, which may call into C++ again. A panic in it still
+/// aborts.
+#[test]
+fn test_function_value_round_trip_through_a_closure() {
+    let rs = quote! {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::Arc;
+        if std::env::var("AUTOCXX_FUNCTION_VALUE_CHILD").is_ok() {
+            ffi::fv::keep(|_| panic!("panicked in the closure"));
+            let _ = ffi::fv::kept().call(1);
+            unreachable!("the panic aborts the process");
+        }
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = calls.clone();
+        ffi::fv::keep(move |v| {
+            counted.fetch_add(usize::try_from(v).unwrap(), SeqCst);
+            // Back into C++, which calls another closure.
+            assert_eq!(ffi::fv::apply(|a, b| a + b, v, 1), v + 1);
+        });
+        let kept = ffi::fv::kept();
+        kept.call(2).unwrap();
+        kept.call(3).unwrap();
+        assert_eq!(calls.load(SeqCst), 5);
+        // The same signature as `recorder`'s, so one type.
+        let recorder = ffi::fv::recorder();
+        ffi::fv::keep_fn(&recorder).unwrap();
+        ffi::fv::kept().call(7).unwrap();
+        assert_eq!(ffi::fv::seen(), 7);
+        ffi::fv::forget();
+        assert!(ffi::fv::kept().is_empty());
+        assert_eq!(calls.load(SeqCst), 5);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("AUTOCXX_FUNCTION_VALUE_CHILD", "1")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{stderr}");
+        assert!(stderr.contains("panic in ffi function"), "{stderr}");
+    };
+    run_test(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        &[
+            "fv::keep",
+            "fv::kept",
+            "fv::forget",
+            "fv::apply",
+            "fv::recorder",
+            "fv::seen",
+        ],
+        &[],
+    );
+}
+
+/// A typedef of a `std::function` is the function value type of its
+/// signature, under the typedef's name: returned by value, taken by `const`
+/// reference and spelled out in full alike. Taken by value it is a closure,
+/// with an entry point taking the function value. A second typedef of the
+/// same signature stays what it was, an opaque type only referred to.
+#[test]
+fn test_function_value_through_typedef() {
+    let rs = quote! {
+        let callback: cxx::UniquePtr<ffi::fv::Callback> = ffi::fv::make_callback();
+        callback.call(4).unwrap();
+        assert_eq!(ffi::fv::seen(), 8);
+        ffi::fv::take_callback(&callback);
+        assert_eq!(ffi::fv::seen(), 6);
+        ffi::fv::keep_callback_fn(&callback).unwrap();
+        let kept: cxx::UniquePtr<ffi::fv::Callback> = ffi::fv::kept();
+        kept.call(5).unwrap();
+        assert_eq!(ffi::fv::seen(), 10);
+        ffi::fv::keep_callback(|v| assert_eq!(v, 1));
+        ffi::fv::kept().call(1).unwrap();
+        let _: fn(&ffi::fv::Callback) = ffi::fv::take_callback;
+        let _: fn(&ffi::fv::Listener) = ffi::fv::take_listener;
+    };
+    run_test(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        &[
+            "fv::make_callback",
+            "fv::take_callback",
+            "fv::keep_callback",
+            "fv::take_listener",
+            "fv::kept",
+            "fv::seen",
+        ],
+        &[],
+    );
+}
+
+/// A `concrete!` directive naming a `std::function` names the function
+/// value type of its signature.
+#[test]
+fn test_function_value_named_by_concrete() {
+    let rs = quote! {
+        let adder: cxx::UniquePtr<ffi::Adder> = ffi::fv::adder();
+        assert_eq!(adder.call(1, 2).unwrap(), 3);
+        assert_eq!(ffi::fv::apply_fn(&adder, 3, 4).unwrap(), 7);
+    };
+    run_test_ex(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        quote! {
+            concrete!("std::function<int32_t(int32_t, int32_t)>", Adder)
+            generate!("fv::adder")
+            generate!("fv::apply")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A `concrete!` directive alone gives the type it names every member, used
+/// by nothing else in the block or not.
+#[test]
+fn test_function_value_named_by_concrete_alone() {
+    let rs = quote! {
+        let _: fn(&ffi::Doubler, i64) -> Result<i64, autocxx::Exception> = ffi::Doubler::call;
+        let _: fn(&ffi::Doubler) -> bool = ffi::Doubler::is_empty;
+        let _: fn(&ffi::Doubler) -> Result<cxx::UniquePtr<ffi::Doubler>, autocxx::Exception> =
+            ffi::Doubler::copy;
+    };
+    run_test_ex(
+        "",
+        FUNCTION_VALUE_HDR,
+        rs,
+        quote! {
+            concrete!("std::function<int64_t(int64_t)>", Doubler)
+            generate!("fv::seen")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The function value type and its members are per bridge, so two bridges
+/// using one signature link.
+#[test]
+fn test_function_value_in_two_bridges_links() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            generate!("fv::adder")
+            generate!("fv::apply")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            generate!("fv::adder")
+            generate!("fv::apply")
+        }
+        fn main() {
+            let a = ffi::fv::adder();
+            let b = ffi2::fv::adder();
+            assert_eq!(a.call(1, 2).unwrap(), 3);
+            assert_eq!(b.call(3, 4).unwrap(), 7);
+            assert_eq!(ffi::fv::apply_fn(&a, 1, 1).unwrap(), 2);
+            assert_eq!(ffi2::fv::apply_fn(&b, 2, 2).unwrap(), 4);
+        }
+    };
+    do_run_test_manual("", FUNCTION_VALUE_HDR, rs, None, None).unwrap();
+}
+
+/// A function value borrowed from an object cannot outlive it. None is sent
+/// to another thread unless the user vouches for it.
+#[test]
+fn test_function_value_borrows_and_threads_are_enforced() {
+    for (rs, expected) in [
+        (
+            quote! {
+                let handler = {
+                    let panel = ffi::fv::Panel::new().within_unique_ptr();
+                    panel.handler()
+                };
+                let _ = handler.call(1);
+            },
+            "`panel` does not live long enough",
+        ),
+        (
+            quote! {
+                let adder = ffi::fv::adder();
+                std::thread::spawn(move || adder.call(1, 2)).join().unwrap().unwrap();
+            },
+            "cannot be sent between threads safely",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            FUNCTION_VALUE_HDR,
+            rs,
+            directives_from_lists(&["fv::Panel", "fv::adder"], &[], None),
+            None,
+            &[expected],
+        );
+    }
+}
+
+/// A function returning a `std::function`, refused before, binds under the
+/// name its declaration reserved, so its overloads keep theirs. A second
+/// entry point taking a function value is numbered where its name is taken,
+/// and moves no name C++ declares.
+#[test]
+fn test_function_value_overload_names_are_stable() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace ov {
+        inline int32_t make(int32_t v) { return v; }
+        inline std::function<int32_t()> make() { return [] { return static_cast<int32_t>(7); }; }
+        inline int32_t make(int32_t a, int32_t b) { return a + b; }
+        inline int32_t over(int32_t v) { return v; }
+        inline int32_t over(std::function<int32_t()> f) { return f() + 100; }
+        inline int32_t over1_fn(int32_t v) { return v + 1000; }
+        }
+    "};
+    let rs = quote! {
+        assert_eq!(ffi::ov::make(1), 1);
+        let made = ffi::ov::make1();
+        assert_eq!(made.call().unwrap(), 7);
+        assert_eq!(ffi::ov::make2(1, 2), 3);
+        assert_eq!(ffi::ov::over(1), 1);
+        assert_eq!(ffi::ov::over1(|| 2), 102);
+        assert_eq!(ffi::ov::over1_fn(1), 1001);
+        assert_eq!(ffi::ov::over1_fn1(&made).unwrap(), 107);
+    };
+    run_test("", hdr, rs, &["ov::make", "ov::over", "ov::over1_fn"], &[]);
+}
+
+/// A `std::function` returned with a signature beyond a function value, or
+/// returned other than by value or `const` reference, leaves the function
+/// refused, saying why. A user template over a function type is refused as
+/// before.
+#[test]
+fn test_function_value_unsupported_shapes_are_refused() {
+    let hdr = indoc! {"
+        #include <functional>
+        struct Item { int v; };
+        enum class E : int { A = 0 };
+        inline std::function<Item()> returns_class() { return {}; }
+        inline std::function<const Item&()> returns_reference() { return {}; }
+        inline std::function<void(Item&)> mutable_reference() { return {}; }
+        inline std::function<void(std::function<void()>)> nested() { return {}; }
+        inline std::function<void(const E&)> enum_reference() { return {}; }
+        inline std::function<void(int)>& mutable_return() {
+            static std::function<void(int)> f;
+            return f;
+        }
+        template <class F> struct Callback { F* f; };
+        inline Callback<void(int)> user_template() { return {}; }
+    "};
+    for (function, expected) in [
+        ("returns_class", "it returns a class or enum by value"),
+        ("returns_reference", "it returns a reference"),
+        ("mutable_reference", "parameter 1 is a non-const reference"),
+        (
+            "nested",
+            "the function type takes or returns another instantiation over a function type",
+        ),
+        (
+            "enum_reference",
+            "parameter 1 refers to an enum, whose values C++ may pass outside its enumerators",
+        ),
+        (
+            "mutable_return",
+            "std::function is not supported by bindgen or cxx",
+        ),
+        (
+            "user_template",
+            "Encountered type not yet supported by autocxx",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! { generate!(#function) },
+            None,
+            &[expected],
+        );
     }
 }
 
