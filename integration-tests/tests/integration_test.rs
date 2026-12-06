@@ -65893,6 +65893,62 @@ fn test_function_pointer_into_function_value() {
     );
 }
 
+/// The C++ side of the tests of pointers to data members.
+const DATA_MEMBER_POINTER_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    namespace dm {
+    struct S {
+        int32_t v;
+    };
+    using Offset = int32_t S::*;
+    inline int32_t read(const S& s, int32_t S::*m) { return s.*m; }
+    inline int32_t read_alias(const S& s, Offset m) { return s.*m; }
+    inline Offset which() { return &S::v; }
+    extern Offset chosen;
+    struct Plain {
+        int32_t before;
+        Offset m;
+        int32_t after;
+    };
+    inline Plain make_plain() { return Plain{1, &S::v, 2}; }
+    struct Opaque {
+        Offset m = &S::v;
+        std::string name;
+    };
+    }
+"};
+
+/// A pointer to data member is an offset, not the object pointer bindgen
+/// would have written: it is refused in a signature and a variable, and a
+/// field of one keeps its place in a struct as bytes Rust does not read.
+#[test]
+fn test_data_member_pointers() {
+    let cpp = "dm::Offset dm::chosen = &dm::S::v;";
+    for function in ["dm::read", "dm::read_alias", "dm::which", "dm::chosen"] {
+        run_test_expect_fail_with_errors_ex(
+            cpp,
+            DATA_MEMBER_POINTER_HDR,
+            quote! {},
+            directives_from_lists(&[function], &[], None),
+            None,
+            &["pointer to data member"],
+        );
+    }
+    run_test(
+        cpp,
+        DATA_MEMBER_POINTER_HDR,
+        quote! {
+            let p = ffi::dm::make_plain();
+            assert_eq!(p.before, 1);
+            assert_eq!(p.after, 2);
+            let _ = ffi::dm::Opaque::new().within_unique_ptr();
+        },
+        &["dm::make_plain", "dm::Opaque"],
+        &["dm::Plain"],
+    );
+}
+
 /// The C++ side of the function pointer return tests.
 const FNPTR_RETURN_HDR: &str = indoc! {"
     #include <cstdint>
