@@ -82860,6 +82860,7 @@ fn test_imported_instantiation_conflicts() {
     let base = format!(
         "{SHARED_SET}{}",
         indoc! {"
+            #include <vector>
             struct Taken { int32_t x; };
             inline int32_t taken(const Taken& t) { return t.x; }
             typedef std::set<int32_t> HeaderInts;
