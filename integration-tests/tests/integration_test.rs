@@ -2883,6 +2883,71 @@ fn test_enum_default_of_a_struct_holding_one() {
     );
 }
 
+/// The enumerators of an anonymous enum over a character type are constants
+/// of autocxx's wrapper of it.
+#[test]
+fn test_anonymous_enum_over_character_types() {
+    let hdr = indoc! {"
+        enum : char16_t { mark16 = 65 };
+        enum : char32_t { mark32 = 0x1F600 };
+        enum : wchar_t { mark_w = 66 };
+        inline int marks() { return 1; }
+    "};
+    let rs = quote! {
+        assert_eq!(u16::from(ffi::mark16), 65);
+        assert_eq!(u32::from(ffi::mark32), 0x1F600);
+        assert_eq!(i64::from(ffi::mark_w.0), 66);
+        assert_eq!(ffi::marks(), autocxx::c_int(1));
+    };
+    run_test("", hdr, rs, &["marks", "mark16", "mark32", "mark_w"], &[]);
+}
+
+/// A bitfield whose type is a typedef of an enum, at namespace scope or in a
+/// namespace, is read and written through the alias.
+#[test]
+fn test_bitfield_of_a_typedef_of_an_enum() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        enum class E : unsigned { A = 1, B = 2 };
+        using Alias = E;
+        namespace ns {
+            using Inner = Alias;
+        }
+        struct S {
+            Alias value : 2;
+            ns::Inner other : 2;
+            uint32_t rest : 4;
+        };
+        inline S make_s() {
+            S s{};
+            s.value = E::B;
+            s.other = E::A;
+            s.rest = 5;
+            return s;
+        }
+        inline unsigned value_of(S s) { return static_cast<unsigned>(s.value); }
+        inline unsigned other_of(S s) { return static_cast<unsigned>(s.other); }
+    "};
+    let rs = quote! {
+        let s = ffi::make_s();
+        assert_eq!(s.value().0, 2);
+        assert_eq!(s.other().0, 1);
+        let mut s = ffi::make_s();
+        s.set_value(ffi::E::A);
+        assert_eq!(ffi::value_of(s), autocxx::c_uint(1));
+        let mut s = ffi::make_s();
+        s.set_other(ffi::E::B);
+        assert_eq!(ffi::other_of(s), autocxx::c_uint(2));
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["make_s", "value_of", "other_of", "E"],
+        &["S"],
+    );
+}
+
 /// The enumerators of an anonymous enum are constants of its integer.
 #[test]
 fn test_anonymous_enum_enumerators_are_constants() {
@@ -28882,15 +28947,15 @@ fn test_nested_unnamed_enum() {
             };
         }
     "};
-    run_test_ex(
-        "",
-        hdr,
-        quote! {},
-        quote! { generate_ns!("N")},
-        None,
-        None,
-        None,
-    );
+    let rs = quote! {
+        fn width<T>(_: T) -> usize {
+            std::mem::size_of::<T>()
+        }
+        assert_eq!(i64::from(ffi::N::A_LOW_VAL), 1);
+        assert_eq!(i64::from(ffi::N::A_HIGH_VAL), 1000);
+        assert_eq!(width(ffi::N::A_LOW_VAL), 4);
+    };
+    run_test_ex("", hdr, rs, quote! { generate_ns!("N")}, None, None, None);
 }
 
 #[test]
