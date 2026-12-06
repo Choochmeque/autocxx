@@ -7,6 +7,10 @@ on:
   schedule: [cron: "40 1 * * *"]
   workflow_dispatch:
 
+# No job writes to the repository or calls the API with the workflow's token.
+permissions:
+  contents: read
+
 # A new push to a pull request supersedes the run already going for it. Every
 # other event gets a group of its own, so a run on main, a scheduled run or a
 # manual one is never cancelled and never cancels anything.

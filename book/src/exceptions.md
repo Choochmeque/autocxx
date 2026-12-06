@@ -841,7 +841,7 @@ fn main() {
 
 A number or an enum value is taken by value, as the Rust type `autocxx` gives
 that C++ type everywhere else: `int` is `autocxx::c_int`, `int32_t` is `i32`
-and an enum is the Rust enum `autocxx` generates for it. Registering an enum
+and an enum is the type `autocxx` generates for it. Registering an enum
 generates it, as registering a class does.
 
 ```rust,ignore,autocxx,hidecpp
@@ -911,9 +911,12 @@ A few things work as C++'s own `catch` does:
 * Two spellings of one C++ type, `int` and `int32_t` say, each keep the value,
   as the Rust type of that spelling: `take_as::<autocxx::c_int>()` and
   `take_as::<i32>()` both give it.
-* A thrown enum value which is none of the enum's enumerators has no Rust enum
-  value to stand for it, so it is not handed over: `is` answers `false` and
-  `take_as` answers `None`.
+* A thrown enum value which is none of the enum's enumerators is handed over as
+  it is. An enum which
+  [keeps the checks](cpp_types.md#enums-which-keep-the-checks) is the
+  exception: a native Rust enum or one over `bool` has no value to stand for
+  it, so `is` answers `false` and `take_as` answers `None`, and an enum over
+  `wchar_t` cannot be registered.
 
 References, pointers other than `const char*` and `char*`, arrays, `void`,
 wide and Unicode strings and characters, `std::string_view`, `long double` and

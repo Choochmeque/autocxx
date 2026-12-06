@@ -18,10 +18,10 @@ mod specializations;
 pub(crate) use function_signatures::{
     closure_referent, is_scalar as is_signature_scalar, read_and_strip_function_signatures,
     FunctionSignature, FunctionSignatures, ParamSignature, Passing, SignatureShape,
-    SignatureTypeKind,
+    SignatureTypeKind, UnsupportedSignature,
 };
 pub(crate) use identity::{identity_of, IdentityFacts, InstantiationIdentity, WrittenIdentities};
-pub(crate) use parse_bindgen::ParseBindgen;
+pub(crate) use parse_bindgen::{ParseBindgen, ParsedItems};
 pub(crate) use ref_qualifier::CppRefQualifier;
 pub(crate) use shadowed_types::find_shadowed_types;
 pub(crate) use specializations::{

@@ -1,0 +1,164 @@
+Subject: Report the type an enumeration is represented as
+
+bindgen writes an enum's underlying type differently by variation. A Rust
+enum carries it as a `#[repr]`, translated to a fixed-width integer, and a
+newtype or bitfield enum carries the C type itself as its field. Where clang
+names no underlying type bindgen writes `i32` for a Rust enum and warns, and
+for a 128-bit underlying type it does the same. Nothing in the output says
+which of these happened, so a consumer which writes code of its own against
+the generated type - copying a value across as an integer, or checking the
+generated type against the C++ one - has to parse the variation's spelling
+back and cannot tell a guess from what clang said.
+
+Report it through a callback for every enum codegen writes out: `bool`, an
+integer of a given size and signedness, a character type, or unknown. A
+character type is reported as which one it is rather than as an integer:
+`char`, `wchar_t` and the `charN_t`s are types of their own in C++, and
+`IntKind::is_signed` answers `false` for `wchar_t` whatever the target. The
+size is the one the `#[repr]` translation already uses, the enum's own
+layout first and the underlying type's after it. Off by default like every
+other `denote_*`, and the generated bindings are unchanged.
+
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -278,6 +278,24 @@
+     /// Called only for the enums codegen writes out.
+     fn denote_scoped_enum(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report the type an enumeration's values are represented as.
++    ///
++    /// bindgen writes that type differently by enum variation - as the
++    /// `#[repr]` of a Rust enum, translated to a fixed-width integer, and as
++    /// the C type itself in the field of a newtype - and writes a guess where
++    /// clang named none. A consumer which emits code of its own against the
++    /// generated type, such as copying a value across as an integer, or which
++    /// checks the generated type against the C++ one, needs the type clang
++    /// resolved, independent of the variation.
++    ///
++    /// Called for every enum codegen writes out, whatever its variation.
++    fn denote_enum_representation(
++        &self,
++        _id: DiscoveredItemId,
++        _representation: EnumRepresentation,
++    ) {
++    }
++
+     /// Report one direct base class of a struct or class.
+     ///
+     /// Called for every base of every compound type codegen writes out,
+@@ -895,6 +913,54 @@
+     pub field_type_name: Option<&'a str>,
+ }
+ 
++/// The underlying type of an enumeration, as
++/// [`ParseCallbacks::denote_enum_representation`] reports it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum EnumRepresentation {
++    /// The underlying type is `bool`.
++    Bool,
++    /// The underlying type is an integer type of `size` bytes.
++    Integer {
++        /// The size in bytes.
++        size: usize,
++        /// Whether the integer type is signed.
++        signed: bool,
++    },
++    /// The underlying type is a character type of `size` bytes. Each is a
++    /// type of its own in C++, distinct from the integer types of its width,
++    /// and bindgen cannot tell whether `wchar_t` is signed.
++    Character {
++        /// Which character type.
++        character: EnumCharacterType,
++        /// The size in bytes.
++        size: usize,
++    },
++    /// clang named no underlying type, or one of no known size. bindgen
++    /// writes `i32` for such an enum.
++    Unknown,
++}
++
++/// A character type an enumeration may be represented as, as
++/// [`EnumRepresentation::Character`] reports it.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum EnumCharacterType {
++    /// `char`, signed or not as the target and the options make it.
++    Char {
++        /// Whether `char` is signed.
++        signed: bool,
++    },
++    /// `wchar_t`.
++    WChar,
++    /// `char8_t`.
++    Char8,
++    /// `char16_t`.
++    Char16,
++    /// `char32_t`.
++    Char32,
++}
++
+ /// The size and alignment of a type, as [`ParseCallbacks::denote_layout`]
+ /// reports them, in bytes. See there for the one shape where they are
+ /// bindgen's own answer rather than what C++'s `sizeof` and `alignof` say.
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -5510,6 +5510,58 @@
+             ctx.options()
+                 .for_each_callback(|cb| cb.denote_scoped_enum(id));
+         }
++        let representation = match self
++            .repr()
++            .map(|repr| ctx.resolve_type(repr).canonical_type(ctx))
++        {
++            Some(repr) => match *repr.kind() {
++                TypeKind::Int(IntKind::Bool) => {
++                    crate::callbacks::EnumRepresentation::Bool
++                }
++                TypeKind::Int(kind) => {
++                    use crate::callbacks::EnumCharacterType as Character;
++                    let character = match kind {
++                        IntKind::Char { is_signed } => {
++                            Some(Character::Char { signed: is_signed })
++                        }
++                        IntKind::WChar => Some(Character::WChar),
++                        IntKind::Char8 => Some(Character::Char8),
++                        IntKind::Char16 => Some(Character::Char16),
++                        IntKind::Char32 => Some(Character::Char32),
++                        _ => None,
++                    };
++                    match (
++                        layout
++                            .or_else(|| repr.layout(ctx))
++                            .map(|layout| layout.size)
++                            .or_else(|| kind.known_size()),
++                        character,
++                    ) {
++                        (Some(size), Some(character)) => {
++                            crate::callbacks::EnumRepresentation::Character {
++                                character,
++                                size,
++                            }
++                        }
++                        (Some(size), None) => {
++                            crate::callbacks::EnumRepresentation::Integer {
++                                size,
++                                signed: kind.is_signed(),
++                            }
++                        }
++                        (None, _) => crate::callbacks::EnumRepresentation::Unknown,
++                    }
++                }
++                _ => crate::callbacks::EnumRepresentation::Unknown,
++            },
++            None => crate::callbacks::EnumRepresentation::Unknown,
++        };
++        ctx.options().for_each_callback(|cb| {
++            cb.denote_enum_representation(
++                DiscoveredItemId::new(item.id().as_usize()),
++                representation,
++            );
++        });
+         ctx.report_comparison_operators_over(item.id());
+ 
+         let mut builder = EnumBuilder::new(
