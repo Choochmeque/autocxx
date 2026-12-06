@@ -6266,7 +6266,8 @@ impl<'a> FnAnalyzer<'a> {
     /// `std::string`, a class these bindings declare and an enum whose Rust
     /// type holds every value. Any other enum is refused: C++ may hold any
     /// value of its underlying type in one while its Rust type allows only the
-    /// enumerators. So is anything else, a typedef among them.
+    /// enumerators. So is anything else. An alias is seen through before
+    /// this, by `function_signatures`.
     fn check_closure_referent(
         &self,
         ty: &Type,
