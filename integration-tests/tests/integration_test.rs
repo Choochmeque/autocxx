@@ -65701,6 +65701,50 @@ fn test_function_pointer_noexcept_return() {
     );
 }
 
+/// A returned function pointer's signature sees through aliases, and its
+/// exception specification is read as a parameter's is.
+#[test]
+fn test_function_pointer_returns_aliases_and_exception_specifications() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rx {
+        using Word = unsigned long;
+        using Callback = Word (*)(Word);
+        inline Word cpp_inc(Word w) { return w + 1; }
+        inline Callback obtain() { return &cpp_inc; }
+        inline int32_t cpp_one() noexcept { return 1; }
+        using Plain = int32_t (*)() noexcept;
+        using True = int32_t (*)() noexcept(true);
+        using False = int32_t (*)() noexcept(false);
+        inline Plain get_plain() { return &cpp_one; }
+        inline True get_true() { return &cpp_one; }
+        inline False get_false() { return &cpp_one; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let inc = ffi::rx::obtain().unwrap();
+            assert_eq!(unsafe { inc(autocxx::c_ulong(1).0) }, 2);
+            assert_eq!(unsafe { ffi::rx::get_plain().unwrap()() }, 1);
+            assert_eq!(unsafe { ffi::rx::get_true().unwrap()() }, 1);
+        },
+        directives_from_lists(&["rx::obtain", "rx::get_plain", "rx::get_true"], &[], None),
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+    run_test_expect_fail_with_error_modified(
+        "",
+        hdr,
+        quote! {},
+        directives_from_lists(&["rx::get_false"], &[], None),
+        make_cpp17_adder(),
+        "the function type's exception specification is a noexcept(expr)",
+    );
+}
+
 /// The shapes a returned function pointer is refused for.
 #[test]
 fn test_function_pointer_return_refusals() {
