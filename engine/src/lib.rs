@@ -168,7 +168,12 @@ pub enum Error {
         name: String,
         diagnostics: String,
     },
-    #[error("autocxx declares {names} in the header it parses to find what each concrete! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
+    #[error("{directive} is not a type C++ can name at global scope after the headers this include_cpp! block includes, which is where autocxx names it. Name the type as C++ spells it there, with its namespaces and any enclosing classes. clang reported:\n{diagnostics}")]
+    ImportProbe {
+        directive: String,
+        diagnostics: String,
+    },
+    #[error("autocxx declares {names} in the header it parses to find what each concrete! or extern_cpp_type! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
     ConcreteProbeNameTaken { names: String, diagnostics: String },
 }
 
@@ -229,11 +234,18 @@ fn concrete_probe_failure(
                 diagnostics: diagnostics.clone(),
             },
             ConcreteProbeFailure::Directive(index) => {
-                let (text, name) = probes.directive(index);
-                Error::ConcreteProbe {
-                    text: text.to_string(),
-                    name: name.to_string(),
-                    diagnostics: diagnostics.clone(),
+                let directive = probes.directive(index);
+                if directive.is_import() {
+                    Error::ImportProbe {
+                        directive: directive.describe(),
+                        diagnostics: diagnostics.clone(),
+                    }
+                } else {
+                    Error::ConcreteProbe {
+                        text: directive.text,
+                        name: directive.name,
+                        diagnostics: diagnostics.clone(),
+                    }
                 }
             }
         },

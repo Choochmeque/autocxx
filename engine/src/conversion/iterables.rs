@@ -679,7 +679,7 @@ fn settle_class_value(
     let destructible = match found {
         Some(Api::Struct { analysis, .. }) => destructible(analysis),
         Some(Api::ExternCppType {
-            definition: ImportedDefinition::Class,
+            definition: ImportedDefinition::Class | ImportedDefinition::Instantiation,
             ..
         }) => Err(IMPORTED.to_string()),
         Some(Api::IgnoredItem { err, .. }) => {
@@ -2113,6 +2113,7 @@ mod tests {
             },
             pod: false,
             definition: ImportedDefinition::Class,
+            instantiation_typedef: None,
         });
         apis.push(multimap_of_item());
         let imported = undestroyable(
@@ -2270,6 +2271,7 @@ mod tests {
             },
             pod: false,
             definition,
+            instantiation_typedef: None,
         }
     }
 
