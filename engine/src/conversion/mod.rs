@@ -183,7 +183,12 @@ impl<'a> BridgeConverter<'a> {
     ) -> Result<CodegenResults, ConvertError> {
         // Read off and stripped before anything else sees the bindgen mod:
         // see `parse::function_signatures`.
-        let function_signatures = parse::read_and_strip_function_signatures(&mut bindgen_mod);
+        let function_signatures = parse::read_and_strip_function_signatures(
+            &mut bindgen_mod,
+            crate::cpp_standard::exception_specifications_are_part_of_the_type(
+                self.parse_cplusplus,
+            ),
+        );
         let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
         let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
         let raw_iterable_items =

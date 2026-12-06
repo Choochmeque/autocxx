@@ -529,9 +529,9 @@ What a function pointer's signature may have is what a closure passed as a
 `std::function` may have, plus `noexcept`, with these refused, each with a
 note saying which part is the problem:
 
-* a `noexcept(expr)` autocxx cannot read the value of: any one before C++17,
-  and from C++17 one which evaluates to `false`, which cannot be told from
-  one before C++17. Write `noexcept`, or leave it out;
+* before C++17, a `noexcept(expr)` other than a literal `noexcept(true)` or
+  `noexcept(false)`, whose value autocxx cannot read there. From C++17 every
+  exception specification is read;
 * plain `char` by value: whether it is signed is a compiler option Rust
   cannot see, and the caller widens it to a register by that answer.
   `signed char`, `unsigned char` and pointers to `char` are fine;
@@ -710,23 +710,31 @@ one is:
   through a getter is: autocxx cannot say what C++ calls it;
 * a field of a class reaching Rust as an opaque type is read through its
   accessor, which returns the `Option`;
-* a field of a [POD](cpp_types.md) struct is the `Option` itself, where its
-  signature is one a function pointer parameter may have. Where it is not,
-  the field is an `autocxx::UnboundFunctionPointer` of the same size and
-  alignment instead, documented with the reason: Rust can copy it, see
-  whether it is null and read its address, and cannot call it.
+* a field of a [POD](cpp_types.md) struct is the `Option` itself, as
+  bindgen writes it, whatever its signature, except where calling through it
+  from Rust would be wrong at the machine level: where the function takes or
+  returns by value a class these bindings do not know to be plain data, such
+  as `std::string`, which C++ passes by invisible reference, where it is a
+  pointer to member function, or where the bindings generator misread its
+  type. Such a field is an `autocxx::UnboundFunctionPointer` of the same size
+  and alignment instead, documented with the reason: Rust can copy it, see
+  whether it is null and read its address, and cannot call it. The rules
+  above for parameters do not apply to fields: a field whose signature they
+  refuse for other reasons keeps the type it always had, and calling through
+  it is the caller's `unsafe` call as before.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
 "fv::Transform fv::current = nullptr;",
 "#include <cstdint>
+#include <string>
 namespace fv {
 typedef int32_t (*Transform)(int32_t);
 extern Transform current;
 inline int32_t call_current(int32_t v) { return current ? current(v) : -1; }
 struct Hooks {
     Transform transform;
-    void (*by_char)(char);
+    void (*named)(std::string);
 };
 inline int32_t cpp_double(int32_t v) { return v * 2; }
 inline Hooks hooks() { return Hooks{&cpp_double, nullptr}; }
@@ -754,9 +762,10 @@ fn main() {
     assert_eq!(ffi::fv::call_current(1), 2);
     let hooks = ffi::fv::hooks();
     assert_eq!(unsafe { hooks.transform.unwrap()(3) }, 6);
-    // A plain `char` by value is not bound, so this one cannot be called.
-    let by_char: autocxx::UnboundFunctionPointer = hooks.by_char;
-    assert!(by_char.is_null());
+    // A `std::string` by value is passed by invisible reference, so this one
+    // cannot be called from Rust.
+    let named: autocxx::UnboundFunctionPointer = hooks.named;
+    assert!(named.is_null());
 }
 }
 )

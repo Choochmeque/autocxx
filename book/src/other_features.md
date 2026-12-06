@@ -332,9 +332,9 @@ which captures nothing, and one returned arrives as an
 [function pointers](rust_calls.md#function-pointers).
 A *struct field* of function pointer type is data whose layout `autocxx`
 copies, so a struct holding one can be POD, and Rust can put one of its own
-`extern "C"` functions there for C++ to call, where its signature is one a
-function pointer parameter may have; see
-[function pointers](rust_calls.md#function-pointers) for one which is not.
+`extern "C"` functions there for C++ to call; see
+[function pointers](rust_calls.md#function-pointers) for the few signatures
+which make it an `autocxx::UnboundFunctionPointer` instead.
 
 A pointer to data member, `int S::*`, is an offset into an object rather than
 an address, and on some targets not the size of a pointer, so a signature or
