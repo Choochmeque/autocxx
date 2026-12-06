@@ -2495,7 +2495,8 @@ fn test_enum_style_newtype_subclass_argument() {
 
 /// A map copies a newtype enum out as it is: a value C++ stored which is none
 /// of its enumerators comes back rather than panicking, as a key and as a
-/// mapped value. One over `bool` is copied out and checked.
+/// mapped value, and one over a character type comes back as its newtype. One
+/// over `bool` is copied out and checked.
 #[test]
 fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
     let hdr = indoc! {"
@@ -2503,6 +2504,7 @@ fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
         #include <map>
         enum class nt_Colour : uint32_t { Red, Green };
         enum class nt_Flag : bool { No = false, Yes = true };
+        enum class nt_Letter : char16_t { A = 0x41 };
         inline std::map<int32_t, nt_Colour> nt_colours() {
             return std::map<int32_t, nt_Colour>{{1, nt_Colour::Green}};
         }
@@ -2514,6 +2516,9 @@ fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
         }
         inline std::map<int32_t, nt_Flag> nt_flags() {
             return std::map<int32_t, nt_Flag>{{1, nt_Flag::Yes}};
+        }
+        inline std::map<int32_t, nt_Letter> nt_letters() {
+            return std::map<int32_t, nt_Letter>{{1, static_cast<nt_Letter>(0x3b1)}};
         }
     "};
     let rs = quote! {
@@ -2530,15 +2535,18 @@ fn test_enum_style_newtype_map_values_are_copied_as_they_are() {
         let flags = ffi::nt_flags();
         assert!(flags.get_copied(&c_int(1)) == Some(ffi::nt_Flag::Yes));
         assert!(flags.get_copied(&c_int(2)).is_none());
+        let letters = ffi::nt_letters();
+        let letter = letters.get_copied(&c_int(1)).unwrap();
+        assert_eq!(u16::from(letter.0), 0x3b1);
     };
     run_test_ex(
         "",
         hdr,
         rs,
         directives_from_lists(
-            &["nt_colours", "nt_store_raw", "nt_keyed", "nt_flags"],
+            &["nt_colours", "nt_store_raw", "nt_keyed", "nt_flags", "nt_letters"],
             &[],
-            Some(quote! { enum_style!(NewtypeEnum, "nt_Colour", "nt_Flag") }),
+            Some(quote! { enum_style!(NewtypeEnum, "nt_Colour", "nt_Flag", "nt_Letter") }),
         ),
         None,
         Some(make_checks(vec![make_string_finder(vec![
