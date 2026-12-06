@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
+            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -712,59 +712,136 @@ either.</li>
 </ul>
 <p>Neither check looks at where the fields of a class are, only at the whole.</p>
 <h2 id="enums"><a class="header" href="#enums">Enums</a></h2>
-<p>A C++ <code>enum</code> becomes a native Rust <code>enum</code> by default. That’s the right shape
-for an enumeration whose values are a closed set - a colour, a state, an error
-code - and it lets you <code>match</code> on it exhaustively.</p>
-<p>It is the wrong shape for a flag enum. Writing <code>FLAG_A | FLAG_B</code> in C++ gives
-you an <code>int</code> - the operands are promoted, unless the enum has an overloaded
-<code>operator|</code> - but converting that back to the enum type is ordinary, deliberate
-C++, and the result is a perfectly good enum object. A C++ enum object may hold
-values no enumerator names: for an enum with a fixed underlying type, such as
-<code>enum Flags : int</code>, every value that type can represent; for one without, every
-value in the bit range its enumerators span. A Rust <code>enum</code> may not - a value
-which is none of its variants is instant undefined behaviour - so the
-combination has no representation at all.</p>
-<p>Use <a href="https://docs.rs/autocxx/latest/autocxx/macro.enum_style.html"><code>enum_style!</code></a>
-to pick a different representation for particular enums:</p>
+<p>A C++ enum object may hold values no enumerator names - <code>FLAG_A | FLAG_B</code>
+converted back to the enum type is ordinary C++ - so <code>autocxx</code> binds an enum
+as a newtype over its underlying type, with an associated constant per
+enumerator:</p>
+<pre><code class="language-rust ignore">// enum class Colour : int { Red, Green };
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Colour(pub i32);
+impl Colour {
+    pub const Red: Colour = Colour(0);
+    pub const Green: Colour = Colour(1);
+}</code></pre>
+<p>What you get:</p>
+<ul>
+<li>
+<p><code>ffi::Colour::Red</code> is a constant, not a variant. Constants compare with <code>==</code>
+and work as patterns, so a <code>match</code> works as long as it has a wildcard arm,
+which is reached by any value that is none of the enumerators:</p>
+<pre><code class="language-rust ignore">match colour {
+    ffi::Colour::Red =&gt; "red",
+    ffi::Colour::Green =&gt; "green",
+    _ =&gt; "something else",
+}</code></pre>
+</li>
+<li>
+<p><code>.0</code> is the value as the fixed-width integer of the underlying type’s width
+and signedness as the C++ compiler sees it: <code>i32</code> for <code>enum E : int</code>, <code>u8</code>
+for <code>enum E : unsigned char</code>. An enum over <code>bool</code> holds a <code>bool</code>, and one
+over <code>char16_t</code>, <code>char32_t</code>, <code>char8_t</code> or <code>wchar_t</code> holds <code>autocxx</code>’s
+wrapper of that type, such as <code>autocxx::c_char16_t</code>. An enum with no fixed
+underlying type gets whatever type the compiler picks, which differs between
+targets: MSVC picks <code>int</code>, while gcc and clang pick <code>unsigned int</code> for one
+whose enumerators are all non-negative. Name the underlying type in C++ if
+you intend to write <code>.0</code>’s type down.</p>
+</li>
+<li>
+<p><code>ffi::Colour(7)</code> builds any value. C++ can hold every value of the underlying
+type in an enum with a fixed underlying type, which every <code>enum class</code> has.
+An enum without one holds only the values in the bit range its enumerators
+span, and passing it any other value is undefined behaviour in C++: that is
+yours to avoid.</p>
+</li>
+<li>
+<p>The enum is <code>Copy</code>, <code>Clone</code>, <code>PartialEq</code>, <code>Eq</code>, <code>Hash</code> and <code>Default</code> (the
+zero of its integer). <a href="#extra-derives"><code>derive!</code></a> adds more.</p>
+</li>
+<li>
+<p>It passes by value, is a field of a <code>generate_pod!</code> struct, a <code>std::array</code>
+element and the type of a variable. Containers, pairs, maps and <code>iterable!</code>
+hand out references to it like any other type held by value, and a value
+copied out of a map or a thrown exception is handed over as it is.</p>
+</li>
+<li>
+<p>The enumerators of an anonymous enum are constants of its integer type. One
+declared inside a class is named after the class: <code>LOW</code> in <code>struct A { enum { LOW }; }</code> is <code>ffi::A_LOW</code>.</p>
+</li>
+<li>
+<p>The type is generated in your crate, so you can give it methods and traits of
+your own with an <code>impl ffi::Colour</code> block.</p>
+</li>
+</ul>
+<p><a href="https://docs.rs/autocxx/latest/autocxx/macro.enum_style.html"><code>enum_style!</code></a>
+picks another representation for particular enums:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Style</th><th>What you get</th><th>Good for</th></tr>
 </thead>
 <tbody>
-<tr><td><code>RustifiedEnum</code></td><td>A native Rust <code>enum</code>. This is the default.</td><td>Closed sets of values</td></tr>
+<tr><td><code>NewtypeEnum</code></td><td>The newtype above. This is the default, so naming it changes nothing.</td><td>Values which may be arbitrary integers</td></tr>
+<tr><td><code>BitfieldEnum</code></td><td>The same newtype, plus `</td><td><code>, </code>&amp;<code>, </code></td></tr>
+<tr><td><code>RustifiedEnum</code></td><td>A native Rust <code>enum</code></td><td>Closed sets of values</td></tr>
 <tr><td><code>RustifiedNonExhaustiveEnum</code></td><td>The same, marked <code>#[non_exhaustive]</code>, so your <code>match</code>es need a catch-all arm</td><td>Closed sets which C++ may extend later</td></tr>
-<tr><td><code>NewtypeEnum</code></td><td>An integer newtype whose enumerators are associated constants</td><td>Values which may be arbitrary integers</td></tr>
-<tr><td><code>BitfieldEnum</code></td><td>The same newtype, plus <code>&amp;</code>, `</td><td><code>, </code>^<code>and</code>!`</td></tr>
 </tbody>
 </table>
 </div>
-<p>The integer the two newtype styles wrap is the enum’s underlying type as the
-C++ compiler sees it, so <code>flags.0</code> is a <code>c_int</code> for <code>enum Flags : int</code> and a
-<code>c_uint</code> for <code>enum Flags : unsigned</code>. An unscoped enum with no fixed underlying
-type has no portable answer: the compiler picks, and it may pick differently
-from one target or set of flags to the next. On the targets autocxx tests, MSVC
-gives it <code>int</code>, while gcc and clang give one whose enumerators are all
-non-negative <code>unsigned int</code>. Name the underlying type in C++ if you intend to
-write <code>.0</code>’s type down.</p>
 <p>The directive takes the style first, then any number of enum names, and may be
 repeated to give different styles to different enums:</p>
 <pre><code class="language-rust ignore">enum_style!(BitfieldEnum, "FileFlags", "WindowFlags")
-enum_style!(RustifiedNonExhaustiveEnum, "ErrorCode")</code></pre>
+enum_style!(RustifiedEnum, "ErrorCode")</code></pre>
 <p>Name each enum exactly as you would in <code>generate!</code> - so a namespaced enum is
 <code>ns::Thing</code>, and an enum nested inside a class is <code>Outer_Inner</code>, because that
 is the name <code>bindgen</code> gives it. Asking for two different styles for the same
 enum is an error, as is anything that isn’t a plain name.</p>
-<h3 id="newtypeenum-and-bitfieldenum-need-generate_pod"><a class="header" href="#newtypeenum-and-bitfieldenum-need-generate_pod"><code>NewtypeEnum</code> and <code>BitfieldEnum</code> need <code>generate_pod!</code></a></h3>
-<p>These two styles reach Rust as a <code>struct</code>, not an <code>enum</code>, and their
-enumerators are associated constants on it. <code>autocxx</code> only re-exports the
-generated type - constants and all - for types it holds by value, so those two
-styles have to be asked for with
-<a href="https://docs.rs/autocxx/latest/autocxx/macro.generate_pod.html"><code>generate_pod!</code></a>.
-A plain <a href="https://docs.rs/autocxx/latest/autocxx/macro.generate.html"><code>generate!</code></a>
-gives you an opaque type with no constants on it, which is unlikely to be what
-you wanted. The two rustified styles work with either, since a Rust <code>enum</code> is
-POD regardless.</p>
+<h3 id="native-rust-enums"><a class="header" href="#native-rust-enums">Native Rust enums</a></h3>
+<p><code>RustifiedEnum</code> makes the enum a Rust <code>enum</code>, which you can <code>match</code>
+exhaustively and cast with <code>as</code>. In asking for it you promise that C++ only
+ever stores one of the enumerators: a Rust <code>enum</code> holding any other value is
+undefined behaviour. <code>autocxx</code> keeps the checks it can make. A value copied out
+of a map or a thrown exception is checked against the enumerators, and a map
+panics, naming the value, where it is none of them. No reference to one is
+handed out of a container, pair, map or <code>iterable!</code>, and a struct holding one
+gets no zero-filled <code>Default</code>.</p>
+<h3 id="enums-which-keep-the-checks"><a class="header" href="#enums-which-keep-the-checks">Enums which keep the checks</a></h3>
+<p>Three kinds of newtype enum keep the checks a Rust enum has:</p>
+<ul>
+<li>an enum over <code>bool</code>, which holds only <code>false</code> and <code>true</code>;</li>
+<li>an enum another <code>include_cpp!</code> block generates, taken with
+<code>extern_cpp_type!</code>, whose values are checked against its enumerators when
+copied out, unless it is a <code>BitfieldEnum</code>: this block cannot see which type
+the other one made of it, so no reference to one is handed out either;</li>
+<li>an enum over <code>wchar_t</code>, whose width and signedness differ by target, which is
+not copied out of maps or exceptions, and no reference to which is handed
+out of a container.</li>
+</ul>
+<p>A C++ variable named as an enum in the same scope is not bound: the newtype’s
+constructor holds that name in Rust.</p>
+<h3 id="upgrading-from-rust-enums"><a class="header" href="#upgrading-from-rust-enums">Upgrading from Rust enums</a></h3>
+<p>Before this version an enum was a native Rust <code>enum</code> by default. With the
+newtype:</p>
+<ul>
+<li><code>ffi::E::A</code> is a constant, not a variant, so <code>use ffi::E::*</code> no longer
+brings the enumerators into scope; name them as <code>E::A</code>.</li>
+<li>A <code>match</code> needs a wildcard arm, and an existing wildcard arm becomes
+reachable: it is where a value no enumerator names goes.</li>
+<li><code>e as i32</code> becomes <code>e.0</code>, which is the fixed-width integer, <code>bool</code> or
+character wrapper described above.</li>
+<li><code>Debug</code>, where you derive it, prints the value, as in <code>Colour(1)</code>, rather
+than an enumerator’s name.</li>
+<li>Derives which assume a Rust <code>enum</code>, such as <code>num_enum::TryFromPrimitive</code>,
+need <code>RustifiedEnum</code>; a serde derive now (de)serializes the integer rather
+than a variant name.</li>
+<li><code>Option&lt;E&gt;</code> is no longer the size of <code>E</code>: the newtype has no niche.</li>
+<li>Hashing and equality follow the integer. Ordering, where you derive it, does
+too.</li>
+</ul>
+<p>To keep a native Rust <code>enum</code> for a particular enum, name it with
+<code>enum_style!(RustifiedEnum, "E")</code>, and see <a href="#native-rust-enums">above</a> for what
+that promises.</p>
+<h3 id="a-bitfield-enum"><a class="header" href="#a-bitfield-enum">A bitfield enum</a></h3>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">enum FileFlags : int {
     READ = 1 &lt;&lt; 0,
@@ -782,7 +859,6 @@ include_cpp! {
     #include "input.h"
     safety!(unsafe_ffi)
     enum_style!(BitfieldEnum, "FileFlags")
-    generate_pod!("FileFlags")
     generate!("is_writable")
 }
 
@@ -808,9 +884,10 @@ so an impossible request comes back from <code>rustc</code> rather than from <co
 for a <code>generate_pod!</code> type or an enum, and is refused for anything else -
 everything else is an opaque type with no fields, precisely because Rust must
 not look inside it, so there would be nothing for a derive to work from.
-<code>Default</code> on an enum is refused too: nothing makes one enumerator of a C++ enum
-the default, and a derived <code>Default</code> on an enum with no variant marked
-<code>#[default]</code> does not compile.</p>
+<code>Default</code> on a native Rust enum is refused too: nothing makes one enumerator of
+a C++ enum the default, and a derived <code>Default</code> on an enum with no variant
+marked <code>#[default]</code> does not compile. A newtype enum derives <code>Default</code> already,
+as the zero of its integer, so asking for it again changes nothing.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Point {
@@ -960,8 +1037,11 @@ instantiation</a> lists, gets <code>first()</code> and
 <p>An accessor is left out, never refused, where it cannot be generated. The pair
 stays as usable as it was and its documentation says what is missing and why:</p>
 <ul>
-<li>a member which is an enum, a pointer, an array, a character type or
-<code>volatile</code> costs the pair that member’s accessor alone: <code>std::pair&lt;int, Colour&gt;</code> keeps <code>first()</code>. A typedef is seen through: a member whose type is
+<li>a member which is an enum that <a href="#enums-which-keep-the-checks">keeps the checks</a>
+(a native Rust enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from
+another block), a pointer, an array, a character type or <code>volatile</code> costs
+the pair that member’s accessor alone: <code>std::pair&lt;int, Colour&gt;</code> with a
+native Rust <code>Colour</code> keeps <code>first()</code>. A typedef is seen through: a member whose type is
 <code>using Register = volatile int;</code> is <code>volatile</code>;</li>
 <li>so does a member class nothing else in the block binds, or a class or
 instantiation the member needs in turn. Name a class in <code>generate!</code> or take
@@ -2199,7 +2279,7 @@ taking a key takes <code>&amp;K</code>, except for a <code>std::string</code> ke
 <tr><td><code>new</code></td><td><code>fn new() -&gt; UniquePtr&lt;Self&gt;</code></td><td>see <a href="#withheld-methods">Withheld methods</a></td></tr>
 <tr><td><code>len</code></td><td><code>fn len(&amp;self) -&gt; usize</code></td><td>always</td></tr>
 <tr><td><code>is_empty</code></td><td><code>fn is_empty(&amp;self) -&gt; bool</code></td><td>always</td></tr>
-<tr><td><code>get</code></td><td><code>fn get(&amp;self, key: &amp;K) -&gt; Option&lt;&amp;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is not an enum</td></tr>
+<tr><td><code>get</code></td><td><code>fn get(&amp;self, key: &amp;K) -&gt; Option&lt;&amp;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is not an enum <a href="#enum-keys-and-values">which keeps the checks</a></td></tr>
 <tr><td><code>get_copied</code></td><td><code>fn get_copied(&amp;self, key: &amp;K) -&gt; Option&lt;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is an enum</td></tr>
 <tr><td><code>get_str</code></td><td><code>fn get_str(&amp;self, key: &amp;str) -&gt; Option&lt;&amp;V&gt;</code>, the same as <code>get</code> with a <code>&amp;str</code></td><td><code>get</code> is generated and the key is <code>std::string</code></td></tr>
 <tr><td><code>index_mut</code></td><td><code>fn index_mut(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K) -&gt; Option&lt;&amp;mut V&gt;</code> for a number or <code>bool</code>, <code>Option&lt;Pin&lt;&amp;mut V&gt;&gt;</code> for a <code>std::string</code> or class</td><td>as <code>get</code></td></tr>
@@ -2218,7 +2298,7 @@ left out.</p>
 <ul>
 <li><code>get</code> finds the key with one <code>find</code> and hands out a reference to the value
 stored in the map, not a copy.</li>
-<li><code>get_copied</code> copies an enum value out of the map and checks it. See
+<li><code>get_copied</code> copies an enum value out of the map. See
 <a href="#enum-keys-and-values">Enum keys and values</a>.</li>
 <li><code>index_mut</code> hands out the stored value for changing in place. A missing key
 answers <code>None</code> and inserts nothing. It is called <code>index_mut</code> because
@@ -2292,7 +2372,7 @@ still a <code>u32</code>.</p>
 <tr><td><code>bool</code></td><td><code>bool</code></td></tr>
 <tr><td><code>float</code>, <code>double</code></td><td><code>f32</code>, <code>f64</code></td></tr>
 <tr><td><code>std::string</code></td><td><code>cxx::CxxString</code></td></tr>
-<tr><td>an enum</td><td>the Rust enum autocxx generates for it</td></tr>
+<tr><td>an enum</td><td>the type autocxx generates for it</td></tr>
 <tr><td>a class</td><td>the type autocxx generates for it</td></tr>
 </tbody>
 </table>
@@ -2323,7 +2403,8 @@ its fields as plain Rust fields.</p>
 <tbody>
 <tr><td><code>bool</code>, an integer type, <code>float</code>, <code>double</code></td><td><code>&amp;V</code></td><td><code>&amp;mut V</code></td><td>by value</td><td>yes</td></tr>
 <tr><td><code>std::string</code></td><td><code>&amp;CxxString</code></td><td><code>Pin&lt;&amp;mut CxxString&gt;</code></td><td>from any <a href="#string-keys-and-values">string form</a></td><td>yes</td></tr>
-<tr><td>an enum</td><td><code>get_copied</code> and <code>iter</code>, by value</td><td>no</td><td>by value</td><td>yes</td></tr>
+<tr><td>an enum</td><td><code>&amp;V</code>, and <code>get_copied</code>; <code>iter</code> copies it</td><td><code>&amp;mut V</code></td><td>by value</td><td>yes</td></tr>
+<tr><td>a native Rust enum, or another <a href="#enum-keys-and-values">which keeps the checks</a></td><td><code>get_copied</code> and <code>iter</code>, by value</td><td>no</td><td>by value</td><td>yes</td></tr>
 <tr><td>a class, POD or not</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>from <code>UniquePtr&lt;V&gt;</code>, for a class <a href="#inserting-class-values"><code>movable!</code></a> names</td><td>unless the class is abstract or has no destructor autocxx may call</td></tr>
 <tr><td>a map which binds</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>no</td><td>where C++ can destroy the inner map</td></tr>
 <tr><td><code>char</code>, a pointer, <code>std::vector</code>, <code>std::pair</code>, a <code>const</code> type</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
@@ -2526,12 +2607,10 @@ inside a class template of your own all leave the map holding them unbound. So
 does an inner map which does not bind itself.</p>
 <h3 id="enum-keys-and-values"><a class="header" href="#enum-keys-and-values">Enum keys and values</a></h3>
 <p>An enum key is taken as <code>&amp;Enum</code> by every method taking a key, in a <code>std::map</code>
-or a <code>std::unordered_map</code>. An enum value is never handed out by reference. A
-Rust enum may only hold one of its variants, while C++ may store any value of
-the enum’s underlying type. So <code>get</code> and <code>index_mut</code> are withheld for an enum
-mapped type. <code>get_copied</code> takes their place: C++ hands over the stored value as
-an integer and Rust matches it against the enum’s variants. Insertion takes the
-enum by value.</p>
+or a <code>std::unordered_map</code>. An enum mapped type is handed out by reference like
+any other value: <code>get</code> answers <code>&amp;V</code> and <code>index_mut</code> <code>&amp;mut V</code>. <code>get_copied</code>
+copies the value out instead, and <code>iter</code> copies an enum key or value out.
+Insertion takes the enum by value.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;map&gt;
 #include &lt;memory&gt;
@@ -2577,6 +2656,7 @@ fn main() {
     assert!(counts == vec![(Colour::Red, 4), (Colour::Blue, 1)]);
 
     let mut lockers = ffi::lockers();
+    assert!(lockers.get(&amp;c_int(1)) == Some(&amp;Colour::Green));
     assert!(lockers.get_copied(&amp;c_int(1)) == Some(Colour::Green));
     assert!(lockers.pin_mut().try_insert(&amp;c_int(2), Colour::Blue));
     let all: Vec&lt;(i32, Colour)&gt; = lockers.iter().map(|(n, colour)| (n.0, colour)).collect();
@@ -2588,19 +2668,28 @@ fn main() {
     assert_eq!(shop.iter().len(), 2);
 }
 </code></pre>
-<p><code>get_copied</code> panics if C++ stored a value which is none of the enum’s
-enumerators. So does the iterator on reaching such an entry. The message
-names the value and the enum, for example
-<code>C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators</code>.</p>
-<p>An enumerator which repeats an earlier one’s value reads back as the earlier
-one’s variant, since that is the variant the Rust enum has for the value.</p>
+<p>A value C++ stored which is none of the enum’s enumerators is handed over as
+it is.</p>
+<p>An enum which <a href="#enums-which-keep-the-checks">keeps the checks</a> -
+a native Rust enum, an enum over <code>bool</code>, or one imported from another block -
+is never handed out by reference, since its Rust type may not hold every value
+C++ may store: <code>get</code> and <code>index_mut</code> are withheld for it as a mapped type.
+<code>get_copied</code> and <code>iter</code> copy it out as an integer and match it against the
+enumerators, and panic if C++ stored a value which is none of them. The
+message names the value and the enum, for example
+<code>C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators</code>. An
+enumerator of a native Rust enum which repeats an earlier one’s value reads
+back as the earlier one’s variant, since that is the variant the Rust enum has
+for the value. An enum over <code>wchar_t</code> is not copied out, as no integer converts
+to <code>autocxx::c_wchar_t</code> on every target, so a map holding one as its mapped
+type is not bound.</p>
 <h2 id="iteration"><a class="header" href="#iteration">Iteration</a></h2>
 <p><code>iter</code> walks every entry. A <code>std::map</code> yields them in its comparator’s order.
 A <code>std::unordered_map</code> yields them in the hash table’s order, which is
 unspecified and may change when you insert.</p>
 <p>Items are <code>(&amp;K, &amp;V)</code>: references to the key and value stored in the map, with
 nothing copied. An enum key or enum value is the exception. It is copied out
-and checked as <code>get_copied</code> does, so the item is <code>(Enum, &amp;V)</code>, <code>(&amp;K, Enum)</code> or
+as <code>get_copied</code> does, so the item is <code>(Enum, &amp;V)</code>, <code>(&amp;K, Enum)</code> or
 <code>(Enum, Enum)</code>.</p>
 <p>The iterator is an <code>ExactSizeIterator</code> and a <code>FusedIterator</code>. Each call to
 <code>iter</code> makes one C++ allocation for the cursor. Items borrow the map rather
@@ -2662,7 +2751,7 @@ only for an enum mapped type.</p>
 <tr><td>An enum key of a <code>std::unordered_map</code> with an <code>operator==</code> of its own, or a <code>std::hash</code> or <code>std::equal_to</code> specialization the program declares for it</td><td>the methods taking a key</td></tr>
 <tr><td>A partial specialization of <code>std::less</code>, <code>std::hash</code> or <code>std::equal_to</code>, or one over a type autocxx cannot read</td><td>the methods taking a key, for every enum key it might apply to</td></tr>
 <tr><td>A <code>float</code>, <code>double</code>, <code>char</code>, pointer, class, <code>std::vector</code> or <code>std::pair</code> key</td><td>the methods taking a key and <code>iter</code></td></tr>
-<tr><td>An enum mapped type</td><td><code>get</code> and <code>index_mut</code>; use <code>get_copied</code></td></tr>
+<tr><td>A mapped enum which <a href="#enum-keys-and-values">keeps the checks</a></td><td><code>get</code> and <code>index_mut</code>; use <code>get_copied</code></td></tr>
 <tr><td>A class mapped type no <code>movable!</code> names</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
 <tr><td>An abstract mapped class, or one with no destructor autocxx may call</td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
 <tr><td>A mapped class taken from another block with <code>extern_cpp_type!</code></td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
@@ -2863,10 +2952,12 @@ function of the first block takes. <code>get</code>, <code>index_mut</code>, <co
 how C++ moves or destroys the class, which the importing block does not. Insert
 into maps in the block which generates the class, with its <code>movable!</code>.</p>
 <p>An enum imported this way, as the key or the mapped type, works as one the
-block generates, <code>new</code> included: the map copies it out and checks it, as
-<a href="#enum-keys-and-values">Enum keys and values</a> describes. The variants
-and the underlying type autocxx checks against come from the map’s block’s
-headers, while the Rust type is the other block’s. Both blocks must therefore
+block generates, <code>new</code> included, but keeps the checks: the map copies it out
+and checks it against its enumerators, as
+<a href="#enum-keys-and-values">Enum keys and values</a> describes, and hands out no
+reference to it. The enumerators and the underlying type autocxx checks
+against come from the map’s block’s headers, while the Rust type is the other
+block’s. Both blocks must therefore
 see the same definition of the enum, as <code>extern_cpp_type!</code> always requires of
 the type it imports.</p>
 <p><code>exclude_impls!()</code> in the second block, with no import, also links. That block
@@ -3050,7 +3141,10 @@ block. Where it is not, the items have
 container stays as usable as it was and its documentation says what is
 missing and why:</p>
 <ul>
-<li>an element which is an enum, a pointer, an array or a character type;</li>
+<li>an element which is an enum that
+<a href="#enums-which-keep-the-checks">keeps the checks</a> - a native Rust
+enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from another block - a
+pointer, an array or a character type;</li>
 <li>an element only declared by the headers, or another template argument which
 is;</li>
 <li>an element a standard container cannot hold: an abstract class, or one with
@@ -3088,8 +3182,8 @@ iterator counts down as items are taken, so <code>collect</code> allocates once.
 </tbody>
 </table>
 </div>
-<p>Size does not depend on what the element is: a <code>std::set</code> of enums has <code>len</code>
-and <code>is_empty</code> but no <code>iter</code>. Size is withheld, with a note in the container’s
+<p>Size does not depend on what the element is: a <code>std::set</code> of native Rust enums
+has <code>len</code> and <code>is_empty</code> but no <code>iter</code>. Size is withheld, with a note in the container’s
 documentation as for <code>iter</code>, where the container cannot hold its element, a
 template argument is only declared or the container’s binding already has a
 method of that name. <code>std::forward_list</code>’s documentation says why it has no
@@ -3502,7 +3596,8 @@ let raw: Vec&lt;autocxx::c_uint&gt; = ffi::codes().iter().copied().collect();</c
 it in <code>generate!</code> too to call them on an item, as the first example does.</p>
 <p>These are refused, with an error naming the directive:</p>
 <ul>
-<li>enums, whose Rust binding could not hold every value C++ may store;</li>
+<li>enums which <a href="#enums-which-keep-the-checks">keep the checks</a>,
+whose Rust type may not hold every value C++ may store;</li>
 <li>pointers, characters and anything else not listed above;</li>
 <li>an iterator which yields a value or a proxy object rather than a reference,
 as <code>std::vector&lt;bool&gt;</code>’s does;</li>
@@ -4870,7 +4965,7 @@ fn main() {
 </code></pre>
 <p>A number or an enum value is taken by value, as the Rust type <code>autocxx</code> gives
 that C++ type everywhere else: <code>int</code> is <code>autocxx::c_int</code>, <code>int32_t</code> is <code>i32</code>
-and an enum is the Rust enum <code>autocxx</code> generates for it. Registering an enum
+and an enum is the type <code>autocxx</code> generates for it. Registering an enum
 generates it, as registering a class does.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
@@ -4941,9 +5036,12 @@ not UTF-8, where <code>to_string_lossy()</code> still reads them.</li>
 <li>Two spellings of one C++ type, <code>int</code> and <code>int32_t</code> say, each keep the value,
 as the Rust type of that spelling: <code>take_as::&lt;autocxx::c_int&gt;()</code> and
 <code>take_as::&lt;i32&gt;()</code> both give it.</li>
-<li>A thrown enum value which is none of the enum’s enumerators has no Rust enum
-value to stand for it, so it is not handed over: <code>is</code> answers <code>false</code> and
-<code>take_as</code> answers <code>None</code>.</li>
+<li>A thrown enum value which is none of the enum’s enumerators is handed over as
+it is. An enum which
+<a href="#enums-which-keep-the-checks">keeps the checks</a> is the
+exception: a native Rust enum or one over <code>bool</code> has no value to stand for
+it, so <code>is</code> answers <code>false</code> and <code>take_as</code> answers <code>None</code>, and an enum over
+<code>wchar_t</code> cannot be registered.</li>
 </ul>
 <p>References, pointers other than <code>const char*</code> and <code>char*</code>, arrays, <code>void</code>,
 wide and Unicode strings and characters, <code>std::string_view</code>, <code>long double</code> and
@@ -5304,8 +5402,9 @@ the type a call into C++ would give that C++ type: <code>bool</code>, the fixed-
 integers, floating point, the C integer types as <code>autocxx::c_int</code> and its kin,
 a <code>const</code> reference to one of those scalars or to a class these bindings
 include as <code>&amp;T</code>, a <code>const std::string&amp;</code> as <code>&amp;CxxString</code> and a raw pointer as a
-raw pointer. The
-closure returns nothing or one of the scalars.</p>
+raw pointer. An enum arrives as its newtype, by value or as <code>&amp;E</code> for a <code>const</code>
+reference, whatever value C++ passes. The closure returns nothing, one of the
+scalars or an enum.</p>
 <p>C++ owns the closure once it has it. It may copy the <code>std::function</code>, call
 the copies from several threads at once and destroy the last copy on any
 thread at any time. That is why the closure must be <code>Sync</code>, as concurrent
@@ -5327,8 +5426,10 @@ is that thread’s, which may already be gone while the thread or the process
 is shutting down.</p>
 <p>Not supported yet, and refused with a note saying which part is the problem:</p>
 <ul>
-<li>enums, by value or by reference: C++ may hold a value in one which is none
-of its enumerators, which the Rust enum cannot represent;</li>
+<li>an enum which <a href="#enums-which-keep-the-checks">keeps the checks</a> -
+a native Rust enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from
+another block - by value or by reference: C++ may hold a value in one which
+is none of its enumerators, which its Rust type cannot represent;</li>
 <li><code>char16_t</code>, <code>char32_t</code> and <code>wchar_t</code>, by value or by reference;</li>
 <li>signatures taking a class by value, a non-<code>const</code> reference, an rvalue
 reference, another <code>std::function</code> or a class template specialization such
@@ -5617,9 +5718,10 @@ as it would be otherwise, and
 reach for when synchronization is what you want.</p>
 <p>The handle appears only where the pointee is of built-in type, because that is
 where Rust is the side reading it. <code>read</code> is a <code>read_volatile</code>, which needs a
-<code>Copy</code> type: a class is not, and neither is a C++ enumeration, whose generated
-Rust counterpart does not implement <code>Copy</code>. (A <code>volatile</code> enumeration <em>member</em>
-is bound, because there C++ does the copying.) A pointer-valued pointee is left
+<code>Copy</code> type: a class is not, and a native Rust enum for a C++ enumeration is
+not either, so an enumeration pointee is left out whatever its style. (A
+<code>volatile</code> enumeration <em>member</em> is bound, because there C++ does the
+copying.) A pointer-valued pointee is left
 out for a second reason - a qualifier written on a pointer binds to the
 declarator rather than reading left to right, so <code>T* const volatile</code> is not
 <code>const volatile T*</code>, and the generated C++ cannot name it by putting the

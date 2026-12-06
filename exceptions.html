@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
+            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -932,7 +932,7 @@ fn main() {
 </code></pre>
 <p>A number or an enum value is taken by value, as the Rust type <code>autocxx</code> gives
 that C++ type everywhere else: <code>int</code> is <code>autocxx::c_int</code>, <code>int32_t</code> is <code>i32</code>
-and an enum is the Rust enum <code>autocxx</code> generates for it. Registering an enum
+and an enum is the type <code>autocxx</code> generates for it. Registering an enum
 generates it, as registering a class does.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">
@@ -1003,9 +1003,12 @@ not UTF-8, where <code>to_string_lossy()</code> still reads them.</li>
 <li>Two spellings of one C++ type, <code>int</code> and <code>int32_t</code> say, each keep the value,
 as the Rust type of that spelling: <code>take_as::&lt;autocxx::c_int&gt;()</code> and
 <code>take_as::&lt;i32&gt;()</code> both give it.</li>
-<li>A thrown enum value which is none of the enum’s enumerators has no Rust enum
-value to stand for it, so it is not handed over: <code>is</code> answers <code>false</code> and
-<code>take_as</code> answers <code>None</code>.</li>
+<li>A thrown enum value which is none of the enum’s enumerators is handed over as
+it is. An enum which
+<a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a> is the
+exception: a native Rust enum or one over <code>bool</code> has no value to stand for
+it, so <code>is</code> answers <code>false</code> and <code>take_as</code> answers <code>None</code>, and an enum over
+<code>wchar_t</code> cannot be registered.</li>
 </ul>
 <p>References, pointers other than <code>const char*</code> and <code>char*</code>, arrays, <code>void</code>,
 wide and Unicode strings and characters, <code>std::string_view</code>, <code>long double</code> and

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
+            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -338,7 +338,10 @@ block. Where it is not, the items have
 container stays as usable as it was and its documentation says what is
 missing and why:</p>
 <ul>
-<li>an element which is an enum, a pointer, an array or a character type;</li>
+<li>an element which is an enum that
+<a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a> - a native Rust
+enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from another block - a
+pointer, an array or a character type;</li>
 <li>an element only declared by the headers, or another template argument which
 is;</li>
 <li>an element a standard container cannot hold: an abstract class, or one with
@@ -376,8 +379,8 @@ iterator counts down as items are taken, so <code>collect</code> allocates once.
 </tbody>
 </table>
 </div>
-<p>Size does not depend on what the element is: a <code>std::set</code> of enums has <code>len</code>
-and <code>is_empty</code> but no <code>iter</code>. Size is withheld, with a note in the container’s
+<p>Size does not depend on what the element is: a <code>std::set</code> of native Rust enums
+has <code>len</code> and <code>is_empty</code> but no <code>iter</code>. Size is withheld, with a note in the container’s
 documentation as for <code>iter</code>, where the container cannot hold its element, a
 template argument is only declared or the container’s binding already has a
 method of that name. <code>std::forward_list</code>’s documentation says why it has no
@@ -790,7 +793,8 @@ let raw: Vec&lt;autocxx::c_uint&gt; = ffi::codes().iter().copied().collect();</c
 it in <code>generate!</code> too to call them on an item, as the first example does.</p>
 <p>These are refused, with an error naming the directive:</p>
 <ul>
-<li>enums, whose Rust binding could not hold every value C++ may store;</li>
+<li>enums which <a href="cpp_types.html#enums-which-keep-the-checks">keep the checks</a>,
+whose Rust type may not hold every value C++ may store;</li>
 <li>pointers, characters and anything else not listed above;</li>
 <li>an iterator which yields a value or a proxy object rather than a reference,
 as <code>std::vector&lt;bool&gt;</code>’s does;</li>

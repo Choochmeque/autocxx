@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
+            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -347,7 +347,7 @@ taking a key takes <code>&amp;K</code>, except for a <code>std::string</code> ke
 <tr><td><code>new</code></td><td><code>fn new() -&gt; UniquePtr&lt;Self&gt;</code></td><td>see <a href="#withheld-methods">Withheld methods</a></td></tr>
 <tr><td><code>len</code></td><td><code>fn len(&amp;self) -&gt; usize</code></td><td>always</td></tr>
 <tr><td><code>is_empty</code></td><td><code>fn is_empty(&amp;self) -&gt; bool</code></td><td>always</td></tr>
-<tr><td><code>get</code></td><td><code>fn get(&amp;self, key: &amp;K) -&gt; Option&lt;&amp;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is not an enum</td></tr>
+<tr><td><code>get</code></td><td><code>fn get(&amp;self, key: &amp;K) -&gt; Option&lt;&amp;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is not an enum <a href="#enum-keys-and-values">which keeps the checks</a></td></tr>
 <tr><td><code>get_copied</code></td><td><code>fn get_copied(&amp;self, key: &amp;K) -&gt; Option&lt;V&gt;</code></td><td>the methods taking a key are generated and <code>V</code> is an enum</td></tr>
 <tr><td><code>get_str</code></td><td><code>fn get_str(&amp;self, key: &amp;str) -&gt; Option&lt;&amp;V&gt;</code>, the same as <code>get</code> with a <code>&amp;str</code></td><td><code>get</code> is generated and the key is <code>std::string</code></td></tr>
 <tr><td><code>index_mut</code></td><td><code>fn index_mut(self: Pin&lt;&amp;mut Self&gt;, key: &amp;K) -&gt; Option&lt;&amp;mut V&gt;</code> for a number or <code>bool</code>, <code>Option&lt;Pin&lt;&amp;mut V&gt;&gt;</code> for a <code>std::string</code> or class</td><td>as <code>get</code></td></tr>
@@ -366,7 +366,7 @@ left out.</p>
 <ul>
 <li><code>get</code> finds the key with one <code>find</code> and hands out a reference to the value
 stored in the map, not a copy.</li>
-<li><code>get_copied</code> copies an enum value out of the map and checks it. See
+<li><code>get_copied</code> copies an enum value out of the map. See
 <a href="#enum-keys-and-values">Enum keys and values</a>.</li>
 <li><code>index_mut</code> hands out the stored value for changing in place. A missing key
 answers <code>None</code> and inserts nothing. It is called <code>index_mut</code> because
@@ -440,7 +440,7 @@ still a <code>u32</code>.</p>
 <tr><td><code>bool</code></td><td><code>bool</code></td></tr>
 <tr><td><code>float</code>, <code>double</code></td><td><code>f32</code>, <code>f64</code></td></tr>
 <tr><td><code>std::string</code></td><td><code>cxx::CxxString</code></td></tr>
-<tr><td>an enum</td><td>the Rust enum autocxx generates for it</td></tr>
+<tr><td>an enum</td><td>the type autocxx generates for it</td></tr>
 <tr><td>a class</td><td>the type autocxx generates for it</td></tr>
 </tbody>
 </table>
@@ -471,7 +471,8 @@ its fields as plain Rust fields.</p>
 <tbody>
 <tr><td><code>bool</code>, an integer type, <code>float</code>, <code>double</code></td><td><code>&amp;V</code></td><td><code>&amp;mut V</code></td><td>by value</td><td>yes</td></tr>
 <tr><td><code>std::string</code></td><td><code>&amp;CxxString</code></td><td><code>Pin&lt;&amp;mut CxxString&gt;</code></td><td>from any <a href="#string-keys-and-values">string form</a></td><td>yes</td></tr>
-<tr><td>an enum</td><td><code>get_copied</code> and <code>iter</code>, by value</td><td>no</td><td>by value</td><td>yes</td></tr>
+<tr><td>an enum</td><td><code>&amp;V</code>, and <code>get_copied</code>; <code>iter</code> copies it</td><td><code>&amp;mut V</code></td><td>by value</td><td>yes</td></tr>
+<tr><td>a native Rust enum, or another <a href="#enum-keys-and-values">which keeps the checks</a></td><td><code>get_copied</code> and <code>iter</code>, by value</td><td>no</td><td>by value</td><td>yes</td></tr>
 <tr><td>a class, POD or not</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>from <code>UniquePtr&lt;V&gt;</code>, for a class <a href="#inserting-class-values"><code>movable!</code></a> names</td><td>unless the class is abstract or has no destructor autocxx may call</td></tr>
 <tr><td>a map which binds</td><td><code>&amp;V</code></td><td><code>Pin&lt;&amp;mut V&gt;</code></td><td>no</td><td>where C++ can destroy the inner map</td></tr>
 <tr><td><code>char</code>, a pointer, <code>std::vector</code>, <code>std::pair</code>, a <code>const</code> type</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
@@ -674,12 +675,10 @@ inside a class template of your own all leave the map holding them unbound. So
 does an inner map which does not bind itself.</p>
 <h3 id="enum-keys-and-values"><a class="header" href="#enum-keys-and-values">Enum keys and values</a></h3>
 <p>An enum key is taken as <code>&amp;Enum</code> by every method taking a key, in a <code>std::map</code>
-or a <code>std::unordered_map</code>. An enum value is never handed out by reference. A
-Rust enum may only hold one of its variants, while C++ may store any value of
-the enum’s underlying type. So <code>get</code> and <code>index_mut</code> are withheld for an enum
-mapped type. <code>get_copied</code> takes their place: C++ hands over the stored value as
-an integer and Rust matches it against the enum’s variants. Insertion takes the
-enum by value.</p>
+or a <code>std::unordered_map</code>. An enum mapped type is handed out by reference like
+any other value: <code>get</code> answers <code>&amp;V</code> and <code>index_mut</code> <code>&amp;mut V</code>. <code>get_copied</code>
+copies the value out instead, and <code>iter</code> copies an enum key or value out.
+Insertion takes the enum by value.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;map&gt;
 #include &lt;memory&gt;
@@ -725,6 +724,7 @@ fn main() {
     assert!(counts == vec![(Colour::Red, 4), (Colour::Blue, 1)]);
 
     let mut lockers = ffi::lockers();
+    assert!(lockers.get(&amp;c_int(1)) == Some(&amp;Colour::Green));
     assert!(lockers.get_copied(&amp;c_int(1)) == Some(Colour::Green));
     assert!(lockers.pin_mut().try_insert(&amp;c_int(2), Colour::Blue));
     let all: Vec&lt;(i32, Colour)&gt; = lockers.iter().map(|(n, colour)| (n.0, colour)).collect();
@@ -736,19 +736,28 @@ fn main() {
     assert_eq!(shop.iter().len(), 2);
 }
 </code></pre>
-<p><code>get_copied</code> panics if C++ stored a value which is none of the enum’s
-enumerators. So does the iterator on reaching such an entry. The message
-names the value and the enum, for example
-<code>C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators</code>.</p>
-<p>An enumerator which repeats an earlier one’s value reads back as the earlier
-one’s variant, since that is the variant the Rust enum has for the value.</p>
+<p>A value C++ stored which is none of the enum’s enumerators is handed over as
+it is.</p>
+<p>An enum which <a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a> -
+a native Rust enum, an enum over <code>bool</code>, or one imported from another block -
+is never handed out by reference, since its Rust type may not hold every value
+C++ may store: <code>get</code> and <code>index_mut</code> are withheld for it as a mapped type.
+<code>get_copied</code> and <code>iter</code> copy it out as an integer and match it against the
+enumerators, and panic if C++ stored a value which is none of them. The
+message names the value and the enum, for example
+<code>C++ stored 7 in a `Outer::Kind`, which is not one of its enumerators</code>. An
+enumerator of a native Rust enum which repeats an earlier one’s value reads
+back as the earlier one’s variant, since that is the variant the Rust enum has
+for the value. An enum over <code>wchar_t</code> is not copied out, as no integer converts
+to <code>autocxx::c_wchar_t</code> on every target, so a map holding one as its mapped
+type is not bound.</p>
 <h2 id="iteration"><a class="header" href="#iteration">Iteration</a></h2>
 <p><code>iter</code> walks every entry. A <code>std::map</code> yields them in its comparator’s order.
 A <code>std::unordered_map</code> yields them in the hash table’s order, which is
 unspecified and may change when you insert.</p>
 <p>Items are <code>(&amp;K, &amp;V)</code>: references to the key and value stored in the map, with
 nothing copied. An enum key or enum value is the exception. It is copied out
-and checked as <code>get_copied</code> does, so the item is <code>(Enum, &amp;V)</code>, <code>(&amp;K, Enum)</code> or
+as <code>get_copied</code> does, so the item is <code>(Enum, &amp;V)</code>, <code>(&amp;K, Enum)</code> or
 <code>(Enum, Enum)</code>.</p>
 <p>The iterator is an <code>ExactSizeIterator</code> and a <code>FusedIterator</code>. Each call to
 <code>iter</code> makes one C++ allocation for the cursor. Items borrow the map rather
@@ -810,7 +819,7 @@ only for an enum mapped type.</p>
 <tr><td>An enum key of a <code>std::unordered_map</code> with an <code>operator==</code> of its own, or a <code>std::hash</code> or <code>std::equal_to</code> specialization the program declares for it</td><td>the methods taking a key</td></tr>
 <tr><td>A partial specialization of <code>std::less</code>, <code>std::hash</code> or <code>std::equal_to</code>, or one over a type autocxx cannot read</td><td>the methods taking a key, for every enum key it might apply to</td></tr>
 <tr><td>A <code>float</code>, <code>double</code>, <code>char</code>, pointer, class, <code>std::vector</code> or <code>std::pair</code> key</td><td>the methods taking a key and <code>iter</code></td></tr>
-<tr><td>An enum mapped type</td><td><code>get</code> and <code>index_mut</code>; use <code>get_copied</code></td></tr>
+<tr><td>A mapped enum which <a href="#enum-keys-and-values">keeps the checks</a></td><td><code>get</code> and <code>index_mut</code>; use <code>get_copied</code></td></tr>
 <tr><td>A class mapped type no <code>movable!</code> names</td><td><code>try_insert</code> and <code>insert_or_assign</code></td></tr>
 <tr><td>An abstract mapped class, or one with no destructor autocxx may call</td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
 <tr><td>A mapped class taken from another block with <code>extern_cpp_type!</code></td><td><code>try_insert</code>, <code>insert_or_assign</code> and <code>erase</code></td></tr>
@@ -1011,10 +1020,12 @@ function of the first block takes. <code>get</code>, <code>index_mut</code>, <co
 how C++ moves or destroys the class, which the importing block does not. Insert
 into maps in the block which generates the class, with its <code>movable!</code>.</p>
 <p>An enum imported this way, as the key or the mapped type, works as one the
-block generates, <code>new</code> included: the map copies it out and checks it, as
-<a href="#enum-keys-and-values">Enum keys and values</a> describes. The variants
-and the underlying type autocxx checks against come from the map’s block’s
-headers, while the Rust type is the other block’s. Both blocks must therefore
+block generates, <code>new</code> included, but keeps the checks: the map copies it out
+and checks it against its enumerators, as
+<a href="#enum-keys-and-values">Enum keys and values</a> describes, and hands out no
+reference to it. The enumerators and the underlying type autocxx checks
+against come from the map’s block’s headers, while the Rust type is the other
+block’s. Both blocks must therefore
 see the same definition of the enum, as <code>extern_cpp_type!</code> always requires of
 the type it imports.</p>
 <p><code>exclude_impls!()</code> in the second block, with no import, also links. That block

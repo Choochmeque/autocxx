@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
+            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -312,59 +312,136 @@ either.</li>
 </ul>
 <p>Neither check looks at where the fields of a class are, only at the whole.</p>
 <h2 id="enums"><a class="header" href="#enums">Enums</a></h2>
-<p>A C++ <code>enum</code> becomes a native Rust <code>enum</code> by default. That’s the right shape
-for an enumeration whose values are a closed set - a colour, a state, an error
-code - and it lets you <code>match</code> on it exhaustively.</p>
-<p>It is the wrong shape for a flag enum. Writing <code>FLAG_A | FLAG_B</code> in C++ gives
-you an <code>int</code> - the operands are promoted, unless the enum has an overloaded
-<code>operator|</code> - but converting that back to the enum type is ordinary, deliberate
-C++, and the result is a perfectly good enum object. A C++ enum object may hold
-values no enumerator names: for an enum with a fixed underlying type, such as
-<code>enum Flags : int</code>, every value that type can represent; for one without, every
-value in the bit range its enumerators span. A Rust <code>enum</code> may not - a value
-which is none of its variants is instant undefined behaviour - so the
-combination has no representation at all.</p>
-<p>Use <a href="https://docs.rs/autocxx/latest/autocxx/macro.enum_style.html"><code>enum_style!</code></a>
-to pick a different representation for particular enums:</p>
+<p>A C++ enum object may hold values no enumerator names - <code>FLAG_A | FLAG_B</code>
+converted back to the enum type is ordinary C++ - so <code>autocxx</code> binds an enum
+as a newtype over its underlying type, with an associated constant per
+enumerator:</p>
+<pre><code class="language-rust ignore">// enum class Colour : int { Red, Green };
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Colour(pub i32);
+impl Colour {
+    pub const Red: Colour = Colour(0);
+    pub const Green: Colour = Colour(1);
+}</code></pre>
+<p>What you get:</p>
+<ul>
+<li>
+<p><code>ffi::Colour::Red</code> is a constant, not a variant. Constants compare with <code>==</code>
+and work as patterns, so a <code>match</code> works as long as it has a wildcard arm,
+which is reached by any value that is none of the enumerators:</p>
+<pre><code class="language-rust ignore">match colour {
+    ffi::Colour::Red =&gt; "red",
+    ffi::Colour::Green =&gt; "green",
+    _ =&gt; "something else",
+}</code></pre>
+</li>
+<li>
+<p><code>.0</code> is the value as the fixed-width integer of the underlying type’s width
+and signedness as the C++ compiler sees it: <code>i32</code> for <code>enum E : int</code>, <code>u8</code>
+for <code>enum E : unsigned char</code>. An enum over <code>bool</code> holds a <code>bool</code>, and one
+over <code>char16_t</code>, <code>char32_t</code>, <code>char8_t</code> or <code>wchar_t</code> holds <code>autocxx</code>’s
+wrapper of that type, such as <code>autocxx::c_char16_t</code>. An enum with no fixed
+underlying type gets whatever type the compiler picks, which differs between
+targets: MSVC picks <code>int</code>, while gcc and clang pick <code>unsigned int</code> for one
+whose enumerators are all non-negative. Name the underlying type in C++ if
+you intend to write <code>.0</code>’s type down.</p>
+</li>
+<li>
+<p><code>ffi::Colour(7)</code> builds any value. C++ can hold every value of the underlying
+type in an enum with a fixed underlying type, which every <code>enum class</code> has.
+An enum without one holds only the values in the bit range its enumerators
+span, and passing it any other value is undefined behaviour in C++: that is
+yours to avoid.</p>
+</li>
+<li>
+<p>The enum is <code>Copy</code>, <code>Clone</code>, <code>PartialEq</code>, <code>Eq</code>, <code>Hash</code> and <code>Default</code> (the
+zero of its integer). <a href="#extra-derives"><code>derive!</code></a> adds more.</p>
+</li>
+<li>
+<p>It passes by value, is a field of a <code>generate_pod!</code> struct, a <code>std::array</code>
+element and the type of a variable. Containers, pairs, maps and <code>iterable!</code>
+hand out references to it like any other type held by value, and a value
+copied out of a map or a thrown exception is handed over as it is.</p>
+</li>
+<li>
+<p>The enumerators of an anonymous enum are constants of its integer type. One
+declared inside a class is named after the class: <code>LOW</code> in <code>struct A { enum { LOW }; }</code> is <code>ffi::A_LOW</code>.</p>
+</li>
+<li>
+<p>The type is generated in your crate, so you can give it methods and traits of
+your own with an <code>impl ffi::Colour</code> block.</p>
+</li>
+</ul>
+<p><a href="https://docs.rs/autocxx/latest/autocxx/macro.enum_style.html"><code>enum_style!</code></a>
+picks another representation for particular enums:</p>
 <div class="table-wrapper">
 <table>
 <thead>
 <tr><th>Style</th><th>What you get</th><th>Good for</th></tr>
 </thead>
 <tbody>
-<tr><td><code>RustifiedEnum</code></td><td>A native Rust <code>enum</code>. This is the default.</td><td>Closed sets of values</td></tr>
+<tr><td><code>NewtypeEnum</code></td><td>The newtype above. This is the default, so naming it changes nothing.</td><td>Values which may be arbitrary integers</td></tr>
+<tr><td><code>BitfieldEnum</code></td><td>The same newtype, plus `</td><td><code>, </code>&amp;<code>, </code></td></tr>
+<tr><td><code>RustifiedEnum</code></td><td>A native Rust <code>enum</code></td><td>Closed sets of values</td></tr>
 <tr><td><code>RustifiedNonExhaustiveEnum</code></td><td>The same, marked <code>#[non_exhaustive]</code>, so your <code>match</code>es need a catch-all arm</td><td>Closed sets which C++ may extend later</td></tr>
-<tr><td><code>NewtypeEnum</code></td><td>An integer newtype whose enumerators are associated constants</td><td>Values which may be arbitrary integers</td></tr>
-<tr><td><code>BitfieldEnum</code></td><td>The same newtype, plus <code>&amp;</code>, `</td><td><code>, </code>^<code>and</code>!`</td></tr>
 </tbody>
 </table>
 </div>
-<p>The integer the two newtype styles wrap is the enum’s underlying type as the
-C++ compiler sees it, so <code>flags.0</code> is a <code>c_int</code> for <code>enum Flags : int</code> and a
-<code>c_uint</code> for <code>enum Flags : unsigned</code>. An unscoped enum with no fixed underlying
-type has no portable answer: the compiler picks, and it may pick differently
-from one target or set of flags to the next. On the targets autocxx tests, MSVC
-gives it <code>int</code>, while gcc and clang give one whose enumerators are all
-non-negative <code>unsigned int</code>. Name the underlying type in C++ if you intend to
-write <code>.0</code>’s type down.</p>
 <p>The directive takes the style first, then any number of enum names, and may be
 repeated to give different styles to different enums:</p>
 <pre><code class="language-rust ignore">enum_style!(BitfieldEnum, "FileFlags", "WindowFlags")
-enum_style!(RustifiedNonExhaustiveEnum, "ErrorCode")</code></pre>
+enum_style!(RustifiedEnum, "ErrorCode")</code></pre>
 <p>Name each enum exactly as you would in <code>generate!</code> - so a namespaced enum is
 <code>ns::Thing</code>, and an enum nested inside a class is <code>Outer_Inner</code>, because that
 is the name <code>bindgen</code> gives it. Asking for two different styles for the same
 enum is an error, as is anything that isn’t a plain name.</p>
-<h3 id="newtypeenum-and-bitfieldenum-need-generate_pod"><a class="header" href="#newtypeenum-and-bitfieldenum-need-generate_pod"><code>NewtypeEnum</code> and <code>BitfieldEnum</code> need <code>generate_pod!</code></a></h3>
-<p>These two styles reach Rust as a <code>struct</code>, not an <code>enum</code>, and their
-enumerators are associated constants on it. <code>autocxx</code> only re-exports the
-generated type - constants and all - for types it holds by value, so those two
-styles have to be asked for with
-<a href="https://docs.rs/autocxx/latest/autocxx/macro.generate_pod.html"><code>generate_pod!</code></a>.
-A plain <a href="https://docs.rs/autocxx/latest/autocxx/macro.generate.html"><code>generate!</code></a>
-gives you an opaque type with no constants on it, which is unlikely to be what
-you wanted. The two rustified styles work with either, since a Rust <code>enum</code> is
-POD regardless.</p>
+<h3 id="native-rust-enums"><a class="header" href="#native-rust-enums">Native Rust enums</a></h3>
+<p><code>RustifiedEnum</code> makes the enum a Rust <code>enum</code>, which you can <code>match</code>
+exhaustively and cast with <code>as</code>. In asking for it you promise that C++ only
+ever stores one of the enumerators: a Rust <code>enum</code> holding any other value is
+undefined behaviour. <code>autocxx</code> keeps the checks it can make. A value copied out
+of a map or a thrown exception is checked against the enumerators, and a map
+panics, naming the value, where it is none of them. No reference to one is
+handed out of a container, pair, map or <code>iterable!</code>, and a struct holding one
+gets no zero-filled <code>Default</code>.</p>
+<h3 id="enums-which-keep-the-checks"><a class="header" href="#enums-which-keep-the-checks">Enums which keep the checks</a></h3>
+<p>Three kinds of newtype enum keep the checks a Rust enum has:</p>
+<ul>
+<li>an enum over <code>bool</code>, which holds only <code>false</code> and <code>true</code>;</li>
+<li>an enum another <code>include_cpp!</code> block generates, taken with
+<code>extern_cpp_type!</code>, whose values are checked against its enumerators when
+copied out, unless it is a <code>BitfieldEnum</code>: this block cannot see which type
+the other one made of it, so no reference to one is handed out either;</li>
+<li>an enum over <code>wchar_t</code>, whose width and signedness differ by target, which is
+not copied out of maps or exceptions, and no reference to which is handed
+out of a container.</li>
+</ul>
+<p>A C++ variable named as an enum in the same scope is not bound: the newtype’s
+constructor holds that name in Rust.</p>
+<h3 id="upgrading-from-rust-enums"><a class="header" href="#upgrading-from-rust-enums">Upgrading from Rust enums</a></h3>
+<p>Before this version an enum was a native Rust <code>enum</code> by default. With the
+newtype:</p>
+<ul>
+<li><code>ffi::E::A</code> is a constant, not a variant, so <code>use ffi::E::*</code> no longer
+brings the enumerators into scope; name them as <code>E::A</code>.</li>
+<li>A <code>match</code> needs a wildcard arm, and an existing wildcard arm becomes
+reachable: it is where a value no enumerator names goes.</li>
+<li><code>e as i32</code> becomes <code>e.0</code>, which is the fixed-width integer, <code>bool</code> or
+character wrapper described above.</li>
+<li><code>Debug</code>, where you derive it, prints the value, as in <code>Colour(1)</code>, rather
+than an enumerator’s name.</li>
+<li>Derives which assume a Rust <code>enum</code>, such as <code>num_enum::TryFromPrimitive</code>,
+need <code>RustifiedEnum</code>; a serde derive now (de)serializes the integer rather
+than a variant name.</li>
+<li><code>Option&lt;E&gt;</code> is no longer the size of <code>E</code>: the newtype has no niche.</li>
+<li>Hashing and equality follow the integer. Ordering, where you derive it, does
+too.</li>
+</ul>
+<p>To keep a native Rust <code>enum</code> for a particular enum, name it with
+<code>enum_style!(RustifiedEnum, "E")</code>, and see <a href="#native-rust-enums">above</a> for what
+that promises.</p>
+<h3 id="a-bitfield-enum"><a class="header" href="#a-bitfield-enum">A bitfield enum</a></h3>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">enum FileFlags : int {
     READ = 1 &lt;&lt; 0,
@@ -382,7 +459,6 @@ include_cpp! {
     #include "input.h"
     safety!(unsafe_ffi)
     enum_style!(BitfieldEnum, "FileFlags")
-    generate_pod!("FileFlags")
     generate!("is_writable")
 }
 
@@ -408,9 +484,10 @@ so an impossible request comes back from <code>rustc</code> rather than from <co
 for a <code>generate_pod!</code> type or an enum, and is refused for anything else -
 everything else is an opaque type with no fields, precisely because Rust must
 not look inside it, so there would be nothing for a derive to work from.
-<code>Default</code> on an enum is refused too: nothing makes one enumerator of a C++ enum
-the default, and a derived <code>Default</code> on an enum with no variant marked
-<code>#[default]</code> does not compile.</p>
+<code>Default</code> on a native Rust enum is refused too: nothing makes one enumerator of
+a C++ enum the default, and a derived <code>Default</code> on an enum with no variant
+marked <code>#[default]</code> does not compile. A newtype enum derives <code>Default</code> already,
+as the zero of its integer, so asking for it again changes nothing.</p>
 <p><em>C++ header:</em></p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
 struct Point {
@@ -560,8 +637,11 @@ instantiation</a> lists, gets <code>first()</code> and
 <p>An accessor is left out, never refused, where it cannot be generated. The pair
 stays as usable as it was and its documentation says what is missing and why:</p>
 <ul>
-<li>a member which is an enum, a pointer, an array, a character type or
-<code>volatile</code> costs the pair that member’s accessor alone: <code>std::pair&lt;int, Colour&gt;</code> keeps <code>first()</code>. A typedef is seen through: a member whose type is
+<li>a member which is an enum that <a href="#enums-which-keep-the-checks">keeps the checks</a>
+(a native Rust enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from
+another block), a pointer, an array, a character type or <code>volatile</code> costs
+the pair that member’s accessor alone: <code>std::pair&lt;int, Colour&gt;</code> with a
+native Rust <code>Colour</code> keeps <code>first()</code>. A typedef is seen through: a member whose type is
 <code>using Register = volatile int;</code> is <code>volatile</code>;</li>
 <li>so does a member class nothing else in the block binds, or a class or
 instantiation the member needs in turn. Name a class in <code>generate!</code> or take

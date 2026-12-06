@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
+            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -372,9 +372,10 @@ as it would be otherwise, and
 reach for when synchronization is what you want.</p>
 <p>The handle appears only where the pointee is of built-in type, because that is
 where Rust is the side reading it. <code>read</code> is a <code>read_volatile</code>, which needs a
-<code>Copy</code> type: a class is not, and neither is a C++ enumeration, whose generated
-Rust counterpart does not implement <code>Copy</code>. (A <code>volatile</code> enumeration <em>member</em>
-is bound, because there C++ does the copying.) A pointer-valued pointee is left
+<code>Copy</code> type: a class is not, and a native Rust enum for a C++ enumeration is
+not either, so an enumeration pointee is left out whatever its style. (A
+<code>volatile</code> enumeration <em>member</em> is bound, because there C++ does the
+copying.) A pointer-valued pointee is left
 out for a second reason - a qualifier written on a pointer binds to the
 declarator rather than reading left to right, so <code>T* const volatile</code> is not
 <code>const volatile T*</code>, and the generated C++ cannot name it by putting the

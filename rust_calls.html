@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-3508ef6c.js";
+            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -403,8 +403,9 @@ the type a call into C++ would give that C++ type: <code>bool</code>, the fixed-
 integers, floating point, the C integer types as <code>autocxx::c_int</code> and its kin,
 a <code>const</code> reference to one of those scalars or to a class these bindings
 include as <code>&amp;T</code>, a <code>const std::string&amp;</code> as <code>&amp;CxxString</code> and a raw pointer as a
-raw pointer. The
-closure returns nothing or one of the scalars.</p>
+raw pointer. An enum arrives as its newtype, by value or as <code>&amp;E</code> for a <code>const</code>
+reference, whatever value C++ passes. The closure returns nothing, one of the
+scalars or an enum.</p>
 <p>C++ owns the closure once it has it. It may copy the <code>std::function</code>, call
 the copies from several threads at once and destroy the last copy on any
 thread at any time. That is why the closure must be <code>Sync</code>, as concurrent
@@ -426,8 +427,10 @@ is that thread’s, which may already be gone while the thread or the process
 is shutting down.</p>
 <p>Not supported yet, and refused with a note saying which part is the problem:</p>
 <ul>
-<li>enums, by value or by reference: C++ may hold a value in one which is none
-of its enumerators, which the Rust enum cannot represent;</li>
+<li>an enum which <a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a> -
+a native Rust enum, one over <code>bool</code> or <code>wchar_t</code>, or one imported from
+another block - by value or by reference: C++ may hold a value in one which
+is none of its enumerators, which its Rust type cannot represent;</li>
 <li><code>char16_t</code>, <code>char32_t</code> and <code>wchar_t</code>, by value or by reference;</li>
 <li>signatures taking a class by value, a non-<code>const</code> reference, an rvalue
 reference, another <code>std::function</code> or a class template specialization such
