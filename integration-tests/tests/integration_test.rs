@@ -877,6 +877,40 @@ fn test_cycle_string_by_mut_ref() {
     run_test(cxx, hdr, rs, generate, &[]);
 }
 
+/// `std::basic_string<char>` spelled out is `std::string`, by value, in a
+/// `std::unique_ptr` and by reference.
+#[test]
+fn test_basic_string_of_char_is_std_string() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <memory>
+        #include <string>
+        inline std::basic_string<char> give_str() { return \"Bob\"; }
+        inline std::unique_ptr<std::basic_string<char>> give_owned() {
+            return std::make_unique<std::basic_string<char>>(\"Alice\");
+        }
+        inline uint32_t take_str(const std::basic_string<char>& a) {
+            return static_cast<uint32_t>(a.length());
+        }
+        inline void append(std::basic_string<char>& a) { a += \"!\"; }
+    "};
+    let rs = quote! {
+        let mut s = ffi::give_str();
+        assert_eq!(ffi::take_str(s.as_ref().unwrap()), 3);
+        ffi::append(s.pin_mut());
+        assert_eq!(s.to_str().unwrap(), "Bob!");
+        let owned: cxx::UniquePtr<cxx::CxxString> = ffi::give_owned();
+        assert_eq!(ffi::take_str(&owned), 5);
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &["give_str", "give_owned", "take_str", "append"],
+        &[],
+    );
+}
+
 #[test]
 fn test_give_pod_by_value() {
     let cxx = indoc! {"
@@ -44514,11 +44548,12 @@ fn test_alias_template_naming_its_own_specialization_binds() {
 }
 
 /// Through such an alias template, `std::string` is the
-/// `std::basic_string<char>` specialization clang resolves it to, refused as
-/// that spelling is. A scalar stays an instantiation of the alias template
-/// itself, which is refused, although the scalar binds spelled directly.
+/// `std::basic_string<char>` specialization clang resolves it to, which is
+/// `std::string` as that spelling is. A scalar stays an instantiation of the
+/// alias template itself, which is refused, although the scalar binds spelled
+/// directly.
 #[test]
-fn test_alias_template_naming_a_string_or_scalar_is_refused() {
+fn test_alias_template_naming_a_string_binds_and_a_scalar_is_refused() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <string>
@@ -44538,6 +44573,9 @@ fn test_alias_template_naming_a_string_or_scalar_is_refused() {
     "};
     let rs = quote! {
         assert_eq!(ffi::ar::const_int_value(autocxx::c_int(2)), 2);
+        cxx::let_cxx_string!(s = "four");
+        assert_eq!(ffi::ar::string_size(&s), 4);
+        assert_eq!(ffi::ar::basic_string_size(&s), 4);
     };
     for builder_modifier in [
         None,
@@ -44550,11 +44588,7 @@ fn test_alias_template_naming_a_string_or_scalar_is_refused() {
             quote! { generate_ns!("ar") },
             builder_modifier,
             Some(make_checks(vec![
-                make_error_finder("string_size"),
                 make_error_finder("int_value"),
-                make_error_finder("basic_string_size"),
-                // The reason given for std::basic_string differs between
-                // standard libraries, so only the alias's is looked for.
                 make_string_finder(vec![
                     "std::remove_reference_t could not be generated because".to_string(),
                 ]),
@@ -77985,6 +78019,9 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
         quote! {
             assert_eq!(ffi::kn::unique_with_defaults().v, 3);
             assert_eq!(ffi::kn::shared().v, 4);
+            cxx::let_cxx_string!(s = "four");
+            assert_eq!(ffi::kn::string_through_template(&s), 4);
+            assert_eq!(ffi::kn::string_with_defaults(&s), 4);
         },
         quote! {
             generate_ns!("kn")
@@ -77992,8 +78029,6 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
         },
         make_cpp17_adder(),
         Some(make_checks(vec![
-            make_error_finder("string_through_template"),
-            make_error_finder("string_with_defaults"),
             make_error_finder("view_through_template"),
             make_string_finder(vec![
                 "(v : & CxxVector < c_int >)".to_string(),
