@@ -994,7 +994,13 @@ through a reference or pointer that C++ hands you, which is how such types are
 normally meant to be used. Asking for the constructor anyway gives a compile
 error naming the reason. A function returning one by value, or taking one by
 value, is left out with a note saying so: C++ destroys such a value where the
-call is made, and the generated code may not.
+call is made, and the generated code may not. So is a Rust subclass's override
+of such a virtual method, which leaves a non-pure one to the superclass and
+refuses a `subclass!` whose superclass declares one pure virtual. A pair,
+standard container or map holding by value a class whose destructor is
+deleted is left out the same way where it is passed or returned by value; one
+whose destructor is only private may be destroyed by a container it befriends,
+so that is left to the C++ build.
 
 Many of the special members may be overloaded in C++. This generally means
 adding `const` or `volatile` qualifiers or extra arguments with defaults.
