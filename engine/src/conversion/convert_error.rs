@@ -382,6 +382,8 @@ pub enum ConvertErrorFromCpp {
     PrivateMethod,
     #[error("This type's C++ destructor is inaccessible (private, protected or deleted), so Rust could never destroy one of these. autocxx therefore does not generate constructors, copy/move support or smart pointer support for it; you can still call its methods on a reference or pointer obtained from C++. See https://github.com/google/autocxx/issues/829.")]
     DestructorInaccessible,
+    #[error("This function {} {} by value. The destructor of {} is private, protected or deleted, and C++ destroys a value passed or returned in the code making the call, so it will not let the generated code make it. {} can still be reached through a reference or pointer obtained from C++.", if *.returned { "returns" } else { "takes" }, .ty, .ty, .ty)]
+    ValueOfUndestroyable { ty: String, returned: bool },
     #[error("autocxx does not know how to generate bindings to operator=")]
     AssignmentOperator,
     #[error("This function was marked =delete")]

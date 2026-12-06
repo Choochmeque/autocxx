@@ -989,7 +989,9 @@ Rust to own one[^inaccessible-destructor]: no `new`, no `make_unique`, no
 `CopyNew` or `MoveNew`. Its methods are still generated, so you can call them
 through a reference or pointer that C++ hands you, which is how such types are
 normally meant to be used. Asking for the constructor anyway gives a compile
-error naming the reason.
+error naming the reason. A function returning one by value, or taking one by
+value, is left out with a note saying so: C++ destroys such a value where the
+call is made, and the generated code may not.
 
 Many of the special members may be overloaded in C++. This generally means
 adding `const` or `volatile` qualifiers or extra arguments with defaults.

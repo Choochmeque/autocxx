@@ -36,11 +36,13 @@
 //! carries its own reason, because they read differently to whoever hits one.
 
 use indexmap::map::IndexMap as HashMap;
+use syn::Type;
 
 use crate::{
     conversion::{
         analysis::fun::{
-            FnKind, FnPrePhase3, MethodKind, PodAndConstructorAnalysis, TraitMethodKind,
+            function_wrapper::TypeConversionPolicy, FnAnalysis, FnKind, FnPrePhase3, MethodKind,
+            PodAndConstructorAnalysis, TraitMethodKind,
         },
         api::Api,
         apivec::ApiVec,
@@ -165,10 +167,62 @@ pub(crate) fn remove_ownership_of_non_destructible_types(
                             None,
                         ));
                     }
+                    // The call in the wrapper is where C++ would destroy the
+                    // value, so the wrapper does not compile.
+                    FnKind::Function | FnKind::Method { .. } => {
+                        let class = |conversion: &TypeConversionPolicy| match conversion
+                            .value_held()
+                        {
+                            Some(Type::Path(path)) => Some(QualifiedName::from_type_path(path)),
+                            _ => None,
+                        };
+                        let returned = analysis
+                            .ret_conversion
+                            .as_ref()
+                            .and_then(class)
+                            .map(|ty| (ty, true));
+                        let passed = || {
+                            analysis
+                                .param_details
+                                .iter()
+                                .filter_map(|param| class(&param.conversion))
+                                .map(|ty| (ty, false))
+                                .find(|(ty, _)| non_destructible.contains_key(ty))
+                        };
+                        let held = returned
+                            .filter(|(ty, _)| non_destructible.contains_key(ty))
+                            .or_else(passed);
+                        if let Some((ty, returned)) = held {
+                            let why = &non_destructible[&ty];
+                            let err = match why {
+                                ConvertErrorFromCpp::DestructorInaccessible => {
+                                    ConvertErrorFromCpp::ValueOfUndestroyable {
+                                        ty: ty.to_cpp_name(),
+                                        returned,
+                                    }
+                                }
+                                other => other.clone(),
+                            };
+                            let ctx = function_error_context(analysis);
+                            analysis.ignore_reason = Err(ConvertErrorWithContext(err, Some(ctx)));
+                        }
+                    }
                     _ => {}
                 }
             }
             api
         })
         .collect()
+}
+
+/// Where the note on a function turned down after analysis goes: beside its
+/// class's other methods, or on its own.
+fn function_error_context(analysis: &FnAnalysis) -> ErrorContext {
+    match &analysis.kind {
+        FnKind::Method { impl_for, .. } => ErrorContext::new_for_method(
+            impl_for.get_final_ident(),
+            make_ident(&analysis.rust_name),
+        ),
+        _ => ErrorContext::new_for_item(make_ident(&analysis.rust_name)),
+    }
 }
