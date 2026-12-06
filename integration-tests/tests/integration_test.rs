@@ -56874,8 +56874,7 @@ const CLOSURE_HDR: &str = indoc! {"
 
 /// A closure passed where C++ takes a `std::function` by value or by `const`
 /// reference: called during the call, stored and called later, copied by
-/// C++, called on another thread, and dropped exactly once when C++ releases
-/// the last copy.
+/// C++ and dropped exactly once when C++ releases the last copy.
 #[test]
 fn test_closure_as_std_function_stored_and_called() {
     let rs = quote! {
@@ -56906,17 +56905,7 @@ fn test_closure_as_std_function_stored_and_called() {
         ffi::cb::fire_copies(6);
         assert_eq!(calls.load(SeqCst), 4);
         assert_eq!(drops.load(SeqCst), 0);
-        ffi::cb::fire_on_thread(7);
-        assert_eq!(calls.load(SeqCst), 5);
-        let me = std::thread::current().id();
-        {
-            let seen = seen.lock().unwrap();
-            assert_eq!(seen[1].0, "v=5");
-            assert!(seen.iter().any(|(v, t)| v == "v=7" && *t != me));
-        }
-        let before = calls.load(SeqCst);
-        ffi::cb::fire_concurrently(1000);
-        assert_eq!(calls.load(SeqCst), before + 2000);
+        assert_eq!(seen.lock().unwrap()[1].0, "v=5");
         ffi::cb::clear();
         assert_eq!(drops.load(SeqCst), 1);
         assert!(!ffi::cb::is_stored());
@@ -56937,12 +56926,63 @@ fn test_closure_as_std_function_stored_and_called() {
                 "cb::store_and_call",
                 "cb::fire",
                 "cb::fire_copies",
-                "cb::fire_on_thread",
-                "cb::fire_concurrently",
                 "cb::clear",
                 "cb::is_stored",
                 "cb::apply",
                 "cb::apply_by_value",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        None,
+        Some(closure_test_helpers()),
+    );
+}
+
+/// A closure called on a C++ thread, then by two C++ threads at once through
+/// two copies of one `std::function`, and dropped once when the last copy is
+/// released.
+#[test]
+fn test_closure_called_from_cpp_threads() {
+    let rs = quote! {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let called_on = Arc::new(Mutex::new(None));
+        {
+            let calls = calls.clone();
+            let guard = DropCounter(drops.clone());
+            let called_on = called_on.clone();
+            ffi::cb::store(move |v| {
+                let _ = &guard;
+                calls.fetch_add(1, SeqCst);
+                if v == 7 {
+                    *called_on.lock().unwrap() = Some(std::thread::current().id());
+                }
+            });
+        }
+        ffi::cb::fire_on_thread(7);
+        assert_eq!(calls.load(SeqCst), 1);
+        let called_on = called_on.lock().unwrap().expect("called");
+        assert_ne!(called_on, std::thread::current().id());
+        ffi::cb::fire_concurrently(1000);
+        assert_eq!(calls.load(SeqCst), 2001);
+        assert_eq!(drops.load(SeqCst), 0);
+        ffi::cb::clear();
+        assert_eq!(drops.load(SeqCst), 1);
+    };
+    run_test_ex(
+        "",
+        CLOSURE_HDR,
+        rs,
+        directives_from_lists(
+            &[
+                "cb::store",
+                "cb::fire_on_thread",
+                "cb::fire_concurrently",
+                "cb::clear",
             ],
             &[],
             None,
