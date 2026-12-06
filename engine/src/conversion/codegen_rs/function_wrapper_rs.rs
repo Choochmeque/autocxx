@@ -255,6 +255,17 @@ impl TypeConversionPolicy {
                     conversion_requires_unsafe: false,
                 }
             }
+            Self::Whole {
+                rust: WholeRustConversion::FromNonNullFunctionPointer(function),
+                ..
+            } => RustParamConversion::Param {
+                ty: function.as_ref().clone().into(),
+                local_variables: Vec::new(),
+                conversion: quote! {
+                    (#var as *const ()).cast_mut().cast()
+                },
+                conversion_requires_unsafe: false,
+            },
             // Null for `None`; the `Option` is never transmuted whole.
             Self::Whole {
                 rust: WholeRustConversion::FromFunctionPointer(raw),

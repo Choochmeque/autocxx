@@ -431,6 +431,10 @@ pub(crate) enum WholeRustConversion {
     /// [`ClosureGlue::stateless_erase`]. Pairs with
     /// [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
     FromStatelessClosure(Box<ClosureGlue>),
+    /// Take the non-null `unsafe extern "C" fn(..)` this holds and pass its
+    /// address. Pairs with
+    /// [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    FromNonNullFunctionPointer(Box<crate::minisyn::Type>),
     /// Make the `Option<unsafe extern "C" fn(..)>` this holds, the second
     /// type, of the returned address: `None` for null. Pairs with
     /// [`WholeCppConversion::FromFunctionPointerToVoidPtr`].
@@ -634,6 +638,16 @@ impl TypeConversionPolicy {
             carrier,
             WholeCppConversion::FromFunctionPointerToVoidPtr(cpp),
             WholeRustConversion::ToFunctionPointer(Box::new((raw.into(), function.into()))),
+        )
+    }
+
+    /// A function pointer parameter passed `function`, a non-null
+    /// `unsafe extern "C" fn(..)`.
+    pub(crate) fn non_null_function_pointer(carrier: Type, function: Type, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::FromNonNullFunctionPointer(Box::new(function.into())),
         )
     }
 
@@ -1059,6 +1073,10 @@ pub(crate) enum CppFunctionBody {
     /// The body of the setter synthesized for a variable of function pointer
     /// type which C++ may write; see `analysis::statics`.
     VariableWrite(QualifiedName),
+    /// A function value type's `from_function_pointer`, whose argument, cast
+    /// to the function pointer type, is what the `std::function` is built
+    /// from.
+    FunctionValueFromPointer,
     StaticMethodCall(Namespace, Ident, CppEffectiveName),
     PlacementNew(Namespace, Ident),
     /// [`Self::PlacementNew`], asserting with the message that C++ can build

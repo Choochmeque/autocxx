@@ -378,6 +378,10 @@ pub(crate) struct ParamSignature {
     /// a closure: set only on the second entry point a function taking a
     /// closure gets.
     pub(crate) function_value: bool,
+    /// Whether a function pointer is passed as a non-null
+    /// `unsafe extern "C" fn(..)` rather than an `Option` of one: set only on
+    /// the parameter of a function value type's `from_function_pointer`.
+    pub(crate) non_null: bool,
 }
 
 /// Every marker found in one bindgen mod.
@@ -506,6 +510,7 @@ impl FunctionSignatures {
                     signature: found.signature.clone(),
                     passing: Passing::Value,
                     function_value: false,
+                    non_null: false,
                 })
             }
             _ => None,
@@ -578,6 +583,7 @@ impl FunctionSignatures {
                         signature: found.signature.clone(),
                         passing: *passing,
                         function_value: false,
+                        non_null: false,
                     })
                 }
                 _ => None,
@@ -597,6 +603,7 @@ impl FunctionSignatures {
                         signature: found.signature.clone(),
                         passing: *passing,
                         function_value: false,
+                        non_null: false,
                     })
                 }
                 _ => None,
@@ -647,6 +654,7 @@ impl FunctionSignatures {
                     signature: found.signature.clone(),
                     passing,
                     function_value: false,
+                    non_null: false,
                 })
             }
             _ => None,

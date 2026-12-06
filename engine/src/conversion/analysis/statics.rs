@@ -353,6 +353,7 @@ pub(crate) fn function_pointer_variables(
             signature: signature.clone(),
             passing: Passing::Value,
             function_value: false,
+            non_null: false,
         };
         let read = format!(
             "Reads the C++ variable `{}`, a function pointer.",

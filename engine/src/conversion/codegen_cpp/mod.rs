@@ -1953,6 +1953,7 @@ impl<'a> CppCodeGenerator<'a> {
                 "".to_string(),
                 false,
             ),
+            CppFunctionBody::FunctionValueFromPointer => (arg_list.clone(), "".to_string(), false),
             CppFunctionBody::FunctionValueCopy => (
                 receiver
                     .expect("a copy of a std::function with no receiver")
@@ -3122,8 +3123,16 @@ impl<'a> CppCodeGenerator<'a> {
 
     fn generate_typedef(&mut self, tn: &QualifiedName, definition: &str) {
         let our_name = tn.get_final_item();
+        // A function value type autocxx made for a function pointer's
+        // signature may be the only `std::function` the headers never name.
+        let headers = if definition.starts_with("std::function<") {
+            vec![Header::System("functional")]
+        } else {
+            Vec::new()
+        };
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!("typedef {definition} {our_name};")),
+            headers,
             ..Default::default()
         })
     }

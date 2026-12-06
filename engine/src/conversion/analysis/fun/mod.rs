@@ -595,6 +595,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// Each function value type made so far, with what its `call` takes and
     /// returns. See [`Self::function_value_type`].
     function_value_types: HashMap<QualifiedName, FunctionValueSignature>,
+    /// The function value types made for function pointer signatures, each
+    /// with the first such signature: each gets `from_function_pointer`.
+    function_pointer_adapters: HashMap<QualifiedName, FunctionSignature>,
     /// The type a `concrete!` directive names for a `std::function`
     /// signature, by the signature's converted types.
     function_type_directives: HashMap<String, QualifiedName>,
@@ -798,6 +801,7 @@ impl<'a> FnAnalyzer<'a> {
             super_helpers: HashMap::new(),
             closure_holders: HashMap::new(),
             function_value_types: HashMap::new(),
+            function_pointer_adapters: HashMap::new(),
             function_type_directives: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
@@ -1138,6 +1142,30 @@ impl<'a> FnAnalyzer<'a> {
                     None,
                 );
                 let fun = function_value_member(&ty, &signature, member, ident, cpp_name);
+                self.analyze_and_add(
+                    api_name,
+                    fun,
+                    &mut results,
+                    TypeConversionSophistication::Regular,
+                    Some(rust_name),
+                );
+            }
+            if let Some(pointer) = self.function_pointer_adapters.get(&ty).cloned() {
+                let name = "from_function_pointer";
+                let ident = make_ident(generated_names::member_item(ty.get_final_item(), name));
+                let cpp_name = CppOriginalName::from_function_value_member(name);
+                let api_name = ApiName::new_with_cpp_name(
+                    ty.get_namespace(),
+                    ident.clone(),
+                    Some(cpp_name.clone()),
+                );
+                let (rust_name, _) = self.get_overload_name(
+                    ty.get_namespace(),
+                    ty.get_final_item(),
+                    name.to_string(),
+                    None,
+                );
+                let fun = function_value_from_pointer(&ty, pointer, ident, cpp_name);
                 self.analyze_and_add(
                     api_name,
                     fun,
@@ -6045,10 +6073,17 @@ impl<'a> FnAnalyzer<'a> {
         let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
         deps.extend(carrier.types_encountered.iter().cloned());
         let carrier = *carrier.ty;
+        if let Some(adapter) = self.function_pointer_adapter(signature, ns) {
+            deps.insert(adapter);
+        }
         let (conversion, requires_unsafe) = if function_type.function_value {
-            let (raw, _) = self.raw_function_pointer_type(signature, ns)?;
+            let (raw, function) = self.raw_function_pointer_type(signature, ns)?;
             (
-                TypeConversionPolicy::raw_function_pointer(carrier, raw, cpp.clone()),
+                if function_type.non_null {
+                    TypeConversionPolicy::non_null_function_pointer(carrier, function, cpp.clone())
+                } else {
+                    TypeConversionPolicy::raw_function_pointer(carrier, raw, cpp.clone())
+                },
                 UnsafetyNeeded::Always,
             )
         } else {
@@ -6094,6 +6129,33 @@ impl<'a> FnAnalyzer<'a> {
                 declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
             },
         ))
+    }
+
+    /// The function value type of a function pointer's signature, which
+    /// gets `from_function_pointer` to make one of a pointer: `None` where
+    /// the signature is beyond what a function value can be called with.
+    fn function_pointer_adapter(
+        &mut self,
+        signature: &FunctionSignature,
+        ns: &Namespace,
+    ) -> Option<QualifiedName> {
+        if !signature.is_function_pointer() {
+            return None;
+        }
+        let SignatureShape::Supported { params, .. } = &signature.shape else {
+            return None;
+        };
+        if params
+            .iter()
+            .any(|p| p.kind == SignatureTypeKind::MutableReference)
+        {
+            return None;
+        }
+        let name = self.function_value_type(signature, ns).ok()?;
+        self.function_pointer_adapters
+            .entry(name.clone())
+            .or_insert_with(|| signature.clone());
+        Some(name)
     }
 
     /// `Option<unsafe extern "C" fn(..) -> R>` for a function pointer's
@@ -6163,6 +6225,9 @@ impl<'a> FnAnalyzer<'a> {
         let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
         deps.extend(carrier.types_encountered.iter().cloned());
         let carrier = *carrier.ty;
+        if let Some(adapter) = self.function_pointer_adapter(signature, ns) {
+            deps.insert(adapter);
+        }
         let (raw, function) = self.raw_function_pointer_type(signature, ns)?;
         Ok(ReturnTypeAnalysis {
             rt: ReturnType::Type(arrow, Box::new(carrier.clone())),
@@ -7778,6 +7843,67 @@ fn function_value_member(
         default_calling_convention: true,
         defaulted_parameters: 0,
         function_type_params: Vec::new(),
+        function_type_return: None,
+        ref_qualifier: CppRefQualifier::None,
+    })
+}
+
+/// A function value type's `from_function_pointer`: a static member taking
+/// a non-null function pointer of the signature `pointer` and returning a
+/// function value holding it.
+fn function_value_from_pointer(
+    self_ty: &QualifiedName,
+    pointer: FunctionSignature,
+    ident: crate::minisyn::Ident,
+    cpp_name: CppOriginalName,
+) -> Box<FuncToConvert> {
+    let path = self_ty.to_type_path();
+    let doc =
+        " A function value holding the C++ function pointer `f`, so that `call` catches what \
+               it throws.\n\n # Safety\n\n `f` must be callable with any arguments of these types, \
+               from any thread, for as long as the function value or a copy of it lives.";
+    Box::new(FuncToConvert {
+        provenance: Provenance::SynthesizedOther,
+        ident,
+        doc_attrs: make_doc_attrs(doc.to_string())
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        inputs: {
+            let inputs: Punctuated<syn::FnArg, Comma> =
+                parse_quote! { f: *mut ::std::os::raw::c_void };
+            minisynize_punctuated(inputs)
+        },
+        variadic: false,
+        output: parse_quote! { -> #path },
+        vis: parse_quote! { pub },
+        virtualness: None,
+        cpp_vis: CppVisibility::Public,
+        special_member: None,
+        method_kind: Some(CppMethodKind::Static),
+        original_name: Some(cpp_name),
+        self_ty: Some(self_ty.clone()),
+        synthesized_this_type: None,
+        add_to_trait: None,
+        synthetic_cpp: Some((
+            CppFunctionBody::FunctionValueFromPointer,
+            CppFunctionKind::Function,
+        )),
+        is_deleted: None,
+        deprecation: None,
+        exception_specification: ExceptionSpecification::None,
+        explicit_object: false,
+        is_volatile: false,
+        conversion_target: None,
+        is_call_operator: false,
+        default_calling_convention: true,
+        defaulted_parameters: 0,
+        function_type_params: vec![Some(ParamSignature {
+            signature: pointer,
+            passing: Passing::Value,
+            function_value: true,
+            non_null: true,
+        })],
         function_type_return: None,
         ref_qualifier: CppRefQualifier::None,
     })
