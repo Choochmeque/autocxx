@@ -426,6 +426,14 @@ macro_rules! exclude_impls {
 /// The syntax is:
 /// `extern_cpp_type!("CppNameGoesHere", path::to::rust::type)`
 ///
+/// The C++ type may also be an instantiation of a class template, as C++
+/// spells it, such as `extern_cpp_type!("fx_Vec2<double>", crate::FxVec2d)`:
+/// every use of that type in this block, however it is spelled, is then the
+/// Rust type, under the requirements below. An instantiation another
+/// `include_cpp!` block names with `concrete!` is opaque in Rust: import it
+/// with [`extern_cpp_opaque_type!`] instead. See the book's chapter on C++
+/// types for what is refused.
+///
 /// Generally speaking, this should be used only to refer to types
 /// generated elsewhere by `autocxx` or `cxx` to ensure that they meet
 /// all the right requirements. It's possible - but fragile - to
@@ -470,6 +478,16 @@ macro_rules! extern_cpp_type {
 ///
 /// The syntax is:
 /// `extern_cpp_opaque_type!("CppNameGoesHere", path::to::rust::type)`
+///
+/// This is how a block takes an instantiation another `include_cpp!` block
+/// names with `concrete!`, given as C++ spells it:
+/// `extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)`. Every use
+/// of that type in this block, however it is spelled, is then the other
+/// block's type, which this block generates nothing for and hands out by
+/// reference and in a `UniquePtr`. The last segment of the path is the name
+/// this block declares the type by, so it has to be the name the other block's
+/// directive chose. Both blocks must see the same C++ type, compiled
+/// compatibly: that is asserted, not checked.
 ///
 /// A directive to be included inside
 /// [include_cpp] - see [include_cpp] for general information.

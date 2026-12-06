@@ -3544,33 +3544,284 @@ fn test_map_identity_custom_comparator_binds() {
     );
 }
 
-/// An allocator template of the header's own: a user template's
-/// specialization as an argument, which autocxx does not name, so the map is
-/// refused as it always was.
+/// An allocator class of the header's own for the map's value type, in a
+/// family of allocator templates each of which converts from every other.
+const PAIR_ALLOC: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <type_traits>
+    #include <utility>
+    struct PairAlloc;
+    template <class T> struct FxAlloc {
+        using value_type = T;
+        template <class U> struct rebind {
+            using other = typename std::conditional<std::is_same<U, std::pair<const int, int>>::value,
+                                                    PairAlloc, FxAlloc<U>>::type;
+        };
+        FxAlloc() noexcept {}
+        template <class U> FxAlloc(const FxAlloc<U>&) noexcept {}
+        T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+        void deallocate(T* p, std::size_t n) noexcept { std::allocator<T>().deallocate(p, n); }
+    };
+    template <class T, class U> bool operator==(const FxAlloc<T>&, const FxAlloc<U>&) noexcept { return true; }
+    template <class T, class U> bool operator!=(const FxAlloc<T>&, const FxAlloc<U>&) noexcept { return false; }
+    struct PairAlloc : FxAlloc<std::pair<const int, int>> {
+        PairAlloc() noexcept {}
+        template <class U> PairAlloc(const FxAlloc<U>&) noexcept {}
+    };
+"};
+
+/// The stubs of a map whose allocator is the class `PairAlloc`: inserting and
+/// erasing run its code, and `new` default-constructs it.
+fn pair_alloc_stubs() -> Vec<autocxx_integration_tests::CodeChecker> {
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = ["try_insert", "insert_or_assign", "erase"]
+        .into_iter()
+        .map(|method| {
+            Box::new(MapStubWithheld(
+                method,
+                "the allocator `PairAlloc` is not std::allocator of the map's value type; inserting and erasing allocate, construct and destroy entries through it, which runs code autocxx cannot see, so try_insert, insert_or_assign and erase are generated only for the default allocator",
+            )) as autocxx_integration_tests::CodeChecker
+        })
+        .collect();
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "the allocator `PairAlloc` is not the standard library's default",
+    )));
+    checks
+}
+
+/// A `std::map` whose allocator is a class of the header's own binds with
+/// `len`, `is_empty`, `get`, `index_mut` and `iter`; the methods inserting
+/// and erasing are stubs naming the allocator.
 #[test]
-fn test_map_identity_custom_allocator_is_refused() {
+fn test_map_with_an_allocator_class_withholds_insertion_and_erase() {
+    let hdr = format!(
+        "{PAIR_ALLOC}{}",
+        indoc! {"
+            #include <map>
+            using Pooled = std::map<int, int, std::less<int>, PairAlloc>;
+            inline std::unique_ptr<Pooled> pooled() {
+                std::unique_ptr<Pooled> m(new Pooled());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline int value_of(const Pooled& m, int key) { return m.at(key); }
+        "}
+    );
+    run_map_test(
+        &hdr,
+        &["pooled", "value_of"],
+        quote! {
+            let mut m = ffi::pooled();
+            assert_eq!(m.len(), 2);
+            assert!(!m.is_empty());
+            assert_eq!(*m.get(&autocxx::c_int(2)).unwrap(), autocxx::c_int(20));
+            assert!(m.get(&autocxx::c_int(3)).is_none());
+            *m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(11);
+            assert_eq!(ffi::value_of(&m, autocxx::c_int(1)), autocxx::c_int(11));
+            let keys: Vec<i32> = m.iter().map(|(key, _)| key.0).collect();
+            assert_eq!(keys, vec![1, 2]);
+        },
+        &["typedef std::map<int, int, std::less<int>, PairAlloc> "],
+        pair_alloc_stubs,
+    );
+}
+
+/// A `std::unordered_map` whose allocator is a class of the header's own
+/// binds as the `std::map` does.
+#[test]
+fn test_unordered_map_with_an_allocator_class_withholds_insertion_and_erase() {
+    let hdr = format!(
+        "{PAIR_ALLOC}{}",
+        indoc! {"
+            #include <unordered_map>
+            using Pooled = std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, PairAlloc>;
+            inline std::unique_ptr<Pooled> pooled() {
+                std::unique_ptr<Pooled> m(new Pooled());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline int value_of(const Pooled& m, int key) { return m.at(key); }
+        "}
+    );
+    run_unordered_map_test(
+        "",
+        &hdr,
+        &["pooled", "value_of"],
+        quote! {
+            let mut m = ffi::pooled();
+            assert_eq!(m.len(), 2);
+            assert_eq!(*m.get(&autocxx::c_int(2)).unwrap(), autocxx::c_int(20));
+            assert!(m.get(&autocxx::c_int(3)).is_none());
+            *m.pin_mut().index_mut(&autocxx::c_int(1)).unwrap() = autocxx::c_int(11);
+            assert_eq!(ffi::value_of(&m, autocxx::c_int(1)), autocxx::c_int(11));
+            let sum: i32 = m.iter().map(|(_, value)| value.0).sum();
+            assert_eq!(sum, 31);
+        },
+        &["typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, PairAlloc> "],
+        pair_alloc_stubs,
+    );
+}
+
+/// A `std::map` ordered by `std::greater`, `std::less_equal` or
+/// `std::greater_equal`, over the key or transparent, binds as one ordered by
+/// a comparator class of the header's own: `iter`, `len` and `is_empty`, which
+/// never call the comparator, stay; every method taking a key and `new` are
+/// stubs naming the comparator. `std::greater` is a strict weak ordering, so
+/// its maps are filled and iterate in descending order; the other two are
+/// not, so filling a map ordered by one is undefined and their maps stay
+/// empty.
+#[test]
+fn test_map_ordered_by_another_standard_comparator_binds() {
     let hdr = indoc! {"
-        #include <cstddef>
         #include <cstdint>
         #include <functional>
         #include <map>
         #include <memory>
-        #include <utility>
-        template <class T> struct CountingAlloc {
-            using value_type = T;
-            CountingAlloc() = default;
-            template <class U> CountingAlloc(const CountingAlloc<U>&) {}
-            T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
-            void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
-            template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
-            template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
-        };
-        inline uint32_t count(
-            const std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>>& m) {
-            return static_cast<uint32_t>(m.size() + 40);
+        using Desc = std::map<int32_t, int32_t, std::greater<int32_t>>;
+        using AnyDesc = std::map<int32_t, int32_t, std::greater<>>;
+        using AtMost = std::map<int32_t, int32_t, std::less_equal<int32_t>>;
+        using AtLeast = std::map<int32_t, int32_t, std::greater_equal<int32_t>>;
+        inline std::unique_ptr<Desc> desc() {
+            return std::unique_ptr<Desc>(new Desc{{1, 10}, {3, 30}, {2, 20}});
         }
+        inline Desc desc_by_value() { return Desc{{5, 50}, {4, 40}}; }
+        inline std::unique_ptr<AnyDesc> any_desc() {
+            return std::unique_ptr<AnyDesc>(new AnyDesc{{1, 10}, {2, 20}});
+        }
+        inline std::unique_ptr<AtMost> at_most() { return std::unique_ptr<AtMost>(new AtMost()); }
+        inline std::unique_ptr<AtLeast> at_least() { return std::unique_ptr<AtLeast>(new AtLeast()); }
     "};
-    assert_map_marker_declined(hdr, &["count"], "count");
+    let rs = quote! {
+        let desc = ffi::desc();
+        assert_eq!(desc.len(), 3);
+        assert!(!desc.is_empty());
+        let items: Vec<(i32, i32)> = desc.iter().map(|(k, v)| (k.0, v.0)).collect();
+        assert_eq!(items, vec![(3, 30), (2, 20), (1, 10)]);
+        let by_value: Vec<i32> = ffi::desc_by_value().iter().map(|(k, _)| k.0).collect();
+        assert_eq!(by_value, vec![5, 4]);
+        let any_desc: Vec<i32> = ffi::any_desc().iter().map(|(k, _)| k.0).collect();
+        assert_eq!(any_desc, vec![2, 1]);
+        let at_most = ffi::at_most();
+        assert_eq!(at_most.len(), 0);
+        assert!(at_most.is_empty());
+        assert!(at_most.iter().next().is_none());
+        let at_least = ffi::at_least();
+        assert_eq!(at_least.len(), 0);
+        assert!(at_least.is_empty());
+        assert!(at_least.iter().next().is_none());
+    };
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+    for comparator in [
+        "std::greater<int>",
+        "std::greater<void>",
+        "std::less_equal<int>",
+        "std::greater_equal<int>",
+    ] {
+        let keyed = format!("the comparator `{comparator}` is not std::less<Key>; autocxx cannot establish that it does not throw or how it orders keys, so the methods taking a key are generated only for the default comparator");
+        for method in [
+            "get",
+            "index_mut",
+            "try_insert",
+            "insert_or_assign",
+            "erase",
+        ] {
+            checks.push(Box::new(MapStubWithheldOwned(method, keyed.clone())));
+        }
+        checks.push(Box::new(MapStubWithheldOwned(
+            "new",
+            format!("the comparator `{comparator}` is not the standard library's default"),
+        )));
+    }
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        directives_from_lists(
+            &["desc", "desc_by_value", "any_desc", "at_most", "at_least"],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+/// An allocator template of the header's own, specialized over the map's
+/// value type.
+const COUNTING_ALLOC: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <memory>
+    #include <utility>
+    template <class T> struct CountingAlloc {
+        using value_type = T;
+        CountingAlloc() = default;
+        template <class U> CountingAlloc(const CountingAlloc<U>&) {}
+        T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
+        void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
+        template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
+        template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
+    };
+"};
+
+/// The stubs of a map whose allocator is `CountingAlloc<std::pair<const int,
+/// int>>`.
+fn counting_alloc_stubs() -> Vec<autocxx_integration_tests::CodeChecker> {
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = ["try_insert", "insert_or_assign", "erase"]
+        .into_iter()
+        .map(|method| {
+            Box::new(MapStubWithheld(
+                method,
+                "the allocator `CountingAlloc<std::pair<const int, int>>` is not std::allocator of the map's value type",
+            )) as autocxx_integration_tests::CodeChecker
+        })
+        .collect();
+    checks.push(Box::new(MapStubWithheld(
+        "new",
+        "the allocator `CountingAlloc<std::pair<const int, int>>` is not the standard library's default",
+    )));
+    checks
+}
+
+/// An allocator template of the header's own binds the map as an allocator
+/// class does: lookups and `iter` stay; the methods inserting and erasing
+/// and `new` are stubs naming the allocator's specialization.
+#[test]
+fn test_map_identity_custom_allocator_template_binds() {
+    let hdr = format!(
+        "{COUNTING_ALLOC}{}",
+        indoc! {"
+            #include <map>
+            using Counted = std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>>;
+            inline std::unique_ptr<Counted> counted() {
+                std::unique_ptr<Counted> m(new Counted());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline uint32_t count(const Counted& m) { return static_cast<uint32_t>(m.size() + 40); }
+        "}
+    );
+    run_map_test(
+        &hdr,
+        &["counted", "count"],
+        quote! {
+            let m = ffi::counted();
+            assert_eq!(ffi::count(&m), 42);
+            assert_eq!(*m.get(&autocxx::c_int(1)).unwrap(), autocxx::c_int(10));
+            let keys: Vec<i32> = m.iter().map(|(key, _)| key.0).collect();
+            assert_eq!(keys, vec![1, 2]);
+        },
+        &["typedef std::map<int, int, std::less<int>, CountingAlloc<std::pair<const int, int>>> "],
+        counting_alloc_stubs,
+    );
 }
 
 /// A `std::vector` as the mapped value, spelled with its allocator.
@@ -7201,12 +7452,11 @@ fn test_map_identity_reference_constructor_beside_by_value_constructor_is_refuse
 }
 
 /// Overloads taking `std::string_view` by value and by `const&` beside a
-/// map: a call with a `std::string_view` argument ties between them, as it
-/// would beside any other first parameter, so both are refused.
+/// map, which a call by name would find ambiguous: each binding calls its own
+/// through a pointer typed with its declaration.
 #[test]
-fn test_map_identity_overloads_differing_in_string_view_spelling_are_refused() {
-    let hdr = indoc! {"
-        #include <map>
+fn test_map_identity_overloads_differing_in_string_view_spelling_reach_their_own() {
+    let hdr = with_map_factories(indoc! {"
         #include <string_view>
         #include <cstdint>
         inline uint32_t pick(const std::map<int, int>& m, std::string_view v) {
@@ -7215,14 +7465,19 @@ fn test_map_identity_overloads_differing_in_string_view_spelling_are_refused() {
         inline uint32_t pick(const std::map<int, int>& m, const std::string_view& v) {
             return static_cast<uint32_t>(m.size() + v.size()) + 100;
         }
-    "};
-    run_test_expect_fail_with_error_modified(
+    "});
+    run_test_ex(
         "",
-        hdr,
-        quote! {},
-        directives_from_lists(&["pick"], &[], None),
+        &hdr,
+        quote! {
+            let m = ffi::make_default();
+            assert_eq!(ffi::pick(&m, "ab"), 4);
+            assert_eq!(ffi::pick1(&m, "ab"), 103);
+        },
+        directives_from_lists(&with_factory_names(&["pick"]), &[], None),
         make_cpp17_adder(),
-        "except that one of the two takes v by value and the other by reference",
+        None,
+        None,
     );
 }
 
@@ -14877,31 +15132,210 @@ fn test_unordered_map_identity_void_hash_is_refused() {
     }
 }
 
-/// An allocator template of the header's own is refused as for std::map.
+/// An allocator template of the header's own binds as for std::map.
 #[test]
-fn test_unordered_map_identity_custom_allocator_is_refused() {
-    let hdr = indoc! {"
-        #include <cstddef>
-        #include <cstdint>
-        #include <functional>
-        #include <memory>
-        #include <unordered_map>
-        #include <utility>
-        template <class T> struct CountingAlloc {
-            using value_type = T;
-            CountingAlloc() = default;
-            template <class U> CountingAlloc(const CountingAlloc<U>&) {}
-            T* allocate(std::size_t n) { return std::allocator<T>().allocate(n); }
-            void deallocate(T* p, std::size_t n) { std::allocator<T>().deallocate(p, n); }
-            template <class U> bool operator==(const CountingAlloc<U>&) const { return true; }
-            template <class U> bool operator!=(const CountingAlloc<U>&) const { return false; }
-        };
-        inline uint32_t count(const std::unordered_map<int, int, std::hash<int>, std::equal_to<int>,
-                                                       CountingAlloc<std::pair<const int, int>>>& m) {
-            return static_cast<uint32_t>(m.size());
+fn test_unordered_map_identity_custom_allocator_template_binds() {
+    let hdr = format!(
+        "{COUNTING_ALLOC}{}",
+        indoc! {"
+            #include <unordered_map>
+            using Counted = std::unordered_map<int, int, std::hash<int>, std::equal_to<int>,
+                                               CountingAlloc<std::pair<const int, int>>>;
+            inline std::unique_ptr<Counted> counted() {
+                std::unique_ptr<Counted> m(new Counted());
+                (*m)[1] = 10;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline uint32_t count(const Counted& m) { return static_cast<uint32_t>(m.size() + 40); }
+        "}
+    );
+    run_unordered_map_test(
+        "",
+        &hdr,
+        &["counted", "count"],
+        quote! {
+            let m = ffi::counted();
+            assert_eq!(ffi::count(&m), 42);
+            assert_eq!(*m.get(&autocxx::c_int(2)).unwrap(), autocxx::c_int(20));
+            let sum: i32 = m.iter().map(|(_, value)| value.0).sum();
+            assert_eq!(sum, 30);
+        },
+        &["typedef std::unordered_map<int, int, std::hash<int>, std::equal_to<int>, CountingAlloc<std::pair<const int, int>>> "],
+        counting_alloc_stubs,
+    );
+}
+
+/// Function object templates of the header's own, each specialized over
+/// `int` or over another function object.
+const TEMPLATE_FUNCTORS: &str = indoc! {"
+    #include <cstddef>
+    #include <cstdint>
+    #include <functional>
+    #include <map>
+    #include <memory>
+    #include <unordered_map>
+    template <class T> struct Desc {
+        bool operator()(const T& a, const T& b) const { return b < a; }
+    };
+    namespace ns {
+    template <class T> struct Desc {
+        bool operator()(const T& a, const T& b) const { return b < a; }
+    };
+    }
+    template <class C> struct Reverse {
+        bool operator()(int a, int b) const { return C()(b, a); }
+    };
+    template <class T> struct Same {
+        bool operator()(const T& a, const T& b) const { return a == b; }
+    };
+    template <class T> struct MyHash {
+        std::size_t operator()(const T& t) const { return std::hash<T>()(t); }
+    };
+    template <class H> struct Salted {
+        std::size_t operator()(int t) const { return H()(t) ^ 1u; }
+    };
+"};
+
+/// The typedef of each map [`test_map_with_template_functors_binds`] binds.
+const TEMPLATE_FUNCTOR_TYPEDEFS: &[&str] = &[
+    "typedef std::map<int, int, Desc<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::map<int, int, ns::Desc<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::map<int, int, Reverse<std::less<int>>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::map<int, int, Reverse<Desc<int>>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::unordered_map<int, int, MyHash<int>, Same<int>, std::allocator<std::pair<const int, int>>> ",
+    "typedef std::unordered_map<int, int, Salted<std::hash<int>>, std::equal_to<int>, std::allocator<std::pair<const int, int>>> ",
+];
+
+/// Maps whose comparator, hasher or key equality is a specialization of a
+/// template of the header's own, in a namespace or over another function
+/// object, bind as maps over a function object class of the header's own:
+/// `len`, `is_empty` and `iter` stay; every method taking a key and `new` are
+/// stubs naming the function object.
+#[test]
+fn test_map_with_template_functors_binds() {
+    let hdr = format!(
+        "{TEMPLATE_FUNCTORS}{}",
+        indoc! {"
+            using ByDesc = std::map<int, int, Desc<int>>;
+            using ByNsDesc = std::map<int, int, ns::Desc<int>>;
+            using ByReverse = std::map<int, int, Reverse<std::less<int>>>;
+            using ByReverseDesc = std::map<int, int, Reverse<Desc<int>>>;
+            using Hashed = std::unordered_map<int, int, MyHash<int>, Same<int>>;
+            using Salt = std::unordered_map<int, int, Salted<std::hash<int>>>;
+            template <class M> std::unique_ptr<M> filled() {
+                std::unique_ptr<M> m(new M());
+                (*m)[1] = 10;
+                (*m)[3] = 30;
+                (*m)[2] = 20;
+                return m;
+            }
+            inline std::unique_ptr<ByDesc> by_desc() { return filled<ByDesc>(); }
+            inline std::unique_ptr<ByNsDesc> by_ns_desc() { return filled<ByNsDesc>(); }
+            inline std::unique_ptr<ByReverse> by_reverse() { return filled<ByReverse>(); }
+            inline std::unique_ptr<ByReverseDesc> by_reverse_desc() { return filled<ByReverseDesc>(); }
+            inline std::unique_ptr<Hashed> hashed() { return filled<Hashed>(); }
+            inline std::unique_ptr<Salt> salt() { return filled<Salt>(); }
+        "}
+    );
+    let rs = quote! {
+        let keys = |keys: Vec<i32>, expected: [i32; 3]| assert_eq!(keys, expected.to_vec());
+        keys(ffi::by_desc().iter().map(|(k, _)| k.0).collect(), [3, 2, 1]);
+        keys(ffi::by_ns_desc().iter().map(|(k, _)| k.0).collect(), [3, 2, 1]);
+        keys(ffi::by_reverse().iter().map(|(k, _)| k.0).collect(), [3, 2, 1]);
+        keys(ffi::by_reverse_desc().iter().map(|(k, _)| k.0).collect(), [1, 2, 3]);
+        let hashed = ffi::hashed();
+        assert_eq!(hashed.len(), 3);
+        assert_eq!(hashed.iter().map(|(_, v)| v.0).sum::<i32>(), 60);
+        let salt = ffi::salt();
+        assert!(!salt.is_empty());
+        assert_eq!(salt.iter().map(|(_, v)| v.0).sum::<i32>(), 60);
+    };
+    let mut checks: Vec<autocxx_integration_tests::CodeChecker> = Vec::new();
+    for (role, functor, keyed) in [
+        ("comparator", "Desc<int>", "is not std::less<Key>"),
+        ("comparator", "ns::Desc<int>", "is not std::less<Key>"),
+        (
+            "comparator",
+            "Reverse<std::less<int>>",
+            "is not std::less<Key>",
+        ),
+        ("comparator", "Reverse<Desc<int>>", "is not std::less<Key>"),
+        ("hasher", "MyHash<int>", "is not std::hash<Key>"),
+        ("hasher", "Salted<std::hash<int>>", "is not std::hash<Key>"),
+    ] {
+        for method in [
+            "get",
+            "index_mut",
+            "try_insert",
+            "insert_or_assign",
+            "erase",
+        ] {
+            checks.push(Box::new(MapStubWithheldOwned(
+                method,
+                format!("the {role} `{functor}` {keyed}"),
+            )));
         }
-    "};
-    assert_unordered_map_refused(hdr, &["count"], "count");
+        checks.push(Box::new(MapStubWithheldOwned(
+            "new",
+            format!("the {role} `{functor}` is not the standard library's default"),
+        )));
+    }
+    for typedef in TEMPLATE_FUNCTOR_TYPEDEFS {
+        checks.push(Box::new(CppLineCount(std::slice::from_ref(typedef), 1)));
+    }
+    run_test_ex(
+        "",
+        &hdr,
+        rs,
+        directives_from_lists(
+            &[
+                "by_desc",
+                "by_ns_desc",
+                "by_reverse",
+                "by_reverse_desc",
+                "hashed",
+                "salt",
+            ],
+            &[],
+            None,
+        ),
+        None,
+        Some(make_checks(checks)),
+        None,
+    );
+}
+
+/// A function object template autocxx cannot name from the marker leaves the
+/// map unbound, as before: one with a non-type parameter, one with a
+/// template template parameter and a member template.
+#[test]
+fn test_map_with_unnamed_template_functors_is_refused() {
+    for functor in ["ByMod<3>", "ByTemplate<std::less>", "Outer::Desc<int>"] {
+        let hdr = format!(
+            "{}{}",
+            indoc! {"
+                #include <cstdint>
+                #include <functional>
+                #include <map>
+                template <int N> struct ByMod {
+                    bool operator()(int a, int b) const { return a % N < b % N || (a % N == b % N && a < b); }
+                };
+                template <template <class> class C> struct ByTemplate {
+                    bool operator()(int a, int b) const { return C<int>()(a, b); }
+                };
+                struct Outer {
+                    template <class T> struct Desc {
+                        bool operator()(const T& a, const T& b) const { return b < a; }
+                    };
+                };
+            "},
+            format!(
+                "inline uint32_t count(const std::map<int, int, {functor}>& m) {{ return static_cast<uint32_t>(m.size()); }}\n"
+            )
+        );
+        assert_map_marker_declined(&hdr, &["count"], "count");
+    }
 }
 
 /// `std::map<int, int>` and `std::unordered_map<int, int>` are two types:
@@ -17412,8 +17846,8 @@ fn map_held_fixtures(case: &HeldMapCase) -> String {
 
 /// Destroying an inner map destroys its functors and needs its hasher
 /// enabled. The outer map gets `new` and `erase` over a standard library
-/// functor specialization other than the default, and over inner `std::unordered_map`s keyed by an
-/// enum or an int. Over a functor class C++ may not destroy, a blocked one
+/// functor specialization other than the default, `std::greater` among them,
+/// and over inner `std::unordered_map`s keyed by an enum or an int. Over a functor class C++ may not destroy, a blocked one
 /// and a class key whose `std::hash` autocxx cannot see is enabled, both are
 /// stubs saying why.
 fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
@@ -17428,9 +17862,6 @@ fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
         case.blocked_inner
     );
     let hash_why = "the hasher `std::hash<nf::Cls>` hashes `nf::Cls`, which the standard library does not hash; autocxx cannot establish that it is enabled";
-    // Specialization completion does not model `std::greater`: the map over
-    // one is an opaque type, with no map surface.
-    checks.push(make_string_absence_finder(vec!["std_greater".to_string()]));
     let class_keyed_inner =
         "std::unordered_map<nf::Cls, int, std::hash<nf::Cls>, std::equal_to<nf::Cls>, std::allocator<std::pair<const nf::Cls, int>>>";
     for (inner, why) in [
@@ -17459,6 +17890,9 @@ fn check_map_of_maps_destroying_inner_functors(case: &'static HeldMapCase) {
             let mut m = ffi::nf::IntKeyed::new();
             assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
             assert_eq!(ffi::nf::int_keyed(&m), 0);
+            let mut m = ffi::nf::Greater::new();
+            assert!(!m.pin_mut().erase(&autocxx::c_int(1)));
+            assert_eq!(ffi::nf::greater(&m), 0);
         },
         directives_from_lists(
             &[
@@ -21572,6 +22006,397 @@ fn test_call_operators_with_overlapping_default_arguments() {
     );
 }
 
+/// Overloads a call by name could not tell apart, a default argument making
+/// the shorter one's call match the longer one too, or one taking by value
+/// what the other takes by `const&`.
+const OVERLAPPING_OVERLOADS: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    struct Point {
+        Point() : x(0) {}
+        uint32_t x;
+    };
+    class Named {
+    public:
+        Named() {}
+        std::string foo(uint32_t a) const { return \"one:\" + std::to_string(a); }
+        std::string foo(uint32_t a, uint32_t b = 0) const { return \"two:\" + std::to_string(a + b); }
+        uint32_t bar(uint32_t a) { return a + 1; }
+        uint32_t bar(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+        uint32_t bar(uint32_t a, uint32_t b, uint32_t c = 0) { return a + b + c + 1000; }
+        uint32_t get(uint32_t a) const { return a + 1; }
+        uint32_t get(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+        uint32_t pick(std::string s) const { return static_cast<uint32_t>(s.size()) + 1; }
+        uint32_t pick(const std::string& s) const { return static_cast<uint32_t>(s.size()) + 100; }
+        uint32_t take(const std::string& s) const { return static_cast<uint32_t>(s.size()) + 1; }
+        uint32_t take(const std::string& s, uint32_t n = 0) const { return static_cast<uint32_t>(s.size()) + n + 100; }
+        Point at(uint32_t a) const { Point p; p.x = a; return p; }
+        Point at(uint32_t a, uint32_t b = 0) const { Point p; p.x = a + b + 100; return p; }
+        static uint32_t make(uint32_t a) { return a + 1; }
+        static uint32_t make(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+    };
+    class Base {
+    public:
+        Base() {}
+        virtual ~Base() {}
+        virtual uint32_t vf(uint32_t a) const { return a + 1; }
+        virtual uint32_t vf(uint32_t a, uint32_t b = 0) const { return a + b + 100; }
+    };
+    class Derived : public Base {
+    public:
+        Derived() {}
+        uint32_t vf(uint32_t a) const override { return a + 2; }
+        uint32_t vf(uint32_t a, uint32_t b = 0) const override { return a + b + 200; }
+    };
+    inline const Base& as_base(const Derived& d) { return d; }
+    namespace ovl {
+    inline std::string label(uint32_t a) { return \"one:\" + std::to_string(a); }
+    inline std::string label(uint32_t a, uint32_t b = 0) { return \"two:\" + std::to_string(a + b); }
+    inline uint32_t count(uint32_t a) { return a + 1; }
+    inline uint32_t count(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+    }
+"};
+
+fn overlapping_overloads_reach_their_own_declarations(builder_modifier: Option<BuilderModifier>) {
+    run_test_ex(
+        "",
+        OVERLAPPING_OVERLOADS,
+        quote! {
+            let n = ffi::Named::new().within_unique_ptr();
+            assert_eq!(n.foo(1).to_str().unwrap(), "one:1");
+            assert_eq!(n.foo1(1, 2).to_str().unwrap(), "two:3");
+            let mut n = ffi::Named::new().within_box();
+            assert_eq!(n.as_mut().bar(1), 2);
+            assert_eq!(n.as_mut().bar1(1, 2), 103);
+            assert_eq!(n.as_mut().bar2(1, 2, 3), 1006);
+            assert_eq!(n.get(1), 2);
+            assert_eq!(n.as_mut().get1(1, 2), 103);
+            assert_eq!(n.pick("ab"), 3);
+            assert_eq!(n.pick1(&ffi::make_string("ab")), 102);
+            assert_eq!(n.take(&ffi::make_string("ab")), 3);
+            assert_eq!(n.take1(&ffi::make_string("ab"), 4), 106);
+            assert_eq!(n.at(1).within_unique_ptr().x(), 1);
+            assert_eq!(n.at1(1, 2).within_unique_ptr().x(), 103);
+            assert_eq!(ffi::Named::make(1), 2);
+            assert_eq!(ffi::Named::make1(1, 2), 103);
+            let d = ffi::Derived::new().within_unique_ptr();
+            assert_eq!(d.vf(1), 3);
+            assert_eq!(d.vf1(1, 2), 203);
+            let b = ffi::as_base(&d);
+            assert_eq!(b.vf(1), 3);
+            assert_eq!(b.vf1(1, 2), 203);
+            assert_eq!(ffi::ovl::label(1).to_str().unwrap(), "one:1");
+            assert_eq!(ffi::ovl::label1(1, 2).to_str().unwrap(), "two:3");
+            assert_eq!(ffi::ovl::count(1), 2);
+            assert_eq!(ffi::ovl::count1(1, 2), 103);
+        },
+        quote! {
+            generate!("Point")
+            generate!("Named")
+            generate!("Base")
+            generate!("Derived")
+            generate!("as_base")
+            generate!("ovl::label")
+            generate!("ovl::count")
+        },
+        builder_modifier,
+        None,
+        None,
+    );
+}
+
+/// Each binding of an overload set a call by name could confuse calls exactly
+/// its own declaration: instance, `const` and static members, virtual ones
+/// dispatching to an override, free functions, by value or by reference,
+/// returning a class or a `std::string`.
+#[test]
+fn test_overlapping_overloads_reach_their_own_declarations() {
+    overlapping_overloads_reach_their_own_declarations(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_overlapping_overloads_reach_their_own_declarations_forced() {
+    overlapping_overloads_reach_their_own_declarations(Some(Box::new(ForceWrapperGeneration)));
+}
+
+/// A wrapper which catches calls the overload it was made for.
+#[test]
+fn test_overlapping_overloads_which_throw_reach_their_own_declarations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <stdexcept>
+        class Checked {
+        public:
+            Checked() {}
+            uint32_t check(uint32_t a) const {
+                if (a == 0) {
+                    throw std::runtime_error(\"zero\");
+                }
+                return a + 1;
+            }
+            uint32_t check(uint32_t a, uint32_t b = 0) const { return a + b + 100; }
+        };
+        inline uint32_t verify(uint32_t a) {
+            if (a == 0) {
+                throw std::runtime_error(\"zero\");
+            }
+            return a + 1;
+        }
+        inline uint32_t verify(uint32_t a, uint32_t b = 0) { return a + b + 100; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let c = ffi::Checked::new().within_unique_ptr();
+            assert_eq!(c.check(1).unwrap(), 2);
+            assert!(c.check(0).is_err());
+            assert_eq!(c.check1(1, 2).unwrap(), 103);
+            assert_eq!(ffi::verify(1).unwrap(), 2);
+            assert!(ffi::verify(0).is_err());
+            assert_eq!(ffi::verify1(1, 2).unwrap(), 103);
+        },
+        quote! {
+            generate!("Checked")
+            generate!("verify")
+            throws!("Checked::check")
+            throws!("verify")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// An overload whose address clang refuses to take, for `pass_object_size` on
+/// a parameter, is called by name beside an ordinary one, and so is that
+/// ordinary one: free functions, instance members and static members. All
+/// return by value, which is bound through a wrapper. A compiler without
+/// `pass_object_size` is given the plain declarations.
+#[test]
+fn test_overload_whose_address_may_not_be_taken_is_called_by_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #if defined(__clang__)
+        #define SIZED __attribute__((pass_object_size(0)))
+        #else
+        #define SIZED
+        #endif
+        inline std::string sized(const char* const d SIZED) { return std::string(\"one:\") + d; }
+        inline std::string sized(uint32_t k) { return \"two:\" + std::to_string(k); }
+        class Sizer {
+        public:
+            Sizer() {}
+            std::string sized(const char* const d SIZED) const { return std::string(\"one:\") + d; }
+            std::string sized(uint32_t k) const { return \"two:\" + std::to_string(k); }
+            static std::string made(const char* const d SIZED) { return std::string(\"one:\") + d; }
+            static std::string made(uint32_t k) { return \"two:\" + std::to_string(k); }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let text = b"a\0";
+            assert_eq!(unsafe { ffi::sized(text.as_ptr().cast()) }.to_str().unwrap(), "one:a");
+            assert_eq!(ffi::sized1(5).to_str().unwrap(), "two:5");
+            let s = ffi::Sizer::new().within_unique_ptr();
+            assert_eq!(unsafe { s.sized(text.as_ptr().cast()) }.to_str().unwrap(), "one:a");
+            assert_eq!(s.sized1(5).to_str().unwrap(), "two:5");
+            assert_eq!(unsafe { ffi::Sizer::made(text.as_ptr().cast()) }.to_str().unwrap(), "one:a");
+            assert_eq!(ffi::Sizer::made1(5).to_str().unwrap(), "two:5");
+        },
+        directives_from_lists(&["sized", "Sizer"], &[], None),
+        None,
+        None,
+        None,
+    );
+}
+
+const CONSTEVAL_OVERLOADS: &str = indoc! {"
+    #include <cstdint>
+    struct S {
+        static consteval uint32_t f() { return 1; }
+        static uint32_t f(uint32_t x) { return x + 100; }
+    };
+    consteval uint32_t k() { return 2; }
+    inline uint32_t k(uint32_t x) { return x + 200; }
+"};
+
+/// An overload set holding a `consteval` function, whose address may not be
+/// taken outside a constant expression, is called by name: static members
+/// and, with every call wrapped, free functions, which cxx would otherwise
+/// call through their addresses itself.
+#[test]
+fn test_overloads_beside_consteval_are_called_by_name() {
+    run_test_ex(
+        "",
+        CONSTEVAL_OVERLOADS,
+        quote! {
+            assert_eq!(ffi::S::f(), 1);
+            assert_eq!(ffi::S::f1(5), 105);
+        },
+        directives_from_lists(&["S"], &[], None),
+        make_cpp20_adder(),
+        None,
+        None,
+    );
+}
+
+/// C++20, with every call wrapped.
+struct Cpp20ForcingWrappers;
+
+impl autocxx_integration_tests::BuilderModifierFns for Cpp20ForcingWrappers {
+    fn modify_autocxx_builder<'a>(
+        &self,
+        builder: autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext>,
+    ) -> autocxx_engine::Builder<'a, autocxx_integration_tests::TestBuilderContext> {
+        builder
+            .extra_clang_args(&["-std=c++20"])
+            .force_wrapper_generation(true)
+    }
+
+    fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
+        builder.std("c++20")
+    }
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_overloads_beside_consteval_are_called_by_name_forced() {
+    run_test_ex(
+        "",
+        CONSTEVAL_OVERLOADS,
+        quote! {
+            assert_eq!(ffi::S::f(), 1);
+            assert_eq!(ffi::S::f1(5), 105);
+            assert_eq!(ffi::k(), 2);
+            assert_eq!(ffi::k1(5), 205);
+        },
+        directives_from_lists(&["S", "k"], &[], None),
+        Some(Box::new(Cpp20ForcingWrappers)),
+        None,
+        None,
+    );
+}
+
+/// The stub left for a constructor which `other` makes ambiguous through its
+/// default arguments, under `name`.
+fn default_argument_constructor_stub(name: &str, other: &str) -> String {
+    format!("{other} can be called with every argument written out.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+}
+
+/// The reason's naming of the overload whose default arguments tie with it.
+fn default_argument_tie(other: &str, defaulted: usize) -> String {
+    format!("bound as {other}, takes the same parameters followed by {defaulted} with default arguments")
+}
+
+const DEFAULT_ARGUMENT_CONSTRUCTORS: &str = indoc! {"
+    #include <cstdint>
+    #include <string>
+    class Holder {
+    public:
+        Holder(uint32_t a) : which_(a + 1) {}
+        Holder(uint32_t a, uint32_t b = 0) : which_(a + b + 100) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+    class Triple {
+    public:
+        Triple(uint32_t a) : which_(a + 1) {}
+        Triple(uint32_t a, uint32_t b = 0) : which_(a + b + 100) {}
+        Triple(uint32_t a, uint32_t b, uint32_t c = 0) : which_(a + b + c + 1000) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+    class Distinct {
+    public:
+        Distinct(uint32_t a) : which_(a + 1) {}
+        Distinct(const std::string& s, uint32_t n = 0) : which_(static_cast<uint32_t>(s.size()) + n + 100) {}
+        uint32_t which() const { return which_; }
+    private:
+        uint32_t which_;
+    };
+"};
+
+fn constructors_tied_by_default_arguments(builder_modifier: Option<BuilderModifier>) {
+    run_test_ex(
+        "",
+        DEFAULT_ARGUMENT_CONSTRUCTORS,
+        quote! {
+            assert_eq!(ffi::Holder::new1(1, 2).within_unique_ptr().which(), 103);
+            assert_eq!(ffi::Triple::new2(1, 2, 3).within_unique_ptr().which(), 1006);
+            assert_eq!(ffi::Distinct::new(1).within_unique_ptr().which(), 2);
+            assert_eq!(
+                ffi::Distinct::new1(&ffi::make_string("ab"), 3).within_unique_ptr().which(),
+                105
+            );
+        },
+        directives_from_lists(&["Holder", "Triple", "Distinct"], &[], None),
+        builder_modifier,
+        Some(make_string_finder(vec![
+            default_argument_constructor_stub("new", "new1"),
+            default_argument_tie("new1", 1),
+            default_argument_constructor_stub("new1", "new2"),
+        ])),
+        None,
+    );
+}
+
+/// A constructor whose call another one's default arguments make ambiguous,
+/// `Holder(uint32_t)` beside `Holder(uint32_t, uint32_t = 0)`, is left out
+/// with a note naming the other, which binds; so is each but the longest of
+/// three. Constructors differing in their first parameter both bind.
+#[test]
+fn test_constructors_tied_by_default_arguments() {
+    constructors_tied_by_default_arguments(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_constructors_tied_by_default_arguments_forced() {
+    constructors_tied_by_default_arguments(Some(Box::new(ForceWrapperGeneration)));
+}
+
+/// Overloads called by name, a sibling's address being one clang refuses to
+/// take: the one whose call another's default argument makes ambiguous is
+/// left out with a note, and the rest bind.
+#[test]
+fn test_overload_called_by_name_tied_by_default_arguments() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #if defined(__clang__)
+        #define SIZED __attribute__((pass_object_size(0)))
+        #else
+        #define SIZED
+        #endif
+        inline std::string pick(uint32_t a) { return \"one:\" + std::to_string(a); }
+        inline std::string pick(uint32_t a, uint32_t b = 0) { return \"two:\" + std::to_string(a + b); }
+        inline std::string pick(const char* const d SIZED) { return std::string(\"three:\") + d; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let text = b"a\0";
+            assert_eq!(ffi::pick1(1, 2).to_str().unwrap(), "two:3");
+            assert_eq!(unsafe { ffi::pick2(text.as_ptr().cast()) }.to_str().unwrap(), "three:a");
+        },
+        directives_from_lists(&["pick"], &[], None),
+        None,
+        Some(make_checks(vec![
+            make_error_finder("pick"),
+            make_string_finder(vec![default_argument_tie("pick1", 1)]),
+        ])),
+        None,
+    );
+}
+
 /// A method really named `operator_call`, which is what bindgen names a call
 /// operator, neither overrides a pure virtual call operator nor is overridden
 /// by one, so a class implementing only the other stays abstract. The same for
@@ -23841,136 +24666,103 @@ fn test_overloads_by_const_reference_and_by_rvalue_reference_both_bind() {
     );
 }
 
-/// Static member overloads by `&&` and by value: both are wrapped, and both
-/// wrappers' calls tie, so both are refused and the rest of the class binds.
-/// Two instance members are never refused: a `volatile` member function, which
-/// bindgen does not report as such, would rank them.
+/// Static member overloads by `&&` and by value, which a call by name would
+/// find ambiguous: each binding calls its own through a pointer typed with its
+/// declaration.
 #[test]
-fn test_static_member_overloads_by_reference_and_by_value_are_refused() {
+fn test_static_member_overloads_by_reference_and_by_value_reach_their_own() {
     let hdr = value_or_reference_header(indoc! {"
         class M {
         public:
             M() {}
             static uint32_t s(X&& x) { return x.n() + 1; }
             static uint32_t s(X x) { return x.n() + 100; }
-            uint32_t other() const { return 5; }
         };
     "});
     run_test_ex(
         "",
         &hdr,
         quote! {
-            let m = ffi::M::new().within_unique_ptr();
-            assert_eq!(m.other(), 5);
+            assert_eq!(ffi::M::s(ffi::X::new().within_unique_ptr()), 4);
+            assert_eq!(ffi::M::s1(ffi::X::new().within_unique_ptr()), 103);
         },
         directives_from_lists(&["M", "X"], &[], None),
         None,
-        Some(make_string_finder(vec![
-            ambiguous_call_stub("s"),
-            ambiguous_call_stub("s1"),
-            ambiguous_parameter("x"),
-        ])),
+        None,
         None,
     );
 }
 
-const AMBIGUOUS_FUNCTIONS: &str = indoc! {"
+const VALUE_OR_REFERENCE_FUNCTIONS: &str = indoc! {"
     inline uint32_t f(const X& x) { return x.n() + 1; }
     inline uint32_t f(X x) { return x.n() + 100; }
-    inline uint32_t other() { return 5; }
+    inline uint32_t f(uint32_t k) { return k + 1000; }
 "};
 
-/// Asserts that generating `refused` out of `hdr` fails for want of an
-/// overload C++ can select, at `parameter`.
-fn assert_ambiguous_function_refused(
-    hdr: &str,
-    builder_modifier: BuilderModifier,
-    refused: &str,
-    parameter: &str,
+fn function_overloads_by_reference_and_by_value_reach_their_own(
+    builder_modifier: Option<BuilderModifier>,
 ) {
-    let err = do_run_test(
-        "",
-        hdr,
-        quote! {},
-        directives_from_lists(&[refused], &[], None),
-        Some(builder_modifier),
-        None,
-        None,
-        "unsafe_ffi",
-        None,
-    )
-    .expect_err("Unexpected success");
-    let TestError::AutoCxx(err) = err else {
-        panic!("expected a code generation failure");
-    };
-    let reported = err.to_string();
-    for expected in [
-        format!("directive for '{refused}' did not result in any usable code"),
-        ambiguous_parameter(parameter),
-    ] {
-        assert!(
-            reported.contains(&expected),
-            "{expected:?} not in {reported}"
-        );
-    }
-}
-
-/// Free function overloads by `const&` and by value: the by-value one is
-/// refused for the reason its method counterpart is, and says so in a stub,
-/// and the build, which that wrapper used to break, goes on to bind an
-/// unrelated overload.
-#[test]
-fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call() {
-    let hdr = value_or_reference_header(&format!(
-        "{AMBIGUOUS_FUNCTIONS}inline uint32_t f(uint32_t k) {{ return k + 1000; }}\n"
-    ));
     run_test_ex(
         "",
-        &hdr,
+        &value_or_reference_header(VALUE_OR_REFERENCE_FUNCTIONS),
         quote! {
+            let x = ffi::X::new().within_unique_ptr();
+            assert_eq!(ffi::f(&x), 4);
+            assert_eq!(ffi::f1(ffi::X::new().within_unique_ptr()), 103);
             assert_eq!(ffi::f2(5), 1005);
-            assert_eq!(ffi::other(), 5);
         },
-        directives_from_lists(&["f", "other", "X"], &[], None),
+        directives_from_lists(&["f", "X"], &[], None),
+        builder_modifier,
         None,
-        Some(make_checks(vec![
-            make_error_finder("f1"),
-            make_string_finder(vec![ambiguous_parameter("x")]),
-        ])),
         None,
     );
 }
 
-/// With every call wrapped the `const&` overload goes too, leaving nothing
-/// for the directive, whose failure gives the reason.
+/// Free function overloads by `const&` and by value, which a call by name
+/// would find ambiguous: each binding calls its own through a pointer typed
+/// with its declaration.
 #[test]
-fn test_function_overloads_by_reference_and_by_value_refuse_the_wrapped_call_forced() {
-    assert_ambiguous_function_refused(
-        &value_or_reference_header(AMBIGUOUS_FUNCTIONS),
-        Box::new(ForceWrapperGeneration),
-        "f",
-        "x",
-    );
+fn test_function_overloads_by_reference_and_by_value_reach_their_own() {
+    function_overloads_by_reference_and_by_value_reach_their_own(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_function_overloads_by_reference_and_by_value_reach_their_own_forced() {
+    function_overloads_by_reference_and_by_value_reach_their_own(Some(Box::new(
+        ForceWrapperGeneration,
+    )));
 }
 
 /// `rust::Str` is spelled as a Rust reference, by value as well as by
-/// `const&`, and the two overloads tie like any other value/reference pair
-/// once both calls are wrapped.
+/// `const&`, and once both calls are wrapped each calls its own overload.
 #[test]
-fn test_rust_str_overloads_by_value_and_by_reference_refuse_the_wrapped_call_forced() {
+fn test_rust_str_overloads_by_value_and_by_reference_reach_their_own_forced() {
     let hdr = indoc! {"
         #include \"cxx.h\"
         #include <cstdint>
         inline uint32_t measure(rust::Str s) { return static_cast<uint32_t>(s.size()) + 100; }
         inline uint32_t measure(const rust::Str& s) { return static_cast<uint32_t>(s.size()) + 1; }
     "};
-    assert_ambiguous_function_refused(hdr, Box::new(ForceWrapperGeneration), "measure", "s");
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::measure("ab"), 102);
+            assert_eq!(ffi::measure1(&"ab"), 3);
+        },
+        directives_from_lists(&["measure"], &[], None),
+        Some(Box::new(ForceWrapperGeneration)),
+        None,
+        None,
+    );
 }
 
 /// `std::string_view` by value and by `const&`: both wrappers build a view
-/// and pass it, which binds both equally, so both are refused and say so.
+/// and pass it, which would bind both equally in a call by name; each calls
+/// its own through a pointer typed with its declaration.
 #[test]
-fn test_function_overloads_by_string_view_value_and_reference_are_refused() {
+fn test_function_overloads_by_string_view_value_and_reference_reach_their_own() {
     let hdr = indoc! {"
         #include <cstdint>
         #include <string_view>
@@ -23982,15 +24774,13 @@ fn test_function_overloads_by_string_view_value_and_reference_are_refused() {
         "",
         hdr,
         quote! {
+            assert_eq!(ffi::pick("ab"), 3);
+            assert_eq!(ffi::pick1("ab"), 102);
             assert_eq!(ffi::pick2(5), 1005);
         },
         directives_from_lists(&["pick"], &[], None),
         make_cpp17_adder(),
-        Some(make_checks(vec![
-            make_error_finder("pick"),
-            make_error_finder("pick1"),
-            make_string_finder(vec![ambiguous_parameter("v")]),
-        ])),
+        None,
         None,
     );
 }
@@ -24195,45 +24985,38 @@ const STATIC_BESIDE_INSTANCE: &str = indoc! {"
     };
 "};
 
-/// A static member takes part in resolving a call on an object, and an
-/// instance member in resolving a call through the class, so a static and an
-/// instance overload tie like two of either. The static one is always
-/// wrapped, and refused.
-#[test]
-fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call() {
+fn static_overload_beside_instance_overload_reach_their_own(
+    builder_modifier: Option<BuilderModifier>,
+) {
     run_test_ex(
         "",
         STATIC_BESIDE_INSTANCE,
         quote! {
-            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
+            assert_eq!(ffi::M::h(1), 101);
+            assert_eq!(ffi::M::new().within_unique_ptr().h1(&1), 2);
         },
         directives_from_lists(&["M"], &[], None),
+        builder_modifier,
         None,
-        Some(make_string_finder(vec![
-            ambiguous_call_stub("h"),
-            ambiguous_parameter("k"),
-        ])),
         None,
     );
 }
 
-/// The same with every call wrapped: the instance overload goes too.
+/// A static member takes part in resolving a call on an object, and an
+/// instance member in resolving a call through the class, so a call by name
+/// would find a static and an instance overload ambiguous: each binding calls
+/// its own through a pointer typed with its declaration.
 #[test]
-fn test_static_overload_beside_instance_overload_refuses_the_wrapped_call_forced() {
-    run_test_ex(
-        "",
-        STATIC_BESIDE_INSTANCE,
-        quote! {
-            assert_eq!(ffi::M::new().within_unique_ptr().other(), 5);
-        },
-        directives_from_lists(&["M"], &[], None),
-        Some(Box::new(ForceWrapperGeneration)),
-        Some(make_string_finder(vec![
-            ambiguous_call_stub("h"),
-            ambiguous_call_stub("h1"),
-        ])),
-        None,
-    );
+fn test_static_overload_beside_instance_overload_reach_their_own() {
+    static_overload_beside_instance_overload_reach_their_own(None);
+}
+
+/// The same with every call wrapped.
+#[test]
+fn test_static_overload_beside_instance_overload_reach_their_own_forced() {
+    static_overload_beside_instance_overload_reach_their_own(Some(Box::new(
+        ForceWrapperGeneration,
+    )));
 }
 
 /// A Rust subclass's default implementation of a virtual method calls the
@@ -40823,25 +41606,214 @@ fn test_extern_cpp_type_namespace() {
     do_run_test_manual("", hdr, rs, None, None).unwrap();
 }
 
-/// `extern_cpp_type!` naming a class template instantiation is refused with a
-/// message saying what the directive takes.
+/// `extern_cpp_opaque_type!` takes a class template instantiation as C++
+/// spells it, here one a block of another module names.
 #[test]
-fn test_extern_cpp_type_template_arguments_refused() {
+fn test_extern_cpp_opaque_type_takes_template_arguments() {
     let hdr = indoc! {"
         #include <cstdint>
         template <typename T> struct fx_Interval { T lo; T hi; };
+        inline const fx_Interval<int32_t>* fx_interval() { static const fx_Interval<int32_t> i{1, 4}; return &i; }
         inline int32_t fx_width(const fx_Interval<int32_t>& i) { return i.hi - i.lo; }
     "};
-    run_test_expect_fail_with_error_ex(
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        pub mod base {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                safety!(unsafe_ffi)
+                name!(ffi_base)
+                concrete!("fx_Interval<int32_t>", FxInterval)
+                generate!("fx_interval")
+            }
+            pub use ffi_base::*;
+        }
+        pub mod user {
+            autocxx::include_cpp! {
+                #hexathorpe include "input.h"
+                safety!(unsafe_ffi)
+                name!(ffi_user)
+                extern_cpp_opaque_type!("fx_Interval<int>", crate::base::FxInterval)
+                generate!("fx_width")
+            }
+            pub use ffi_user::*;
+        }
+        fn main() {
+            // SAFETY: a static which is never mutated.
+            let i: &base::FxInterval = unsafe { &*base::fx_interval() };
+            assert_eq!(user::fx_width(i), 3);
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// `extern_cpp_type!` takes an instantiation too, with what it promises for
+/// any type: a Rust type laid out as the C++ one is, which by-value returns
+/// are constructed into. A type of the user's own keeps that working.
+#[test]
+fn test_extern_cpp_type_instantiation_of_the_users_own_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Vec2 { T x; T y; };
+        inline fx_Vec2<double> fx_make() { return fx_Vec2<double>{1.5, 2.5}; }
+        inline double fx_y(const fx_Vec2<double>& v) { return v.y; }
+    "};
+    run_test_ex(
         "",
         hdr,
-        quote! {},
+        quote! {
+            let v = ffi::fx_make().within_box();
+            assert_eq!(v.x, 1.5);
+            assert_eq!(ffi::fx_y(&v), 2.5);
+        },
+        quote! {
+            generate!("fx_make")
+            generate!("fx_y")
+            extern_cpp_type!("fx_Vec2<double>", crate::FxVec2d)
+        },
+        None,
+        None,
+        Some(quote! {
+            #[repr(C)]
+            pub struct FxVec2d {
+                pub x: f64,
+                pub y: f64,
+            }
+
+            unsafe impl cxx::ExternType for FxVec2d {
+                type Id = cxx::type_id!("FxVec2d");
+                type Kind = cxx::kind::Trivial;
+            }
+        }),
+    );
+}
+
+/// Two typedefs of one instantiation, each taken by its own name as a type of
+/// the user's own: neither is matched to the instantiation, so each keeps its
+/// own Rust type, as before instantiations were matched at all.
+#[test]
+fn test_extern_cpp_type_two_typedefs_of_one_instantiation() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Pair { T a; T b; };
+        typedef fx_Pair<int32_t> fx_Left;
+        typedef fx_Pair<int32_t> fx_Right;
+        inline int32_t fx_left_a(const fx_Left& p) { return p.a; }
+        inline int32_t fx_right_b(const fx_Right& p) { return p.b; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let l = FxLeft { a: 1, b: 2 };
+            let r = FxRight { a: 3, b: 4 };
+            assert_eq!((ffi::fx_left_a(&l), ffi::fx_right_b(&r)), (1, 4));
+        },
+        quote! {
+            generate!("fx_left_a")
+            generate!("fx_right_b")
+            extern_cpp_type!("fx_Left", crate::FxLeft)
+            extern_cpp_type!("fx_Right", crate::FxRight)
+        },
+        None,
+        None,
+        Some(quote! {
+            #[repr(C)]
+            pub struct FxLeft {
+                pub a: i32,
+                pub b: i32,
+            }
+            unsafe impl cxx::ExternType for FxLeft {
+                type Id = cxx::type_id!("fx_Left");
+                type Kind = cxx::kind::Trivial;
+            }
+            #[repr(C)]
+            pub struct FxRight {
+                pub a: i32,
+                pub b: i32,
+            }
+            unsafe impl cxx::ExternType for FxRight {
+                type Id = cxx::type_id!("fx_Right");
+                type Kind = cxx::kind::Trivial;
+            }
+        }),
+    );
+}
+
+/// A `concrete!` directive and a typedef of the same instantiation taken by
+/// its own name: the typedef is the imported type and every other spelling
+/// of the instantiation is the directive's, as two types.
+#[test]
+fn test_concrete_directive_beside_an_imported_typedef_of_its_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct fx_Interval { T lo; T hi; };
+        typedef fx_Interval<int32_t> fx_Alias;
+        inline int32_t fx_width(const fx_Interval<int32_t>& i) { return i.hi - i.lo; }
+        inline int32_t fx_alias_width(const fx_Alias& i) { return i.hi - i.lo; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let alias = FxAlias { lo: 1, hi: 5 };
+            assert_eq!(ffi::fx_alias_width(&alias), 4);
+            let _ = |own: &ffi::Own| ffi::fx_width(own);
+        },
         quote! {
             generate!("fx_width")
-            extern_cpp_type!("fx_Interval<int32_t>", crate::fx_Interval_int32_t)
+            generate!("fx_alias_width")
+            concrete!("fx_Interval<int>", Own)
+            extern_cpp_type!("fx_Alias", crate::FxAlias)
         },
-        "extern_cpp_type!(\"fx_Interval<int32_t>\") names an instantiation of a class template",
+        None,
+        None,
+        Some(quote! {
+            #[repr(C)]
+            pub struct FxAlias {
+                pub lo: i32,
+                pub hi: i32,
+            }
+            unsafe impl cxx::ExternType for FxAlias {
+                type Id = cxx::type_id!("fx_Alias");
+                type Kind = cxx::kind::Trivial;
+            }
+        }),
     );
+}
+
+/// `extern_cpp_type!` of an instantiation another block names, whose Rust
+/// type is opaque and zero-sized, fails to compile pointing to
+/// `extern_cpp_opaque_type!`, rather than constructing a by-value return into
+/// storage too small for it.
+#[test]
+fn test_extern_cpp_type_of_an_opaque_instantiation_fails() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("std::set<Item>", ItemSet)
+            generate!("set_size")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("std::set<Item>", crate::ffi::ItemSet)
+            generate!("copy_set")
+        }
+        fn main() {}
+    };
+    match do_run_test_manual("", SHARED_SET, rs, None, None) {
+        Err(TestError::RsBuild(diagnostics)) => assert!(
+            diagnostics.contains("extern_cpp_type! promises that crate::ffi::ItemSet is laid out as the C++ type is, and it is zero-sized")
+                && diagnostics.contains("extern_cpp_opaque_type! imports"),
+            "{diagnostics}"
+        ),
+        other => panic!("expected a Rust build failure, got {other:?}"),
+    }
 }
 
 #[test]
@@ -80041,7 +81013,15 @@ fn test_std_containers_in_two_blocks() {
             let (typed_one, typed_two) = unsafe { (&*ffi::typed_one(), &*ffi2::typed_two()) };
             assert_eq!(values(typed_one.iter()), [1, 2]);
             assert_eq!(values(typed_two.iter()), [1, 2]);
+            // Importing the typedef leaves the block's own type for the
+            // instantiation, with its own methods.
+            let _: &ffi::ItemSet = typed_two;
+            let two: &ffi2::std_set_Item_std_less_Item_std_allocator_Item_AutocxxConcrete = two;
+            assert_eq!(two.len(), 2);
         }
+        trait Distinct {}
+        impl Distinct for ffi::ItemSet {}
+        impl Distinct for ffi2::std_set_Item_std_less_Item_std_allocator_Item_AutocxxConcrete {}
     };
     do_run_test_manual("", &hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
 }
@@ -83795,6 +84775,86 @@ fn test_concrete_directive_naming_its_text() {
     );
 }
 
+/// Class templates with a non-type and with a template template parameter.
+const NON_TYPE_TEMPLATES: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    template <int N> struct Buffer {
+        int32_t data;
+        int32_t size() const { return N; }
+    };
+    template <template <class> class C> struct Holder {
+        int32_t x;
+        bool less(int32_t a, int32_t b) const { return C<int32_t>()(a, b); }
+    };
+"};
+
+/// A directive naming an instantiation with a non-type or a template template
+/// argument names its text: the C++ typedef is that text, and the type is
+/// generated and owned under the chosen name.
+#[test]
+fn test_concrete_directive_with_non_type_arguments_names_its_text() {
+    run_test_ex(
+        "",
+        NON_TYPE_TEMPLATES,
+        quote! {
+            let buffer: cxx::UniquePtr<ffi::Buf16> = ffi::Buf16::new();
+            assert!(!buffer.is_null());
+            let holder: cxx::UniquePtr<ffi::LessHolder> = ffi::LessHolder::new();
+            assert!(!holder.is_null());
+        },
+        quote! {
+            concrete!("Buffer<16>", Buf16)
+            concrete!("Holder<std::less>", LessHolder)
+            instantiable!("Buf16")
+            instantiable!("LessHolder")
+        },
+        None,
+        Some(make_checks(vec![
+            Box::new(CppLineCount(&["typedef Buffer<16> Buf16;"], 1)),
+            Box::new(CppLineCount(&["typedef Holder<std::less> LessHolder;"], 1)),
+        ])),
+        None,
+    );
+}
+
+/// bindgen cannot name such an instantiation in a signature, so a function
+/// using one stays unbound beside the directive, rather than reaching another
+/// Rust type for it.
+#[test]
+fn test_concrete_directive_with_non_type_arguments_leaves_signatures_unbound() {
+    for (function, directive) in [
+        ("size_of", quote! { concrete!("Buffer<16>", Buf16) }),
+        (
+            "holder_less",
+            quote! { concrete!("Holder<std::less>", LessHolder) },
+        ),
+    ] {
+        let hdr = format!(
+            "{NON_TYPE_TEMPLATES}{}",
+            indoc! {"
+                inline int32_t size_of(const Buffer<16>& b) { return b.size(); }
+                inline bool holder_less(const Holder<std::less>& h) { return h.less(1, 2); }
+            "}
+        );
+        let directives = quote! {
+            generate!(#function)
+            #directive
+        };
+        run_test_expect_fail_with_errors_ex(
+            "",
+            &hdr,
+            quote! {},
+            directives,
+            None,
+            &[
+                &format!("directive for '{function}' did not result in any usable code"),
+                "bindgen could not name this C++ type",
+            ],
+        );
+    }
+}
+
 /// A directive naming an instantiation through an alias template which
 /// bindgen sees through names the type the alias template stands for.
 #[test]
@@ -84460,4 +85520,391 @@ fn test_concrete_names_in_inline_namespaces() {
         ))])),
         None,
     );
+}
+
+/// The header the tests of an instantiation one block names and another
+/// imports share: `std::set<Item>`, made, measured and copied.
+const SHARED_SET: &str = indoc! {"
+    #include <cstdint>
+    #include <memory>
+    #include <set>
+    struct Item {
+        explicit Item(int32_t v) : value(v) {}
+        bool operator<(const Item& other) const { return value < other.value; }
+        int32_t value;
+    };
+    inline std::set<Item> make_set() { return {Item(1), Item(2)}; }
+    inline uint32_t set_size(const std::set<Item>& s) { return static_cast<uint32_t>(s.size()); }
+    inline uint32_t set_size_elsewhere(const std::set<Item, std::less<Item>>& s) {
+        return static_cast<uint32_t>(s.size());
+    }
+    inline std::unique_ptr<std::set<Item>> owned_set() {
+        return std::unique_ptr<std::set<Item>>(new std::set<Item>{Item(3)});
+    }
+    inline std::set<Item> copy_set(const std::set<Item>& s) { return s; }
+"};
+
+/// An instantiation one block names with `concrete!` and another imports
+/// with `extern_cpp_opaque_type!`, by any spelling: the second block's signatures
+/// take and return the first block's type, by reference, in a `UniquePtr` and
+/// by value, and nothing is defined twice.
+#[test]
+fn test_imported_instantiation_by_reference_and_owned() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("std::set<Item>", ItemSet)
+            generate!("Item")
+            generate!("make_set")
+            generate!("set_size")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Item", crate::ffi::Item)
+            extern_cpp_opaque_type!("std::set<Item, std::less<Item> >", crate::ffi::ItemSet)
+            generate!("set_size_elsewhere")
+            generate!("owned_set")
+            generate!("copy_set")
+        }
+        fn main() {
+            let made: cxx::UniquePtr<ffi::ItemSet> = ffi::make_set();
+            assert_eq!(ffi2::set_size_elsewhere(&made), 2);
+            let owned: cxx::UniquePtr<ffi::ItemSet> = ffi2::owned_set();
+            assert_eq!(ffi::set_size(&owned), 1);
+            let copied: cxx::UniquePtr<ffi::ItemSet> = ffi2::copy_set(&made);
+            assert_eq!(copied.len(), 2);
+        }
+    };
+    do_run_test_manual(
+        "",
+        SHARED_SET,
+        rs,
+        None,
+        Some(Box::new(NoBridgeSymbolTwice)),
+    )
+    .unwrap();
+}
+
+/// Where the block naming an instantiation makes no `UniquePtr` support for
+/// it, a block importing it cannot own one either: its by-value return fails
+/// to compile, saying that the type is not a `UniquePtrTarget`.
+#[test]
+fn test_imported_instantiation_owned_needs_the_defining_blocks_support() {
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            exclude_impls!()
+            concrete!("std::set<Item>", ItemSet)
+            generate!("set_size")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+            generate!("copy_set")
+        }
+        fn main() {}
+    };
+    match do_run_test_manual("", SHARED_SET, rs, None, None) {
+        Err(TestError::RsBuild(diagnostics)) => assert!(
+            diagnostics.contains("UniquePtrTarget") && diagnostics.contains("ItemSet"),
+            "{diagnostics}"
+        ),
+        other => panic!("expected a Rust build failure, got {other:?}"),
+    }
+}
+
+/// Three instantiations one block names and another imports, the importing
+/// block reaching them through a typedef, as an argument of a pair and of a
+/// map it binds itself, and as returns it hands to the defining block's
+/// methods.
+#[test]
+fn test_imported_instantiations_inside_other_instantiations() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <set>
+        #include <utility>
+        struct Item {
+            explicit Item(int32_t v) : value(v) {}
+            bool operator<(const Item& other) const { return value < other.value; }
+            int32_t value;
+        };
+        template <typename T> struct Interval { T first; T last; };
+        using Span = Interval<int32_t>;
+        inline const Interval<int32_t>* the_interval() {
+            static const Interval<int32_t> i{2, 9};
+            return &i;
+        }
+        inline int32_t span_width(const Span& s) { return s.last - s.first; }
+        inline const std::set<Item>* the_set() {
+            static const std::set<Item> s{Item(1), Item(2), Item(3)};
+            return &s;
+        }
+        inline const std::map<int32_t, int32_t>* the_numbers() {
+            static const std::map<int32_t, int32_t> m{{1, 10}, {2, 20}};
+            return &m;
+        }
+        inline const std::pair<int32_t, std::set<Item>>* the_pair() {
+            static const std::pair<int32_t, std::set<Item>> p{7, {Item(4)}};
+            return &p;
+        }
+        inline const std::map<int32_t, std::map<int32_t, int32_t>>* map_of_numbers() {
+            static const std::map<int32_t, std::map<int32_t, int32_t>> m{{1, {{3, 30}}}};
+            return &m;
+        }
+        inline const std::map<int32_t, int32_t>* more_numbers() { return the_numbers(); }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("std::set<Item>", ItemSet)
+            concrete!("std::map<int32_t, int32_t>", Numbers)
+            concrete!("Interval<int32_t>", IntInterval)
+            generate!("Item")
+            generate!("the_interval")
+            generate!("the_set")
+            generate!("the_numbers")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_type!("Item", crate::ffi::Item)
+            extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+            extern_cpp_opaque_type!("std::map<int, int>", crate::ffi::Numbers)
+            extern_cpp_opaque_type!("Interval<int>", crate::ffi::IntInterval)
+            generate!("span_width")
+            generate!("the_pair")
+            generate!("map_of_numbers")
+            generate!("more_numbers")
+        }
+        fn main() {
+            // SAFETY: statics which are never mutated.
+            let (interval, pair, nested, numbers) = unsafe {
+                (&*ffi::the_interval(), &*ffi2::the_pair(), &*ffi2::map_of_numbers(), &*ffi2::more_numbers())
+            };
+            assert_eq!(ffi2::span_width(interval), 7);
+            let second: &ffi::ItemSet = pair.second();
+            assert_eq!((*pair.first(), second.len()), (c_int(7), 1));
+            let inner: &ffi::Numbers = nested.get(&c_int(1)).unwrap();
+            assert_eq!(inner.get(&c_int(3)), Some(&c_int(30)));
+            let numbers: &ffi::Numbers = numbers;
+            assert_eq!(numbers.get(&c_int(2)), Some(&c_int(20)));
+            assert_eq!(numbers.len(), 2);
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A header's typedef of the instantiation by the name a `concrete!`
+/// directive gives it: the defining block's type takes the typedef's place,
+/// and another block imports it by the instantiation's text, beside a
+/// `#[cxx::bridge]` of the user's own. Every spelling in the importing block,
+/// the typedef's included, is the one type.
+#[test]
+fn test_imported_instantiation_named_by_a_header_typedef() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Interval { T first; T last; };
+        typedef Interval<int32_t> IntInterval;
+        inline const IntInterval* interval() { static const IntInterval i{1, 4}; return &i; }
+        inline int32_t width_two(const Interval<int>& i) { return i.last - i.first; }
+        inline int32_t width_typedef(const IntInterval& i) { return i.last - i.first; }
+        inline int32_t width_manual(const Interval<int>& i) { return i.last - i.first; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    for text in ["Interval<int>", "Interval<int32_t>"] {
+        let rs = quote! {
+            use autocxx::prelude::*;
+            include_cpp! {
+                #hexathorpe include "input.h"
+                safety!(unsafe_ffi)
+                concrete!("Interval<int32_t>", IntInterval)
+                generate!("interval")
+            }
+            include_cpp! {
+                #hexathorpe include "input.h"
+                name!(ffi2)
+                safety!(unsafe_ffi)
+                extern_cpp_opaque_type!(#text, crate::ffi::IntInterval)
+                generate!("width_two")
+                generate!("width_typedef")
+            }
+            #[cxx::bridge]
+            mod manual {
+                unsafe extern "C++" {
+                    include!("autocxxgen_ffi.h");
+                    type IntInterval = crate::ffi::IntInterval;
+                    fn width_manual(i: &IntInterval) -> i32;
+                }
+            }
+            fn main() {
+                // SAFETY: a static which is never mutated.
+                let i: &ffi::IntInterval = unsafe { &*ffi::interval() };
+                assert_eq!(ffi2::width_two(i), 3);
+                assert_eq!(ffi2::width_typedef(i), 3);
+                assert_eq!(manual::width_manual(i), 3);
+            }
+        };
+        do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+    }
+}
+
+/// What an importing block refuses, each with an error naming the
+/// directives: one type imported and named, or imported twice; one name for
+/// two types, or one the headers or an iterator autocxx generates have; an
+/// instantiation autocxx cannot identify; and text which names no type.
+#[test]
+fn test_imported_instantiation_conflicts() {
+    let base = format!(
+        "{SHARED_SET}{}",
+        indoc! {"
+            #include <vector>
+            struct Taken { int32_t x; };
+            inline int32_t taken(const Taken& t) { return t.x; }
+            typedef std::set<int32_t> HeaderInts;
+            inline uint32_t header_ints(const HeaderInts& s) { return static_cast<uint32_t>(s.size()); }
+            namespace lib {
+            inline namespace v1 { template <typename T> struct Bin { T one; }; }
+            }
+            template <typename T, int N> struct Fixed { T values[N]; };
+            inline int32_t bin_one(const lib::Bin<int32_t>& b) { return b.one; }
+        "}
+    );
+    let cases: Vec<(TokenStream, &str)> = vec![
+        (
+            quote! {
+                generate!("set_size")
+                concrete!("std::set<Item>", OwnSet)
+                extern_cpp_opaque_type!("std::set<Item, std::less<Item> >", crate::ffi::ItemSet)
+            },
+            "concrete!(\"std::set<Item>\", OwnSet) and extern_cpp_opaque_type!(\"std::set<Item, std::less<Item> >\", crate::ffi::ItemSet) name the same C++ type",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+                extern_cpp_type!("std::set<Item, std::less<Item> >", crate::other::OtherSet)
+            },
+            "name the same C++ type, which takes one name",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                concrete!("std::set<int>", ItemSet)
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::ItemSet)
+            },
+            "concrete!(\"std::set<int>\", ItemSet) and extern_cpp_opaque_type!(\"std::set<Item>\", crate::ffi::ItemSet) give the name ItemSet to two different C++ types",
+        ),
+        (
+            quote! {
+                generate!("taken")
+                generate!("set_size")
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::Taken)
+            },
+            "extern_cpp_opaque_type!(\"std::set<Item>\", crate::ffi::Taken) declares the type as Taken, which the headers this include_cpp! block includes give a class already",
+        ),
+        (
+            quote! {
+                generate!("header_ints")
+                generate!("set_size")
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::HeaderInts)
+            },
+            "declares the type as HeaderInts, which the headers this include_cpp! block includes give a typedef already",
+        ),
+        (
+            quote! {
+                generate!("header_ints")
+                generate!("set_size")
+                concrete!("std::set<int>", Ints)
+                extern_cpp_opaque_type!("std::set<Item>", crate::ffi::Ints_autocxx_iterator)
+            },
+            "beside which autocxx generates Ints_autocxx_iterator, and extern_cpp_opaque_type!(\"std::set<Item>\", crate::ffi::Ints_autocxx_iterator) has that name already",
+        ),
+        (
+            quote! {
+                generate!("bin_one")
+                extern_cpp_type!("lib::Bin<int>", crate::ffi::IntBin)
+            },
+            "extern_cpp_type!(\"lib::Bin<int>\", crate::ffi::IntBin) names no instantiation autocxx can identify by its template and arguments",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_type!("Fixed<int, 2>", crate::ffi::Pair)
+            },
+            "extern_cpp_type!(\"Fixed<int, 2>\", crate::ffi::Pair) names no instantiation autocxx can identify",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_type!("std::vector<int>", crate::ffi::Ints)
+            },
+            "extern_cpp_type!(\"std::vector<int>\", crate::ffi::Ints) names no instantiation autocxx can identify",
+        ),
+        (
+            quote! {
+                generate!("set_size")
+                extern_cpp_type!("Nowhere<int>", crate::ffi::Lost)
+            },
+            "extern_cpp_type!(\"Nowhere<int>\", crate::ffi::Lost) is not a type C++ can name",
+        ),
+    ];
+    for (directives, expected) in cases {
+        run_test_expect_fail_with_errors_ex("", &base, quote! {}, directives, None, &[expected]);
+    }
+}
+
+/// An imported instantiation's name is never one autocxx gives another
+/// instantiation in the importing block: that one takes another name, and
+/// the two stay two types.
+#[test]
+fn test_imported_instantiation_name_equal_to_a_generated_name() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        template <typename T> struct Slot { T v; };
+        inline const Slot<int16_t>* short_box() { static const Slot<int16_t> b{2}; return &b; }
+        inline int32_t short_value(const Slot<int16_t>& b) { return b.v; }
+        inline const Slot<int32_t>* int_box() { static const Slot<int32_t> b{5}; return &b; }
+        inline int32_t int_value(const Slot<int32_t>& b) { return b.v; }
+    "};
+    let hexathorpe = Token![#](Span::call_site());
+    let rs = quote! {
+        use autocxx::prelude::*;
+        include_cpp! {
+            #hexathorpe include "input.h"
+            safety!(unsafe_ffi)
+            concrete!("Slot<short>", Slot_int_AutocxxConcrete)
+            generate!("short_box")
+        }
+        include_cpp! {
+            #hexathorpe include "input.h"
+            name!(ffi2)
+            safety!(unsafe_ffi)
+            extern_cpp_opaque_type!("Slot<int16_t>", crate::ffi::Slot_int_AutocxxConcrete)
+            generate!("short_value")
+            generate!("int_box")
+            generate!("int_value")
+        }
+        fn main() {
+            // SAFETY: statics which are never mutated.
+            let (s, i) = unsafe { (&*ffi::short_box(), &*ffi2::int_box()) };
+            let _: &ffi2::Slot_int_AutocxxConcrete = s;
+            assert_eq!((ffi2::short_value(s), ffi2::int_value(i)), (2, 5));
+        }
+    };
+    do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
 }

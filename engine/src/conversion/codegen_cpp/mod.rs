@@ -34,6 +34,7 @@ use std::borrow::Cow;
 use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
+use crate::conversion::analysis::fun::function_wrapper::MemberSignature;
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
@@ -1028,6 +1029,11 @@ impl<'a> CppCodeGenerator<'a> {
                         None => self.generate_cpp_function(cpp_wrapper)?,
                     }
                 }
+                // The defining block made everything else about the type.
+                Api::ExternCppType {
+                    instantiation_typedef: Some(instantiation),
+                    ..
+                } => self.generate_typedef(api.name(), instantiation),
                 Api::ConcreteType {
                     rs_definition,
                     cpp_definition,
@@ -2036,7 +2042,11 @@ impl<'a> CppCodeGenerator<'a> {
                     &class,
                     method,
                     signature,
-                    ConvertErrorFromCpp::OverloadedCallOperatorInexact,
+                    if *method == CppEffectiveName::of_call_operator() {
+                        ConvertErrorFromCpp::OverloadedCallOperatorInexact
+                    } else {
+                        ConvertErrorFromCpp::OverloadInexact
+                    },
                 )?;
                 let receiver = receiver.expect("an exact member call with no receiver");
                 (
@@ -2044,6 +2054,29 @@ impl<'a> CppCodeGenerator<'a> {
                     "".to_string(),
                     false,
                 )
+            }
+            CppFunctionBody::ExactFunctionCall {
+                ns,
+                class,
+                function,
+                signature,
+            } => {
+                let target = match class {
+                    Some(class) => format!(
+                        "{}::{}",
+                        self.namespaced_name(class),
+                        function.to_string_for_cpp_generation()
+                    ),
+                    None => self
+                        .original_name_map
+                        .in_namespace(ns, function.to_string_for_cpp_generation()),
+                };
+                callee_declaration = self.typed_function_pointer(
+                    &target,
+                    signature,
+                    ConvertErrorFromCpp::OverloadInexact,
+                )?;
+                (format!("{TYPED_CALLEE}({arg_list})"), "".to_string(), false)
             }
             // Not through a pointer to member function: MSVC refuses
             // `&C::operator T` for a class `T` in a function which also
@@ -2298,9 +2331,40 @@ impl<'a> CppCodeGenerator<'a> {
         &self,
         class: &str,
         method: &CppEffectiveName,
-        signature: &crate::conversion::analysis::fun::function_wrapper::MemberSignature,
+        signature: &MemberSignature,
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<String, ConvertErrorFromCpp> {
+        let (ret, params) = self.exact_signature_types(signature, inexact)?;
+        let constness = if signature.is_const { " const" } else { "" };
+        let ref_qualifier = if signature.lvalue_ref_qualified {
+            " &"
+        } else {
+            ""
+        };
+        Ok(format!(
+            "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{}; ",
+            method.to_string_for_cpp_generation()
+        ))
+    }
+
+    /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
+    fn typed_function_pointer(
+        &self,
+        target: &str,
+        signature: &MemberSignature,
+        inexact: fn(String) -> ConvertErrorFromCpp,
+    ) -> Result<String, ConvertErrorFromCpp> {
+        let (ret, params) = self.exact_signature_types(signature, inexact)?;
+        Ok(format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; "))
+    }
+
+    /// The return type and the parameter list of `signature`, every name
+    /// qualified from the global namespace.
+    fn exact_signature_types(
+        &self,
+        signature: &MemberSignature,
+        inexact: fn(String) -> ConvertErrorFromCpp,
+    ) -> Result<(String, String), ConvertErrorFromCpp> {
         let spell = |ty| {
             let spelled = self.original_name_map.declared_type_to_cpp(ty)?;
             globally_qualified(&spelled)
@@ -2316,16 +2380,7 @@ impl<'a> CppCodeGenerator<'a> {
             .map(spell)
             .collect::<Result<Vec<_>, _>>()?
             .join(", ");
-        let constness = if signature.is_const { " const" } else { "" };
-        let ref_qualifier = if signature.lvalue_ref_qualified {
-            " &"
-        } else {
-            ""
-        };
-        Ok(format!(
-            "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{}; ",
-            method.to_string_for_cpp_generation()
-        ))
+        Ok((ret, params))
     }
 
     fn namespaced_name(&self, name: &QualifiedName) -> String {
@@ -2572,7 +2627,9 @@ impl<'a> CppCodeGenerator<'a> {
     /// and then `emplace` only for an absent key; a rehash invalidates
     /// iterators, not references, and no Rust reference into the map is live
     /// across the call, which takes `Pin<&mut Self>`. A failed allocation
-    /// aborts, as cxx's thunks are `noexcept`.
+    /// aborts, as cxx's thunks are `noexcept`. These and `erase` exist only
+    /// for `std::allocator` of the map's value type: any other allocator's
+    /// hooks run code autocxx cannot see while Rust holds `Pin<&mut Self>`.
     ///
     /// A class `movable!` names arrives in a `std::unique_ptr`, which Rust
     /// checked is not null; the node is constructed, or the value assigned,

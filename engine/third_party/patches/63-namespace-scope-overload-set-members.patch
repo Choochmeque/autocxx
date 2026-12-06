@@ -49,6 +49,21 @@ named by their cursor kind however they are written, so a `visibility` or
 `dllimport` behind an export macro is still named. `Cursor::is_from_macro_expansion`
 is made `pub(crate)` for this.
 
+`denote_member_overload_set_member` reports the same for a class: every
+constructor, destructor, conversion function and other member function it
+declares, whether bindgen generates it or not, with the attributes on it and on
+its parameters. `&C::f` is refused for the same attributes as `&f`, and the
+members bindgen generates are not all the members of that name a class has.
+
+Both reports also say whether a function is `consteval`. An immediate
+function's address may be taken only in a constant expression, so `&f` in
+ordinary code is refused for it just as for those attributes, and `consteval`
+is a decl-specifier rather than an attribute. libclang has no query for it, so
+the declaration's tokens up to the function's name are read, from the file
+where it is written; nothing after the name, a body, is tokenized. A
+declaration with no such text, an implicit one, is reported as possibly
+`consteval`, which only ever stops something being done with its address.
+
 This is the namespace-scope counterpart of the reports a class's member
 function templates and using-declarations already have through
 `denote_member_function_template` and `denote_using_declaration`.
@@ -60,7 +75,29 @@ off nothing changes at all, and with it on nothing generated changes either.
 
 --- a/callbacks.rs
 +++ b/callbacks.rs
-@@ -603,6 +603,36 @@
+@@ -599,6 +599,21 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// are called differently: `s.f(x)` passes `s` as the object parameter.
+     fn denote_explicit_object_member(&self, _id: DiscoveredItemId) {}
+ 
++    /// Report one member function a class declares, with the attributes on
++    /// it, as [`Self::denote_namespace_scope_overload_set_member`] does for a
++    /// namespace member: `&C::f` is refused for the same attributes.
++    ///
++    /// Called for every constructor, destructor, conversion function and
++    /// other member function declared in the class `parent`, whether or not
++    /// bindgen generates anything for it. A member function template is not
++    /// reported here.
++    fn denote_member_overload_set_member(
++        &self,
++        _parent: DiscoveredItemId,
++        _member: MemberOverloadSetMemberInfo<'_>,
++    ) {
++    }
++
+     /// Report that a C++ member function is declared `volatile`:
+     /// `int f() volatile`.
+     ///
+@@ -608,6 +623,36 @@ pub trait ParseCallbacks: fmt::Debug {
      /// would name, or call, a different one.
      fn denote_volatile_member(&self, _id: DiscoveredItemId) {}
  
@@ -97,12 +134,10 @@ off nothing changes at all, and with it on nothing generated changes either.
      // TODO add callback for ResolvedTypeRef
  }
  
-@@ -1097,8 +1127,72 @@
-     /// no enumeration, or one codegen writes nothing for. The enumeration the
-     /// report is made for is among them.
+@@ -1123,6 +1168,92 @@ pub struct ComparisonOperatorInfo<'a> {
      pub parameters: &'a [Option<DiscoveredItemId>],
-+}
-+
+ }
+ 
 +/// What [`ParseCallbacks::denote_namespace_scope_overload_set_member`]
 +/// reports about one declaration.
 +#[derive(Debug, Clone, Copy)]
@@ -137,8 +172,30 @@ off nothing changes at all, and with it on nothing generated changes either.
 +    /// a macro wrote, whose extent libclang does not give as its own text.
 +    /// Always empty for a using-declaration.
 +    pub attributes: &'a [String],
- }
- 
++
++    /// Whether a declaration of it is `consteval`, an immediate function
++    /// whose address may be taken only in a constant expression. Always
++    /// `false` for a using-declaration.
++    pub is_consteval: bool,
++}
++
++/// What [`ParseCallbacks::denote_member_overload_set_member`] reports about
++/// one member function.
++#[derive(Debug, Clone, Copy)]
++#[non_exhaustive]
++pub struct MemberOverloadSetMemberInfo<'a> {
++    /// The name, as C++ spells it.
++    pub name: &'a str,
++
++    /// The names of the attributes on the declaration and on its parameters,
++    /// as [`NamespaceScopeOverloadSetMemberInfo::attributes`] gives them.
++    pub attributes: &'a [String],
++
++    /// Whether it is `consteval`, as
++    /// [`NamespaceScopeOverloadSetMemberInfo::is_consteval`] says.
++    pub is_consteval: bool,
++}
++
 +/// One of the namespaces a
 +/// [`NamespaceScopeOverloadSetMemberInfo`] says a declaration is a member of.
 +#[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -172,7 +229,7 @@ off nothing changes at all, and with it on nothing generated changes either.
  pub enum Virtualness {
 --- a/clang.rs
 +++ b/clang.rs
-@@ -973,7 +973,7 @@
+@@ -973,7 +973,7 @@ impl Cursor {
  
      /// Whether this cursor's location was produced by expanding a macro, as
      /// opposed to being written where it is used.
@@ -181,20 +238,92 @@ off nothing changes at all, and with it on nothing generated changes either.
          unsafe {
              let location = clang_getCursorLocation(self.x);
              let (spelling_file, spelling_offset) = spelling_location(location);
+@@ -984,6 +984,61 @@ impl Cursor {
+         }
+     }
+ 
++    /// The spellings of the tokens from where this cursor's extent begins up
++    /// to its location, the name a declaration declares, as the file shows
++    /// them where a macro was used; `None` unless both ends are in one file,
++    /// at most `max_bytes` apart. Bounded so that nothing a declaration holds
++    /// after its name - a function's body - is tokenized, and nothing libclang
++    /// produced without a file to read, an implicit declaration, is asked
++    /// about.
++    pub(crate) fn spellings_before_location(
++        &self,
++        max_bytes: c_uint,
++    ) -> Option<Vec<Vec<u8>>> {
++        // SAFETY: the file, locations, range and tokens are libclang's own for
++        // this cursor's translation unit, which outlives every cursor bindgen
++        // holds; the tokens are disposed of before returning.
++        unsafe {
++            let (start_file, start_offset) = expansion_location(
++                clang_getRangeStart(clang_getCursorExtent(self.x)),
++            );
++            let (end_file, end_offset) =
++                expansion_location(clang_getCursorLocation(self.x));
++            if start_file.is_null() ||
++                end_file.is_null() ||
++                clang_File_isEqual(start_file, end_file) == 0 ||
++                end_offset < start_offset ||
++                end_offset - start_offset > max_bytes
++            {
++                return None;
++            }
++            let tu = clang_Cursor_getTranslationUnit(self.x);
++            let range = clang_getRange(
++                clang_getLocationForOffset(tu, start_file, start_offset),
++                clang_getLocationForOffset(tu, end_file, end_offset),
++            );
++            let mut tokens = ptr::null_mut();
++            let mut token_count = 0;
++            clang_tokenize(tu, range, &mut tokens, &mut token_count);
++            if tokens.is_null() {
++                return Some(vec![]);
++            }
++            let spellings = slice::from_raw_parts(tokens, token_count as usize)
++                .iter()
++                .map(|token| {
++                    let spelling = clang_getTokenSpelling(tu, *token);
++                    let bytes = CStr::from_ptr(clang_getCString(spelling))
++                        .to_bytes()
++                        .to_vec();
++                    clang_disposeString(spelling);
++                    bytes
++                })
++                .collect();
++            clang_disposeTokens(tu, tokens, token_count);
++            Some(spellings)
++        }
++    }
++
+     /// Get the integer representation type used to hold this cursor's referent
+     /// enum type.
+     pub(crate) fn enum_type(&self) -> Option<Type> {
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -7068,6 +7068,10 @@
-                 ),
-                 Err(e) => warn!("{e}"),
-             }
+@@ -3186,6 +3186,9 @@ impl CodeGenerator for CompInfo {
+         utils::report_member_function_templates(ctx, id, self);
+         utils::report_conversion_functions(ctx, id, self);
+         utils::report_call_operators(ctx, id, self);
++        if ctx.options().report_namespace_scope_overload_set_members {
++            utils::report_member_overload_set_members(ctx, id, self);
 +        }
-+
-+        if context.options().report_namespace_scope_overload_set_members {
-+            utils::report_namespace_scope_overload_set_members(context);
+ 
+         // Don't output classes with template parameters that aren't types, and
+         // also don't output template specializations, neither total or partial.
+@@ -7070,6 +7073,10 @@ pub(crate) fn codegen(
+             }
          }
  
++        if context.options().report_namespace_scope_overload_set_members {
++            utils::report_namespace_scope_overload_set_members(context);
++        }
++
          context.resolve_item(context.root_module()).codegen(
-@@ -7098,9 +7102,11 @@
+             context,
+             &mut result,
+@@ -7098,9 +7105,11 @@ pub(crate) mod utils {
      use super::{error, CodegenError, CodegenResult, ToRustTyOrOpaque};
      use crate::callbacks::{
          CallOperatorInfo, ConversionFunctionInfo, DataMemberInfo,
@@ -208,16 +337,10 @@ off nothing changes at all, and with it on nothing generated changes either.
      use crate::ir::comp::{CompInfo, Field, FieldMethods, Method, MethodKind};
      use crate::ir::context::BindgenContext;
      use crate::ir::context::{ItemId, TypeId};
-@@ -7947,10 +7953,174 @@
-                         is_const: member.is_const(),
-                         visibility: member.visibility(),
-                         template_parameters: member.template_parameters(),
-+                    },
-+                );
-+            });
-+        }
-+    }
-+
+@@ -7953,6 +7962,211 @@ pub(crate) mod utils {
+         }
+     }
+ 
 +    /// Report every namespace-scope function, function template and
 +    /// using-declaration in the translation unit through
 +    /// [`crate::callbacks::ParseCallbacks::denote_namespace_scope_overload_set_member`].
@@ -238,7 +361,7 @@ off nothing changes at all, and with it on nothing generated changes either.
 +
 +        let tu = ctx.translation_unit().cursor();
 +        let mut seen = crate::HashMap::default();
-+        let mut members: Vec<(_, _, _, Vec<String>)> = Vec::new();
++        let mut members: Vec<(_, _, _, Vec<String>, bool)> = Vec::new();
 +        tu.visit(|cursor| {
 +            let kind = match cursor.kind() {
 +                CXCursor_FunctionDecl => OverloadSetMemberKind::Function,
@@ -261,10 +384,11 @@ off nothing changes at all, and with it on nothing generated changes either.
 +                return CXChildVisit_Continue;
 +            };
 +            if kind == OverloadSetMemberKind::UsingDeclaration {
-+                members.push((namespaces, cursor.spelling(), kind, vec![]));
++                members.push((namespaces, cursor.spelling(), kind, vec![], false));
 +                return CXChildVisit_Continue;
 +            }
 +            let attributes = attribute_names(&cursor);
++            let consteval = is_consteval(&cursor);
 +            // A redeclaration or an out-of-line definition is the same member
 +            // of the same namespace again, and any attribute it adds is one
 +            // the function has. The same entity declared in another namespace
@@ -273,18 +397,20 @@ off nothing changes at all, and with it on nothing generated changes either.
 +            let usr = cursor.usr();
 +            if let Some(usr) = &usr {
 +                if let Some(&index) = seen.get(&(namespaces.clone(), usr.clone())) {
-+                    let member: &mut (_, _, _, Vec<String>) = &mut members[index];
++                    let member: &mut (_, _, _, Vec<String>, bool) =
++                        &mut members[index];
 +                    member.3.extend(attributes);
++                    member.4 |= consteval;
 +                    return CXChildVisit_Continue;
 +                }
 +            }
 +            if let Some(usr) = usr {
 +                seen.insert((namespaces.clone(), usr), members.len());
 +            }
-+            members.push((namespaces, cursor.spelling(), kind, attributes));
++            members.push((namespaces, cursor.spelling(), kind, attributes, consteval));
 +            CXChildVisit_Continue
 +        });
-+        for (namespaces, name, kind, attributes) in &members {
++        for (namespaces, name, kind, attributes, is_consteval) in &members {
 +            ctx.options().for_each_callback(|cb| {
 +                cb.denote_namespace_scope_overload_set_member(
 +                    NamespaceScopeOverloadSetMemberInfo {
@@ -292,15 +418,53 @@ off nothing changes at all, and with it on nothing generated changes either.
 +                        name,
 +                        kind: *kind,
 +                        attributes,
-                     },
-                 );
-             });
++                        is_consteval: *is_consteval,
++                    },
++                );
++            });
 +        }
++    }
++
++    /// Report every member function `comp` declares, with the attributes on
++    /// it, through
++    /// [`crate::callbacks::ParseCallbacks::denote_member_overload_set_member`].
++    pub(super) fn report_member_overload_set_members(
++        ctx: &BindgenContext,
++        parent: DiscoveredItemId,
++        comp: &CompInfo,
++    ) {
++        for (name, attributes, is_consteval) in comp.member_overload_set_members()
++        {
++            ctx.options().for_each_callback(|cb| {
++                cb.denote_member_overload_set_member(
++                    parent,
++                    crate::callbacks::MemberOverloadSetMemberInfo {
++                        name,
++                        attributes,
++                        is_consteval: *is_consteval,
++                    },
++                );
++            });
++        }
++    }
++
++    /// Whether `function` is declared `consteval`, or may be. libclang has no
++    /// query for it, so the declaration is read where it is written: the
++    /// keyword is a decl-specifier, before the function's name. A keyword a
++    /// macro writes is not seen. Where there is no such text to read, the
++    /// answer is yes.
++    pub(crate) fn is_consteval(function: &Cursor) -> bool {
++        const MAX_DECLARATION_BYTES: std::os::raw::c_uint = 4096;
++        function
++            .spellings_before_location(MAX_DECLARATION_BYTES)
++            .is_none_or(|spellings| {
++                spellings.iter().any(|spelling| spelling == b"consteval")
++            })
 +    }
 +
 +    /// The names of the attributes on `function` and on its parameters. See
 +    /// `NamespaceScopeOverloadSetMemberInfo::attributes`.
-+    fn attribute_names(function: &Cursor) -> Vec<String> {
++    pub(crate) fn attribute_names(function: &Cursor) -> Vec<String> {
 +        use clang_sys::*;
 +
 +        let mut names = Vec::new();
@@ -377,15 +541,85 @@ off nothing changes at all, and with it on nothing generated changes either.
 +                _ => return None,
 +            }
 +            scope = scope.fallible_semantic_parent()?;
-         }
++        }
 +        namespaces.reverse();
 +        Some(namespaces)
++    }
++
+     /// Report the conversion functions of a struct or class through
+     /// [`crate::callbacks::ParseCallbacks::denote_conversion_function`].
+     ///
+--- a/ir/comp.rs
++++ b/ir/comp.rs
+@@ -1468,6 +1468,12 @@ pub(crate) struct CompInfo {
+     /// parsed from a `CXCursor_FunctionTemplate`.
+     member_function_templates: Vec<MemberFunctionTemplate>,
+ 
++    /// The name of each member function this class declares, with the
++    /// attributes on it and its parameters and whether it is `consteval`,
++    /// kept for
++    /// `--report-namespace-scope-overload-set-members`.
++    member_overload_set_members: Vec<(String, Vec<String>, bool)>,
++
+     /// The conversion functions this class declares, which are members of it in
+     /// C++ and are in no other field here: nothing else in this type is parsed
+     /// from a `CXCursor_ConversionFunction`.
+@@ -1532,6 +1538,7 @@ impl CompInfo {
+             inner_vars: vec![],
+             using_declarations: vec![],
+             member_function_templates: vec![],
++            member_overload_set_members: vec![],
+             conversion_functions: vec![],
+             call_operators: vec![],
+             has_own_virtual_method: false,
+@@ -1725,6 +1732,14 @@ impl CompInfo {
+         &self.member_function_templates
      }
  
-     /// Report the conversion functions of a struct or class through
++    /// The member functions this class declares, by name, with the attributes
++    /// on each, in declaration order.
++    pub(crate) fn member_overload_set_members(
++        &self,
++    ) -> &[(String, Vec<String>, bool)] {
++        &self.member_overload_set_members
++    }
++
+     /// The conversion functions this class declares, in declaration order.
+     pub(crate) fn conversion_functions(&self) -> &[ConversionFunction] {
+         &self.conversion_functions
+@@ -1976,6 +1991,14 @@ impl CompInfo {
+                 }
+                 CXCursor_Constructor | CXCursor_Destructor |
+                 CXCursor_CXXMethod => {
++                    if ctx.options().report_namespace_scope_overload_set_members
++                    {
++                        ci.member_overload_set_members.push((
++                            cur.spelling(),
++                            crate::codegen::utils::attribute_names(&cur),
++                            crate::codegen::utils::is_consteval(&cur),
++                        ));
++                    }
+                     let is_virtual = cur.method_is_virtual();
+                     let is_static = cur.method_is_static();
+                     debug_assert!(!(is_static && is_virtual), "How?");
+@@ -2130,6 +2153,14 @@ impl CompInfo {
+                     }
+                 }
+                 CXCursor_ConversionFunction => {
++                    if ctx.options().report_namespace_scope_overload_set_members
++                    {
++                        ci.member_overload_set_members.push((
++                            cur.spelling(),
++                            crate::codegen::utils::attribute_names(&cur),
++                            crate::codegen::utils::is_consteval(&cur),
++                        ));
++                    }
+                     // A conversion function, which was passed over entirely.
+                     // It is virtual like any other member function, and a
+                     // class whose only virtual member it is still has a
 --- a/options/cli.rs
 +++ b/options/cli.rs
-@@ -491,6 +491,10 @@
+@@ -497,6 +497,10 @@ struct BindgenCommand {
      /// through `ParseCallbacks`.
      #[arg(long)]
      report_comparison_operators: bool,
@@ -396,7 +630,7 @@ off nothing changes at all, and with it on nothing generated changes either.
      /// Always be specific about the 'receiver' of a virtual function.
      #[arg(long)]
      use_specific_virtual_function_receiver: bool,
-@@ -747,6 +751,7 @@
+@@ -755,6 +759,7 @@ where
          report_conversion_functions,
          report_call_operators,
          report_comparison_operators,
@@ -404,7 +638,7 @@ off nothing changes at all, and with it on nothing generated changes either.
          use_specific_virtual_function_receiver,
          use_distinct_char16_t,
          use_distinct_wchar_t,
-@@ -1071,6 +1076,7 @@
+@@ -1081,6 +1086,7 @@ where
              report_conversion_functions,
              report_call_operators,
              report_comparison_operators,
@@ -414,7 +648,7 @@ off nothing changes at all, and with it on nothing generated changes either.
              use_distinct_wchar_t,
 --- a/options/mod.rs
 +++ b/options/mod.rs
-@@ -326,6 +326,31 @@
+@@ -383,6 +383,36 @@ options! {
          as_args: "--report-comparison-operators",
      },
  
@@ -426,15 +660,20 @@ off nothing changes at all, and with it on nothing generated changes either.
 +    /// function back to C++ cannot tell one function from an overload set.
 +    ///
 +    /// Nothing generated changes with the option on. What a consumer gets is
-+    /// every declaration qualified lookup finds under a namespace-scope name.
++    /// every declaration qualified lookup finds under a namespace-scope name,
++    /// and, through [`ParseCallbacks::denote_member_overload_set_member`],
++    /// every member function each class declares, both with the attributes on
++    /// them.
 +    ///
 +    /// [`ParseCallbacks::denote_namespace_scope_overload_set_member`]:
 +    ///     callbacks::ParseCallbacks::denote_namespace_scope_overload_set_member
++    /// [`ParseCallbacks::denote_member_overload_set_member`]:
++    ///     callbacks::ParseCallbacks::denote_member_overload_set_member
 +    report_namespace_scope_overload_set_members: bool {
 +        methods: {
 +            /// If this is true, report every namespace-scope function,
-+            /// function template and using-declaration through
-+            /// `ParseCallbacks`.
++            /// function template and using-declaration, and every member
++            /// function of a class, through `ParseCallbacks`.
 +            pub fn report_namespace_scope_overload_set_members(mut self, doit: bool) -> Builder {
 +                self.options.report_namespace_scope_overload_set_members = doit;
 +                self
