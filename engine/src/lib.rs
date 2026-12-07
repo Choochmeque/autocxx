@@ -178,6 +178,33 @@ pub enum Error {
     ConcreteProbeNameTaken { names: String, diagnostics: String },
 }
 
+/// Why a file `AUTOCXX_PREPROCESS` or `AUTOCXX_REPRO_CASE` names was not
+/// written.
+#[derive(Debug, Error)]
+enum DiagnosticOutputError {
+    #[error("could not produce the contents of {}, the file {variable} names: {err}", path.display())]
+    Produce {
+        variable: &'static str,
+        path: PathBuf,
+        #[source]
+        err: std::io::Error,
+    },
+    #[error("could not write {}, the file {variable} names: {err}", path.display())]
+    Write {
+        variable: &'static str,
+        path: PathBuf,
+        #[source]
+        err: std::io::Error,
+    },
+}
+
+/// Names a file to write the preprocessed header to.
+const AUTOCXX_PREPROCESS: &str = "AUTOCXX_PREPROCESS";
+
+/// Names a file to write a reproduction case to.
+#[cfg(feature = "reproduction_case")]
+const AUTOCXX_REPRO_CASE: &str = "AUTOCXX_REPRO_CASE";
+
 /// The name bindgen is given for the header it parses, which clang reports
 /// errors in.
 const PARSED_HEADER: &str = "example.hpp";
@@ -913,8 +940,13 @@ impl IncludeCppEngine {
     ///
     /// # Panics
     ///
-    /// Panics if an earlier call generated bindings successfully. For a
-    /// `parse_only` configuration every call does nothing and returns `Ok`.
+    /// Panics if an earlier call generated bindings successfully, if an
+    /// include directory is not valid UTF-8 or if the file `AUTOCXX_PREPROCESS`
+    /// or `AUTOCXX_REPRO_CASE` names cannot be produced or written. Producing
+    /// one fails, even where the file is writable, when clang cannot be run,
+    /// when it fails to preprocess the header or when a temporary file cannot
+    /// be made; a failure leaves the file as it was. For a `parse_only`
+    /// configuration every call does nothing and returns `Ok`.
     pub fn generate(
         &mut self,
         inc_dirs: Vec<PathBuf>,
@@ -1058,43 +1090,57 @@ impl IncludeCppEngine {
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
     ) {
-        if let Ok(output_path) = std::env::var("AUTOCXX_PREPROCESS") {
-            self.make_preprocessed_file(
-                &PathBuf::from(output_path),
-                header,
-                inc_dirs,
-                extra_clang_args,
-            );
+        // `Error` has no variant for this, and one cannot be added without
+        // changing the public API.
+        if let Ok(output_path) = std::env::var(AUTOCXX_PREPROCESS) {
+            if let Err(err) =
+                write_diagnostic_output(AUTOCXX_PREPROCESS, PathBuf::from(output_path), || {
+                    self.preprocessed_header(&get_clang_path(), header, inc_dirs, extra_clang_args)
+                })
+            {
+                panic!("{err}");
+            }
         }
         #[cfg(feature = "reproduction_case")]
-        if let Ok(output_path) = std::env::var("AUTOCXX_REPRO_CASE") {
-            let tf = NamedTempFile::new().unwrap();
-            self.make_preprocessed_file(
-                &PathBuf::from(tf.path()),
-                header,
-                inc_dirs,
-                extra_clang_args,
-            );
-            let header = std::fs::read(tf.path()).unwrap();
-            let header = String::from_utf8_lossy(&header);
-            let output_path = PathBuf::from(output_path);
-            let config = self.config.to_token_stream().to_string();
-            let json = serde_json::json!({
-                "header": header,
-                "config": config
-            });
-            let f = File::create(output_path).unwrap();
-            serde_json::to_writer(f, &json).unwrap();
+        if let Ok(output_path) = std::env::var(AUTOCXX_REPRO_CASE) {
+            if let Err(err) =
+                write_diagnostic_output(AUTOCXX_REPRO_CASE, PathBuf::from(output_path), || {
+                    self.repro_case(&get_clang_path(), header, inc_dirs, extra_clang_args)
+                })
+            {
+                panic!("{err}");
+            }
         }
     }
 
-    fn make_preprocessed_file(
+    /// The header and configuration as `tools/reduce` reads them.
+    #[cfg(feature = "reproduction_case")]
+    fn repro_case(
         &self,
-        output_path: &Path,
+        clang: &str,
         header: &str,
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
-    ) {
+    ) -> std::io::Result<Vec<u8>> {
+        let header = self.preprocessed_header(clang, header, inc_dirs, extra_clang_args)?;
+        let header = String::from_utf8_lossy(&header);
+        let config = self.config.to_token_stream().to_string();
+        let json = serde_json::json!({
+            "header": header,
+            "config": config
+        });
+        Ok(serde_json::to_vec(&json)?)
+    }
+
+    /// `header` preprocessed by the clang named `clang`, with the system
+    /// headers generated C++ needs.
+    fn preprocessed_header(
+        &self,
+        clang: &str,
+        header: &str,
+        inc_dirs: &[PathBuf],
+        extra_clang_args: &[&str],
+    ) -> std::io::Result<Vec<u8>> {
         // Include a load of system headers at the end of the preprocessed output,
         // because we would like to be able to generate bindings from the
         // preprocessed header, and then build those bindings. The C++ parts
@@ -1108,11 +1154,49 @@ impl IncludeCppEngine {
             .join("\n");
         let input = format!("/*\nautocxx config:\n\n{:?}\n\nend autocxx config.\nautocxx preprocessed input:\n*/\n\n{}\n\n/* autocxx: extra headers added below for completeness. */\n\n{}\n{}\n",
             self.config, header, suffix, cxx_gen::HEADER);
-        let mut tf = NamedTempFile::new().unwrap();
-        write!(tf, "{input}").unwrap();
+        let mut tf = NamedTempFile::new()?;
+        write!(tf, "{input}")?;
         let tp = tf.into_temp_path();
-        preprocess(&tp, &PathBuf::from(output_path), inc_dirs, extra_clang_args).unwrap();
+        run_preprocessor(clang, &tp, inc_dirs, extra_clang_args)
     }
+}
+
+/// Writes what `produce` makes to `output_path`, the file the environment
+/// variable `variable` names. The file is replaced only once its contents are
+/// complete, so a failure leaves what was there.
+fn write_diagnostic_output(
+    variable: &'static str,
+    output_path: PathBuf,
+    produce: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> Result<(), DiagnosticOutputError> {
+    let contents = match produce() {
+        Ok(contents) => contents,
+        Err(err) => {
+            return Err(DiagnosticOutputError::Produce {
+                variable,
+                path: output_path,
+                err,
+            })
+        }
+    };
+    replace_file(&output_path, &contents).map_err(|err| DiagnosticOutputError::Write {
+        variable,
+        path: output_path,
+        err,
+    })
+}
+
+/// Replaces `path` with `contents` by a rename from beside it, which is
+/// atomic; the staged file is removed if anything fails.
+fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let mut staged = NamedTempFile::new_in(dir)?;
+    staged.write_all(contents)?;
+    staged.persist(path).map_err(|err| err.error)?;
+    Ok(())
 }
 
 /// This is a list of all the headers known to be included in generated
