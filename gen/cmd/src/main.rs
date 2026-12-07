@@ -294,7 +294,7 @@ fn main() -> miette::Result<()> {
         parsed_files.push((input.to_string(), parsed_file));
     }
 
-    for (_, parsed_file) in parsed_files.iter_mut() {
+    for (_, parsed_file) in &mut parsed_files {
         // Now actually handle all the include_cpp directives we found,
         // which is the complex bit where we interpret all the C+.
         let dep_recorder: Option<Box<dyn RebuildDependencyRecorder>> = depfile
