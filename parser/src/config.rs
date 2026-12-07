@@ -1885,7 +1885,7 @@ mod parse_tests {
             #hexathorpe include "a.h"
             generate!("Foo")
         };
-        assert_eq!(plain.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_eq!(plain.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
 
         let with_syn_types: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
@@ -1899,7 +1899,7 @@ mod parse_tests {
             derive!("Foo", "Clone")
             enum_style!(BitfieldEnum, "Flags")
         };
-        assert_eq!(with_syn_types.get_hash(), ConfigHash(0x2aa913dcb2295b51));
+        assert_eq!(with_syn_types.get_hash(), ConfigHash(0x2aa9_13dc_b229_5b51));
         // The point of the second config is the `syn` types, so it is worth
         // knowing they are in there rather than silently dropped.
         assert!(!with_syn_types.extern_rust_funs.is_empty());
@@ -1922,7 +1922,10 @@ mod parse_tests {
             opaque!("Blob")
             returns_borrow_from!("Foo::set", "self")
         };
-        assert_eq!(directive_lists.get_hash(), ConfigHash(0x390ede57956b7071));
+        assert_eq!(
+            directive_lists.get_hash(),
+            ConfigHash(0x390e_de57_956b_7071)
+        );
     }
 
     /// `movable!` moves the hash where it is written and nowhere else: the
@@ -1935,7 +1938,7 @@ mod parse_tests {
             generate!("Foo")
             movable!("ns::V")
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")
@@ -1954,7 +1957,7 @@ mod parse_tests {
             generate!("Foo")
             exception!("ns::Error")
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")
@@ -2124,7 +2127,7 @@ mod parse_tests {
             generate!("Foo")
             iterable!("ns::Range")
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")
@@ -2653,7 +2656,7 @@ mod parse_tests {
             generate!("Foo")
             callback!("each", scope = call)
         };
-        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8_238f_4441_6b7b));
         let other: IncludeCppConfig = parse_quote! {
             #hexathorpe include "a.h"
             generate!("Foo")
