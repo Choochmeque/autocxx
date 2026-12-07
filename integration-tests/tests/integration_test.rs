@@ -23857,6 +23857,60 @@ fn test_define_int() {
     run_test(cxx, hdr, rs, &["BOB"], &[]);
 }
 
+/// A macro whose value is a constant appears as one, typed by its value; a
+/// string keeps its terminator.
+#[test]
+fn test_define_kinds() {
+    let hdr = indoc! {"
+        #define MAX_USERS 64
+        #define TIMEOUT -1
+        #define MASK (1 << 3)
+        #define NEXT (MAX_USERS + 1)
+        #define WIDE 0x100000000
+        #define RATIO 1.5
+        #define LETTER 'x'
+        #define VERSION \"2.1\"
+        #define SQUARE(x) ((x) * (x))
+        #define FLAG ((unsigned char)7)
+        #define EMPTY
+    "};
+    let rs = quote! {
+        let max: u32 = ffi::MAX_USERS;
+        assert_eq!(max, 64);
+        let timeout: i32 = ffi::TIMEOUT;
+        assert_eq!(timeout, -1);
+        assert_eq!(ffi::MASK, 8);
+        assert_eq!(ffi::NEXT, 65);
+        let wide: u64 = ffi::WIDE;
+        assert_eq!(wide, 0x1_0000_0000);
+        let ratio: f64 = ffi::RATIO;
+        assert_eq!(ratio, 1.5);
+        let letter: u8 = ffi::LETTER;
+        assert_eq!(letter, b'x');
+        assert_eq!(ffi::VERSION, b"2.1\0");
+        assert_eq!(
+            ::std::ffi::CStr::from_bytes_with_nul(ffi::VERSION).unwrap().to_str().unwrap(),
+            "2.1"
+        );
+    };
+    run_test(
+        "",
+        hdr,
+        rs,
+        &[
+            "MAX_USERS",
+            "TIMEOUT",
+            "MASK",
+            "NEXT",
+            "WIDE",
+            "RATIO",
+            "LETTER",
+            "VERSION",
+        ],
+        &[],
+    );
+}
+
 #[test]
 fn test_define_str() {
     let cxx = indoc! {"
