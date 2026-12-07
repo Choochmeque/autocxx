@@ -17,6 +17,7 @@ use syn::parse::{Parse, ParseStream};
 pub struct RustPath(Vec<Ident>);
 
 impl RustPath {
+    #[must_use]
     pub fn new_from_ident(id: Ident) -> Self {
         Self(vec![id])
     }
@@ -31,14 +32,17 @@ impl RustPath {
     /// # Panics
     ///
     /// Panics if the path is empty.
+    #[must_use]
     pub fn get_final_ident(&self) -> &Ident {
         self.0.last().unwrap()
     }
 
+    #[must_use]
     pub const fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

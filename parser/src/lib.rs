@@ -87,6 +87,7 @@ impl IncludeCpp {
     }
 
     /// Generate the Rust bindings.
+    #[must_use]
     pub fn generate_rs(&self) -> TokenStream2 {
         if self.config.parse_only {
             return TokenStream2::new();
@@ -94,11 +95,13 @@ impl IncludeCpp {
         FileLocationStrategy::new().make_include(self)
     }
 
+    #[must_use]
     pub const fn get_config(&self) -> &IncludeCppConfig {
         &self.config
     }
 
     /// The key this block's bindings are filed under in a JSON archive.
+    #[must_use]
     pub const fn config_hash(&self) -> ConfigHash {
         self.config_hash
     }

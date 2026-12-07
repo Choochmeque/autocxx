@@ -64,6 +64,7 @@ impl DeriveMap {
             .map(|(name, traits)| (name.as_str(), traits.as_slice()))
     }
 
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

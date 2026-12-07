@@ -36,6 +36,7 @@ pub enum CallbackScope {
 
 impl CallbackScope {
     /// Every scope, in the order the directive's documentation lists them.
+    #[must_use]
     pub const fn all() -> &'static [Self] {
         &[
             Self::Call,
@@ -47,6 +48,7 @@ impl CallbackScope {
     }
 
     /// The spelling `scope = ..` takes.
+    #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Call => "call",

@@ -42,6 +42,7 @@ static AUTOCXX_RS_FILE: &str = "AUTOCXX_RS_FILE";
 static AUTOCXX_RS_JSON_ARCHIVE: &str = "AUTOCXX_RS_JSON_ARCHIVE";
 
 impl FileLocationStrategy {
+    #[must_use]
     pub fn new() -> Self {
         match std::env::var_os(AUTOCXX_RS_JSON_ARCHIVE) {
             Some(of) => Self::FromAutocxxRsJsonArchive(PathBuf::from(of)),
@@ -58,6 +59,7 @@ impl FileLocationStrategy {
         }
     }
 
+    #[must_use]
     pub fn new_custom(gen_dir: PathBuf) -> Self {
         Self::Custom(gen_dir)
     }
@@ -75,6 +77,7 @@ impl FileLocationStrategy {
     /// if the path of the generated file is not valid UTF-8; and, for a JSON
     /// archive, if none of the listed archives opens, it is not an archive or
     /// it holds no valid bindings for this block.
+    #[must_use]
     pub fn make_include(&self, include_cpp: &IncludeCpp) -> TokenStream {
         let config = include_cpp.get_config();
         match self {
@@ -155,16 +158,19 @@ impl FileLocationStrategy {
     }
 
     /// Location to generate Rust files.
+    #[must_use]
     pub fn get_rs_dir(&self) -> PathBuf {
         self.get_gen_dir(RS_DIR_NAME)
     }
 
     /// Location to generate C++ header files.
+    #[must_use]
     pub fn get_include_dir(&self) -> PathBuf {
         self.get_gen_dir("include")
     }
 
     /// Location to generate C++ code.
+    #[must_use]
     pub fn get_cxx_dir(&self) -> PathBuf {
         self.get_gen_dir("cxx")
     }

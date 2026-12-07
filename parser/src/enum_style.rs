@@ -46,6 +46,7 @@ pub enum EnumStyle {
 impl EnumStyle {
     /// The spelling accepted inside `enum_style!` and emitted back out by
     /// [`ToTokens`].
+    #[must_use]
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::BitfieldEnum => "BitfieldEnum",
@@ -56,6 +57,7 @@ impl EnumStyle {
     }
 
     /// Every style a user may write, for diagnostics.
+    #[must_use]
     pub const fn all() -> [Self; 4] {
         [
             Self::BitfieldEnum,
@@ -72,6 +74,7 @@ impl EnumStyle {
     /// re-exported with its associated constants intact if it is POD, so these
     /// styles require `generate_pod!` rather than `generate!`. See the
     /// `enum_style!` documentation.
+    #[must_use]
     pub const fn is_newtype(&self) -> bool {
         match self {
             Self::BitfieldEnum | Self::NewtypeEnum => true,

@@ -92,6 +92,7 @@ impl ToTokens for UnsafePolicy {
 impl UnsafePolicy {
     /// Whether we are treating C++ references as a different thing from Rust
     /// references and therefore have to generate lots of code for a `CppRef` type
+    #[must_use]
     pub const fn requires_cpprefs(&self) -> bool {
         matches!(self, Self::ReferencesWrappedAllFunctionsSafe)
     }
@@ -157,6 +158,7 @@ fn bindgen_spellings(item: &str) -> impl Iterator<Item = String> {
 /// A name may also be written without its namespaces, which is the latitude
 /// `throws!` gives and carries the same cost: a short name claims every
 /// template of that name, in every namespace.
+#[must_use]
 pub fn name_matches_directive(cpp_name: &str, directive: &str) -> bool {
     // Both sides are split, not just the directive: the name a template is
     // known by is bindgen's where a conversion asks, and C++'s where it was
@@ -253,6 +255,7 @@ pub enum ThrowsDesignation {
 impl ThrowsDesignation {
     /// The designation of a function asked about under several names: a
     /// request naming it under any of them outweighs wildcards.
+    #[must_use]
     pub fn strongest(a: Option<Self>, b: Option<Self>) -> Option<Self> {
         match (a, b) {
             (Some(named @ Self::Named(_)), _) | (_, Some(named @ Self::Named(_))) => Some(named),
@@ -354,6 +357,7 @@ impl DirectiveList {
         self.0.iter().map(|request| request.text.as_str())
     }
 
+    #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -618,6 +622,7 @@ impl CallbackList {
     }
 
     /// The function name of the request at `index`, as written.
+    #[must_use]
     pub fn function(&self, index: usize) -> &str {
         self.functions.iter().nth(index).unwrap_or_default()
     }
@@ -847,6 +852,7 @@ impl IncludeCppConfig {
         self.pod_requests.iter()
     }
 
+    #[must_use]
     pub fn get_mod_name(&self) -> Ident {
         self.mod_name
             .clone()
@@ -855,6 +861,7 @@ impl IncludeCppConfig {
 
     /// Whether to avoid generating the standard helpful utility
     /// functions which we normally include in every mod.
+    #[must_use]
     pub const fn exclude_utilities(&self) -> bool {
         self.exclude_utilities
     }
@@ -942,6 +949,7 @@ impl IncludeCppConfig {
     ///
     /// This second pass may seem redundant. But sometimes bindgen generates
     /// unnecessary stuff.
+    #[must_use]
     pub fn is_on_allowlist(&self, cpp_name: &str) -> bool {
         self.active_utilities().iter().any(|item| *item == cpp_name)
             || self.is_subclass_or_superclass(cpp_name)
@@ -963,10 +971,12 @@ impl IncludeCppConfig {
             }
     }
 
+    #[must_use]
     pub fn is_on_blocklist(&self, cpp_name: &str) -> bool {
         self.blocklist.matches(|request| request == cpp_name)
     }
 
+    #[must_use]
     pub fn is_on_constructor_blocklist(&self, cpp_name: &str) -> bool {
         self.constructor_blocklist
             .matches(|request| request == cpp_name)
@@ -977,6 +987,7 @@ impl IncludeCppConfig {
     /// `cpp_name` is one of the names the function answers to - a method is
     /// asked about under each spelling of the class which declares it - so a
     /// caller asks about every one of them and lets each record its own match.
+    #[must_use]
     pub fn is_on_function_blocklist(&self, cpp_name: &str) -> bool {
         self.function_blocklist
             .matches(|request| function_name_matches_directive(cpp_name, request))
@@ -984,6 +995,7 @@ impl IncludeCppConfig {
 
     /// Whether an `instantiable!` directive named this template instantiation,
     /// which is the user promising that C++ can make one.
+    #[must_use]
     pub fn is_instantiable(&self, cpp_name: &str) -> bool {
         self.instantiable.matches(|request| request == cpp_name)
     }
@@ -996,6 +1008,7 @@ impl IncludeCppConfig {
     /// inside `Outer` is `Outer_MyPtr`. A directive may be written either way -
     /// `smart_pointer!("Outer::MyPtr")` is what C++ calls it - and may leave the
     /// namespaces off, as `throws!` may for a function.
+    #[must_use]
     pub fn is_smart_pointer_template(&self, cpp_name: &str) -> bool {
         // Deliberately not recorded: `confirm_smart_pointer_directives_obeyed`
         // already reports an unmatched `smart_pointer!`, and it asks a
@@ -1008,11 +1021,13 @@ impl IncludeCppConfig {
 
     /// What a `callback!` directive says of the function autocxx knows by
     /// `cpp_name`, one of the names it answers to.
+    #[must_use]
     pub fn callback_request(&self, cpp_name: &str) -> CallbackMatch {
         self.callbacks.request(cpp_name)
     }
 
     /// The `callback!` directives, as written.
+    #[must_use]
     pub const fn callback_requests(&self) -> &CallbackList {
         &self.callbacks
     }
@@ -1023,6 +1038,7 @@ impl IncludeCppConfig {
     /// `cpp_name` is one of the names the function answers to - a method is
     /// asked about under each spelling of the class which declares it - so a
     /// caller asks about every one of them and lets each record its own match.
+    #[must_use]
     pub fn borrow_source(&self, cpp_name: &str) -> BorrowSourceMatch {
         self.returns_borrow_from.borrow_source(cpp_name)
     }
@@ -1035,6 +1051,7 @@ impl IncludeCppConfig {
     /// class-less name, and a caller asks about every spelling so that each
     /// records its own match. A wildcard request answers for every name
     /// under its scope: `"ns::*"` answers for `ns::f` and `other::ns::C::f`.
+    #[must_use]
     pub fn is_on_throws_list(&self, cpp_name: &str) -> bool {
         self.throws_designation(cpp_name).is_some()
     }
@@ -1042,6 +1059,7 @@ impl IncludeCppConfig {
     /// As [`Self::is_on_throws_list`], also saying whether a request names
     /// the function or only wildcards cover it. Every matching request is
     /// recorded as matched either way.
+    #[must_use]
     pub fn throws_designation(&self, cpp_name: &str) -> Option<ThrowsDesignation> {
         let hits = self
             .throws_list
@@ -1142,6 +1160,7 @@ impl IncludeCppConfig {
     }
 
     /// The `enum_style!` a given C++ type was given, if any.
+    #[must_use]
     pub fn enum_style(&self, cpp_name: &str) -> Option<EnumStyle> {
         self.enum_styles.get(cpp_name)
     }
@@ -1158,6 +1177,7 @@ impl IncludeCppConfig {
     }
 
     /// Whether any `derive!` was written at all.
+    #[must_use]
     pub fn has_derives(&self) -> bool {
         !self.derives.is_empty()
     }
@@ -1184,6 +1204,7 @@ impl IncludeCppConfig {
     ///
     /// Only an archive key while the block is still as the user wrote it - see
     /// [`ConfigHash`].
+    #[must_use]
     pub fn get_hash(&self) -> ConfigHash {
         ConfigHash(stable_hash(self))
     }
@@ -1191,14 +1212,17 @@ impl IncludeCppConfig {
     /// In case there are multiple sets of ffi mods in a single binary,
     /// endeavor to return a name which can be used to make symbols
     /// unique.
+    #[must_use]
     pub fn uniquify_name_per_mod(&self, name: &str) -> String {
         format!("{}_{:#x}", name, self.get_hash().0)
     }
 
+    #[must_use]
     pub fn get_makestring_name(&self) -> String {
         self.uniquify_name_per_mod("autocxx_make_string")
     }
 
+    #[must_use]
     pub fn is_rust_type(&self, id: &Ident) -> bool {
         let id_string = id.to_string();
         self.is_rust_type_name(&id_string) || self.is_subclass_holder(&id_string)
@@ -1223,6 +1247,7 @@ impl IncludeCppConfig {
         uniquified.into_iter()
     }
 
+    #[must_use]
     pub fn is_subclass_holder(&self, id: &str) -> bool {
         self.subclasses
             .iter()
@@ -1334,6 +1359,7 @@ impl IncludeCppConfig {
     /// A `Vec` rather than an iterator so that the borrow of the `Cell`s ends
     /// here: the caller reports what is already decided, not a view which
     /// could still change under it.
+    #[must_use]
     pub fn unmatched_directives(&self) -> Vec<UnmatchedDirective> {
         self.name_matching_directives()
             .into_iter()
