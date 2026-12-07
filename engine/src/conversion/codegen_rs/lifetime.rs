@@ -110,7 +110,7 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
                 let mut new_path = typ.clone();
                 add_lifetime_to_pinned_reference(&mut new_path.path.segments)
                     .ok()
-                    .map(|_| ReturnType::Type(*rarrow, Box::new(Type::Path(new_path))))
+                    .map(|()| ReturnType::Type(*rarrow, Box::new(Type::Path(new_path))))
             }
             Type::ImplTrait(tyit) => {
                 let old_tyit = tyit.to_token_stream();

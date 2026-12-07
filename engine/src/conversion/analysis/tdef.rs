@@ -95,7 +95,7 @@ pub fn convert_typedef_targets(
         Api::fun_unchanged,
         Api::struct_unchanged,
         Api::enum_unchanged,
-        |name, item, old_tyname, _| {
+        |name, item, old_tyname, ()| {
             Ok(Box::new(std::iter::once(match item {
                 TypedefKind::Type(ity) => get_replacement_typedef(
                     config,

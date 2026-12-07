@@ -1022,7 +1022,7 @@ impl<'a> CppCodeGenerator<'a> {
                     analysis:
                         FnAnalysis {
                             cpp_wrapper: Some(cpp_wrapper),
-                            ignore_reason: Ok(_),
+                            ignore_reason: Ok(()),
                             externally_callable: true,
                             kind,
                             ..
@@ -1485,7 +1485,7 @@ impl<'a> CppCodeGenerator<'a> {
                 analysis:
                     FnAnalysis {
                         signature_check: Some(check),
-                        ignore_reason: Ok(_),
+                        ignore_reason: Ok(()),
                         externally_callable: true,
                         ..
                     },

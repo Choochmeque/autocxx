@@ -164,7 +164,7 @@ pub fn analyze_pod_apis(
         apis,
         &mut results,
         Api::fun_unchanged,
-        |name, details, _| {
+        |name, details, ()| {
             analyze_struct(
                 &byvalue_checker,
                 &mut type_converter,

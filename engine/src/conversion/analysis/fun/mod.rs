@@ -878,7 +878,7 @@ impl<'a> FnAnalyzer<'a> {
         convert_apis(
             apis,
             &mut results,
-            |name, fun, _| me.analyze_foreign_fn_and_subclasses(name, fun),
+            |name, fun, ()| me.analyze_foreign_fn_and_subclasses(name, fun),
             Api::struct_unchanged,
             Api::enum_unchanged,
             Api::typedef_unchanged,
@@ -2021,7 +2021,7 @@ impl<'a> FnAnalyzer<'a> {
             Api::struct_unchanged,
             Api::enum_unchanged,
             Api::typedef_unchanged,
-            |name, superclass, _| {
+            |name, superclass, ()| {
                 let pure_virtual_overrides = self
                     .pure_virtual_overrides
                     .get(&name.0.name)
@@ -7777,7 +7777,7 @@ pub fn function_value_types<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
             analysis:
                 FnAnalysis {
                     kind: FnKind::Method { impl_for, .. },
-                    ignore_reason: Ok(_),
+                    ignore_reason: Ok(()),
                     ..
                 },
         } = api
@@ -8988,7 +8988,7 @@ impl Api<FnPhase> {
             Self::Function {
                 analysis: FnAnalysis {
                     cpp_wrapper: Some(..),
-                    ignore_reason: Ok(_),
+                    ignore_reason: Ok(()),
                     externally_callable: true,
                     ..
                 },

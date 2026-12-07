@@ -129,7 +129,7 @@ fn find_important_constructors(
             analysis:
                 FnAnalysis {
                     kind,
-                    ignore_reason: Ok(_),
+                    ignore_reason: Ok(()),
                     ..
                 },
             ..
