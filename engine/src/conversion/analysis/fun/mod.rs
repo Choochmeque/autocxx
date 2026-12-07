@@ -5212,8 +5212,7 @@ impl<'a> FnAnalyzer<'a> {
             };
             let mut synthetic_cpp = fun
                 .synthetic_cpp
-                .as_ref()
-                .cloned()
+                .clone()
                 .or(conversion_call)
                 .or(exact_call_operator)
                 .or(exact_overload_call);

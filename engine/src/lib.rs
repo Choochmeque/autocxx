@@ -959,8 +959,7 @@ impl IncludeCppEngine {
         // use a blank string and miette will not attempt to annotate it nicely.
         let source_file_contents = self
             .source_code
-            .as_ref()
-            .cloned()
+            .clone()
             .unwrap_or_else(|| Rc::new(String::new()));
 
         let converter = BridgeConverter::new(
