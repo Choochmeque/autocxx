@@ -4148,7 +4148,7 @@ fn with_factory_names<'a>(generate: &[&'a str]) -> Vec<&'a str> {
     all
 }
 
-/// What every std::map binding below wants of the generated code besides its
+/// What every `std::map` binding below wants of the generated code besides its
 /// own checks: no marker left in the bindgen mod, the map an opaque extern
 /// type with no trait implemented for it and nothing which would make or keep
 /// one by value - no allocator, no constructor, no layout assertion - and
@@ -4187,8 +4187,8 @@ fn map_checks_for(
     checks
 }
 
-/// Wants no struct named, and no trait implemented for, a std::map or
-/// std::unordered_map in the generated Rust: a map is an opaque extern type
+/// Wants no struct named, and no trait implemented for, a `std::map` or
+/// `std::unordered_map` in the generated Rust: a map is an opaque extern type
 /// only. A map's name ends in `AutocxxConcrete`, optionally numbered; what
 /// autocxx generates beside a map, and stubs for C++ items named after one,
 /// continue past it. `IntoIterator` for `&'a` a map is `iter`, not the map's.
@@ -4349,7 +4349,7 @@ impl CodeCheckerFns for CppLineCount {
     }
 }
 
-/// An alias for a std::map, a factory returning it in a `unique_ptr` and a
+/// An alias for a `std::map`, a factory returning it in a `unique_ptr` and a
 /// `const&` consumer. Both bind, and the consumer counts what the factory
 /// made.
 #[test]
@@ -4389,7 +4389,7 @@ fn test_map_identity_alias_factory_binds() {
 }
 
 /// The alias is a Rust alias of the specialization's concrete type, so a map
-/// made under the plain std::map spelling is what the alias's consumer takes.
+/// made under the plain `std::map` spelling is what the alias's consumer takes.
 #[test]
 fn test_map_identity_alias_by_const_reference_binds_as_the_specialization() {
     let hdr = indoc! {"
@@ -5060,7 +5060,7 @@ fn test_map_identity_default_and_transparent_pair_bind_as_two_specializations() 
     );
 }
 
-/// An alias template over std::map: the specialization it names, so a map
+/// An alias template over `std::map`: the specialization it names, so a map
 /// made under the plain spelling is what it takes.
 #[test]
 fn test_map_identity_alias_template_binds() {
@@ -5088,7 +5088,7 @@ fn test_map_identity_alias_template_binds() {
     );
 }
 
-/// A std::map as another std::map's mapped type: the inner map is the type
+/// A `std::map` as another `std::map`'s mapped type: the inner map is the type
 /// it is anywhere, so `get` and `iter` on the outer one hand out the inner
 /// map, which C++ functions on the inner map take and whose own `get`,
 /// `index_mut` and insertion work. The outer map has no insertion.
@@ -5162,7 +5162,7 @@ fn test_map_identity_map_as_a_map_value_binds() {
 /// map spelled by its whole specialization.
 const MAP_INT_MAP_INT_INT_TYPEDEF: &str = "typedef std::map<int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>, std::less<int>, std::allocator<std::pair<const int, std::map<int, int, std::less<int>, std::allocator<std::pair<const int, int>>>>>> std_map_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_std_less_int_std_allocator_std_pair_const_int_std_map_int_int_std_less_int_std_allocator_std_pair_const_int_int_AutocxxConcrete;";
 
-/// A std::map as a std::unordered_map's mapped type, keyed by std::string:
+/// A `std::map` as a `std::unordered_map`'s mapped type, keyed by `std::string`:
 /// `get_str`, `get`, `index_mut` and `iter` hand out the inner map, whose
 /// own lookups reach the class values it holds.
 #[test]
@@ -5469,7 +5469,7 @@ impl CodeCheckerFns for IdentifierLengths {
     }
 }
 
-/// Maps of maps of std::string three deep, whose names spelt out would be
+/// Maps of maps of `std::string` three deep, whose names spelt out would be
 /// longer than some C++ compilers take: each is named by a hash of its whole
 /// spelling, two specializations by two hashes, its Rust doc gives the
 /// spelling, and every generated identifier is shorter than the 2048
@@ -6353,13 +6353,13 @@ fn test_map_identity_int128_argument_is_declined() {
     );
 }
 
-/// What a refused std::map reports: the refusal there has always been, since
+/// What a refused `std::map` reports: the refusal there has always been, since
 /// nothing names the map.
 const MAP_REFUSAL_REASON: &str =
     "std::map could not be generated because: bindgen did not write all of the template parameters";
 
 /// Asserts that `generate` fails on `refused` because bindgen did not write
-/// all of std::map's arguments and autocxx did not name them either.
+/// all of `std::map`'s arguments and autocxx did not name them either.
 fn assert_map_marker_declined(hdr: &str, generate: &[&str], refused: &str) {
     let directive = format!("directive for '{refused}' did not result in any usable code");
     run_test_expect_fail_with_errors(
@@ -6414,10 +6414,10 @@ fn test_map_identity_value_which_cannot_be_completed_is_declined() {
     }
 }
 
-/// A std::map inside a user template, which bindgen writes as `W<std::map>`,
+/// A `std::map` inside a user template, which bindgen writes as `W<std::map>`,
 /// is named by all of its arguments, with the map's. A user template - here
 /// written through an alias template which reorders its arguments - as a
-/// std::map's value is not an argument a map is named over, so that map is
+/// `std::map`'s value is not an argument a map is named over, so that map is
 /// refused.
 #[test]
 fn test_map_identity_user_templates_around_and_inside_a_map() {
@@ -6449,7 +6449,7 @@ fn test_map_identity_user_templates_around_and_inside_a_map() {
 /// Two classes of one name in two inline namespaces: the path leaves the
 /// inline namespaces out, so a map of either is refused rather than both
 /// named `n::V`. A name in one of the standard library's own inline
-/// namespaces - every std::map above - is unaffected.
+/// namespaces - every `std::map` above - is unaffected.
 #[test]
 fn test_map_identity_inline_namespace_argument_is_declined_not_merged() {
     let hdr = indoc! {"
@@ -6466,7 +6466,7 @@ fn test_map_identity_inline_namespace_argument_is_declined_not_merged() {
     assert_map_marker_declined(hdr, &["which"], "which");
 }
 
-/// A user template's specialization as a std::map's value, whether declared
+/// A user template's specialization as a `std::map`'s value, whether declared
 /// only, defined, or decided by a partial specialization: none is named, so
 /// each map is refused as it always was.
 #[test]
@@ -6584,7 +6584,7 @@ fn test_map_identity_arguments_named_by_other_routes() {
 }
 
 /// `Outer::Inner` beside a global `Outer_Inner`, the name bindgen flattens
-/// the nested class to, as std::map values, each bound without the other:
+/// the nested class to, as `std::map` values, each bound without the other:
 /// each map is spelled by its own class's name, and each function reaches
 /// its own overload rather than the template beside it.
 #[test]
@@ -6625,7 +6625,7 @@ fn test_map_identity_nested_class_value_and_global_decoy_each_bind() {
     );
 }
 
-/// Member classes `Outer::Value` and `ns::Outer::Value` as std::map values,
+/// Member classes `Outer::Value` and `ns::Outer::Value` as `std::map` values,
 /// beside classes declared under the names bindgen flattens them to,
 /// `Outer_Value` and `ns::Outer_Value`. Each map is made by `new` under its
 /// alias, so its C++ type is the one the alias spells; a map of a decoy
@@ -7002,7 +7002,7 @@ fn test_map_lookup_member_enum_value() {
     );
 }
 
-/// A std::unordered_map with a member enum key and one with a std::string
+/// A `std::unordered_map` with a member enum key and one with a `std::string`
 /// key over a class two classes deep: both bind; the enum key is looked up
 /// as one declared in a namespace is, and the class value is found.
 #[test]
@@ -7066,7 +7066,7 @@ fn test_unordered_map_member_enum_key_and_deep_member_class_value() {
 }
 
 /// A member class nobody can name from namespace scope, or whose plain name
-/// names something else, as a std::map value: a private or protected one
+/// names something else, as a `std::map` value: a private or protected one
 /// reached through a public alias, a public one inside a private one, one in
 /// an explicit specialization of a class template, in a class in an unnamed
 /// namespace or in an unnamed class, and one a data member, member function
@@ -7245,7 +7245,7 @@ fn test_map_identity_explicit_specialization_in_another_header_is_declined() {
 }
 
 /// Namespace-scope classes of one name in two namespaces, and `A::B_C`
-/// beside `A_B::C`, as std::map values, each pair an overload set: each map
+/// beside `A_B::C`, as `std::map` values, each pair an overload set: each map
 /// is named by its own class, so each function reaches its own overload.
 #[test]
 fn test_map_identity_same_named_classes_in_two_namespaces_stay_apart() {
@@ -7293,7 +7293,7 @@ fn test_map_identity_same_named_classes_in_two_namespaces_stay_apart() {
     );
 }
 
-/// A namespace-scope class as a std::map's value beside a same-named function
+/// A namespace-scope class as a `std::map`'s value beside a same-named function
 /// template, which a wrongly spelled map would resolve to.
 #[test]
 fn test_map_identity_class_value_beside_a_function_template_reaches_the_function() {
@@ -7318,7 +7318,7 @@ fn test_map_identity_class_value_beside_a_function_template_reaches_the_function
     );
 }
 
-/// A class whose name a function of the same name hides, as a std::map
+/// A class whose name a function of the same name hides, as a `std::map`
 /// value: its plain name does not name it, so the method taking that map is
 /// refused, and the rest of the class binds and runs.
 #[test]
@@ -7355,7 +7355,7 @@ fn test_map_identity_value_hidden_by_a_function_is_refused() {
 }
 
 /// A class named as a Rust name autocxx itself treats specially, as a
-/// std::map value: refused, and the rest of the class binds and runs.
+/// `std::map` value: refused, and the rest of the class binds and runs.
 #[test]
 fn test_map_identity_value_named_like_a_rust_type_is_refused() {
     let hdr = indoc! {"
@@ -7383,7 +7383,7 @@ fn test_map_identity_value_named_like_a_rust_type_is_refused() {
     );
 }
 
-/// A `concrete!` directive names a std::map specialization, which keeps the
+/// A `concrete!` directive names a `std::map` specialization, which keeps the
 /// map's whole surface under that name.
 #[test]
 fn test_map_identity_named_by_concrete_directive() {
@@ -7433,7 +7433,7 @@ fn test_map_identity_explicit_specialization_from_a_macro_is_declined() {
     assert_map_marker_declined(hdr, &["declared"], "declared");
 }
 
-/// `A<B::C>` and `A<B_C>` flatten to one name beside a std::map: the second
+/// `A<B::C>` and `A<B_C>` flatten to one name beside a `std::map`: the second
 /// still gets the counter-numbered name it had, the map not counting.
 #[test]
 fn test_map_identity_does_not_renumber_a_clashing_concrete_name() {
@@ -7462,7 +7462,7 @@ fn test_map_identity_does_not_renumber_a_clashing_concrete_name() {
     );
 }
 
-/// One std::map specialization in two `include_cpp!` blocks of one crate:
+/// One `std::map` specialization in two `include_cpp!` blocks of one crate:
 /// each bridge has its own concrete type, and both build, link and run. Each
 /// block binds functions of its own, because cxx names a function's thunk
 /// after the function alone. `test_map_unique_ptr_two_bridges_link` hands
@@ -7513,7 +7513,7 @@ fn test_map_identity_same_specialization_in_two_bridges() {
 // call says which C++ function it reached: a wrong specialization would
 // select a sibling returning a different number.
 
-/// A std::map returned by value comes back as a `UniquePtr`, which the
+/// A `std::map` returned by value comes back as a `UniquePtr`, which the
 /// wrapper fills with `new` rather than `std::make_unique`.
 #[test]
 fn test_map_identity_by_value_return_binds() {
@@ -7575,7 +7575,7 @@ const MAP_BY_VALUE_RETURNS: &str = indoc! {"
     };
 "};
 
-/// A free function and two methods returning a std::map by value.
+/// A free function and two methods returning a `std::map` by value.
 #[test]
 fn test_map_identity_by_value_return_from_function_and_method_is_usable() {
     run_map_test(
@@ -7674,7 +7674,7 @@ fn test_map_identity_by_value_return_destroys_each_value_once() {
     );
 }
 
-/// A `throws!` function returning a std::map by value: `Ok` holds the map,
+/// A `throws!` function returning a `std::map` by value: `Ok` holds the map,
 /// `Err` carries the C++ message and every value built before the throw is
 /// destroyed.
 #[test]
@@ -7750,7 +7750,7 @@ fn test_map_identity_by_value_return_under_throws() {
     }
 }
 
-/// A std::map returned by `const` value: the wrapper could only copy it.
+/// A `std::map` returned by `const` value: the wrapper could only copy it.
 #[test]
 fn test_map_identity_by_const_value_return_is_refused() {
     let hdr = indoc! {"
@@ -7770,7 +7770,7 @@ fn test_map_identity_by_const_value_return_is_refused() {
     );
 }
 
-/// A std::map parameter by value stays refused beside the return.
+/// A `std::map` parameter by value stays refused beside the return.
 #[test]
 fn test_map_identity_by_value_parameter_is_refused() {
     let hdr = indoc! {"
@@ -7791,7 +7791,7 @@ fn test_map_identity_by_value_parameter_is_refused() {
     );
 }
 
-/// Other by-value returns which come back as a `UniquePtr` - a std::string
+/// Other by-value returns which come back as a `UniquePtr` - a `std::string`
 /// and a concrete user template - keep their `std::make_unique` wrappers.
 #[test]
 fn test_map_identity_by_value_return_leaves_other_unique_ptr_returns_alone() {
@@ -7833,7 +7833,7 @@ fn test_map_identity_by_value_return_leaves_other_unique_ptr_returns_alone() {
 /// private or protected, or deleted implicitly by a member's, and under a
 /// comparator of the header's own - taken by reference: nothing autocxx
 /// writes for one destroys a map, so each binds and the bridge builds.
-/// Nothing can make such a map to call one with: constructing a std::map
+/// Nothing can make such a map to call one with: constructing a `std::map`
 /// needs its elements' destructors too.
 /// Not compiled for MSVC, whose /W4 warns C4624 that the destructor of the
 /// `std::pair` each typedef names is implicitly deleted.
@@ -8654,7 +8654,7 @@ fn test_map_identity_subclass_pure_virtual_parameter_binds() {
 }
 
 /// A `subclass!` of a class whose pure virtual methods take and return a
-/// std::map by value: no override could take or return one, so the directive
+/// `std::map` by value: no override could take or return one, so the directive
 /// is refused, naming the method and why.
 #[test]
 fn test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused() {
@@ -8692,7 +8692,7 @@ fn test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused() {
 }
 
 /// As [`test_map_identity_subclass_of_pure_virtual_by_value_map_is_refused`],
-/// for a pure virtual method which only returns a std::map by value: a
+/// for a pure virtual method which only returns a `std::map` by value: a
 /// by-value return binds as a `UniquePtr`, but no override may return one.
 #[test]
 fn test_map_identity_subclass_of_pure_virtual_by_value_map_return_is_refused() {
@@ -8728,7 +8728,7 @@ fn test_map_identity_subclass_of_pure_virtual_by_value_map_return_is_refused() {
     );
 }
 
-/// A `subclass!` of a class whose virtual methods take and return a std::map
+/// A `subclass!` of a class whose virtual methods take and return a `std::map`
 /// by value, and which has a constructor taking one: neither method can be
 /// overridden, so the subclass keeps the superclass's implementations, which
 /// C++ calls reach; no override, peer method, `_super` helper or subclass
@@ -8808,7 +8808,7 @@ fn test_map_identity_subclass_of_virtual_by_value_map_keeps_the_superclass_imple
     }
 }
 
-/// A `subclass!` of a class whose virtual method takes a std::map by rvalue
+/// A `subclass!` of a class whose virtual method takes a `std::map` by rvalue
 /// reference, which an override would take by value: the method is not
 /// overridable, the subclass keeps the superclass's implementation, which a
 /// C++ call reaches, and nothing generated takes the map by value.
@@ -8873,7 +8873,7 @@ fn test_map_identity_subclass_of_virtual_rvalue_reference_map_keeps_the_supercla
     }
 }
 
-/// A `subclass!` of a class whose pure virtual method takes a std::map by
+/// A `subclass!` of a class whose pure virtual method takes a `std::map` by
 /// rvalue reference is refused, naming the method and why.
 #[test]
 fn test_map_identity_subclass_of_pure_virtual_rvalue_reference_map_is_refused() {
@@ -8909,7 +8909,7 @@ fn test_map_identity_subclass_of_pure_virtual_rvalue_reference_map_is_refused() 
     );
 }
 
-/// A free function taking a std::map by rvalue reference binds, and Rust
+/// A free function taking a `std::map` by rvalue reference binds, and Rust
 /// hands it a map C++ made.
 #[test]
 fn test_map_identity_rvalue_reference_parameter_binds() {
@@ -8934,7 +8934,7 @@ fn test_map_identity_rvalue_reference_parameter_binds() {
     );
 }
 
-/// A global `struct map` beside a std::map parameter: the typedef names
+/// A global `struct map` beside a `std::map` parameter: the typedef names
 /// `std::map`, never the header's own `map`.
 #[test]
 fn test_map_identity_beside_global_struct_named_map_binds() {
@@ -8969,7 +8969,7 @@ fn test_map_identity_beside_global_struct_named_map_binds() {
     }
 }
 
-/// A global `template <typename T> struct map` beside a std::map parameter:
+/// A global `template <typename T> struct map` beside a `std::map` parameter:
 /// each gets its own typedef, and both bind.
 #[test]
 fn test_map_identity_beside_global_template_named_map_binds() {
@@ -9313,7 +9313,7 @@ fn test_map_lookup_int_key_hit_and_miss() {
     );
 }
 
-/// A std::string key, dropped before the value found under it is read: the
+/// A `std::string` key, dropped before the value found under it is read: the
 /// result points into the map, not at the key. One key fits a small-string
 /// buffer and one does not.
 #[test]
@@ -9345,7 +9345,7 @@ fn test_map_lookup_string_key_dropped_before_the_value_is_used() {
     );
 }
 
-/// A std::string value, read as the `CxxString` stored in the map.
+/// A `std::string` value, read as the `CxxString` stored in the map.
 #[test]
 fn test_map_lookup_string_value() {
     run_map_lookup_test(
@@ -10323,10 +10323,10 @@ const UMAP_ENUM_KEY_FIXTURES: &str = indoc! {"
     inline uint32_t other_hash(uk::Other o) { return static_cast<uint32_t>(std::hash<uk::Other>()(o)); }
 "};
 
-/// The std::unordered_map holder of `std::unordered_map<uk::Colour, int>`.
+/// The `std::unordered_map` holder of `std::unordered_map<uk::Colour, int>`.
 const UMAP_COLOUR_INT: &str = "std_unordered_map_uk_Colour_int_std_hash_uk_Colour_std_equal_to_uk_Colour_std_allocator_std_pair_const_uk_Colour_int_AutocxxConcrete";
 
-/// An enum key of a std::unordered_map is taken by reference by every
+/// An enum key of a `std::unordered_map` is taken by reference by every
 /// key-taking method, each shim asserts the key's `==` cannot throw and, on
 /// libc++ and libstdc++, that its hasher cannot, and `iter` yields each key
 /// copied out and checked, as for a `std::map`.
@@ -10619,7 +10619,7 @@ const UMAP_ENUM_WITHHELD: &[(&str, &str, Option<&str>)] = &[
     ),
 ];
 
-/// A user-declared `operator==` over an enum key of a std::unordered_map, or
+/// A user-declared `operator==` over an enum key of a `std::unordered_map`, or
 /// a specialization of `std::hash` or `std::equal_to` the program declares
 /// for it, withholds every key-taking method, saying why, with no C++ behind
 /// them; a specialization withholds `new` too. The map keeps `len` and
@@ -11038,7 +11038,7 @@ fn map_enum_value_checks() -> Vec<autocxx_integration_tests::CodeChecker> {
     ]
 }
 
-/// A scoped enum mapped value in a std::map: `get_copied` hit and miss,
+/// A scoped enum mapped value in a `std::map`: `get_copied` hit and miss,
 /// `try_insert`, `insert_or_assign` and `erase` seen by C++, and `iter`
 /// yielding each value copied; the same over `uint8_t`, `bool` and an
 /// unscoped enum whose alias enumerator reads back as the variant of its
@@ -11103,7 +11103,7 @@ fn test_map_lookup_enum_value() {
     );
 }
 
-/// The same over std::unordered_map, with an `int64_t` enum.
+/// The same over `std::unordered_map`, with an `int64_t` enum.
 #[test]
 fn test_unordered_map_lookup_enum_value() {
     run_map_fixture_test_with(
@@ -11431,7 +11431,7 @@ fn test_map_lookup_result_blocks_pin_mut() {
     );
 }
 
-/// One std::map specialization in two `include_cpp!` blocks: each block's
+/// One `std::map` specialization in two `include_cpp!` blocks: each block's
 /// helpers have names of their own, so both link, and each block's methods
 /// work on the map it is handed. Each block binds a function of its own and
 /// is handed the map by pointer, as in
@@ -11578,7 +11578,7 @@ fn test_map_lookup_helpers_only_read() {
     );
 }
 
-/// A header with no std::map gets none of the helpers.
+/// A header with no `std::map` gets none of the helpers.
 #[test]
 fn test_map_lookup_no_map_no_helpers() {
     let hdr = indoc! {"
@@ -11781,7 +11781,7 @@ fn test_map_iter_unused_iterator_may_outlive_the_map() {
     );
 }
 
-/// std::string keys in order, one of them longer than a small-string buffer.
+/// `std::string` keys in order, one of them longer than a small-string buffer.
 #[test]
 fn test_map_iter_string_keys_in_order() {
     run_map_iter_test(
@@ -11836,7 +11836,7 @@ fn test_map_iter_settings_alias() {
     );
 }
 
-/// Mapped values of every kind `get` hands out: std::string, a POD read in
+/// Mapped values of every kind `get` hands out: `std::string`, a POD read in
 /// place, a move-only opaque class handed back to C++, a class only the map
 /// names; and a bool key with a double value.
 #[test]
@@ -12208,7 +12208,7 @@ fn test_map_iter_helpers_only_read() {
     );
 }
 
-/// One std::map specialization in two `include_cpp!` blocks: each block has
+/// One `std::map` specialization in two `include_cpp!` blocks: each block has
 /// a cursor type of its own, so neither the cursors nor their `UniquePtr`
 /// support collide, and each block iterates the map it is handed, by `iter`
 /// and by `for` over its own `IntoIterator` impl.
@@ -12461,7 +12461,7 @@ const MAP_INTO_ITER_FIXTURES: &str = indoc! {"
 "};
 
 /// `&map` is `IntoIterator` with `iter`'s items, in `iter`'s order: integers,
-/// std::string, a POD, an enum value and an enum key and value copied out, an
+/// `std::string`, a POD, an enum value and an enum key and value copied out, an
 /// unordered map, a map of maps at both levels, a namespaced alias, and maps
 /// three deep named by hash; through `&*`, `as_ref().unwrap()` and a generic
 /// function, with the length known up front.
@@ -12784,7 +12784,7 @@ fn test_map_get_str_settings_alias() {
     );
 }
 
-/// A std::string value, read as the `CxxString` stored in the map.
+/// A `std::string` value, read as the `CxxString` stored in the map.
 #[test]
 fn test_map_get_str_string_value() {
     run_map_get_str_test(
@@ -12847,7 +12847,7 @@ fn assert_map_get_str_missing(make: &str) {
     }
 }
 
-/// Only a std::string key under `std::less<std::string>` has `get_str`: an
+/// Only a `std::string` key under `std::less<std::string>` has `get_str`: an
 /// int-keyed map and a `std::less<>` string-keyed map have neither the
 /// method, a stub, nor the C++ behind it.
 #[test]
@@ -12928,7 +12928,7 @@ fn test_map_get_str_helper_text() {
     );
 }
 
-/// One string-keyed std::map specialization in two `include_cpp!` blocks:
+/// One string-keyed `std::map` specialization in two `include_cpp!` blocks:
 /// each block's `get_str` helper has a name of its own, so both link. Each
 /// block binds a function of its own and is handed the map by pointer.
 #[test]
@@ -13385,7 +13385,7 @@ fn test_map_string_key_movable_class() {
     }
 }
 
-/// Maps with a std::string mapped type under each key kind autocxx binds,
+/// Maps with a `std::string` mapped type under each key kind autocxx binds,
 /// beside a string-keyed enum map and int map, which take no string value;
 /// readers copying a stored value out, or null where the key is absent.
 /// `CONTAINER` is the container.
@@ -13462,7 +13462,7 @@ const MAP_STRING_VALUE_GENERATE: &[&str] = &[
 ];
 
 /// Every value form through `try_insert` and `insert_or_assign` under an int,
-/// a std::string (as a C++ and as a Rust string) and an enum key: `&str`,
+/// a `std::string` (as a C++ and as a Rust string) and an enum key: `&str`,
 /// `&String`, `&mut String`, `&CxxString`, `&` what `let_cxx_string!` makes,
 /// `&UniquePtr<CxxString>` and `&SharedPtr<CxxString>`. NUL bytes and values
 /// beyond the small-string buffer through `&str`, also assigned over a longer
@@ -13606,10 +13606,10 @@ fn map_string_value_rust() -> TokenStream {
     }
 }
 
-/// Wants `try_insert` and `insert_or_assign` on each map with a std::string
+/// Wants `try_insert` and `insert_or_assign` on each map with a `std::string`
 /// mapped type to hand a C++ string value to the shim taking `mapped_type`,
 /// the one they called before they took Rust strings, and a Rust string to
-/// its `_str_value` twin; under a std::string key, each of those split by the
+/// its `_str_value` twin; under a `std::string` key, each of those split by the
 /// key's form as [`StringKeyDispatch`] wants. `.0` is how many methods
 /// dispatch on the value, `.1` how many of them also on the key.
 struct StringValueDispatch(usize, usize);
@@ -13677,8 +13677,8 @@ impl CodeCheckerFns for StringValueDispatch {
 }
 
 /// [`StringValueDispatch`] and the shims behind it for
-/// [`MAP_STRING_VALUE_FIXTURES`]'s three maps with a std::string mapped type,
-/// one of them keyed by std::string: a Rust string value is constructed in
+/// [`MAP_STRING_VALUE_FIXTURES`]'s three maps with a `std::string` mapped type,
+/// one of them keyed by `std::string`: a Rust string value is constructed in
 /// the node or assigned from its bytes, with no `std::string` of its own;
 /// the other maps have no `_str_value` shim, and their signatures and the
 /// existing value shims are as before.
@@ -13915,7 +13915,7 @@ fn test_map_index_mut_bool_key_double_value() {
     );
 }
 
-/// A std::string value is handed out pinned and changed through cxx's own
+/// A `std::string` value is handed out pinned and changed through cxx's own
 /// mutators.
 #[test]
 fn test_map_index_mut_string_value() {
@@ -13939,7 +13939,7 @@ fn test_map_index_mut_string_value() {
     );
 }
 
-/// A std::string key, longer than any small-string buffer.
+/// A `std::string` key, longer than any small-string buffer.
 #[test]
 fn test_map_index_mut_string_key() {
     run_map_mut_test(
@@ -14212,7 +14212,7 @@ fn test_map_index_mut_helper_is_one_find() {
     );
 }
 
-/// One std::map specialization in two `include_cpp!` blocks: each block's
+/// One `std::map` specialization in two `include_cpp!` blocks: each block's
 /// `index_mut` helper has a name of its own, so both link, and a value
 /// changed through one block is what the other reads. Each block binds a
 /// function of its own and is handed the map by pointer.
@@ -14349,7 +14349,7 @@ fn test_map_insert_int_int() {
     );
 }
 
-/// A std::string key, one longer than any small-string buffer, with an int
+/// A `std::string` key, one longer than any small-string buffer, with an int
 /// value; keys come back from `iter` in `std::string` order.
 #[test]
 fn test_map_insert_string_int() {
@@ -14391,7 +14391,7 @@ fn test_map_insert_string_int() {
     );
 }
 
-/// A std::string value is taken by reference and copied: the caller's
+/// A `std::string` value is taken by reference and copied: the caller's
 /// string is left as it was, whether or not it was inserted.
 #[test]
 fn test_map_insert_int_string() {
@@ -14428,7 +14428,7 @@ fn test_map_insert_int_string() {
     );
 }
 
-/// std::string keys and values.
+/// `std::string` keys and values.
 #[test]
 fn test_map_insert_string_string() {
     run_map_insert_test(
@@ -14698,7 +14698,7 @@ fn test_map_insert_withheld_under_wrapped_references() {
 
 /// The C++ behind the three: `lower_bound` and `emplace_hint` from copies,
 /// assignment only in `insert_or_assign`, and `erase` by key; a scalar value
-/// by value and a std::string by const reference.
+/// by value and a `std::string` by const reference.
 #[test]
 fn test_map_insert_helper_text() {
     run_map_insert_test(
@@ -14777,7 +14777,7 @@ fn test_map_insert_helper_text() {
     );
 }
 
-/// One std::map specialization in two `include_cpp!` blocks: each block's
+/// One `std::map` specialization in two `include_cpp!` blocks: each block's
 /// helpers have names of their own, so both link, and what one block inserts
 /// the other reads and erases. Each block binds a function of its own and is
 /// handed the map by pointer.
@@ -15891,7 +15891,7 @@ fn test_map_insert_movable_class_under_a_null_string_key_destroys_the_value() {
 // template argument, where the hasher and key equality are `std::hash` or
 // `std::equal_to` over an allowed argument or a class of the header's own.
 
-/// The prefix of every bound std::unordered_map's name.
+/// The prefix of every bound `std::unordered_map`'s name.
 const UMAP: &str = "std_unordered_map_";
 
 /// `std::unordered_map<int, int>` written as a typedef line.
@@ -15900,7 +15900,7 @@ const UMAP_INT_INT_TYPEDEF: &str = "typedef std::unordered_map<int, int, std::ha
 /// `std::unordered_map<std::string, int>` written as a typedef line.
 const UMAP_STRING_INT_TYPEDEF: &str = "typedef std::unordered_map<std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int, std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::equal_to<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>, std::allocator<std::pair<const std::basic_string<char, std::char_traits<char>, std::allocator<char>>, int>>> std_unordered_map_std_basic_string_char_std_char_traits_char_std_allocator_char_int_std_hash_std_basic_string_char_std_char_traits_char_std_allocator_char_std_equal_to_std_basic_string_char_std_char_traits_char_std_allocator_char_std_allocator_std_pair_const_std_basic_string_char_std_char_traits_char_std_allocator_char_int_AutocxxConcrete;";
 
-/// [`run_map_test_with_cxx`] for std::unordered_map.
+/// [`run_map_test_with_cxx`] for `std::unordered_map`.
 fn run_unordered_map_test(
     cxx: &str,
     hdr: &str,
@@ -15942,7 +15942,7 @@ fn test_unordered_map_identity_const_reference_binds() {
     );
 }
 
-/// A std::string key, the map instantiated by the header, which makes
+/// A `std::string` key, the map instantiated by the header, which makes
 /// `std::hash<std::string>` from a partial specialization.
 #[test]
 fn test_unordered_map_identity_string_key_binds_when_instantiated() {
@@ -16078,11 +16078,11 @@ fn test_unordered_map_identity_user_hasher_binds() {
     );
 }
 
-/// What a refused std::unordered_map reports: the refusal there has always
+/// What a refused `std::unordered_map` reports: the refusal there has always
 /// been.
 const UMAP_REFUSAL_REASON: &str = "std::unordered_map could not be generated because: bindgen did not write all of the template parameters";
 
-/// Asserts that `generate` fails on `refused` as a std::unordered_map
+/// Asserts that `generate` fails on `refused` as a `std::unordered_map`
 /// nothing names.
 fn assert_unordered_map_refused(hdr: &str, generate: &[&str], refused: &str) {
     let directive = format!("directive for '{refused}' did not result in any usable code");
@@ -16142,8 +16142,8 @@ fn test_unordered_map_identity_transparent_equality_binds() {
     );
 }
 
-/// `std::equal_to<>` is allowed only as a std::unordered_map's key
-/// equality: as a std::map's comparator the map is refused as it always was.
+/// `std::equal_to<>` is allowed only as a `std::unordered_map`'s key
+/// equality: as a `std::map`'s comparator the map is refused as it always was.
 #[test]
 fn test_map_identity_transparent_equal_to_comparator_is_refused() {
     let hdr = indoc! {"
@@ -16179,7 +16179,7 @@ fn test_unordered_map_identity_void_hash_is_refused() {
     }
 }
 
-/// An allocator template of the header's own binds as for std::map.
+/// An allocator template of the header's own binds as for `std::map`.
 #[test]
 fn test_unordered_map_identity_custom_allocator_template_binds() {
     let hdr = format!(
@@ -16445,7 +16445,7 @@ fn test_unordered_map_identity_pointer_key_binds() {
     );
 }
 
-/// A `concrete!` directive names a std::unordered_map specialization, spelled
+/// A `concrete!` directive names a `std::unordered_map` specialization, spelled
 /// with its defaults or without.
 #[test]
 fn test_unordered_map_identity_named_by_concrete_directive() {
@@ -16495,7 +16495,7 @@ fn test_unordered_map_identity_by_value_parameter_is_refused() {
 // `len`, `is_empty`, `get`, `get_str` and `iter` on bound std::unordered_map
 // types. Nothing below assumes an iteration order.
 
-/// Maps the std::unordered_map lookup tests below make and read.
+/// Maps the `std::unordered_map` lookup tests below make and read.
 const UMAP_LOOKUP_FIXTURES: &str = indoc! {"
     #include <cstddef>
     #include <cstdint>
@@ -16601,7 +16601,7 @@ fn test_unordered_map_lookup_int_key_hit_and_miss() {
     );
 }
 
-/// A std::string key, dropped before the value found under it is read; and
+/// A `std::string` key, dropped before the value found under it is read; and
 /// the same through `get_str`.
 #[test]
 fn test_unordered_map_lookup_string_key_dropped_before_the_value_is_used() {
@@ -16657,7 +16657,7 @@ fn test_unordered_map_lookup_unsigned_long_key_double_value() {
     );
 }
 
-/// A bool key and a std::string value.
+/// A bool key and a `std::string` value.
 #[test]
 fn test_unordered_map_lookup_bool_key_string_value() {
     run_unordered_map_lookup_test(
@@ -16687,7 +16687,7 @@ fn test_unordered_map_lookup_pod_value() {
     );
 }
 
-/// std::unordered_map types `get` is withheld from, each with a factory
+/// `std::unordered_map` types `get` is withheld from, each with a factory
 /// `make_<name>` and a consumer `count_<name>` answering its size plus 100.
 const UMAP_WITHHELD_FIXTURES: &str = indoc! {"
     #include <cstddef>
@@ -16794,7 +16794,7 @@ const UMAP_WITHHELD: &[(&str, &str, bool)] = &[
     ),
 ];
 
-/// Each std::unordered_map `get` is withheld from has a stub saying why,
+/// Each `std::unordered_map` `get` is withheld from has a stub saying why,
 /// keeps `len` and `is_empty`, iterates where the table says, and still
 /// reaches the C++ function taking it.
 #[test]
@@ -16842,7 +16842,7 @@ fn test_unordered_map_lookup_withheld_get_is_a_stub_and_the_map_still_binds() {
     }
 }
 
-/// Calling `get` on the std::unordered_map `make_<name>` makes does not
+/// Calling `get` on the `std::unordered_map` `make_<name>` makes does not
 /// compile.
 fn assert_unordered_withheld_get_does_not_compile(name: &str) {
     let make = quote::format_ident!("make_{}", name);
@@ -16889,7 +16889,7 @@ fn test_unordered_map_lookup_withheld_float_key() {
     assert_unordered_withheld_get_does_not_compile("float_key");
 }
 
-/// std::unordered_map types under the transparent key equality
+/// `std::unordered_map` types under the transparent key equality
 /// `std::equal_to<>`, each with a factory `make_<name>` filling it and a
 /// consumer `count_<name>` answering its size plus 100. `ByTens` hashes 1
 /// and 3 alike; the key equality tells them apart.
@@ -17010,7 +17010,7 @@ fn test_unordered_map_lookup_withheld_transparent_equality_is_a_stub() {
     );
 }
 
-/// `call` on the std::unordered_map `make` makes from
+/// `call` on the `std::unordered_map` `make` makes from
 /// [`UMAP_TRANSPARENT_FIXTURES`] does not compile: rustc finds no method.
 fn assert_transparent_equality_call_does_not_compile(make: &str, call: TokenStream) {
     let make_id = quote::format_ident!("{}", make);
@@ -17271,7 +17271,7 @@ fn test_unordered_map_lookup_helpers_only_read() {
     );
 }
 
-/// One std::unordered_map specialization in two `include_cpp!` blocks, each
+/// One `std::unordered_map` specialization in two `include_cpp!` blocks, each
 /// binding a function of its own and handed the map by pointer: each
 /// block's helpers have names of their own, so both link.
 #[test]
@@ -17558,7 +17558,7 @@ fn test_unordered_map_index_mut_unsigned_long_key_double_value() {
     );
 }
 
-/// A std::string value is handed out pinned and changed through cxx's own
+/// A `std::string` value is handed out pinned and changed through cxx's own
 /// mutators.
 #[test]
 fn test_unordered_map_index_mut_string_value() {
@@ -17582,7 +17582,7 @@ fn test_unordered_map_index_mut_string_value() {
     );
 }
 
-/// A std::string key, longer than any small-string buffer.
+/// A `std::string` key, longer than any small-string buffer.
 #[test]
 fn test_unordered_map_index_mut_string_key() {
     run_unordered_map_mut_test(
@@ -17658,7 +17658,7 @@ fn test_unordered_map_index_mut_blocks_get() {
     );
 }
 
-/// A std::unordered_map returned by value comes back as a `UniquePtr`.
+/// A `std::unordered_map` returned by value comes back as a `UniquePtr`.
 #[test]
 fn test_unordered_map_identity_by_value_return_binds() {
     let hdr = indoc! {"
@@ -17692,7 +17692,7 @@ fn test_unordered_map_identity_by_value_return_binds() {
     );
 }
 
-/// A free function and two methods returning a std::unordered_map by value,
+/// A free function and two methods returning a `std::unordered_map` by value,
 /// read through `len`, `get` and `iter` and handed back to C++.
 #[test]
 fn test_unordered_map_identity_by_value_return_from_function_and_method_is_usable() {
@@ -17822,7 +17822,7 @@ fn test_unordered_map_identity_by_value_return_destroys_each_value_once() {
     );
 }
 
-/// A std::unordered_map returned by `const` value is refused, naming the
+/// A `std::unordered_map` returned by `const` value is refused, naming the
 /// template.
 #[test]
 fn test_unordered_map_identity_by_const_value_return_is_refused() {
@@ -17846,7 +17846,7 @@ fn test_unordered_map_identity_by_const_value_return_is_refused() {
 // `try_insert`, `insert_or_assign` and `erase` on bound std::unordered_map
 // types.
 
-/// More maps and readers for the std::unordered_map insertion tests.
+/// More maps and readers for the `std::unordered_map` insertion tests.
 const UMAP_INSERT_FIXTURES: &str = indoc! {"
     inline std::unique_ptr<std::unordered_map<std::string, std::string>> make_tags() {
         auto m = std::make_unique<std::unordered_map<std::string, std::string>>();
@@ -17955,7 +17955,7 @@ fn test_unordered_map_insert_through_rehashes() {
     );
 }
 
-/// A std::string key, one longer than any small-string buffer, with an int
+/// A `std::string` key, one longer than any small-string buffer, with an int
 /// value.
 #[test]
 fn test_unordered_map_insert_string_int() {
@@ -17981,7 +17981,7 @@ fn test_unordered_map_insert_string_int() {
     );
 }
 
-/// A std::string value, copied by C++ from a reference.
+/// A `std::string` value, copied by C++ from a reference.
 #[test]
 fn test_unordered_map_insert_bool_string() {
     run_unordered_map_insert_test(
@@ -18010,7 +18010,7 @@ fn test_unordered_map_insert_bool_string() {
     );
 }
 
-/// std::string keys and values.
+/// `std::string` keys and values.
 #[test]
 fn test_unordered_map_insert_string_string() {
     run_unordered_map_insert_test(
@@ -18203,7 +18203,7 @@ fn test_unordered_map_insert_helper_text() {
     );
 }
 
-/// One std::unordered_map specialization in two `include_cpp!` blocks: what
+/// One `std::unordered_map` specialization in two `include_cpp!` blocks: what
 /// one block inserts the other reads and erases. Each block binds a function
 /// of its own and is handed the map by pointer.
 #[test]
@@ -18472,7 +18472,7 @@ fn test_unordered_map_new_int_int() {
     check_map_new_int_int(&UMAP_NEW);
 }
 
-/// std::string keys and values in a map `new` made.
+/// `std::string` keys and values in a map `new` made.
 fn check_map_new_string_string(case: &'static MapNewCase) {
     let holder = quote::format_ident!("{}", case.string_string);
     run_map_new_test(
@@ -19602,7 +19602,7 @@ fn no_signature_check(patterns: &'static [&'static str]) -> autocxx_integration_
     Box::new(CppMatcher::new(&[], patterns))
 }
 
-/// Free functions taking and returning a std::map in each shape the check
+/// Free functions taking and returning a `std::map` in each shape the check
 /// spells, through a typedef and directly, in a namespace.
 #[test]
 fn test_map_signature_check_free_functions() {
@@ -19656,7 +19656,7 @@ fn test_map_signature_check_free_functions() {
 }
 
 /// Member functions, const, mutable and static, taking and returning a
-/// std::map in each shape the check spells.
+/// `std::map` in each shape the check spells.
 #[test]
 fn test_map_signature_check_methods() {
     let hdr = indoc! {"
@@ -19752,7 +19752,7 @@ fn test_map_signature_check_of_member_classes() {
     );
 }
 
-/// The same for std::unordered_map, a free function and a method.
+/// The same for `std::unordered_map`, a free function and a method.
 #[test]
 fn test_unordered_map_signature_check_free_function_and_method() {
     let hdr = indoc! {"
@@ -24084,7 +24084,7 @@ fn test_asan_working_as_expected_for_rust_allocations() {
 ///
 /// The allocation is made in C++, in a translation unit of its own, and the one
 /// reference to it - a global - is cleared, which is what a fixture can do to
-/// leave a block unreachable; LeakSanitizer's scan of registers and stacks is
+/// leave a block unreachable; `LeakSanitizer`'s scan of registers and stacks is
 /// conservative, so that is an intent rather than a guarantee. It reports at
 /// exit and leaves a non-zero status, which reaches this test as the fixture
 /// failing at runtime. The report itself is asserted on, not merely the failure:
@@ -35682,7 +35682,7 @@ fn test_anonymous_namespace_types_in_class_members_refuse_only_those_members() {
 }
 
 /// A type from an anonymous namespace as the argument of a template: a
-/// std::vector, the smart pointers and a std::function.
+/// `std::vector`, the smart pointers and a `std::function`.
 #[test]
 fn test_anonymous_namespace_types_in_template_arguments_are_refused() {
     let hdr = indoc! {"
@@ -43051,7 +43051,7 @@ fn test_extern_cpp_type_two_include_cpp() {
 }
 
 #[test]
-/// Tests extern_cpp_type with a type inside a namespace.
+/// Tests `extern_cpp_type` with a type inside a namespace.
 fn test_extern_cpp_type_namespace() {
     let hdr = indoc! {"
         #include <cstdint>
@@ -46068,7 +46068,7 @@ fn test_alias_template_reordering_arguments_binds_as_the_direct_spelling() {
 
 /// `PFlip<Y, X>` is `P<X, Y>`, which C++ makes from the partial
 /// specialization `P<X, B>`: a use of it is that specialization spelled
-/// directly, so the two are one type. A std::map whose value comes from a
+/// directly, so the two are one type. A `std::map` whose value comes from a
 /// partial specialization still binds.
 #[test]
 fn test_alias_template_reordering_over_a_partial_specialization_binds() {
@@ -46152,7 +46152,7 @@ fn test_alias_template_discarding_an_argument_binds() {
     }
 }
 
-/// A std::map through an alias template which reorders its arguments is
+/// A `std::map` through an alias template which reorders its arguments is
 /// named by its canonical arguments, which are right whatever the alias
 /// wrote, so it binds and reaches its own function rather than the overload
 /// for the map the written arguments would spell.
@@ -46546,7 +46546,7 @@ fn test_issue_956() {
     );
 }
 
-/// The char16_t half of test_issue_956.
+/// The `char16_t` half of `test_issue_956`.
 #[test]
 fn test_issue_956_char16() {
     let hdr = indoc! {"
@@ -51677,7 +51677,7 @@ fn test_virtual_methods_additional() {
 ///   * User declared
 ///   * Explicitly defaulted
 ///     Put through the same deletion rules as the implicit version, so it can
-///     come out deleted (https://github.com/google/autocxx/issues/815). The
+///     come out deleted (<https://github.com/google/autocxx/issues/815>). The
 ///     cases here cover it at public visibility only; the `test_defaulted_*`
 ///     tests cover deletion, and non-public visibility.
 ///
@@ -52729,7 +52729,7 @@ fn test_implicit_constructor_rules() {
 /// Test that destructors hidden in various places are correctly called.
 ///
 /// Some types are excluded because we know they behave poorly due to
-/// https://github.com/google/autocxx/issues/829.
+/// <https://github.com/google/autocxx/issues/829>.
 fn test_tricky_destructors() {
     let cxx = "";
     let hdr = indoc! {"
@@ -56112,7 +56112,7 @@ fn inaccessible_destructor_header(dtor: &str) -> String {
 }
 
 /// Common assertions for a type which C++ won't let us destroy.
-/// See https://github.com/google/autocxx/issues/829.
+/// See <https://github.com/google/autocxx/issues/829>.
 fn assert_no_owning_apis_for_inaccessible_destructor(hdr: &str) {
     // Borrowing such a type is fine and must keep working: C++ hands us a
     // pointer to something it owns, and we never take ownership.
@@ -60716,7 +60716,7 @@ fn test_closure_as_std_function_on_methods() {
     }
 }
 
-/// A closure can outlive the std::function which held it only as long as a
+/// A closure can outlive the `std::function` which held it only as long as a
 /// call is running: one which makes C++ release the last copy still has its
 /// captures until it returns. It may also call back into C++ which calls it
 /// again, and its last copy may be released on another thread.
@@ -62077,8 +62077,8 @@ fn test_std_function_method_costs_only_that_method() {
 ///
 /// This is the shape MSVC produces for `using F = std::function<...>` inside a
 /// class, which no other standard library can be made to produce: they hide
-/// std::function behind reserved names and bindgen erases it entirely. What
-/// matters is not std::function but that the alias names something which
+/// `std::function` behind reserved names and bindgen erases it entirely. What
+/// matters is not `std::function` but that the alias names something which
 /// failed for a reason worth repeating, so this reaches the same shape with a
 /// private nested class, and runs everywhere.
 #[test]
@@ -67196,7 +67196,7 @@ fn test_extern_cpp_type_pod_in_namespace() {
     );
 }
 
-/// The shape of google/autocxx#1363: OpenCV spells `cv::OutputArray` as a
+/// The shape of google/autocxx#1363: `OpenCV` spells `cv::OutputArray` as a
 /// typedef whose target is a reference - `typedef const cv::_OutputArray&
 /// OutputArray;` - and passes it by value as a parameter. autocxx generated a
 /// C++ shim taking `const cv::_OutputArray*` and handed that straight to a

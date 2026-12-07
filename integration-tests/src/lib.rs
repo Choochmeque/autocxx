@@ -29,8 +29,8 @@ mod fixture;
 
 const KEEP_TEMPDIRS: bool = false;
 
-/// What the suite logs when `RUST_LOG` says nothing - env_logger's
-/// default-filter spec, in env_logger's own syntax, and overridden entirely by
+/// What the suite logs when `RUST_LOG` says nothing - `env_logger`'s
+/// default-filter spec, in `env_logger`'s own syntax, and overridden entirely by
 /// `RUST_LOG` the moment anyone sets it.
 ///
 /// The bare `warn` is the level everything gets; the named directives raise or
@@ -43,7 +43,7 @@ const KEEP_TEMPDIRS: bool = false;
 /// produces something like eighty-five thousand WARN lines from it and about
 /// five hundred INFO lines from everything else: "invalid type", "could not
 /// resolve type reference, falling back to opaque blob", "unhandled comp
-/// member (kind FriendDecl)", almost all of it bindgen's running commentary on
+/// member (kind `FriendDecl`)", almost all of it bindgen's running commentary on
 /// parsing the C++ standard library, which autocxx deliberately does not try to
 /// bind. A test which fails is then reported somewhere inside a hundred
 /// thousand lines of that. Nothing is being swept away permanently:
@@ -1388,7 +1388,7 @@ pub fn do_run_test_manual(
     Ok(())
 }
 
-/// If AUTOCXX_FORCE_WRAPPER_GENERATION is set, always force both C++
+/// If `AUTOCXX_FORCE_WRAPPER_GENERATION` is set, always force both C++
 /// and Rust side shims, for extra testing of obscure code paths.
 fn consider_forcing_wrapper_generation(
     existing_builder_modifier: Option<BuilderModifier>,
