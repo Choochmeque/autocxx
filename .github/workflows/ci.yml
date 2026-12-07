@@ -435,13 +435,16 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
+      # Side by side: the tool takes every manifest under the checked crate's
+      # root for part of it, so the baseline cannot sit inside it.
       - uses: actions/checkout@v7
         with:
+          path: current
           submodules: recursive
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
-          path: semver-baseline
+          path: baseline
           submodules: recursive
       # The action is pinned to a commit and the tool to a release, so neither
       # changes without a pull request here; dependabot proposes the updates.
@@ -452,7 +455,8 @@ jobs:
           version: '0.52.0'
           package: autocxx,autocxx-macro,autocxx-parser,autocxx-build
           feature-group: default-features
-          baseline-root: semver-baseline
+          manifest-path: current/Cargo.toml
+          baseline-root: baseline
       # The engine's builder API sits behind its `build` feature.
       - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
@@ -460,7 +464,8 @@ jobs:
           package: autocxx-engine
           feature-group: default-features
           features: build
-          baseline-root: semver-baseline
+          manifest-path: current/Cargo.toml
+          baseline-root: baseline
 
   doc:
     name: Docs
