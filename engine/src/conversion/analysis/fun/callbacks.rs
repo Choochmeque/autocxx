@@ -1,0 +1,339 @@
+// Copyright 2026 Vladimir Pankratov
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! The `callback!` directive: a function pointer parameter and the `void*`
+//! C++ hands back to it, passed one Rust closure.
+
+use autocxx_parser::{BorrowSource, CallbackMatch, CallbackRequest};
+use syn::{punctuated::Punctuated, token::Comma, Pat, Type};
+
+use crate::conversion::ConvertErrorFromCpp;
+use crate::minisyn::FnArg;
+use crate::types::QualifiedName;
+
+use super::function_wrapper::{ContextGlue, TypeConversionPolicy};
+use super::{
+    directive_name_for, is_c_void, parameter_type_description, ArgumentAnalysis, FnAnalyzer,
+    FnKind, FuncToConvert, UnsafetyNeeded,
+};
+
+/// Which parameters a `callback!` directive pairs, by index into the
+/// function's parameters, and where the callback receives the context.
+struct CallbackPairing {
+    callback: usize,
+    context: usize,
+    slot: usize,
+}
+
+/// Whether `ty` is a pointer straight to `c_void`, `const` or not: a C++
+/// `void*` or `const void*`.
+fn is_void_pointer(ty: &Type) -> bool {
+    matches!(ty, Type::Ptr(ptr) if is_c_void(&ptr.elem))
+}
+
+fn param_type(param: &FnArg) -> Option<&Type> {
+    match &param.0 {
+        syn::FnArg::Typed(pt) => Some(&pt.ty),
+        syn::FnArg::Receiver(_) => None,
+    }
+}
+
+fn param_ident(pd: &ArgumentAnalysis) -> Option<&syn::Ident> {
+    match &pd.name.0 {
+        Pat::Ident(id) => Some(&id.ident),
+        _ => None,
+    }
+}
+
+impl FnAnalyzer<'_> {
+    /// What the `callback!` directives say of this function, asked for every
+    /// name it answers to, as [`Self::borrow_source_named`] asks.
+    fn callback_request_named(
+        &self,
+        kind: &FnKind,
+        diagnostic_name: &QualifiedName,
+        members: &[String],
+    ) -> CallbackMatch {
+        let impl_for = match kind {
+            FnKind::Function => None,
+            FnKind::Method { impl_for, .. } => Some(impl_for),
+            FnKind::TraitMethod { .. } => return CallbackMatch::None,
+        };
+        let Some(impl_for) = impl_for else {
+            return self.config.callback_request(&diagnostic_name.to_cpp_name());
+        };
+        let mut found = CallbackMatch::None;
+        let spellings = self
+            .nested_cpp_names
+            .spellings(impl_for)
+            .flat_map(|spelling| {
+                members
+                    .iter()
+                    .map(move |member| format!("{spelling}::{member}"))
+            });
+        for spelling in spellings {
+            let answer = self.config.callback_request(&spelling);
+            found = match (found, answer) {
+                (conflict @ CallbackMatch::Conflict(..), _)
+                | (_, conflict @ CallbackMatch::Conflict(..)) => conflict,
+                (CallbackMatch::None, answer) => answer,
+                (CallbackMatch::One(first, request), CallbackMatch::One(second, other))
+                    if request != other =>
+                {
+                    CallbackMatch::Conflict(first, second)
+                }
+                (found, _) => found,
+            };
+        }
+        found
+    }
+
+    /// Pass the callback a `callback!` directive names, and its context, one
+    /// closure: rewrite the two parameters' conversions in place. Returns the
+    /// requests which named this function, for the directive to be held to
+    /// after analysis, and why the directive could not be applied.
+    ///
+    /// Not asked of the `_fn` entry point, which takes every function
+    /// pointer raw, nor of a function whose parameters did not all convert,
+    /// which binds through neither.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn apply_callback_directive(
+        &self,
+        fun: &FuncToConvert,
+        kind: &FnKind,
+        diagnostic_name: &QualifiedName,
+        members: &[String],
+        params_converted: bool,
+        params: &Punctuated<FnArg, Comma>,
+        param_details: &mut [ArgumentAnalysis],
+    ) -> (Vec<(usize, String)>, Result<(), ConvertErrorFromCpp>) {
+        if fun
+            .function_type_params
+            .iter()
+            .flatten()
+            .any(|param| param.function_value)
+        {
+            return (Vec::new(), Ok(()));
+        }
+        let function = directive_name_for(kind, diagnostic_name);
+        match self.callback_request_named(kind, diagnostic_name, members) {
+            CallbackMatch::None => (Vec::new(), Ok(())),
+            CallbackMatch::Conflict(first, second) => {
+                let requests = self.config.callback_requests();
+                (
+                    vec![(first, function.clone()), (second, function.clone())],
+                    Err(ConvertErrorFromCpp::ConflictingCallbacks {
+                        function,
+                        first: requests.function(first).to_string(),
+                        second: requests.function(second).to_string(),
+                    }),
+                )
+            }
+            CallbackMatch::One(index, _) if !params_converted => (vec![(index, function)], Ok(())),
+            CallbackMatch::One(index, request) => {
+                let applied = pair_callback(&request, &function, params, param_details)
+                    .map(|pairing| apply_pairing(&request, &pairing, params, param_details));
+                (vec![(index, function)], applied)
+            }
+        }
+    }
+}
+
+/// The parameters C++ declared, by index: not the receiver.
+fn declared(param_details: &[ArgumentAnalysis]) -> impl Iterator<Item = usize> + '_ {
+    param_details
+        .iter()
+        .enumerate()
+        .filter(|(_, pd)| pd.self_type.is_none() && !pd.is_placement_return_destination)
+        .map(|(index, _)| index)
+}
+
+/// The callback's parameters which are a `void*` or `const void*`.
+fn context_slots(pd: &ArgumentAnalysis) -> Vec<usize> {
+    pd.conversion
+        .stateless_closure_glue()
+        .map(|glue| {
+            glue.params
+                .iter()
+                .enumerate()
+                .filter(|(_, ty)| is_void_pointer(&ty.0))
+                .map(|(index, _)| index)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn find_parameter(
+    parameter: &BorrowSource,
+    function: &str,
+    param_details: &[ArgumentAnalysis],
+) -> Result<usize, ConvertErrorFromCpp> {
+    let found = match parameter {
+        BorrowSource::Named(name) => declared(param_details)
+            .find(|index| param_ident(&param_details[*index]).is_some_and(|id| id == name)),
+        BorrowSource::Position(position) => declared(param_details).nth(*position),
+        BorrowSource::Receiver => None,
+    };
+    found.ok_or_else(|| ConvertErrorFromCpp::CallbackParameterNotFound {
+        function: function.to_string(),
+        parameter: parameter.to_string(),
+    })
+}
+
+fn pair_callback(
+    request: &CallbackRequest,
+    function: &str,
+    params: &Punctuated<FnArg, Comma>,
+    param_details: &[ArgumentAnalysis],
+) -> Result<CallbackPairing, ConvertErrorFromCpp> {
+    let params: Vec<&FnArg> = params.iter().collect();
+    // The bridge carries a function pointer as a `void*` too.
+    let is_context = |index: usize| {
+        param_type(params[index]).is_some_and(is_void_pointer)
+            && !param_details[index].conversion.is_function_pointer()
+    };
+    let (callback, context) = match (&request.callback, &request.context) {
+        (Some(callback), Some(context)) => {
+            let callback_index = find_parameter(callback, function, param_details)?;
+            if param_details[callback_index]
+                .conversion
+                .stateless_closure_glue()
+                .is_none()
+            {
+                return Err(ConvertErrorFromCpp::CallbackNotAFunctionPointer {
+                    function: function.to_string(),
+                    parameter: callback.to_string(),
+                    rust_type: parameter_type_description(params[callback_index]),
+                });
+            }
+            let context_index = find_parameter(context, function, param_details)?;
+            if !is_context(context_index) {
+                return Err(ConvertErrorFromCpp::CallbackTypedContext {
+                    function: function.to_string(),
+                    parameter: context.to_string(),
+                    rust_type: parameter_type_description(params[context_index]),
+                });
+            }
+            (callback_index, context_index)
+        }
+        _ => {
+            let short_form = |reason: String| ConvertErrorFromCpp::CallbackShortForm {
+                function: function.to_string(),
+                reason,
+            };
+            let callbacks: Vec<usize> = declared(param_details)
+                .filter(|index| !context_slots(&param_details[*index]).is_empty())
+                .collect();
+            let contexts: Vec<usize> = declared(param_details).filter(|i| is_context(*i)).collect();
+            let [callback] = callbacks[..] else {
+                return Err(short_form(format!(
+                    "this one has {} function pointer parameters taking a void*",
+                    callbacks.len()
+                )));
+            };
+            if context_slots(&param_details[callback]).len() != 1 {
+                return Err(short_form(
+                    "its function pointer parameter takes several".to_string(),
+                ));
+            }
+            let [context] = contexts[..] else {
+                return Err(short_form(format!(
+                    "this one has {} void* parameters",
+                    contexts.len()
+                )));
+            };
+            (callback, context)
+        }
+    };
+    let slots = context_slots(&param_details[callback]);
+    let slot = match request.context_arg {
+        Some(slot) if slots.contains(&slot) => slot,
+        Some(slot) => {
+            return Err(ConvertErrorFromCpp::CallbackContextSlot {
+                function: function.to_string(),
+                reason: format!(
+                    "context_arg = {slot} names no void* parameter of the callback, counting its \
+                     parameters from zero"
+                ),
+            })
+        }
+        None => match slots[..] {
+            [slot] => slot,
+            [] => {
+                return Err(ConvertErrorFromCpp::CallbackContextSlot {
+                    function: function.to_string(),
+                    reason: "the callback takes no void* for it to arrive in".to_string(),
+                })
+            }
+            _ => {
+                return Err(ConvertErrorFromCpp::CallbackContextSlot {
+                    function: function.to_string(),
+                    reason: "the callback takes several void* parameters; say which one is the \
+                             context with context_arg = n, counting the callback's parameters \
+                             from zero"
+                        .to_string(),
+                })
+            }
+        },
+    };
+    if let Some(other) = declared(param_details)
+        .find(|index| *index != callback && !context_slots(&param_details[*index]).is_empty())
+    {
+        return Err(ConvertErrorFromCpp::CallbackSharedContext {
+            function: function.to_string(),
+            other: param_ident(&param_details[other])
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| format!("#{other}")),
+        });
+    }
+    Ok(CallbackPairing {
+        callback,
+        context,
+        slot,
+    })
+}
+
+fn apply_pairing(
+    request: &CallbackRequest,
+    pairing: &CallbackPairing,
+    params: &Punctuated<FnArg, Comma>,
+    param_details: &mut [ArgumentAnalysis],
+) {
+    let callback = &mut param_details[pairing.callback];
+    let glue = callback
+        .conversion
+        .stateless_closure_glue()
+        .expect("the callback was checked to be passed a closure")
+        .clone();
+    let cpp = callback
+        .conversion
+        .function_pointer_cpp()
+        .expect("a function pointer parameter is cast to its exact type")
+        .to_string();
+    let glue = ContextGlue {
+        glue,
+        slot: pairing.slot,
+        scope: request.scope,
+    };
+    // A value the closure returns is treated as an argument would be: a raw
+    // pointer makes the call `unsafe`.
+    callback.requires_unsafe = if glue.returns_pointer() {
+        UnsafetyNeeded::Always
+    } else {
+        UnsafetyNeeded::JustBridge
+    };
+    callback.conversion =
+        TypeConversionPolicy::context_closure(callback.conversion.cxxbridge_type(), glue, cpp);
+    let carrier = param_type(params.iter().nth(pairing.context).expect("in range"))
+        .expect("a declared parameter")
+        .clone();
+    let context = &mut param_details[pairing.context];
+    context.conversion = TypeConversionPolicy::callback_context(carrier);
+    // Only the bridge declaration takes the pointer; the caller passes none.
+    context.requires_unsafe = UnsafetyNeeded::JustBridge;
+}

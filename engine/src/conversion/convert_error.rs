@@ -99,6 +99,44 @@ pub enum ConvertErrorFromCpp {
     InheritedPureVirtual(String),
     #[error("This method takes or returns a {0}, and a Rust subclass cannot override a method which does: a closure, a function value or a function pointer crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
     OverrideWithFunctionType(&'static str),
+    #[error("The 'callback' directive for {function} names neither the callback nor its context, which it may leave out only where the declaration has exactly one function pointer parameter taking exactly one void* and exactly one void* parameter of its own; {reason}. Name both, as callback = \"...\" and context = \"...\".")]
+    CallbackShortForm { function: String, reason: String },
+    #[error("The 'callback' directive for {function} names '{parameter}', which is none of its parameters. Name a parameter as C++ declares it, or by position as \"#0\", counting from zero and not counting the object a method is called on.")]
+    CallbackParameterNotFound { function: String, parameter: String },
+    #[error("The 'callback' directive for {function} names '{parameter}' as the callback, which autocxx passes as {rust_type}: the callback has to be a pointer to a function taking the context among its parameters, which autocxx can pass a closure for.")]
+    CallbackNotAFunctionPointer {
+        function: String,
+        parameter: String,
+        rust_type: String,
+    },
+    #[error("The 'callback' directive for {function} names '{parameter}' as the context, which autocxx passes as {rust_type}. Only a void* or const void* context is supported, not a typed one or one held in a struct. A C++ adapter which takes a void* and forwards to the typed function makes a declaration the directive can name.")]
+    CallbackTypedContext {
+        function: String,
+        parameter: String,
+        rust_type: String,
+    },
+    #[error("The 'callback' directive for {function} cannot tell where the callback receives its context: {reason}.")]
+    CallbackContextSlot { function: String, reason: String },
+    #[error("The 'callback' directive for {function} pairs one callback with the context, and the function pointer parameter '{other}' takes a void* too, which may be the same context: several callbacks sharing one context are not supported. The function's _fn entry point takes every function pointer and pointer raw.")]
+    CallbackSharedContext { function: String, other: String },
+    #[error("Two 'callback' directives reach {function} and say different things: callback!(\"{first}\", ...) and callback!(\"{second}\", ...). A name a directive is written with claims every function answering to it, so one of these reaches further than it was meant to.")]
+    ConflictingCallbacks {
+        function: String,
+        first: String,
+        second: String,
+    },
+    #[error("The 'callback' directive for '{0}' matched no function autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace or class which declares the function, or names one no 'generate' directive brings in?")]
+    CallbackDirectiveMatchedNothing(String),
+    #[error("The 'callback' directive for '{request}' names more than one function: {functions}. It has to name one function and its overloads, so that what it promises is about one declaration; write the name out in full.")]
+    CallbackDirectiveAmbiguous { request: String, functions: String },
+    #[error("The 'callback' directive for '{request}' reaches {function}, which autocxx did not bind: {reason}")]
+    CallbackDirectiveRefused {
+        request: String,
+        function: String,
+        reason: Box<ConvertErrorFromCpp>,
+    },
+    #[error("The 'callback' directive for '{request}' reaches {function}, which is not in the bindings: something it depends on was left out, or nothing names it in a 'generate' directive.")]
+    CallbackDirectiveNotGenerated { request: String, function: String },
     #[error("Function {0} returns a reference, and a Rust subclass cannot override a method which does. The override is given the Rust object borrowed only for the duration of the call, so a reference into that object could not outlive the override which returned it.")]
     OverrideReturnsReference(String),
     #[error("Encountered type not yet supported by autocxx: {0}")]

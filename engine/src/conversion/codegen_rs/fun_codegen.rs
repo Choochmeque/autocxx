@@ -439,6 +439,7 @@ impl<'a> FnGenerator<'a> {
                     any_conversion_requires_unsafe =
                         conversion_requires_unsafe || any_conversion_requires_unsafe;
                 }
+                RustParamConversion::Hidden { conversion } => arg_list.push(conversion),
                 RustParamConversion::ReturnValue { ty } => {
                     ptr_arg_name = Some(pd.name.to_token_stream());
                     ret_type = Cow::Owned(placement_return_type(&ty, self.may_throw));

@@ -363,6 +363,9 @@ impl<'a> BridgeConverter<'a> {
                 // settled before anything is made of what was analyzed.
                 confirm_no_borrow_source_on_subclassed_pure_virtual(&analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
+                // Taken before refused functions are discarded, so that a
+                // `callback!` naming one can say why it was refused.
+                let callback_outcomes = callback_outcomes(&analyzed_apis);
                 // If any of those functions turned out to be pure virtual, don't attempt
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
@@ -428,6 +431,11 @@ impl<'a> BridgeConverter<'a> {
                 Self::dump_apis("GC", &analyzed_apis);
                 concrete_probes
                     .confirm_companions_free(&analyzed_apis, &pending_iterables.ranges())
+                    .map_err(ConvertError::Cpp)?;
+                // `callback!`'s promise is about the binding it changes, which
+                // has to have been made. Before `generate!` is confirmed, whose
+                // complaint about the same function says less.
+                confirm_callback_directives_obeyed(self.config, &callback_outcomes, &analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
                 // The parse phase confirmed that each explicitly requested item
                 // was present in the bindgen output, but the analysis phases above
@@ -943,6 +951,99 @@ fn confirm_name_matching_directives_matched(
         }
         None => Ok(()),
     }
+}
+
+/// A function a `callback!` directive named, as function analysis left it.
+struct CallbackOutcome {
+    request: usize,
+    function: String,
+    refusal: Option<ConvertErrorFromCpp>,
+}
+
+fn callback_outcomes<P: api::AnalysisPhase<FunAnalysis = analysis::fun::FnAnalysis>>(
+    apis: &ApiVec<P>,
+) -> Vec<CallbackOutcome> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } => Some(analysis),
+            _ => None,
+        })
+        .flat_map(|analysis| {
+            analysis
+                .callback_requests
+                .iter()
+                .map(|(request, function)| CallbackOutcome {
+                    request: *request,
+                    function: function.clone(),
+                    refusal: analysis.ignore_reason.clone().err().map(|err| err.0),
+                })
+        })
+        .collect()
+}
+
+/// Refuse the build where a `callback!` directive did not get the binding it
+/// asks for: it named nothing, named more than one function, named one
+/// autocxx refused or one nothing generates. Asked once nothing more is
+/// discarded, so that what it promises is about a binding which exists.
+fn confirm_callback_directives_obeyed(
+    config: &IncludeCppConfig,
+    outcomes: &[CallbackOutcome],
+    apis: &ApiVec<FnPhase>,
+) -> Result<(), ConvertErrorFromCpp> {
+    let generated: HashSet<usize> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => Some(
+                analysis
+                    .callback_requests
+                    .iter()
+                    .map(|(request, _)| *request),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    for (index, (request, _)) in config.callback_requests().iter().enumerate() {
+        let reached: Vec<&CallbackOutcome> = outcomes
+            .iter()
+            .filter(|outcome| outcome.request == index)
+            .collect();
+        let Some(first) = reached.first() else {
+            return Err(ConvertErrorFromCpp::CallbackDirectiveMatchedNothing(
+                request.to_string(),
+            ));
+        };
+        let functions: Vec<&str> = reached
+            .iter()
+            .map(|outcome| outcome.function.as_str())
+            .unique()
+            .collect();
+        if functions.len() > 1 {
+            return Err(ConvertErrorFromCpp::CallbackDirectiveAmbiguous {
+                request: request.to_string(),
+                functions: functions.join(", "),
+            });
+        }
+        if let Some((function, refusal)) = reached.iter().find_map(|outcome| {
+            outcome
+                .refusal
+                .as_ref()
+                .map(|refusal| (&outcome.function, refusal))
+        }) {
+            return Err(ConvertErrorFromCpp::CallbackDirectiveRefused {
+                request: request.to_string(),
+                function: function.clone(),
+                reason: Box::new(refusal.clone()),
+            });
+        }
+        if !generated.contains(&index) {
+            return Err(ConvertErrorFromCpp::CallbackDirectiveNotGenerated {
+                request: request.to_string(),
+                function: first.function.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Refuse the build where a `returns_borrow_from!` directive covers a pure

@@ -9,9 +9,12 @@
 use proc_macro2::TokenStream;
 use syn::{Expr, Ident, Path, Type};
 
+use autocxx_parser::CallbackScope;
+
 use crate::{
     conversion::analysis::fun::function_wrapper::{
-        BridgePointer, PointerRustConversion, TypeConversionPolicy, WholeRustConversion,
+        BridgePointer, ContextGlue, PointerRustConversion, TypeConversionPolicy,
+        WholeRustConversion,
     },
     types::make_ident,
 };
@@ -31,6 +34,29 @@ pub(super) enum RustParamConversion {
     ReturnValue {
         ty: Type,
     },
+    /// A parameter the caller writes no argument for, passed `conversion`.
+    Hidden {
+        conversion: TokenStream,
+    },
+}
+
+/// The local in which a wrapper keeps what [`ContextGlue::pass`] made for its
+/// callback parameter: the trampoline's address and the context.
+const CALLBACK_PARTS: &str = "autocxx_callback_parts";
+
+/// What a closure passed for a callback with a context has to be, by the
+/// scope a `callback!` directive gives it.
+///
+/// `call`: every call happens before the function returns, on the calling
+/// thread, so the closure is borrowed for the call and may borrow in turn;
+/// nothing needs it to be `Send`, `Sync` or `'static`. `Fn` because C++ may
+/// call it again from inside a call.
+pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
+    let params = glue.visible_params();
+    let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
+    match glue.scope {
+        CallbackScope::Call => parse_quote! { impl Fn(#(#params),*) #ret },
+    }
 }
 
 /// `impl Fn(params) -> ret + Send + Sync + 'static`: what a closure passed as
@@ -224,6 +250,39 @@ impl TypeConversionPolicy {
                     },
                     conversion_requires_unsafe: false,
                 }
+            }
+            // The trampoline's address and the context, which
+            // `RsCodeGenerator::generate_context_closure`'s `pass` makes of a
+            // borrow of the closure; the borrow lasts as long as the wrapper,
+            // and so the call.
+            Self::Whole {
+                rust: WholeRustConversion::FromContextClosure(glue),
+                ..
+            } => {
+                let pass = make_ident(glue.pass());
+                let parts = make_ident(CALLBACK_PARTS);
+                RustParamConversion::Param {
+                    ty: context_closure_bound(glue),
+                    local_variables: vec![MaybeUnsafeStmt::new(quote! {
+                        let #parts = output::#pass(&#var);
+                    })],
+                    conversion: quote! { #parts.0.cast_mut().cast() },
+                    conversion_requires_unsafe: false,
+                }
+            }
+            Self::Whole {
+                ty,
+                rust: WholeRustConversion::CallbackContext,
+                ..
+            } => {
+                let parts = make_ident(CALLBACK_PARTS);
+                let conversion = match &ty.0 {
+                    Type::Ptr(ptr) if matches!(ptr.mutability, syn::PointerMutability::Mut(_)) => {
+                        quote! { #parts.1.cast_mut().cast() }
+                    }
+                    _ => quote! { #parts.1.cast() },
+                };
+                RustParamConversion::Hidden { conversion }
             }
             // `None` for null; only a non-null address becomes a function
             // pointer, by the same size equality the bridge relies on.

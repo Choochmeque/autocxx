@@ -28,7 +28,7 @@ use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
-use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, UnsafePolicy};
+use autocxx_parser::{CallbackScope, ExternCppType, IncludeCppConfig, RustFun, UnsafePolicy};
 
 use itertools::Itertools;
 use proc_macro2::{Span, TokenStream};
@@ -58,8 +58,8 @@ use super::{
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
-            closure_glue, function_pointer_glue, function_value_types,
-            function_wrapper::{ClosureGlue, TypeConversionPolicy},
+            closure_glue, context_closure_glue, function_pointer_glue, function_value_types,
+            function_wrapper::{ClosureGlue, ContextGlue, TypeConversionPolicy},
             FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
         pod::PodAnalysis,
@@ -399,6 +399,7 @@ impl<'a> RsCodeGenerator<'a> {
                 .collect();
         let closures = closure_glue(&all_apis);
         let (stateless_closures, uses_function_pointers) = function_pointer_glue(&all_apis);
+        let context_closures = context_closure_glue(&all_apis);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
             .into_iter()
@@ -511,6 +512,9 @@ impl<'a> RsCodeGenerator<'a> {
         }
         for glue in &stateless_closures {
             all_items.extend(Self::generate_stateless_closure(glue));
+        }
+        for glue in &context_closures {
+            all_items.extend(Self::generate_context_closure(glue));
         }
         if uses_function_pointers {
             // The bridge carries a function pointer as a `*mut c_void`.
@@ -2530,6 +2534,62 @@ impl<'a> RsCodeGenerator<'a> {
                     // SAFETY: see `generate_stateless_closure`.
                     let f: &F = unsafe { ::core::ptr::NonNull::<F>::dangling().as_ref() };
                     f(#(#args),*)
+                }
+            },
+        ]
+    }
+
+    /// The Rust half of a callback a `callback!` directive pairs with a
+    /// context: a generic `extern "C"` trampoline per signature and context
+    /// slot, which C++ calls as the callback and which finds the closure
+    /// through the context, and the generic function which makes the
+    /// trampoline's address and the context for one closure. A panic in the
+    /// closure aborts the process: it may not unwind out of an `extern "C"`
+    /// function.
+    ///
+    /// The arguments are valid values of their Rust types whatever C++
+    /// passes, by the same argument as [`Self::generate_closure`]'s, and
+    /// have the ABI of the C++ types, as [`Self::generate_stateless_closure`]
+    /// says.
+    ///
+    /// `call` scope: the context is the address of the closure, borrowed by
+    /// the wrapper for the whole call, which the directive promises every
+    /// call of the callback falls within, on the calling thread.
+    fn generate_context_closure(glue: &ContextGlue) -> Vec<Item> {
+        let pass = make_ident(glue.pass());
+        let trampoline = make_ident(glue.trampoline());
+        let all_params = &glue.glue.params;
+        let visible = glue.visible_params();
+        let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
+        let args: Vec<_> = (0..all_params.len())
+            .map(|i| make_ident(format!("arg{i}")))
+            .collect();
+        let context = &args[glue.slot];
+        let visible_args = args
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != glue.slot)
+            .map(|(_, arg)| arg);
+        let bound = match glue.scope {
+            CallbackScope::Call => quote! { Fn(#(#visible),*) #ret },
+        };
+        vec![
+            parse_quote! {
+                #[doc(hidden)]
+                pub fn #pass<F: #bound>(f: &F) -> (*const (), *const ()) {
+                    let trampoline: unsafe extern "C" fn(#(#all_params),*) #ret = #trampoline::<F>;
+                    (trampoline as *const (), (f as *const F).cast())
+                }
+            },
+            parse_quote! {
+                #[doc(hidden)]
+                unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                    // SAFETY: the context is the `&F` `pass` made, which C++
+                    // hands back unchanged, and only to this callback, during
+                    // the call the wrapper borrows the closure for: the
+                    // `callback!` directive's promise for this scope.
+                    let f: &F = unsafe { &*#context.cast::<F>() };
+                    f(#(#visible_args),*)
                 }
             },
         ]

@@ -7,6 +7,7 @@
 // except according to those terms.
 
 mod bridge_name_tracker;
+mod callbacks;
 pub(crate) mod conversion_names;
 pub(crate) mod function_wrapper;
 mod implicit_constructors;
@@ -72,8 +73,8 @@ use autocxx_parser::{
     UnsafePolicy,
 };
 use function_wrapper::{
-    ClosureGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, DeclaredCppType,
-    InexactSignature, MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
+    ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody,
+    DeclaredCppType, InexactSignature, MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -248,6 +249,10 @@ pub(crate) struct FnAnalysis {
     /// This member function's type as C++ declares it, or why it has no
     /// exact spelling. See [`member_signature`].
     pub(crate) member_signature: Result<MemberSignature, InexactSignature>,
+    /// The `callback!` requests naming this function, by position, which
+    /// hold it to binding with the closure they ask for, and the name a
+    /// diagnostic about them calls it by.
+    pub(crate) callback_requests: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -1116,6 +1121,7 @@ impl<'a> FnAnalyzer<'a> {
                     .map(|param| {
                         param.conversion.closure_glue().is_some()
                             || param.conversion.stateless_closure_glue().is_some()
+                            || param.conversion.context_closure_glue().is_some()
                     })
                     .collect()
             };
@@ -4393,6 +4399,16 @@ impl<'a> FnAnalyzer<'a> {
         if fun.variadic {
             set_ignore_reason(ConvertErrorFromCpp::Variadic);
         }
+        let (callback_requests, callback_applied) = self.apply_callback_directive(
+            fun,
+            &kind,
+            &diagnostic_name,
+            &directive_members,
+            bads.is_empty(),
+            &params,
+            &mut param_details,
+        );
+        callback_applied.unwrap_or_else(&mut set_ignore_reason);
         if let Some(problem) = bads.into_iter().next() {
             match problem {
                 Ok(_) => panic!("No error in the error"),
@@ -5397,6 +5413,7 @@ impl<'a> FnAnalyzer<'a> {
             rename_doc,
             signature_check,
             member_signature,
+            callback_requests,
         };
         // For everything other than functions, the API name is immutable.
         // It would be nice to get to that point with functions, but at present
@@ -7809,6 +7826,24 @@ pub(crate) fn function_pointer_glue(apis: &ApiVec<FnPhase>) -> (Vec<ClosureGlue>
         .cloned()
         .collect();
     (glue, any)
+}
+
+/// The glue of each callback a `callback!` directive pairs with a context,
+/// once per signature, context slot and scope.
+pub(crate) fn context_closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ContextGlue> {
+    let mut seen = HashSet::new();
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(analysis.param_details.iter())
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|param| param.conversion.context_closure_glue())
+        .filter(|glue| seen.insert(glue.trampoline()))
+        .cloned()
+        .collect()
 }
 
 /// The class template a concrete type instantiates, where it instantiates one

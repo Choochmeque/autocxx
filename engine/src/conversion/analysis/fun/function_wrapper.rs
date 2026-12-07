@@ -351,6 +351,61 @@ impl ClosureGlue {
     }
 }
 
+/// A function pointer parameter and the `void*` C++ hands back to it, which
+/// a `callback!` directive pairs: Rust passes one closure for the two. The
+/// closure is reached through the context, so it may capture state; the
+/// trampoline C++ calls takes the context in its own parameter `slot`.
+///
+/// Named after the holder of [`ClosureGlue`] for the callback's whole
+/// signature, the context included, and the slot: two callbacks of one Rust
+/// signature with their context in different places need different
+/// trampolines.
+#[derive(Clone, Debug)]
+pub(crate) struct ContextGlue {
+    /// The callback's whole signature, the context included.
+    pub(crate) glue: ClosureGlue,
+    /// Which of the callback's parameters the context arrives in.
+    pub(crate) slot: usize,
+    pub(crate) scope: autocxx_parser::CallbackScope,
+}
+
+impl ContextGlue {
+    /// The parameters the closure takes: the callback's, less the context.
+    pub(crate) fn visible_params(&self) -> Vec<crate::minisyn::Type> {
+        self.glue
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != self.slot)
+            .map(|(_, ty)| ty.clone())
+            .collect()
+    }
+
+    fn role(&self, what: &str) -> String {
+        crate::conversion::generated_names::companion(
+            &self.glue.holder,
+            &format!("context{}_{}{what}", self.slot, self.scope),
+        )
+    }
+
+    /// The generic `extern "C"` function C++ calls as the callback, which
+    /// finds the closure through the context.
+    pub(crate) fn trampoline(&self) -> String {
+        self.role("")
+    }
+
+    /// The generic function which makes the trampoline's address and the
+    /// context for one closure.
+    pub(crate) fn pass(&self) -> String {
+        self.role("_pass")
+    }
+
+    /// Whether the closure returns a raw pointer, which C++ goes on to use.
+    pub(crate) fn returns_pointer(&self) -> bool {
+        self.glue.returns_pointer()
+    }
+}
+
 impl WholeCppConversion {
     /// As [`PointerCppConversion::inverse`].
     fn inverse(&self) -> Option<Self> {
@@ -439,6 +494,14 @@ pub(crate) enum WholeRustConversion {
     /// type, of the returned address: `None` for null. Pairs with
     /// [`WholeCppConversion::FromFunctionPointerToVoidPtr`].
     ToFunctionPointer(Box<(crate::minisyn::Type, crate::minisyn::Type)>),
+    /// Take a closure, which may capture state, for a callback a `callback!`
+    /// directive pairs with a context: pass the trampoline's address, and
+    /// make the context the parameter of [`Self::CallbackContext`] passes.
+    /// Pairs with [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    FromContextClosure(Box<ContextGlue>),
+    /// Pass the context [`Self::FromContextClosure`] made for the function's
+    /// callback parameter. The caller writes no argument for it.
+    CallbackContext,
 }
 
 /// The pointer standing for a C++ reference which a function returns, out of
@@ -657,6 +720,50 @@ impl TypeConversionPolicy {
         match self {
             Self::Whole {
                 rust: WholeRustConversion::FromStatelessClosure(glue),
+                ..
+            } => Some(glue),
+            _ => None,
+        }
+    }
+
+    /// A function pointer parameter passed a closure reaching its state
+    /// through a context: the bridge carries the `void*` `carrier`, which
+    /// C++ casts to `cpp`.
+    pub(crate) fn context_closure(carrier: Type, glue: ContextGlue, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::FromContextClosure(Box::new(glue)),
+        )
+    }
+
+    /// The `void*` parameter carrying the context of the function's callback
+    /// parameter, which the bridge carries as `carrier`.
+    pub(crate) fn callback_context(carrier: Type) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::None,
+            WholeRustConversion::CallbackContext,
+        )
+    }
+
+    /// The function pointer type this parameter is cast to, spelled exactly.
+    pub(crate) fn function_pointer_cpp(&self) -> Option<&str> {
+        match self {
+            Self::Whole {
+                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+                ..
+            } => Some(cpp),
+            _ => None,
+        }
+    }
+
+    /// The glue this parameter needs, if it is a callback passed a closure
+    /// through a context.
+    pub(crate) fn context_closure_glue(&self) -> Option<&ContextGlue> {
+        match self {
+            Self::Whole {
+                rust: WholeRustConversion::FromContextClosure(glue),
                 ..
             } => Some(glue),
             _ => None,
