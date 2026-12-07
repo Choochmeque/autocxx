@@ -251,7 +251,7 @@ where
         unsafe {
             self.as_ref()
                 .expect("Passed a NULL &UniquePtr as a C++ value parameter")
-                .populate_stack_space(stack)
+                .populate_stack_space(stack);
         }
     }
 

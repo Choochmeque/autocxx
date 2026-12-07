@@ -1557,7 +1557,7 @@ impl Ord for UnboundFunctionPointer {
 
 impl ::std::hash::Hash for UnboundFunctionPointer {
     fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
-        self.address().hash(state)
+        self.address().hash(state);
     }
 }
 

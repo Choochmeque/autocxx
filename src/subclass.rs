@@ -465,7 +465,7 @@ pub trait CppSubclassSelfOwned<CppPeer: CppSubclassCppPeer>: CppSubclass<CppPeer
     /// references from the Rust side, this will result in the destruction
     /// of this subclass instance.
     fn delete_self(&self) {
-        self.peer().relinquish_ownership()
+        self.peer().relinquish_ownership();
     }
 }
 

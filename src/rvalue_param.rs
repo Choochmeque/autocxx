@@ -110,7 +110,7 @@ impl<T, RVP: RValueParam<T>> RValueParamHandler<T, RVP> {
         // Structural pinning, as documented in [`std::pin`].
         // Safety: we will not move the contents of the pin.
         unsafe {
-            *Pin::into_inner_unchecked(self.map_unchecked_mut(|s| &mut s.space)) = Some(param)
+            *Pin::into_inner_unchecked(self.map_unchecked_mut(|s| &mut s.space)) = Some(param);
         }
     }
 

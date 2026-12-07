@@ -153,7 +153,7 @@ impl CallbackHandle {
         /// `closure` is the `Box<F>` `into_context` made, freed once.
         unsafe fn free<F>(closure: *mut c_void) {
             // SAFETY: as the caller promises.
-            drop(unsafe { Box::from_raw(closure.cast::<F>()) })
+            drop(unsafe { Box::from_raw(closure.cast::<F>()) });
         }
         let closure: *mut c_void = Box::into_raw(Box::new(closure)).cast();
         (
