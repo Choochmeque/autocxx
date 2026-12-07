@@ -34,6 +34,13 @@ pub enum BuilderError {
     FileWriteFail(std::io::Error, PathBuf),
     #[error("no include_cpp! macro was found")]
     NoIncludeCxxMacrosFound,
+    #[error("custom_gendir {} is relative but the current directory it is relative to could not be read: {err}. Give an absolute custom_gendir.", gendir.display())]
+    CurrentDirUnreadable {
+        gendir: PathBuf,
+        err: std::io::Error,
+    },
+    #[error("custom_gendir {} is not valid UTF-8. Cargo can only pass a UTF-8 path on to the include_cpp! macro, so give a custom_gendir whose path is valid UTF-8.", gendir.display())]
+    NonUtf8Gendir { gendir: PathBuf },
     #[error("could not create a directory {1}: {0}")]
     UnableToCreateDirectory(std::io::Error, PathBuf),
     #[error("two sets of generated code would both be written to {}: one for the bindings in {}, one for the bindings in {}. Every autocxx builder in one build script writes into the same directory and names its files after the include_cpp! block they came from, so two blocks sharing a name!(...) - or bearing names this filesystem cannot tell apart - share their files too, and each block's macro then reads whichever of them was generated last. Give each block a name of its own. Where the file is cxx.h, which no block names, the two builders instead disagree about suppress_system_headers and have to be made to agree.", path.display(), first.display(), second.display())]
@@ -363,8 +370,11 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// Returns a [`BuilderError`] when the Rust file cannot be parsed or holds
     /// no `include_cpp!` block, when generating the bindings fails, when the
     /// output directories or generated files cannot be written, when two
-    /// blocks would write the same files or when the linked cxx and cxx-gen
-    /// name their symbols differently.
+    /// blocks would write the same files, when the linked cxx and cxx-gen
+    /// name their symbols differently or when [`custom_gendir`] is not valid
+    /// UTF-8 or is relative to a current directory which cannot be read.
+    ///
+    /// [`custom_gendir`]: Self::custom_gendir
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
     }
@@ -384,9 +394,12 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             .collect::<Vec<_>>();
         rust_version_check();
         cxx_version_check()?;
-        let gen_location_strategy = self
-            .custom_gendir
-            .map_or_else(FileLocationStrategy::new, FileLocationStrategy::Custom);
+        let gen_location_strategy = match self.custom_gendir {
+            None => FileLocationStrategy::new(),
+            Some(gendir) => {
+                FileLocationStrategy::Custom(gendir_for_macro(gendir, std::env::current_dir)?)
+            }
+        };
         let incdir = gen_location_strategy.get_include_dir();
         ensure_created(&incdir)?;
         let cxxdir = gen_location_strategy.get_cxx_dir();
@@ -524,6 +537,27 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             Ok(BuilderSuccess(builder, generated_rs, generated_cpp))
         }
     }
+}
+
+/// `gendir` in the form `set_cargo_env_vars_for_build` passes on to the
+/// `include_cpp!` macro: absolute because `include!` resolves a relative path
+/// against the source file; valid UTF-8 because cargo passes it as text.
+fn gendir_for_macro(
+    gendir: PathBuf,
+    current_dir: impl FnOnce() -> std::io::Result<PathBuf>,
+) -> Result<PathBuf, BuilderError> {
+    let gendir = if gendir.is_relative() {
+        match current_dir() {
+            Ok(current_dir) => current_dir.join(gendir),
+            Err(err) => return Err(BuilderError::CurrentDirUnreadable { gendir, err }),
+        }
+    } else {
+        gendir
+    };
+    if gendir.to_str().is_none() {
+        return Err(BuilderError::NonUtf8Gendir { gendir });
+    }
+    Ok(gendir)
 }
 
 fn ensure_created(dir: &Path) -> Result<(), BuilderError> {
