@@ -614,6 +614,98 @@ fn test_gen_multiple_in_archive() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// One block generated under both naming modes gives two headers for the same
+/// configuration. A translation unit including both has to see its helpers
+/// defined once, so the guard follows the configuration, not the file name.
+#[test]
+fn test_same_block_under_both_header_names_in_one_unit() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp_dir = tempdir()?;
+    base_test(&tmp_dir, &RsGenMode::Single, |_| {})?;
+    std::fs::create_dir(tmp_dir.path().join("exact"))?;
+    let mut cmd = Command::cargo_bin("autocxx-gen")?;
+    cmd.arg("--inc")
+        .arg(tmp_dir.path().join("demo"))
+        .arg("--outdir")
+        .arg(tmp_dir.path().join("exact"))
+        .arg("--gen-cpp")
+        .arg("--generate-exact")
+        .arg("2")
+        .arg(tmp_dir.path().join("demo/main.rs"))
+        .assert()
+        .success();
+    write_to_file(
+        tmp_dir.path(),
+        "both.cc",
+        b"#include \"autocxxgen_ffi.h\"\n#include \"exact/autocxxgen0.h\"\n",
+    );
+    std::env::set_var("OUT_DIR", tmp_dir.path().to_str().unwrap());
+    let r = build_from_folder(
+        tmp_dir.path(),
+        &tmp_dir.path().join("demo/main.rs"),
+        vec![tmp_dir.path().join("autocxx-ffi-default-gen.rs")],
+        &["gen0.cc", "both.cc"],
+        RsFindMode::AutocxxRs,
+    );
+    if KEEP_TEMPDIRS {
+        println!("Tempdir: {:?}", tmp_dir.keep().to_str());
+    }
+    r.unwrap();
+    Ok(())
+}
+
+/// The headers of two different blocks included in one translation unit both
+/// contribute their declarations.
+#[test]
+fn test_two_blocks_headers_in_one_unit() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp_dir = tempdir()?;
+    let mut files = HashMap::new();
+    files.insert("input2.h", INPUT2_H.as_bytes());
+    files.insert("input3.h", INPUT3_H.as_bytes());
+    files.insert("main.rs", MAIN2_RS.as_bytes());
+    files.insert("directive1.rs", DIRECTIVE1_RS.as_bytes());
+    files.insert("directive2.rs", DIRECTIVE2_RS.as_bytes());
+    base_test_ex(
+        &tmp_dir,
+        &RsGenMode::Archive,
+        |cmd| {
+            cmd.arg("--generate-exact").arg("4");
+        },
+        files,
+        vec!["directive1.rs", "directive2.rs"],
+    )?;
+    let headers = ["autocxxgen0.h", "autocxxgen1.h"]
+        .iter()
+        .map(|h| std::fs::read_to_string(tmp_dir.path().join(h)).unwrap())
+        .join("\n");
+    let wrapper = |function: &str| {
+        let start = headers
+            .find(&format!("{function}_autocxx_wrapper_"))
+            .unwrap_or_else(|| panic!("no wrapper for {function}"));
+        headers[start..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+    };
+    let unit = format!(
+        "#include \"autocxxgen0.h\"\n#include \"autocxxgen1.h\"\nvoid both_blocks() {{ static_cast<void>(&{}); static_cast<void>(&{}); }}\n",
+        wrapper("get_hello"),
+        wrapper("get_goodbye"),
+    );
+    write_to_file(tmp_dir.path(), "both.cc", unit.as_bytes());
+    let r = build_from_folder(
+        tmp_dir.path(),
+        &tmp_dir.path().join("demo/main.rs"),
+        vec![tmp_dir.path().join("gen.rs.json")],
+        &["gen0.cc", "gen1.cc", "gen2.cc", "gen3.cc", "both.cc"],
+        RsFindMode::AutocxxRsArchive,
+    );
+    if KEEP_TEMPDIRS {
+        println!("Tempdir: {:?}", tmp_dir.keep().to_str());
+    }
+    r.unwrap();
+    Ok(())
+}
+
 #[test]
 fn test_include_prefixes() -> Result<(), Box<dyn std::error::Error>> {
     let tmp_dir = tempdir()?;
