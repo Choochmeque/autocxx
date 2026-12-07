@@ -1250,7 +1250,7 @@ impl IncludeCppConfig {
     /// to be confirmed, and six of them reached this codebase unconfirmed,
     /// among them `throws!`, whose silence costs a `std::terminate` rather
     /// than a missing binding.
-    fn name_matching_directives(&self) -> [(&'static str, &DirectiveList); 7] {
+    const fn name_matching_directives(&self) -> [(&'static str, &DirectiveList); 7] {
         let Self {
             // Confirmed here, each against the query the conversion itself
             // asked. Three of these remove what they match, so this is the only
