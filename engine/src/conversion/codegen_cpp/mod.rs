@@ -1344,7 +1344,7 @@ impl<'a> CppCodeGenerator<'a> {
                 )),
                 definition: Some(format!(
                     "{ret} {callable}::operator()({declared_params}) const {{\n\
-                     reference owner(node_);\n\
+                     const reference owner(node_);\n\
                      return ::{trampoline}({args});\n\
                      }}"
                 )),
@@ -2033,7 +2033,8 @@ impl<'a> CppCodeGenerator<'a> {
                     self.original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation())
                 );
-                callee_declaration = format!("{ret} (*{TYPED_CALLEE})({params}) = {target}; ");
+                callee_declaration =
+                    format!("{ret} (*const {TYPED_CALLEE})({params}) = {target}; ");
                 (format!("{TYPED_CALLEE}({arg_list})"), String::new(), false)
             }
             CppFunctionBody::MemberPointerCall {
@@ -2049,7 +2050,7 @@ impl<'a> CppCodeGenerator<'a> {
                     ReceiverMutability::Mutable => "",
                 };
                 callee_declaration = format!(
-                    "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
+                    "{ret} (::{class}::*const {TYPED_CALLEE})({params}){constness} = &::{class}::{}; ",
                     method.to_string_for_cpp_generation()
                 );
                 (
@@ -2460,11 +2461,11 @@ impl<'a> CppCodeGenerator<'a> {
         let method = method.to_string_for_cpp_generation();
         Ok(if returns_function_pointer(signature) {
             format!(
-                "auto (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
+                "auto (::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
             )
         } else {
             format!(
-                "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
+                "{ret} (::{class}::*const {TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
             )
         })
     }
@@ -2478,9 +2479,9 @@ impl<'a> CppCodeGenerator<'a> {
     ) -> Result<String, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
         Ok(if returns_function_pointer(signature) {
-            format!("auto (*{TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+            format!("auto (*const {TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
         } else {
-            format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; ")
+            format!("{ret} (*const {TYPED_CALLEE})({params}) = &::{target}; ")
         })
     }
 
@@ -3293,7 +3294,7 @@ impl<'a> CppCodeGenerator<'a> {
             // is merely as good stops the build instead. Same reasoning as
             // `CppFunctionBody::FunctionCall`'s `::autocxx_move_or_copy`.
             definition: Some(format!(
-                "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<::{holder}> replacement = ::{remove}(static_cast<const ::{holder}&>(*obs));\n::rust::Box<::{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
+                "void {peer}::{cpp_remove}() const {{\nconst_cast<{peer}*>(this)->really_remove_ownership();\n}}\nvoid {peer}::really_remove_ownership() {{\n// `obs` must be valid whenever Rust code can run. Releasing `owning` - the\n// first of these to be destroyed - can destroy this object, so no statement\n// follows it.\n::rust::Box<::{holder}> replacement = ::{remove}(static_cast<const ::{holder}&>(*obs));\nconst ::rust::Box<::{holder}> owning = ::std::move(obs);\nobs = ::std::move(replacement);\n}}\n",
                 peer = subclass.cpp(),
                 cpp_remove = subclass.cpp_remove_ownership(),
                 remove = subclass.remove_ownership(),

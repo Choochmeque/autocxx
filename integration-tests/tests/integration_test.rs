@@ -29770,8 +29770,8 @@ fn test_inherited_overload_set_is_imported() {
             make_string_absence_finder(vec!["BindingGenerationFailure".to_string()]),
             Box::new(CppMatcher::new(
                 &[
-                    "::uint32_t (::inh_OB::*autocxx_callee)(::uint32_t, ::uint32_t) const = &::inh_OB::get;",
-                    "void (::inh_OB::*autocxx_callee)(::uint32_t) = &::inh_OB::set;",
+                    "::uint32_t (::inh_OB::*const autocxx_callee)(::uint32_t, ::uint32_t) const = &::inh_OB::get;",
+                    "void (::inh_OB::*const autocxx_callee)(::uint32_t) = &::inh_OB::set;",
                     "(static_cast<const ::inh_OB&>(",
                     "(static_cast<::inh_OB&>(",
                 ],
@@ -29806,7 +29806,7 @@ fn test_inherited_overload_set_is_imported_with_forced_wrappers() {
         directives_from_lists(&["inh_FD"], &[], None),
         Some(Box::new(ForceWrapperGeneration)),
         Some(Box::new(CppMatcher::new(
-            &["(::inh_FB::*autocxx_callee)(::uint32_t) const = &::inh_FB::get;"],
+            &["(::inh_FB::*const autocxx_callee)(::uint32_t) const = &::inh_FB::get;"],
             &[],
         ))),
         None,
@@ -29961,7 +29961,7 @@ fn test_inherited_lvalue_qualified_overloads() {
         directives_from_lists(&["inh_RD"], &[], None),
         None,
         Some(Box::new(CppMatcher::new(
-            &["(::inh_RB::*autocxx_callee)(::uint32_t) const & = &::inh_RB::r;"],
+            &["(::inh_RB::*const autocxx_callee)(::uint32_t) const & = &::inh_RB::r;"],
             &[],
         ))),
         None,
