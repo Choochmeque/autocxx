@@ -129,6 +129,8 @@ pub fn leak_closure<F: Send + Sync + 'static>(closure: F) -> *mut c_void {
 /// call it. Dropping the handle, or [`Self::leak`], leaves the closure alive
 /// for good, which is always sound: a closure freed while C++ might still
 /// call it is not.
+/// A leak detector reports a closure left so unless C++ still holds its
+/// context when the program ends.
 ///
 /// [`callback!`]: crate::callback!
 #[must_use = "dropping a CallbackHandle leaks its closure; release it once C++ can no longer call it, or leak it to say so"]
@@ -195,7 +197,7 @@ impl std::fmt::Debug for CallbackHandle {
 #[cfg(test)]
 mod tests {
     use super::SharedClosure;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     struct CountsDrops(Arc<AtomicUsize>);
@@ -243,8 +245,12 @@ mod tests {
         let (_context, handle) = super::CallbackHandle::into_context(closure);
         unsafe { handle.release() };
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+        // The context stays where the C++ which kept the closure would hold
+        // it, so the closure left alive stays reachable.
+        static KEPT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
         let (drops, closure) = counted();
-        let (_context, handle) = super::CallbackHandle::into_context(closure);
+        let (context, handle) = super::CallbackHandle::into_context(closure);
+        KEPT.store(context, Ordering::SeqCst);
         drop(handle);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
     }
