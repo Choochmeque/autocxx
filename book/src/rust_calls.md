@@ -659,7 +659,10 @@ unsafe fn from_function_pointer(f: unsafe extern "C" fn(A...) -> R) -> cxx::Uniq
 
 which builds the `std::function` C++ makes of a pointer, calling it as one
 which may throw whether or not C++ declared it `noexcept`. It is the same type
-a `std::function` of that signature is anywhere else in the block, so its
+a `std::function` of that signature is anywhere else in the block, however
+each spells its types (a pointer to `int32_t(int32_t)` shares the type of a
+`std::function<int(int)>` where `int32_t` is `int`) and a typedef naming that
+`std::function` names it too, so its
 `call`, `is_empty` and `copy` work as above, and it can be handed to a
 function taking a `std::function` through that function's `_fn` entry point.
 It is `unsafe` because the caller vouches that `f` may be called with any
