@@ -261,7 +261,7 @@ impl ThrowsDesignation {
 /// Refuses a `throws!` request with a `*` anywhere but in the two places
 /// [`throws_request_matches`] reads one, or in the name of an operator, such as
 /// a conversion operator to a pointer.
-pub(crate) fn check_throws_request(request: &str) -> Result<(), String> {
+pub fn check_throws_request(request: &str) -> Result<(), String> {
     let in_operator_name = !request.ends_with(THROWS_SCOPE_SUFFIX)
         && request
             .find("operator")
@@ -408,7 +408,7 @@ impl DirectiveList {
 /// archives: it feeds the hasher nothing while empty, so a block which does not
 /// use the directive keeps the hash it had before the directive existed.
 #[derive(Debug, Default)]
-pub(crate) struct AddedDirectiveList(pub(crate) DirectiveList);
+pub struct AddedDirectiveList(pub(crate) DirectiveList);
 
 impl Hash for AddedDirectiveList {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -422,7 +422,7 @@ impl Hash for AddedDirectiveList {
 /// empty, also feeds the hasher the directive's name, so that a block
 /// registering a class never hashes like one writing a `movable!` of it.
 #[derive(Debug, Default)]
-pub(crate) struct ExceptionClassList(pub(crate) DirectiveList);
+pub struct ExceptionClassList(pub(crate) DirectiveList);
 
 impl Hash for ExceptionClassList {
     fn hash<H: Hasher>(&self, state: &mut H) {
@@ -436,7 +436,7 @@ impl Hash for ExceptionClassList {
 /// The `iterable!` requests: an [`AddedDirectiveList`] which, when not empty,
 /// also feeds the hasher the directive's name, as [`ExceptionClassList`] does.
 #[derive(Debug, Default)]
-pub(crate) struct IterableList(pub(crate) DirectiveList);
+pub struct IterableList(pub(crate) DirectiveList);
 
 impl Hash for IterableList {
     fn hash<H: Hasher>(&self, state: &mut H) {

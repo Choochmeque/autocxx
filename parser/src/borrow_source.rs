@@ -27,7 +27,7 @@ pub enum BorrowSource {
 
 /// Why a `returns_borrow_from!` second argument was rejected.
 #[derive(Debug)]
-pub(crate) enum BorrowSourceError {
+pub enum BorrowSourceError {
     /// Neither a parameter name nor a `#0` position.
     NotAParameter,
     /// A `#`, and then something which is not a number.

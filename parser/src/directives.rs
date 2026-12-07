@@ -33,7 +33,7 @@ use crate::enum_style::{EnumStyle, EnumStyleError};
 use crate::{AllowlistEntry, IncludeCppConfig};
 use crate::{ParseResult, RustFun, RustPath};
 
-pub(crate) struct DirectivesMap {
+pub struct DirectivesMap {
     pub(crate) need_hexathorpe: HashMap<String, Box<dyn Directive>>,
     pub(crate) need_exclamation: HashMap<String, Box<dyn Directive>>,
 }
@@ -41,7 +41,7 @@ pub(crate) struct DirectivesMap {
 /// The name of the `block_functions!` directive. Written down in two places -
 /// the parse table below and the confirmation table in [`crate::config`] - so
 /// it is a constant rather than two literals which could drift apart.
-pub(crate) const BLOCK_FUNCTIONS: &str = "block_functions";
+pub const BLOCK_FUNCTIONS: &str = "block_functions";
 
 /// The name of the `returns_borrow_from!` directive, written down in the same
 /// two places as `BLOCK_FUNCTIONS` above and a constant for the same reason. Also
@@ -68,7 +68,7 @@ pub const CALLBACK: &str = "callback";
 
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
-pub(crate) fn get_directives() -> &'static DirectivesMap {
+pub fn get_directives() -> &'static DirectivesMap {
     DIRECTIVES.get_or_init(|| {
         let mut need_hexathorpe: HashMap<String, Box<dyn Directive>> = HashMap::new();
         need_hexathorpe.insert("include".into(), Box::new(Inclusion));
@@ -195,7 +195,7 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
 }
 
 /// Trait for handling an `include_cpp!` configuration directive.
-pub(crate) trait Directive: Send + Sync {
+pub trait Directive: Send + Sync {
     fn parse(
         &self,
         args: ParseStream,

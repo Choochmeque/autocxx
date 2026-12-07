@@ -118,7 +118,7 @@ impl ToTokens for EnumStyle {
 /// different styles is a parse error rather than a silent race between two
 /// `bindgen` builder calls.
 #[derive(Debug, Default)]
-pub(crate) struct EnumStyleMap(HashMap<String, EnumStyle>);
+pub struct EnumStyleMap(HashMap<String, EnumStyle>);
 
 impl std::hash::Hash for EnumStyleMap {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
@@ -130,7 +130,7 @@ impl std::hash::Hash for EnumStyleMap {
 }
 
 /// Why an `enum_style!` name was rejected.
-pub(crate) enum EnumStyleError {
+pub enum EnumStyleError {
     /// The same enum was already asked for in a different style.
     Conflict(EnumStyle),
     /// The name isn't a plain `::`-separated identifier path.
