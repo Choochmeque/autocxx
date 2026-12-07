@@ -2333,3 +2333,34 @@ mod default_argument_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod os_clang_args_tests {
+    use super::{make_clang_args, os_clang_args};
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn same_arguments_as_make_clang_args() {
+        let incs = [PathBuf::from("inc"), PathBuf::from("other")];
+        let extra = ["-DX", "-std=c++17"];
+        let os: Vec<OsString> = os_clang_args(&incs, &extra).collect();
+        let text: Vec<OsString> = make_clang_args(&incs, &extra).map(OsString::from).collect();
+        assert_eq!(os, text);
+    }
+
+    /// Only Unix can build a path which is not valid UTF-8 from bytes.
+    #[cfg(unix)]
+    #[test]
+    fn keeps_an_include_directory_which_is_not_utf8() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = PathBuf::from(OsStr::from_bytes(b"/autocxx-inc-\xff"));
+        let args: Vec<OsString> = os_clang_args(&[dir], &["-DX"]).collect();
+        assert!(
+            args.contains(&OsString::from(OsStr::from_bytes(b"-I/autocxx-inc-\xff"))),
+            "{args:?}"
+        );
+        assert_eq!(args.last(), Some(&OsString::from("-DX")));
+    }
+}
