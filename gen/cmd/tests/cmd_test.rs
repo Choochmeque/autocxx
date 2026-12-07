@@ -590,7 +590,10 @@ fn test_gen_multiple_in_archive() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     // We've asked to create 8 C++ files, mostly blank. Build 'em all.
     let cpp_files = (0..7).map(|id| format!("gen{id}.cc")).collect_vec();
-    let cpp_files = cpp_files.iter().map(|s| s.as_str()).collect_vec();
+    let cpp_files = cpp_files
+        .iter()
+        .map(std::string::String::as_str)
+        .collect_vec();
     let r = build_from_folder(
         tmp_dir.path(),
         &tmp_dir.path().join("demo/main.rs"),

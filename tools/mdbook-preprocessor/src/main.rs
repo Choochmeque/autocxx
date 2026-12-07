@@ -273,7 +273,9 @@ enum LineType {
 
 fn code_block_flags(line: &str) -> HashSet<String> {
     let line = &line[3..];
-    line.split(',').map(|s| s.to_string()).collect()
+    line.split(',')
+        .map(std::string::ToString::to_string)
+        .collect()
 }
 
 fn recognize_line(line: &str) -> LineType {

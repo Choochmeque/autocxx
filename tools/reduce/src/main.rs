@@ -311,7 +311,10 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
         .map(|s| Cow::Borrowed(s.as_str()))
         .chain(cxx_suppressions.into_iter().map(Cow::Owned))
         .collect();
-    let extra_clang_args: Vec<&str> = extra_clang_args.iter().map(|s| s.as_ref()).collect_vec();
+    let extra_clang_args: Vec<&str> = extra_clang_args
+        .iter()
+        .map(std::convert::AsRef::as_ref)
+        .collect_vec();
 
     let gen_cmd = matches.get_one::<String>("gen-cmd").unwrap().as_str();
     assert!(
@@ -631,8 +634,11 @@ fn format_gen_cmd<'a>(
         "--".to_string(),
     ]
     .to_vec();
-    args.into_iter()
-        .chain(extra_clang_args.iter().map(|s| s.to_string()))
+    args.into_iter().chain(
+        extra_clang_args
+            .iter()
+            .map(std::string::ToString::to_string),
+    )
 }
 
 fn create_interestingness_test(
