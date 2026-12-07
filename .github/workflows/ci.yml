@@ -443,16 +443,20 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: semver-baseline
           submodules: recursive
+      # The action is pinned to a commit and the tool to a release, so neither
+      # changes without a pull request here; dependabot proposes the updates.
       # Default features only: the tool would otherwise turn on the engine's
       # `runtime` and `static` together, which clang-sys refuses to build.
-      - uses: obi1kenobi/cargo-semver-checks-action@v2
+      - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
+          version: '0.52.0'
           package: autocxx,autocxx-macro,autocxx-parser,autocxx-build
           feature-group: default-features
           baseline-root: semver-baseline
       # The engine's builder API sits behind its `build` feature.
-      - uses: obi1kenobi/cargo-semver-checks-action@v2
+      - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
         with:
+          version: '0.52.0'
           package: autocxx-engine
           feature-group: default-features
           features: build
