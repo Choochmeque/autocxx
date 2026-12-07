@@ -956,7 +956,7 @@ fn integer_kind(ty: &Type) -> Option<IntegerKind> {
     let name = match (tp.path.leading_colon.is_some(), segments.as_slice()) {
         // A Rust primitive is a bare name and nothing else.
         (false, [name]) => *name,
-        (true, ["std", "os", "raw", name]) | (true, ["core", "ffi", name]) => *name,
+        (true, ["std", "os", "raw", name] | ["core", "ffi", name]) => *name,
         _ => return None,
     };
     match name {

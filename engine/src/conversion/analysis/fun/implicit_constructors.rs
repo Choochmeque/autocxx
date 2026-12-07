@@ -74,9 +74,7 @@ impl SpecialMemberFound {
     pub const fn callable_subclass(&self) -> bool {
         matches!(
             self,
-            Self::Explicit(CppVisibility::Public)
-                | Self::Explicit(CppVisibility::Protected)
-                | Self::Implicit
+            Self::Explicit(CppVisibility::Public | CppVisibility::Protected) | Self::Implicit
         )
     }
 

@@ -86,7 +86,7 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
     let idents: Vec<&str> = idents.iter().map(String::as_str).collect();
     match idents.as_slice() {
         ["bool"] => Kind::Integral,
-        ["f32"] | ["f64"] => Kind::Float,
+        ["f32" | "f64"] => Kind::Float,
         ["std", "os", "raw", "c_char"] => Kind::Character,
         ["std", "os", "raw", builtin] if C_INTEGERS.contains(builtin) => Kind::Integral,
         ["root", "std", .., "basic_string"] if is_std_string(ty, spelling) => Kind::String,
