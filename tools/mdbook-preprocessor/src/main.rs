@@ -302,9 +302,8 @@ fn handle_code_block(
     let input_str = lines.join("\n");
     let fn_call = syn::parse_str::<syn::Expr>(&input_str)
         .unwrap_or_else(|_| panic!("Unable to parse outer function at {location}"));
-    let fn_call = match fn_call {
-        Expr::Call(expr) => expr,
-        _ => panic!("Parsing unexpected"),
+    let Expr::Call(fn_call) = fn_call else {
+        panic!("Parsing unexpected")
     };
     let mut args_iter = fn_call.args.iter();
     let cpp = unescape_quotes(&extract_span(lines, args_iter.next().unwrap().span()));

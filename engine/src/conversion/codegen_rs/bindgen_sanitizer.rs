@@ -1813,9 +1813,8 @@ mod tests {
             }
         };
         collapse_colliding_type_names(&mut m, &duplicated_names(&["iterator"]));
-        let root = match &m.content.as_ref().unwrap().1[0] {
-            Item::Mod(root) => root,
-            _ => panic!("expected root mod"),
+        let Item::Mod(root) = &m.content.as_ref().unwrap().1[0] else {
+            panic!("expected root mod")
         };
         let placeholder = root
             .content

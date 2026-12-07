@@ -411,10 +411,10 @@ fn destruction_checks(
     arguments: &[(&Type, String)],
     checks: &mut MapConstructionChecks,
 ) -> Result<(), MapNewRefusal> {
-    let (key, value) = match (container, arguments) {
-        (MapContainer::Ordered, [key, value, _, _])
-        | (MapContainer::Unordered, [key, value, _, _, _]) => (key, value),
-        _ => return Err(unreadable(map)),
+    let ((MapContainer::Ordered, [key, value, _, _])
+    | (MapContainer::Unordered, [key, value, _, _, _])) = (container, arguments)
+    else {
+        return Err(unreadable(map));
     };
     for (ty, spelling) in [key, value] {
         destroyed_classes(ty, spelling, checks)?;
