@@ -408,7 +408,7 @@ pub fn build_from_folder(
     // function's job to ask for what the engine's would have added. The Rust
     // half below is sanitized by `fixture_rustflags` either way.
     add_sanitizer_flags(&mut b);
-    for cpp_file in cpp_files.iter() {
+    for cpp_file in cpp_files {
         b.file(folder.join(cpp_file));
     }
     let b = configure_builder(&mut b)

@@ -74,7 +74,7 @@ fn find_all_non_mod_items(md: syn::ItemMod, items: &mut Vec<Item>) {
             _ => Either::Right(i),
         });
     items.append(&mut these_items);
-    for md in more_mods.into_iter() {
+    for md in more_mods {
         find_all_non_mod_items(md, items);
     }
 }

@@ -313,7 +313,7 @@ fn compose_base_manifest(
     manifest.insert("package".into(), Value::Table(fixture_package));
     manifest.insert("dependencies".into(), Value::Table(dependencies));
     if let Some(Value::Table(mut targets)) = deps.remove("target") {
-        for (_, target) in targets.iter_mut() {
+        for (_, target) in &mut targets {
             if let Value::Table(target) = target {
                 let merged = merged_dependencies(target, deps_dir)?;
                 target.clear();
@@ -332,7 +332,7 @@ fn compose_base_manifest(
     }
     manifest.insert("workspace".into(), Value::Table(fixture_workspace));
     if let Some(Value::Table(mut patch)) = workspace.remove("patch") {
-        for (_, registry) in patch.iter_mut() {
+        for (_, registry) in &mut patch {
             if let Value::Table(registry) = registry {
                 absolute_paths(registry, workspace_root)?;
             }
