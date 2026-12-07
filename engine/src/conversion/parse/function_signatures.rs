@@ -2111,17 +2111,23 @@ mod tests {
     /// the marker is read, on Itanium and on MSVC, where a pointer to member
     /// of an incomplete or virtually inheriting class is wider than one of
     /// any other class; a field naming a typedef of one names its target.
-    /// On MSVC a pointer to data member is narrower than a pointer, and
-    /// bindgen writes a field of one as an integer and an array of them as
-    /// an opaque blob, with the marker or without it. Without it is the
-    /// storage autocxx had before reading the marker: the marker is the only
-    /// thing the option changes.
+    /// On MSVC a pointer to data member is no pointer but an integer whose
+    /// width the class sets, which bindgen writes as an opaque blob under the
+    /// option autocxx gives it, in a field, an array or a typedef. Without the
+    /// marker is the storage autocxx had before reading it: the marker is the
+    /// only thing that option changes, and once read it leaves the same.
     #[test]
     fn msvc_data_member_pointer_fields_keep_their_storage() {
         const FIELDS: &str = "
-            struct S { int v; };
-            struct Plain { int before; int S::*m; int after; };
-            struct Several { int S::*members[2]; int after; };
+            typedef int int32_t;
+            namespace dm {
+            struct S { int32_t v; };
+            using Offset = int32_t S::*;
+            struct Plain { int32_t before; Offset m; int32_t after; };
+            struct Direct { int32_t before; int32_t S::*m; int32_t after; };
+            struct Several { int32_t S::*members[2]; int32_t after; };
+            inline Plain make_plain() { return Plain{1, &S::v, 2}; }
+            }
         ";
         let generate = |marker: bool| {
             let rs = crate::vendored_bindgen::builder()
@@ -2130,10 +2136,16 @@ mod tests {
                     "-x",
                     "c++",
                     "-std=c++17",
-                    "-target",
-                    "x86_64-pc-windows-msvc",
+                    "-fvisibility=default",
+                    "-DBINDGEN",
+                    "--target=x86_64-pc-windows-msvc",
                 ])
                 .enable_cxx_namespaces()
+                .use_opaque_newtype_wrapper(true)
+                .allowlist_type("dm::Plain")
+                .allowlist_type("dm::Direct")
+                .allowlist_type("dm::Several")
+                .allowlist_function("dm::make_plain")
                 .formatter(crate::vendored_bindgen::Formatter::None)
                 .use_function_pointer_marker(marker)
                 .generate()
@@ -2142,21 +2154,47 @@ mod tests {
             let mut module: syn::ItemMod =
                 syn::parse_str(&format!("mod bindgen {{ {rs} }}")).unwrap();
             read_and_strip_function_signatures(&mut module, true);
-            quote::ToTokens::to_token_stream(&module)
-                .to_string()
-                .split_whitespace()
-                .join(" ")
+            let mut text = quote::ToTokens::to_token_stream(&module).to_string();
+            let note = "# [doc = \"A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret.\"]";
+            text = text.replace(note, "");
+            text.split_whitespace().join(" ")
         };
-        for marker in [false, true] {
-            let text = generate(marker);
-            assert!(text.contains("pub m : u32 ,"), "{text}");
-            assert!(
-                text.contains("pub members : root :: __BindgenOpaqueArray < [u32 ; 2usize] > ,"),
-                "{text}"
-            );
-        }
+        let blob = "__bindgen_marker_Opaque < u32 >";
+        let without = generate(false);
+        assert!(
+            without.contains(&format!("pub type Offset = {blob} ;")),
+            "{without}"
+        );
+        assert!(without.contains(&format!("pub m : {blob} ,")), "{without}");
+        assert!(
+            without.contains(
+                "pub members : __bindgen_marker_Opaque < root :: __BindgenOpaqueArray < [u32 ; 2usize] > > ,"
+            ),
+            "{without}"
+        );
+        // A field naming the typedef names what the typedef is.
+        let without = without.replace(
+            "pub m : root :: dm :: Offset ,",
+            &format!("pub m : {blob} ,"),
+        );
+        assert_eq!(without, generate(true));
     }
 
+    /// Storage - every field, of a struct or a union, in an array or not, and
+    /// every typedef - is exactly what bindgen wrote without the marker once
+    /// the marker is read, on Itanium and on MSVC, where a pointer to member
+    /// of an incomplete or virtually inheriting class is wider than one of
+    /// any other class; a field naming a typedef of one names its target.
+    /// On MSVC a pointer to data member is narrower than a pointer, and
+    /// bindgen writes a field of one as an integer and an array of them as
+    /// an opaque blob, with the marker or without it. Without it is the
+    /// storage autocxx had before reading the marker: the marker is the only
+    /// thing the option changes.
+    /// On MSVC a pointer to data member is narrower than a pointer, and
+    /// bindgen writes a field of one as an integer and an array of them as
+    /// an opaque blob, with the marker or without it. Without it is the
+    /// storage autocxx had before reading the marker: the marker is the only
+    /// thing the option changes.
     #[test]
     fn data_member_pointer_storage_is_unchanged() {
         const STORAGE: &str = "
