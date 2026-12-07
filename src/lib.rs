@@ -1350,12 +1350,12 @@ pub use autocxx_macro::include_cpp_impl;
 #[doc(hidden)]
 pub use autocxx_macro::cpp_semantics;
 
-/// A transparent newtype over `$p` which cxx sees as the named C++ type `$c`.
-/// A function pointer a plain-data struct holds whose signature autocxx does
-/// not bind: the field keeps its place, size and alignment, and its
+/// A function pointer a plain-data struct holds whose signature Rust would
+/// call wrongly: the field keeps its place, size and alignment, and its
 /// documentation says why it is not a callable `Option<unsafe extern "C" fn(..)>`.
-/// Rust can see whether it is null and what address it holds, and can copy
-/// the struct with it, but cannot call it.
+/// Rust can see whether it is null and what address it holds, copy it, and
+/// compare, order and hash it as the `Option` it replaces can be; all of those
+/// go by the address alone, null first. It cannot be called.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnboundFunctionPointer(Option<unsafe extern "C" fn()>);
@@ -1373,8 +1373,40 @@ impl UnboundFunctionPointer {
             Some(f) => f as *const ::core::ffi::c_void,
         }
     }
+
+    /// The address as an integer, which every comparison goes by.
+    fn address(&self) -> usize {
+        self.as_ptr() as usize
+    }
 }
 
+impl PartialEq for UnboundFunctionPointer {
+    fn eq(&self, other: &Self) -> bool {
+        self.address() == other.address()
+    }
+}
+
+impl Eq for UnboundFunctionPointer {}
+
+impl PartialOrd for UnboundFunctionPointer {
+    fn partial_cmp(&self, other: &Self) -> Option<::std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for UnboundFunctionPointer {
+    fn cmp(&self, other: &Self) -> ::std::cmp::Ordering {
+        self.address().cmp(&other.address())
+    }
+}
+
+impl ::std::hash::Hash for UnboundFunctionPointer {
+    fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
+        self.address().hash(state)
+    }
+}
+
+/// A transparent newtype over `$p` which cxx sees as the named C++ type `$c`.
 macro_rules! ctype_newtype {
     ($r:ident, $c:expr, $p:ty, $d:expr) => {
         #[doc=$d]
