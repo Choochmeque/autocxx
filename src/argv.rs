@@ -231,12 +231,10 @@ mod tests {
         // SAFETY: `argv` is the holder's own array, `argc` its length, and the
         // holder outlives this read.
         unsafe {
-            assert!(
-                (*argv.add(argc as usize)).is_null(),
-                "argv is not NULL-terminated"
-            );
+            let argc = usize::try_from(argc).expect("argc is not negative");
+            assert!((*argv.add(argc)).is_null(), "argv is not NULL-terminated");
             (0..argc)
-                .map(|i| CStr::from_ptr(*argv.add(i as usize)).to_bytes().to_vec())
+                .map(|i| CStr::from_ptr(*argv.add(i)).to_bytes().to_vec())
                 .collect()
         }
     }
@@ -357,9 +355,9 @@ mod tests {
         let argv = holder.argv();
         // SAFETY: the first entry is our own two-byte-plus-NUL allocation.
         unsafe {
-            assert_eq!(*(*argv) as u8, 0x80);
-            assert_eq!(*(*argv).add(1) as u8, 0x7f);
-            assert_eq!(*(*argv).add(2) as u8, 0);
+            assert_eq!((*(*argv)).to_ne_bytes(), [0x80]);
+            assert_eq!((*(*argv).add(1)).to_ne_bytes(), [0x7f]);
+            assert_eq!((*(*argv).add(2)).to_ne_bytes(), [0]);
         }
     }
 }
