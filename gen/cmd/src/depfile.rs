@@ -39,11 +39,11 @@ impl Depfile {
     }
 
     pub(crate) fn add_dependency(&mut self, dependency: &Path) {
-        self.dependencies.push(dependency.to_path_buf())
+        self.dependencies.push(dependency.to_path_buf());
     }
 
     pub(crate) fn add_output(&mut self, output: &Path) {
-        self.outputs.push(output.to_path_buf())
+        self.outputs.push(output.to_path_buf());
     }
 
     pub(crate) fn write(&mut self) -> std::io::Result<()> {
@@ -60,7 +60,7 @@ impl Depfile {
             .collect::<std::io::Result<Vec<_>>>()?;
         for output in outputs {
             self.file
-                .write_all(format!("{output}: {dependency_list}\n\n").as_bytes())?
+                .write_all(format!("{output}: {dependency_list}\n\n").as_bytes())?;
         }
         Ok(())
     }

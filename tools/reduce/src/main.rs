@@ -283,7 +283,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
             if let Some(header) = submatches.get_one::<String>("header") {
                 std::fs::copy(PathBuf::from(header), &concat_path)?;
             } else {
-                create_file(&concat_path, &case.header)?
+                create_file(&concat_path, &case.header)?;
             }
         }
     }

@@ -644,7 +644,7 @@ struct RecordIntoDepfile(Rc<RefCell<Depfile>>);
 
 impl RebuildDependencyRecorder for RecordIntoDepfile {
     fn record_dependency(&self, filename: &str) {
-        self.0.borrow_mut().add_dependency(&PathBuf::from(filename))
+        self.0.borrow_mut().add_dependency(&PathBuf::from(filename));
     }
 }
 
