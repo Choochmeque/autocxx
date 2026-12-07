@@ -75,5 +75,5 @@ fn test_underscore_named_item_does_not_panic() {
                 };
             }
         }
-    })
+    });
 }

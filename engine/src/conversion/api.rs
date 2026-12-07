@@ -1920,7 +1920,7 @@ fn totokens_equal<T: ToTokens>(a: &T, b: &T) -> bool {
 
 fn hash_totokens<T: ToTokens, H: std::hash::Hasher>(a: &T, state: &mut H) {
     use std::hash::Hash;
-    totokens_to_string(a).hash(state)
+    totokens_to_string(a).hash(state);
 }
 
 impl std::hash::Hash for TraitImplSignature {

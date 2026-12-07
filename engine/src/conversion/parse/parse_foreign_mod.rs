@@ -209,7 +209,7 @@ impl<'a> ParseForeignMod<'a> {
                 ),
                 fun: Box::new(fun),
                 analysis: (),
-            })
+            });
         }
     }
 }

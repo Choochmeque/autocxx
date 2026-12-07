@@ -306,10 +306,10 @@ fn add_lifetime_to_pinned_reference(
 }
 
 fn add_lifetime_to_reference(tyr: &mut syn::TypeReference) {
-    tyr.lifetime = Some(parse_quote! { 'a })
+    tyr.lifetime = Some(parse_quote! { 'a });
 }
 
 fn add_lifetime_to_impl_trait(tyit: &mut syn::TypeImplTrait) {
     tyit.bounds
-        .push(syn::TypeParamBound::Lifetime(parse_quote! { 'a }))
+        .push(syn::TypeParamBound::Lifetime(parse_quote! { 'a }));
 }

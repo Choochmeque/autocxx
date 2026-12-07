@@ -501,7 +501,7 @@ mod tests {
             match (&got, &expected) {
                 (Ok(got), Ok(expected)) => assert_eq!(got, expected, "{specification:?}"),
                 (Err(got), Err(expected)) => {
-                    assert_eq!(got.to_string(), expected.to_string(), "{specification:?}")
+                    assert_eq!(got.to_string(), expected.to_string(), "{specification:?}");
                 }
                 _ => panic!("{specification:?} answered {got:?}"),
             }

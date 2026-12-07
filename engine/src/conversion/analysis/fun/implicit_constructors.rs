@@ -1586,7 +1586,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 Some(SpecialMemberKind::AssignmentOperator)
             ) =>
             {
-                merge_fun(impl_for.clone(), assignment_operator_kind(&fun.inputs), fun)
+                merge_fun(impl_for.clone(), assignment_operator_kind(&fun.inputs), fun);
             }
             Api::Function {
                 analysis:
@@ -1647,7 +1647,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 _ => None,
             }
             .map_or((), |explicit_kind| {
-                merge_fun(impl_for.clone(), explicit_kind, fun)
+                merge_fun(impl_for.clone(), explicit_kind, fun);
             }),
             Api::Function {
                 analysis:
@@ -1692,7 +1692,7 @@ fn find_explicit_items(apis: &ApiVec<FnPrePhase1>) -> ExplicitItems {
                 _ => None,
             }
             .map_or((), |explicit_kind| {
-                merge_fun(impl_for.clone(), explicit_kind, fun)
+                merge_fun(impl_for.clone(), explicit_kind, fun);
             }),
             _ => (),
         }

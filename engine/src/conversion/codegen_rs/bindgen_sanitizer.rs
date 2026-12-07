@@ -442,7 +442,7 @@ fn normalise_newtype_enums_in_mod(item_mod: &mut ItemMod, ns: &Namespace, enums:
             }
             Item::Mod(m) => {
                 let inner = ns.push(m.ident.to_string());
-                normalise_newtype_enums_in_mod(m, &inner, enums)
+                normalise_newtype_enums_in_mod(m, &inner, enums);
             }
             _ => {}
         }
@@ -2033,7 +2033,7 @@ mod tests {
                 for item in items {
                     match item {
                         Item::Impl(i) if i.trait_.is_some() => {
-                            found.push(i.self_ty.to_token_stream().to_string())
+                            found.push(i.self_ty.to_token_stream().to_string());
                         }
                         Item::Mod(m) => walk(m, found),
                         _ => {}

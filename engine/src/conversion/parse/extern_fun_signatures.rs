@@ -108,7 +108,7 @@ fn add_type_to_deps(
                     }))) = args.first()
                     {
                         if let Type::Path(tp) = &**elem {
-                            add_path_to_deps(tp, deps, file)?
+                            add_path_to_deps(tp, deps, file)?;
                         } else {
                             return Err(LocatedConvertErrorFromRust::new(
                                 ConvertErrorFromRust::UnsupportedTypeForExternFun,
@@ -132,7 +132,7 @@ fn add_type_to_deps(
                         ));
                     }
                     if let Some(GenericArgument::Type(Type::Path(tp))) = args.first() {
-                        add_path_to_deps(tp, deps, file)?
+                        add_path_to_deps(tp, deps, file)?;
                     } else {
                         return Err(LocatedConvertErrorFromRust::new(
                             ConvertErrorFromRust::UnsupportedTypeForExternFun,
@@ -148,7 +148,7 @@ fn add_type_to_deps(
                     ));
                 }
             } else {
-                add_path_to_deps(tp, deps, file)?
+                add_path_to_deps(tp, deps, file)?;
             }
         }
         _ => {

@@ -138,7 +138,7 @@ fn parse_file_contents(
                                 item,
                                 Some(mod_path.clone()),
                                 file_contents.clone(),
-                            )?
+                            )?;
                         }
                         self.extra_superclasses.extend(mod_state.extra_superclasses);
                         self.discoveries.extend(mod_state.discoveries);
@@ -178,7 +178,7 @@ fn parse_file_contents(
                                 self.extra_superclasses.push(Subclass {
                                     superclass,
                                     subclass,
-                                })
+                                });
                             }
                         }
                     }
@@ -203,7 +203,7 @@ fn parse_file_contents(
         ..Default::default()
     };
     for item in source.items {
-        state.parse_item(item, None, file_contents.clone())?
+        state.parse_item(item, None, file_contents.clone())?;
     }
     let State {
         auto_allowlist,
@@ -354,7 +354,7 @@ fn all_blocks_with_scopes<'a>(
                 } else {
                     format!("{scope}::{ident}")
                 };
-                all_blocks_with_scopes(segments, &inner, found)
+                all_blocks_with_scopes(segments, &inner, found);
             }
             _ => {}
         }
@@ -488,7 +488,7 @@ impl ParsedFile {
                     dep_recorder,
                     codegen_options,
                 )
-                .map_err(ParseError::AutocxxCodegenError)?
+                .map_err(ParseError::AutocxxCodegenError)?;
         }
         Ok(())
     }

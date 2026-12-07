@@ -154,7 +154,7 @@ impl<'a> ParseBindgen<'a> {
                     &fun.sig,
                     source_file_contents,
                 )?,
-            })
+            });
         }
         let unique_rust_types: HashSet<&RustPath> = self.config.rust_types.iter().collect();
         self.apis.extend(unique_rust_types.into_iter().map(|path| {

@@ -627,7 +627,7 @@ mod flag_tests {
     #[test]
     fn the_msvc_flags_arrive_with_no_compiler_to_probe_with() {
         let args = args_with_no_compiler_to_probe_with("x86_64-pc-windows-msvc", |b| {
-            apply_msvc_flags(b, true)
+            apply_msvc_flags(b, true);
         });
         for flag in ["/Zc:__cplusplus", "/EHsc"] {
             assert!(
@@ -645,7 +645,7 @@ mod flag_tests {
     #[test]
     fn the_sanitizer_flag_arrives_with_no_compiler_to_probe_with() {
         let args = args_with_no_compiler_to_probe_with("x86_64-unknown-linux-gnu", |b| {
-            apply_sanitizer_flags(b, true)
+            apply_sanitizer_flags(b, true);
         });
         assert!(
             args.iter().any(|a| a == "-fsanitize=address"),

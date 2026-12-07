@@ -375,7 +375,7 @@ impl Display for FoundSignature {
                 passing,
             } => write!(f, "parameter {index} of {ns}{function} ({passing:?})")?,
             SignaturePosition::Return { function, passing } => {
-                write!(f, "the return of {ns}{function} ({passing:?})")?
+                write!(f, "the return of {ns}{function} ({passing:?})")?;
             }
             SignaturePosition::Typedef { name } => write!(f, "typedef {ns}{name}")?,
             SignaturePosition::Field { class, field } => write!(f, "field {ns}{class}::{field}")?,
@@ -1517,7 +1517,7 @@ impl VisitMut for Strip {
         if let ReturnType::Type(_, ty) = &mut f.sig.output {
             let passing = passing_of(ty);
             self.with_position(SignaturePosition::Return { function, passing }, |s| {
-                s.visit_type_mut(ty)
+                s.visit_type_mut(ty);
             });
         }
     }
@@ -1625,7 +1625,7 @@ impl VisitMut for Strip {
                 self.note_data_member_field(&class, field);
             }
             self.with_position(SignaturePosition::Other, |st| {
-                st.visit_type_mut(&mut field.ty)
+                st.visit_type_mut(&mut field.ty);
             });
         }
     }
@@ -1639,7 +1639,7 @@ impl VisitMut for Strip {
             | syn::Item::Struct(_)
             | syn::Item::Union(_) => visit_mut::visit_item_mut(self, item),
             _ => self.with_position(SignaturePosition::Other, |s| {
-                visit_mut::visit_item_mut(s, item)
+                visit_mut::visit_item_mut(s, item);
             }),
         }
     }

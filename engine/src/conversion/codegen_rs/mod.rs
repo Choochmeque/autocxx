@@ -1592,7 +1592,7 @@ impl<'a> RsCodeGenerator<'a> {
                 impl #ty {
                     #(#entries)*
                 }
-            }))
+            }));
         }
         for (key, entries) in trait_impl_entries_by_trait_and_ty.into_iter() {
             let unsafety = key.unsafety;
@@ -1602,7 +1602,7 @@ impl<'a> RsCodeGenerator<'a> {
                 #unsafety impl #trt for #ty {
                     #(#entries)*
                 }
-            }))
+            }));
         }
 
         for (child_name, child_ns_entries) in ns_entries.children() {
@@ -1941,15 +1941,15 @@ impl<'a> RsCodeGenerator<'a> {
                 }
                 match holder_surface {
                     Some(HolderSurface::SharedPtr { payload, .. }) => {
-                        self.generate_shared_ptr_surface(&name, &bridge_id, &payload, &mut result)
+                        self.generate_shared_ptr_surface(&name, &bridge_id, &payload, &mut result);
                     }
                     Some(HolderSurface::UniquePtr { payload, .. }) => {
-                        self.generate_unique_ptr_surface(&name, &bridge_id, &payload, &mut result)
+                        self.generate_unique_ptr_surface(&name, &bridge_id, &payload, &mut result);
                     }
                     Some(HolderSurface::WeakPtr { shared_holder, .. }) => self
                         .generate_weak_ptr_surface(&name, &bridge_id, &shared_holder, &mut result),
                     Some(HolderSurface::VectorOfPointers { element, .. }) => {
-                        self.generate_vector_surface(&name, &bridge_id, &element, &mut result)
+                        self.generate_vector_surface(&name, &bridge_id, &element, &mut result);
                     }
                     Some(HolderSurface::CustomPtr {
                         payload,
@@ -1963,7 +1963,7 @@ impl<'a> RsCodeGenerator<'a> {
                         &mut result,
                     ),
                     Some(HolderSurface::ConstRef { payload, .. }) => {
-                        self.generate_const_ref_surface(&name, &bridge_id, &payload, &mut result)
+                        self.generate_const_ref_surface(&name, &bridge_id, &payload, &mut result);
                     }
                     Some(HolderSurface::Map {
                         lookup,
@@ -2223,7 +2223,7 @@ impl<'a> RsCodeGenerator<'a> {
                         #cpp_id :: new(peer_holder)
                     }
                 }
-            })
+            });
         };
 
         // Once for each superclass, in future...
@@ -5158,7 +5158,7 @@ fn map_holder_doc(container: MapContainer, surface: MapSurface) -> String {
             " Entries may be added with `try_insert` and `insert_or_assign` and removed with `erase`.",
         ),
         (true, false) => {
-            doc.push_str(" Entries may be added with `try_insert` and `insert_or_assign`.")
+            doc.push_str(" Entries may be added with `try_insert` and `insert_or_assign`.");
         }
         (false, true) => doc.push_str(" Entries may be removed with `erase`."),
         (false, false) => {}
@@ -5787,7 +5787,7 @@ fn maybe_unsafes_to_tokens(
                             unsafe {
                                 #(#currently_unsafe_list)*
                             }
-                        })
+                        });
                     }
                     output.push(stmt);
                 }
@@ -5798,7 +5798,7 @@ fn maybe_unsafes_to_tokens(
                 unsafe {
                     #(#currently_unsafe_list)*
                 }
-            })
+            });
         }
         quote! {
             #(#output)*

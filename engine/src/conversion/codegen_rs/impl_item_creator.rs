@@ -35,7 +35,7 @@ pub(crate) fn create_impl_items(
     if movable {
         results.push(Item::Impl(parse_quote! {
             impl CxxVector<#id> {}
-        }))
+        }));
     }
     results
 }

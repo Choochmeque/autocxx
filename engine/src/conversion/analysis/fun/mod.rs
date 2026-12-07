@@ -4429,23 +4429,23 @@ impl<'a> FnAnalyzer<'a> {
             }
         } else if let Some(template) = &self.specialization_by_value {
             // Parameters only: the return is converted further down.
-            set_ignore_reason(template.by_value_refusal())
+            set_ignore_reason(template.by_value_refusal());
         } else if is_assignment_operator {
             // Be careful with the order of this if-else tree. Anything above here means we won't
             // treat it as an assignment operator, but anything below we still consider when
             // deciding which other C++ special member functions are implicitly defined.
-            set_ignore_reason(ConvertErrorFromCpp::AssignmentOperator)
+            set_ignore_reason(ConvertErrorFromCpp::AssignmentOperator);
         } else if return_type_is_reference(&fun.output) {
-            set_ignore_reason(ConvertErrorFromCpp::RValueReturn)
+            set_ignore_reason(ConvertErrorFromCpp::RValueReturn);
         } else if matches!(fun.ref_qualifier, CppRefQualifier::RValue) {
             // `void foo() &&` can only be called on an rvalue. autocxx only
             // ever has a reference or a smart pointer to a C++ object, and
             // moving out of one of those isn't something we can express, so
             // there's nothing useful we could generate. `&`-qualified methods
             // are fine, and are handled by forcing a C++ wrapper below.
-            set_ignore_reason(ConvertErrorFromCpp::RValueRefQualifiedMethod)
+            set_ignore_reason(ConvertErrorFromCpp::RValueRefQualifiedMethod);
         } else if matches!(fun.is_deleted, Some(Explicitness::Deleted)) {
-            set_ignore_reason(ConvertErrorFromCpp::Deleted)
+            set_ignore_reason(ConvertErrorFromCpp::Deleted);
         } else {
             match kind {
                 // A method whose receiver is one of the types we substitute
@@ -4718,7 +4718,7 @@ impl<'a> FnAnalyzer<'a> {
                         function: directive_name_for(&kind, &diagnostic_name),
                         first: first.to_string(),
                         second: second.to_string(),
-                    })
+                    });
                 }
                 BorrowSourceMatch::One(source) => match resolve_borrow_source(
                     &source,
@@ -5515,7 +5515,7 @@ impl<'a> FnAnalyzer<'a> {
             *params = prefix
                 .chain(std::iter::once(new_arg))
                 .chain(suffix)
-                .collect()
+                .collect();
         })
     }
 
@@ -7448,7 +7448,7 @@ impl<'a> FnAnalyzer<'a> {
                     &mut apis,
                     SpecialMemberKind::MoveConstructor,
                     parse_quote! { this: *mut #path, other: __bindgen_marker_RValueReference < *mut #path > },
-                )
+                );
             }
             if items_found.implicit_const_copy_constructor_needed() {
                 self.synthesize_special_member(
@@ -7457,7 +7457,7 @@ impl<'a> FnAnalyzer<'a> {
                     &mut apis,
                     SpecialMemberKind::CopyConstructor,
                     parse_quote! { this: *mut #path, other: __bindgen_marker_Reference < *const #path > },
-                )
+                );
             }
             // A destructor which does nothing, on a type Rust holds by value,
             // is worse than useless. The `impl Drop` it needs costs the user

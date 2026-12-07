@@ -1069,23 +1069,23 @@ impl<'a> CppCodeGenerator<'a> {
                     }
                     match holder_surface {
                         Some(HolderSurface::SharedPtr { .. }) => {
-                            self.generate_shared_ptr_shims(api.name())
+                            self.generate_shared_ptr_shims(api.name());
                         }
                         Some(HolderSurface::UniquePtr { .. }) => {
-                            self.generate_unique_ptr_shims(api.name())
+                            self.generate_unique_ptr_shims(api.name());
                         }
                         Some(HolderSurface::WeakPtr { shared_holder, .. }) => {
-                            self.generate_weak_ptr_shims(api.name(), shared_holder)
+                            self.generate_weak_ptr_shims(api.name(), shared_holder);
                         }
                         Some(HolderSurface::VectorOfPointers { .. }) => {
-                            self.generate_vector_shims(api.name())
+                            self.generate_vector_shims(api.name());
                         }
                         Some(HolderSurface::CustomPtr { payload_cpp, .. }) => {
                             let payload_cpp = self.original_name_map.type_to_cpp(payload_cpp)?;
-                            self.generate_custom_ptr_shims(api.name(), &payload_cpp)
+                            self.generate_custom_ptr_shims(api.name(), &payload_cpp);
                         }
                         Some(HolderSurface::ConstRef { .. }) => {
-                            self.generate_const_ref_shims(api.name())
+                            self.generate_const_ref_shims(api.name());
                         }
                         Some(HolderSurface::Map {
                             lookup,
@@ -1122,7 +1122,7 @@ impl<'a> CppCodeGenerator<'a> {
                                 copied_key: copied_key.map(|copied| copied.repr),
                                 copied_value: copied_value.map(|copied| copied.repr),
                             };
-                            self.generate_map_shims(api.name(), &shims)
+                            self.generate_map_shims(api.name(), &shims);
                         }
                         None => {}
                     }
@@ -1366,7 +1366,7 @@ impl<'a> CppCodeGenerator<'a> {
             self.additional_functions.push(ExtraCpp {
                 declaration: Some(format!("inline void {witness}({cpp_name}) {{}}")),
                 ..Default::default()
-            })
+            });
         }
     }
 
@@ -1466,7 +1466,7 @@ impl<'a> CppCodeGenerator<'a> {
                 declaration: Some(declaration),
                 headers,
                 ..Default::default()
-            })
+            });
         }
     }
 
@@ -1604,7 +1604,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration,
             headers: vec![Header::CxxH],
             ..Default::default()
-        })
+        });
     }
 
     /// Say in C++ what the trivial-destructor analysis assumed about this
@@ -1629,7 +1629,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration,
             headers: vec![Header::System("type_traits")],
             ..Default::default()
-        })
+        });
     }
 
     /// Ask C++ whether the class a copy or move constructor wrapper builds can
@@ -1714,7 +1714,7 @@ impl<'a> CppCodeGenerator<'a> {
                 Header::CxxH,
             ],
             ..Default::default()
-        })
+        });
     }
 
     fn generate_cpp_function(&mut self, details: &CppFunction) -> Result<(), ConvertErrorFromCpp> {
@@ -2540,7 +2540,7 @@ impl<'a> CppCodeGenerator<'a> {
                  check for -fshort-wchar\");"
             )),
             ..Default::default()
-        })
+        });
     }
 
     /// The three C++ helpers which are the whole of what Rust can do with the
@@ -2581,7 +2581,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("memory"), Header::System("cstdint")],
             ..Default::default()
-        })
+        });
     }
 
     /// The two C++ helpers which are the whole of what Rust can do with the
@@ -2619,7 +2619,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("memory")],
             ..Default::default()
-        })
+        });
     }
 
     /// The two C++ helpers which are the whole of what Rust can do with the
@@ -2656,7 +2656,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("memory"), Header::System("cstdint")],
             ..Default::default()
-        })
+        });
     }
 
     /// The two C++ helpers behind everything Rust can do with the opaque
@@ -2695,7 +2695,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("vector"), Header::System("cstddef")],
             ..Default::default()
-        })
+        });
     }
 
     /// The typedef the `cxx::bridge` names a concrete type other than a map's
@@ -3041,7 +3041,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers,
             ..Default::default()
-        })
+        });
     }
 
     /// The one C++ helper which is the whole of what Rust can do with the
@@ -3074,7 +3074,7 @@ impl<'a> CppCodeGenerator<'a> {
             declaration: Some(declaration),
             headers: vec![Header::System("functional"), Header::System("memory")],
             ..Default::default()
-        })
+        });
     }
 
     /// The one C++ helper which is the whole of what Rust can do with the
@@ -3118,7 +3118,7 @@ impl<'a> CppCodeGenerator<'a> {
         self.additional_functions.push(ExtraCpp {
             declaration: Some(declaration),
             ..Default::default()
-        })
+        });
     }
 
     fn generate_typedef(&mut self, tn: &QualifiedName, definition: &str) {
@@ -3134,7 +3134,7 @@ impl<'a> CppCodeGenerator<'a> {
             type_definition: Some(format!("typedef {definition} {our_name};")),
             headers,
             ..Default::default()
-        })
+        });
     }
 
     fn generate_subclass(

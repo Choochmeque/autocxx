@@ -231,7 +231,7 @@ pub(crate) fn convert_apis<FF, SF, EF, TF, SCF, A, B>(
             } => subclass_conversion(name, superclass, analysis),
         };
         api_or_error(fullname, result)
-    }))
+    }));
 }
 
 fn api_or_error<T: AnalysisPhase + 'static>(
@@ -263,5 +263,5 @@ where
             ConvertErrorWithContext(e, Some(ErrorContext::new_for_item(tn.get_final_ident())))
         });
         api_or_error(fullname, result)
-    }))
+    }));
 }

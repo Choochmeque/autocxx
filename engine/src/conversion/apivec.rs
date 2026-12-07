@@ -157,7 +157,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
             name: ApiName::new_from_qualified_name(name.clone()),
             err: ConvertErrorFromCpp::DuplicateItemsFoundInParsing,
             ctx: Some(ErrorContext::new_for_item(name.get_final_ident())),
-        })
+        });
     }
 
     /// Add an API whose name we have already established is free.
@@ -263,13 +263,13 @@ impl<P: AnalysisPhase> ApiVec<P> {
     }
 
     pub(crate) fn append(&mut self, more: &mut ApiVec<P>) {
-        self.extend(more.apis.drain(..))
+        self.extend(more.apis.drain(..));
     }
 
     pub(crate) fn extend(&mut self, it: impl Iterator<Item = Api<P>>) {
         // Could be optimized in future
         for api in it {
-            self.push(api)
+            self.push(api);
         }
     }
 

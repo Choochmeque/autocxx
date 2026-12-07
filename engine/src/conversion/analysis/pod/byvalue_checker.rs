@@ -231,7 +231,7 @@ impl ByValueChecker {
             }
         }
         for (def, ns) in Self::structs_in_dependency_order(apis) {
-            byvalue_checker.ingest_struct(def, ns)
+            byvalue_checker.ingest_struct(def, ns);
         }
         // A `pod!` may name a nested type the way C++ does - `Outer::Inner` -
         // where we know it by the flattened `Outer_Inner` bindgen gave it, so

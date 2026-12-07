@@ -161,7 +161,7 @@ fn find_important_constructors(
                 results
                     .entry(impl_for.clone())
                     .or_default()
-                    .push(name.name.clone())
+                    .push(name.name.clone());
             }
         }
     }

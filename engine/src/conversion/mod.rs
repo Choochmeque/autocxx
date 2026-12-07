@@ -142,7 +142,7 @@ impl<'a> BridgeConverter<'a> {
                     .map(|api| { format!("  {api:?}") })
                     .sorted()
                     .join("\n")
-            )
+            );
         }
     }
 

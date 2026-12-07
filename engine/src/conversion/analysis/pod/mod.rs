@@ -451,7 +451,7 @@ fn get_struct_field_types(
                         bindgen_opaque_data: false,
                     });
                 }
-                facts.errors.push(e)
+                facts.errors.push(e);
             }
         };
     }
