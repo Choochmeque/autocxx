@@ -782,7 +782,7 @@ impl MapLookup {
                 ..
             } => get_withheld
                 .clone()
-                .map_or(Ok((key.as_ref(), value.as_ref())), Err),
+                .map_or_else(|| Ok((key.as_ref(), value.as_ref())), Err),
         }
     }
 
@@ -800,9 +800,12 @@ impl MapLookup {
                 ..
             } if !matches!(keyed, Err(MapLookupRefusal::WrappedReferences(_))) => {
                 let get = match value_enum {
-                    Some(copied) if !copied.by_reference => keyed.and(Err(
-                        MapLookupRefusal::EnumValue(copied.cpp.clone(), copied.construction),
-                    )),
+                    Some(copied) if !copied.by_reference => keyed.and_then(|_| {
+                        Err(MapLookupRefusal::EnumValue(
+                            copied.cpp.clone(),
+                            copied.construction,
+                        ))
+                    }),
                     _ => keyed,
                 };
                 let iter = match enum_key.as_deref() {

@@ -25,7 +25,7 @@ pub struct Depfile {
 impl Depfile {
     pub(crate) fn new(depfile: &Path) -> std::io::Result<Self> {
         let file = File::create(depfile)?;
-        let dir = depfile.parent().unwrap_or(Path::new(""));
+        let dir = depfile.parent().unwrap_or_else(|| Path::new(""));
         Ok(Self {
             file,
             outputs: Vec::new(),

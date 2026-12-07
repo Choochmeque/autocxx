@@ -1881,7 +1881,7 @@ impl<'a> FnAnalyzer<'a> {
                     unsettled_reference_return,
                     self.specialization_by_value
                         .clone()
-                        .or(self.specialization_by_rvalue_reference.clone())
+                        .or_else(|| self.specialization_by_rvalue_reference.clone())
                         .as_ref(),
                     fun.is_volatile,
                     operator_override_refusal(fun),
@@ -2099,7 +2099,7 @@ impl<'a> FnAnalyzer<'a> {
             analysis
                 .passes_specialization_by_value
                 .clone()
-                .or(analysis.passes_specialization_by_rvalue_reference.clone())
+                .or_else(|| analysis.passes_specialization_by_rvalue_reference.clone())
                 .as_ref(),
             fun.is_volatile,
             operator_override_refusal(&fun),

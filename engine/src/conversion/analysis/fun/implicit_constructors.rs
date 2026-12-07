@@ -1020,7 +1020,9 @@ pub(super) fn find_constructors_present(
                             // Either shape of copy constructor will do, so
                             // only report one as missing when neither is here.
                             copy_constructor: why(is_explicit(ExplicitKind::ConstCopyConstructor))
-                                .and(why(is_explicit(ExplicitKind::NonConstCopyConstructor))),
+                                .and_then(|_| {
+                                    why(is_explicit(ExplicitKind::NonConstCopyConstructor))
+                                }),
                             move_constructor: why(is_explicit(ExplicitKind::MoveConstructor)),
                         }
                     },

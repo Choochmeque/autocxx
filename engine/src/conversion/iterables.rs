@@ -1139,7 +1139,7 @@ pub fn settle(
                     ] {
                         if let Some(part) = part {
                             if let Some(class) = &part.class {
-                                moved.get_or_insert(class.cpp.clone());
+                                moved.get_or_insert_with(|| class.cpp.clone());
                             }
                             taken.get_or_insert(((*part.ty).clone().into(), part.form()));
                         }
