@@ -6,13 +6,15 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! bindgen's `__bindgen_marker_FunctionSignature<T, "template", "qualifiers", F>`.
+//! bindgen's `__bindgen_marker_FunctionSignature<T, "template", "qualifiers",
+//! "canonical", F>`.
 //!
 //! bindgen puts it on an instantiation of a class template whose only template
 //! argument is a function type: `T` is what it emits for the instantiation
 //! without the marker, `template` the qualified name of the class template,
-//! `qualifiers` what the function type has beyond `R(Args...)` and `F` the
-//! function type as `unsafe extern "C" fn(..) -> R`. Each marker is recorded
+//! `qualifiers` what the function type has beyond `R(Args...)`, `canonical`
+//! clang's spelling of the canonical function type and `F` the function type
+//! as `unsafe extern "C" fn(..) -> R`. Each marker is recorded
 //! against the place it was found and written back as `T`, so nothing after
 //! [`read_and_strip_function_signatures`] sees one.
 
@@ -89,6 +91,10 @@ pub(crate) struct FunctionSignature {
     /// The qualified name of the class template, empty where bindgen could
     /// not establish one.
     pub(crate) template: String,
+    /// clang's spelling of the canonical function type: one for `int(int)`
+    /// and `int32_t(int32_t)` where `int32_t` is `int`. Empty where bindgen
+    /// gave none.
+    pub(crate) canonical: String,
     pub(crate) shape: SignatureShape,
 }
 
@@ -99,10 +105,15 @@ impl FunctionSignature {
         self.template == STD_FUNCTION
     }
 
-    /// The same for two `std::function`s whose function types bindgen wrote
-    /// alike; `None` for any other.
-    fn identity(&self) -> Option<String> {
+    /// The same for two `std::function`s of one canonical function type;
+    /// `None` for any other.
+    pub(crate) fn identity(&self) -> Option<String> {
         match &self.shape {
+            SignatureShape::Supported { .. }
+                if self.is_closure_target() && !self.canonical.is_empty() =>
+            {
+                Some(self.canonical.clone())
+            }
             SignatureShape::Supported { params, ret } if self.is_closure_target() => Some(format!(
                 "{} -> {}",
                 params
@@ -490,12 +501,13 @@ pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> Functi
     FunctionSignatures(strip.found)
 }
 
-/// The parts of a marker: the type it stands for, the template and
-/// qualifiers, and the function type.
+/// The parts of a marker: the type it stands for, the template, the
+/// qualifiers, the canonical spelling and the function type.
 struct MarkerParts {
     inner: Type,
     template: String,
     qualifiers: String,
+    canonical: String,
     function: Type,
 }
 
@@ -523,9 +535,17 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         Some(GenericArgument::Type(inner)),
         Some(template),
         Some(qualifiers),
+        Some(canonical),
         Some(GenericArgument::Type(function)),
         None,
-    ) = (it.next(), it.next(), it.next(), it.next(), it.next())
+    ) = (
+        it.next(),
+        it.next(),
+        it.next(),
+        it.next(),
+        it.next(),
+        it.next(),
+    )
     else {
         return None;
     };
@@ -533,6 +553,7 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         inner: inner.clone(),
         template: string(template)?,
         qualifiers: string(qualifiers)?,
+        canonical: string(canonical)?,
         function: function.clone(),
     })
 }
@@ -811,6 +832,7 @@ impl VisitMut for Strip {
                 position,
                 signature: FunctionSignature {
                     template: parts.template,
+                    canonical: parts.canonical,
                     shape: shape_of(&parts.qualifiers, &parts.function),
                 },
             });
@@ -914,26 +936,26 @@ mod tests {
                 pub mod root {
                     pub mod cb {
                         pub type Handler = __bindgen_marker_FunctionSignature<
-                            __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                            __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "",
                             unsafe extern "C" fn(arg1: ::std::os::raw::c_int)
                         >;
                         extern "C" {
                             pub fn on_change(cb: __bindgen_marker_FunctionSignature<
-                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "",
                                 unsafe extern "C" fn(arg1: ::std::os::raw::c_int)
                             >);
                             pub fn apply(op: __bindgen_marker_Reference<*const __bindgen_marker_FunctionSignature<
-                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "",
                                 unsafe extern "C" fn(arg1: i32, arg2: *mut root::cb::Button) -> f64
                             >>, a: i32);
                             pub fn make() -> __bindgen_marker_FunctionSignature<
-                                root::cb::Callback, "cb::Callback", "",
+                                root::cb::Callback, "cb::Callback", "", "",
                                 unsafe extern "C" fn(arg1: __bindgen_marker_Reference<*const root::std::string>)
                             >;
                         }
                         pub struct Button {
                             pub handler: __bindgen_marker_FunctionSignature<
-                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                                __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "",
                                 unsafe extern "C" fn()
                             >,
                         }
@@ -1046,6 +1068,7 @@ mod tests {
                             __bindgen_marker_Opaque<[u64; 4]>,
                             "std::function",
                             "",
+                            "",
                             unsafe extern "C" fn(),
                         >,
                     )
@@ -1132,7 +1155,7 @@ mod tests {
                 extern "C" {
                     pub fn f(a: __bindgen_marker_Reference<*const __bindgen_marker_Const<
                         __bindgen_marker_FunctionSignature<
-                            root::std::function, "std::function", "", unsafe extern "C" fn()
+                            root::std::function, "std::function", "", "", unsafe extern "C" fn()
                         >
                     >>);
                 }
@@ -1154,9 +1177,9 @@ mod tests {
             mod bindgen { pub mod root {
                 extern "C" {
                     pub fn f(a: __bindgen_marker_FunctionSignature<
-                        __bindgen_marker_Opaque<[u64; 4]>, "std::function", "",
+                        __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "",
                         unsafe extern "C" fn(a: __bindgen_marker_FunctionSignature<
-                            __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", unsafe extern "C" fn()
+                            __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "", unsafe extern "C" fn()
                         >)
                     >);
                 }
@@ -1169,5 +1192,30 @@ mod tests {
             found[0].signature.shape,
             SignatureShape::Unsupported(UnsupportedSignature::NestedFunction)
         ));
+    }
+
+    #[test]
+    fn one_identity_for_one_canonical_function_type() {
+        let (_, found) = read(parse_quote! {
+            mod bindgen { pub mod root {
+                extern "C" {
+                    pub fn a(f: __bindgen_marker_FunctionSignature<
+                        __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "int (int)",
+                        unsafe extern "C" fn(arg1: ::std::os::raw::c_int) -> ::std::os::raw::c_int
+                    >);
+                    pub fn b(f: __bindgen_marker_FunctionSignature<
+                        __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "int (int)",
+                        unsafe extern "C" fn(arg1: i32) -> i32
+                    >);
+                    pub fn c(f: __bindgen_marker_FunctionSignature<
+                        __bindgen_marker_Opaque<[u64; 4]>, "std::function", "", "long (long)",
+                        unsafe extern "C" fn(arg1: i64) -> i64
+                    >);
+                }
+            } }
+        });
+        let identities: Vec<_> = found.iter().map(|f| f.signature.identity()).collect();
+        assert_eq!(identities[0], identities[1]);
+        assert_ne!(identities[0], identities[2]);
     }
 }

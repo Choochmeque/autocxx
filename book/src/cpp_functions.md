@@ -223,6 +223,9 @@ call cannot tell two declarations apart, because the other takes the same
 parameters followed by ones with default arguments, as `T(uint32_t)` beside
 `T(uint32_t, uint32_t = 0)` does, the shorter one is left out with a note
 naming the other, which binds and is called with every argument written out.
+A default argument counts wherever the header gives it, as in C++: on the
+first declaration, on a later one or on the out-of-line definition of a
+member function.
 
 It's fairly likely we'll change the model here in the future, such that
 we can pass tuples of different parameter types into a single function
