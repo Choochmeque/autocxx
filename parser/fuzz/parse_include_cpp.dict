@@ -53,9 +53,12 @@ borrow_from_position="\", \"#0\")"
 callback="callback!(\""
 callback_scope="\", scope = "
 callback_scope_call="scope = call"
+callback_scope_notified="scope = notified"
+callback_scope_forever="scope = forever"
 callback_callback=", callback = \""
 callback_context=", context = \""
 callback_context_arg=", context_arg = 0"
+callback_destroy=", destroy = \""
 
 # The directive taking an identifier, a comma, and then one or more string
 # literals, plus every style `EnumStyle::parse` accepts.

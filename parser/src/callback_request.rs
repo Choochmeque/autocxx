@@ -21,18 +21,29 @@ pub enum CallbackScope {
     /// Every call happens before the function returns, on the thread which
     /// called it.
     Call,
+    /// C++ keeps the callback until it calls the destroy function the
+    /// directive names, once, after which it never enters the callback.
+    Notified,
+    /// C++ keeps the callback for the rest of the program.
+    Forever,
 }
 
 impl CallbackScope {
     /// Every scope, in the order the directive's documentation lists them.
     pub fn all() -> &'static [CallbackScope] {
-        &[CallbackScope::Call]
+        &[
+            CallbackScope::Call,
+            CallbackScope::Notified,
+            CallbackScope::Forever,
+        ]
     }
 
     /// The spelling `scope = ..` takes.
     pub fn as_str(&self) -> &'static str {
         match self {
             CallbackScope::Call => "call",
+            CallbackScope::Notified => "notified",
+            CallbackScope::Forever => "forever",
         }
     }
 
@@ -62,12 +73,15 @@ pub struct CallbackRequest {
     /// Which of the callback's own parameters the context arrives in,
     /// counting from zero; needed only where it has more than one `void*`.
     pub context_arg: Option<usize>,
+    /// The function pointer parameter C++ calls, once, to free the context:
+    /// written for `scope = notified`, and only for it.
+    pub destroy: Option<BorrowSource>,
 }
 
 impl CallbackRequest {
     /// Read everything after the function name: `scope = call`, then any of
-    /// `callback = "..."`, `context = "..."` and `context_arg = n`, each at
-    /// most once and in any order.
+    /// `callback = "..."`, `context = "..."`, `context_arg = n` and
+    /// `destroy = "..."`, each at most once and in any order.
     pub(crate) fn parse(
         args: syn::parse::ParseStream,
         directive_span: proc_macro2::Span,
@@ -76,6 +90,7 @@ impl CallbackRequest {
         let mut callback = None;
         let mut context = None;
         let mut context_arg = None;
+        let mut destroy = None;
         while !args.is_empty() {
             args.parse::<syn::token::Comma>()?;
             if args.is_empty() {
@@ -104,13 +119,15 @@ impl CallbackRequest {
                         return Err(repeated());
                     }
                 }
-                "callback" | "context" => {
+                "callback" | "context" | "destroy" => {
                     let value: syn::LitStr = args.parse()?;
                     let parameter = parse_parameter(&value)?;
                     let slot = if key == "callback" {
                         &mut callback
-                    } else {
+                    } else if key == "context" {
                         &mut context
+                    } else {
+                        &mut destroy
                     };
                     if slot.replace(parameter).is_some() {
                         return Err(repeated());
@@ -126,7 +143,8 @@ impl CallbackRequest {
                     return Err(syn::Error::new(
                         key.span(),
                         format!(
-                            "callback! takes scope, callback, context and context_arg, not {key}"
+                            "callback! takes scope, callback, context, context_arg and destroy, \
+                             not {key}"
                         ),
                     ))
                 }
@@ -139,6 +157,25 @@ impl CallbackRequest {
                  directive makes, and nothing in the declaration says it",
             )
         })?;
+        match (scope, &destroy) {
+            (CallbackScope::Notified, None) => {
+                return Err(syn::Error::new(
+                    directive_span,
+                    "callback! with scope = notified names the destroy function C++ calls to \
+                     free the context, as destroy = \"...\": nothing says which it is",
+                ))
+            }
+            (CallbackScope::Notified, Some(_)) | (_, None) => {}
+            (_, Some(_)) => {
+                return Err(syn::Error::new(
+                    directive_span,
+                    format!(
+                        "callback! names a destroy function only with scope = notified, not \
+                         scope = {scope}"
+                    ),
+                ))
+            }
+        }
         if callback.is_some() != context.is_some() {
             return Err(syn::Error::new(
                 directive_span,
@@ -151,6 +188,7 @@ impl CallbackRequest {
             callback,
             context,
             context_arg,
+            destroy,
         })
     }
 
@@ -168,6 +206,10 @@ impl CallbackRequest {
         if let Some(context) = &self.context {
             let context = context.to_string();
             tokens.extend(quote! { , context = #context });
+        }
+        if let Some(destroy) = &self.destroy {
+            let destroy = destroy.to_string();
+            tokens.extend(quote! { , destroy = #destroy });
         }
         if let Some(context_arg) = self.context_arg {
             let context_arg = proc_macro2::Literal::usize_unsuffixed(context_arg);

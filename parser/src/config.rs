@@ -2519,6 +2519,7 @@ mod parse_tests {
             callback: None,
             context: None,
             context_arg: None,
+            destroy: None,
         };
         assert_eq!(
             config.callback_request("ns::each"),
@@ -2534,6 +2535,7 @@ mod parse_tests {
                     callback: Some(BorrowSource::Named("f".into())),
                     context: Some(BorrowSource::Position(2)),
                     context_arg: Some(1),
+                    destroy: None,
                 }
             )
         );
@@ -2560,7 +2562,7 @@ mod parse_tests {
             (quote::quote! { callback!("f") }, "callback! needs a scope"),
             (
                 quote::quote! { callback!("f", scope = later) },
-                "later is not a callback scope; the scopes are call",
+                "later is not a callback scope; the scopes are call, notified, forever",
             ),
             (
                 quote::quote! { callback!("f", scope = call, scope = call) },
@@ -2579,8 +2581,20 @@ mod parse_tests {
                 "is not a parameter",
             ),
             (
+                quote::quote! { callback!("f", scope = call, undo = "d") },
+                "callback! takes scope, callback, context, context_arg and destroy, not undo",
+            ),
+            (
                 quote::quote! { callback!("f", scope = call, destroy = "d") },
-                "callback! takes scope, callback, context and context_arg, not destroy",
+                "callback! names a destroy function only with scope = notified, not scope = call",
+            ),
+            (
+                quote::quote! { callback!("f", scope = forever, destroy = "d") },
+                "only with scope = notified, not scope = forever",
+            ),
+            (
+                quote::quote! { callback!("f", scope = notified) },
+                "callback! with scope = notified names the destroy function",
             ),
             (
                 quote::quote! { callback!("f", scope = call) callback!("f", scope = call, callback = "a", context = "b") },
@@ -2612,6 +2626,8 @@ mod parse_tests {
             generate_all!()
             callback!("ns::each", scope = call)
             callback!("visit", scope = call, callback = "f", context = "#2", context_arg = 1)
+            callback!("keep", scope = notified, destroy = "free")
+            callback!("ever", scope = forever)
         };
         let reparsed: IncludeCppConfig =
             syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
