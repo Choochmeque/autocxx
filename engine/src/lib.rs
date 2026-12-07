@@ -2531,3 +2531,70 @@ mod preprocess_tests {
         assert!(!dir.path().join("out.h").exists());
     }
 }
+
+#[cfg(test)]
+mod diagnostic_output_tests {
+    use super::{Error, IncludeCppEngine, AUTOCXX_PREPROCESS};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    fn engine() -> IncludeCppEngine {
+        let mac: syn::Macro = syn::parse_quote! {
+            autocxx::include_cpp! { generate!("A") }
+        };
+        IncludeCppEngine::new_from_syn(mac, Rc::new(String::new())).expect("the block parses")
+    }
+
+    #[test]
+    fn preprocessed_file_reports_a_clang_which_cannot_run() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let err = engine()
+            .make_preprocessed_file(
+                "autocxx-test-no-such-clang",
+                &dir.path().join("pre.h"),
+                "",
+                &[],
+                &[],
+            )
+            .expect_err("the program does not exist");
+        assert!(
+            err.to_string().contains("autocxx-test-no-such-clang"),
+            "{err}"
+        );
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn repro_case_to_an_unwritable_path_fails_before_clang_runs() {
+        // The test harness refuses the preprocessor's flags, so had it been
+        // run as clang the error would say the header could not be
+        // preprocessed.
+        let clang = std::env::current_exe().expect("the test executable has a path");
+        let clang = clang.to_str().expect("the test executable path is UTF-8");
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let err = engine()
+            .make_repro_case(
+                clang,
+                &dir.path().join("missing").join("repro.json"),
+                "",
+                &[],
+                &[],
+            )
+            .expect_err("the directory does not exist");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound, "{err}");
+        assert!(!err.to_string().contains("preprocess"), "{err}");
+    }
+
+    #[test]
+    fn error_names_the_variable_and_the_file() {
+        let err = Error::DiagnosticOutput {
+            variable: AUTOCXX_PREPROCESS,
+            path: PathBuf::from("pre.h"),
+            err: std::io::Error::new(std::io::ErrorKind::NotFound, "no such directory"),
+        };
+        assert_eq!(
+            err.to_string(),
+            "could not write pre.h, the file AUTOCXX_PREPROCESS names: no such directory"
+        );
+    }
+}
