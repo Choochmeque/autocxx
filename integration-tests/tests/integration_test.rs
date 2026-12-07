@@ -89999,7 +89999,7 @@ fn test_function_value_one_type_for_one_canonical_signature() {
     run_test(
         "",
         hdr,
-        rs.clone(),
+        rs,
         &[
             "one::make_int",
             "one::make_i32",
