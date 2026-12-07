@@ -120,6 +120,78 @@ pub fn leak_closure<F: Send + Sync + 'static>(closure: F) -> *mut c_void {
     (Box::leak(Box::new(closure)) as *mut F).cast()
 }
 
+/// What Rust keeps of a closure passed for a callback a [`callback!`]
+/// directive gives `scope = manual`: the only way to free it.
+///
+/// C++ keeps the callback after the call, and nothing in the declaration
+/// says when it is done with it; whoever knows - a matching unregister call,
+/// say - frees the closure with [`Self::release`] once C++ can no longer
+/// call it. Dropping the handle, or [`Self::leak`], leaves the closure alive
+/// for good, which is always sound: a closure freed while C++ might still
+/// call it is not.
+///
+/// [`callback!`]: crate::callback!
+#[must_use = "dropping a CallbackHandle leaks its closure; release it once C++ can no longer call it, or leak it to say so"]
+pub struct CallbackHandle {
+    closure: *mut c_void,
+    free: unsafe fn(*mut c_void),
+}
+
+// SAFETY: the closure is `Send`, which `into_context` requires, so it may be
+// freed on another thread; nothing reaches it through `&CallbackHandle`.
+unsafe impl Send for CallbackHandle {}
+// SAFETY: as above, nothing reaches the closure through a shared reference.
+unsafe impl Sync for CallbackHandle {}
+
+impl CallbackHandle {
+    /// Move `closure` to the heap, and return the context C++ hands back and
+    /// the handle which frees it.
+    #[doc(hidden)]
+    pub fn into_context<F: Send + Sync + 'static>(closure: F) -> (*mut c_void, Self) {
+        /// # Safety
+        ///
+        /// `closure` is the `Box<F>` `into_context` made, freed once.
+        unsafe fn free<F>(closure: *mut c_void) {
+            // SAFETY: as the caller promises.
+            drop(unsafe { Box::from_raw(closure.cast::<F>()) })
+        }
+        let closure: *mut c_void = Box::into_raw(Box::new(closure)).cast();
+        (
+            closure,
+            CallbackHandle {
+                closure,
+                free: free::<F>,
+            },
+        )
+    }
+
+    /// Free the closure.
+    ///
+    /// # Safety
+    ///
+    /// C++ will not call the callback again, and every call of it has
+    /// returned, on whichever thread it ran: the closure is gone once this
+    /// returns. A panic in the closure's destructor unwinds from here.
+    pub unsafe fn release(self) {
+        // SAFETY: `free` and `closure` came from `into_context`, and `self`
+        // is consumed, so this frees it once; the caller promises nothing
+        // still calls it.
+        unsafe { (self.free)(self.closure) }
+    }
+
+    /// Leave the closure alive for the rest of the program, as dropping the
+    /// handle does, saying so.
+    pub fn leak(self) {}
+}
+
+impl std::fmt::Debug for CallbackHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallbackHandle")
+            .field("closure", &self.closure)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::SharedClosure;
@@ -163,6 +235,18 @@ mod tests {
         assert_eq!((call.closure())(), 0);
         drop(call);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_handle_frees_on_release_only() {
+        let (drops, closure) = counted();
+        let (_context, handle) = super::CallbackHandle::into_context(closure);
+        unsafe { handle.release() };
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let (drops, closure) = counted();
+        let (_context, handle) = super::CallbackHandle::into_context(closure);
+        drop(handle);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -37,6 +37,7 @@ mod value_param;
 mod volatile;
 
 pub use argv::{ArgvError, ArgvHolder};
+pub use callback::CallbackHandle;
 pub use exception::{Exception, ExceptionClass, ExceptionType};
 #[doc(hidden)]
 pub use exception::{ExceptionClasses, ExceptionSlot, ExceptionValue};
