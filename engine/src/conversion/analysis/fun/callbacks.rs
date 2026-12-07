@@ -75,12 +75,22 @@ impl FnAnalyzer<'_> {
                 (conflict @ CallbackMatch::Conflict(..), _)
                 | (_, conflict @ CallbackMatch::Conflict(..)) => conflict,
                 (CallbackMatch::None, answer) => answer,
-                (CallbackMatch::One(first, request), CallbackMatch::One(second, other))
-                    if request != other =>
-                {
-                    CallbackMatch::Conflict(first, second)
+                (CallbackMatch::One(first, request), CallbackMatch::One(second, other)) => {
+                    if request != other {
+                        CallbackMatch::Conflict(first[0], second[0])
+                    } else {
+                        // Every directive which reached it through any
+                        // spelling, each to be accounted for.
+                        let mut both = first;
+                        for index in second {
+                            if !both.contains(&index) {
+                                both.push(index);
+                            }
+                        }
+                        CallbackMatch::One(both, request)
+                    }
                 }
-                (found, _) => found,
+                (found, CallbackMatch::None) => found,
             };
         }
         found
@@ -127,8 +137,14 @@ impl FnAnalyzer<'_> {
                     }),
                 )
             }
-            CallbackMatch::One(index, _) if !params_converted => (vec![(index, function)], Ok(())),
-            CallbackMatch::One(index, request) => {
+            CallbackMatch::One(indices, _) if !params_converted => (
+                indices
+                    .into_iter()
+                    .map(|index| (index, function.clone()))
+                    .collect(),
+                Ok(()),
+            ),
+            CallbackMatch::One(indices, request) => {
                 let applied = pair_callback(
                     &request,
                     &function,
@@ -137,7 +153,13 @@ impl FnAnalyzer<'_> {
                     param_details,
                 )
                 .map(|pairing| apply_pairing(&request, &pairing, params, param_details));
-                (vec![(index, function)], applied)
+                (
+                    indices
+                        .into_iter()
+                        .map(|index| (index, function.clone()))
+                        .collect(),
+                    applied,
+                )
             }
         }
     }

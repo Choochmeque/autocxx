@@ -567,9 +567,10 @@ impl Hash for CallbackList {
 pub enum CallbackMatch {
     /// No directive named this function.
     None,
-    /// One request, by its position among the `callback!` directives, which
-    /// every directive naming this function agreed with.
-    One(usize, CallbackRequest),
+    /// One request, which every directive naming this function agrees with,
+    /// and the position of each of those directives among the `callback!`
+    /// directives.
+    One(Vec<usize>, CallbackRequest),
     /// Two directives naming this function which say different things, by
     /// position, in the order they were written.
     Conflict(usize, usize),
@@ -602,20 +603,16 @@ impl CallbackList {
         let hits = self
             .functions
             .matching_indices(|request| function_name_matches_directive(cpp_name, request));
-        let mut found: Option<usize> = None;
-        for index in hits {
-            match found {
-                None => found = Some(index),
-                Some(first) if self.requests[first] != self.requests[index] => {
-                    return CallbackMatch::Conflict(first, index);
-                }
-                Some(_) => {}
-            }
+        let Some(&first) = hits.first() else {
+            return CallbackMatch::None;
+        };
+        if let Some(&other) = hits
+            .iter()
+            .find(|index| self.requests[**index] != self.requests[first])
+        {
+            return CallbackMatch::Conflict(first, other);
         }
-        match found {
-            None => CallbackMatch::None,
-            Some(index) => CallbackMatch::One(index, self.requests[index].clone()),
-        }
+        CallbackMatch::One(hits, self.requests[first].clone())
     }
 
     /// The function name of the request at `index`, as written.
@@ -2525,13 +2522,13 @@ mod parse_tests {
         };
         assert_eq!(
             config.callback_request("ns::each"),
-            CallbackMatch::One(0, short)
+            CallbackMatch::One(vec![0], short)
         );
         assert_eq!(config.callback_request("other::each"), CallbackMatch::None);
         assert_eq!(
             config.callback_request("a::b::visit"),
             CallbackMatch::One(
-                1,
+                vec![1],
                 CallbackRequest {
                     scope: CallbackScope::Call,
                     callback: Some(BorrowSource::Named("f".into())),
@@ -2600,10 +2597,11 @@ mod parse_tests {
         let config: IncludeCppConfig = parse_quote! {
             callback!("f", scope = call)
             callback!("f", scope = call,)
+            callback!("ns::f", scope = call)
         };
         assert!(matches!(
-            config.callback_request("f"),
-            CallbackMatch::One(0, _)
+            config.callback_request("ns::f"),
+            CallbackMatch::One(indices, _) if indices == [0, 1, 2]
         ));
     }
 
