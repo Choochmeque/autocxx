@@ -1292,6 +1292,12 @@ macro_rules! returns_borrow_from {
 ///   `Result<(R, CallbackHandle), Exception>`, and the closure is leaked on
 ///   `Err`.
 ///
+/// * `scope = once`: C++ calls the callback at most once, at any time and on
+///   any thread, perhaps before the function returns, as a completion
+///   callback is. The closure is an `impl FnOnce(..) + Send + 'static`, moved
+///   to the heap and freed by its one call, after it has run; a callback C++
+///   never calls leaks it.
+///
 /// A scope which hands the closure to C++ hands it over before the call, and
 /// Rust never takes it back, even where the call throws: C++ may have kept it
 /// before throwing. Such a closure is leaked unless C++ frees it.
@@ -1302,8 +1308,9 @@ macro_rules! returns_borrow_from {
 /// binding named in [`throws!`], which hands it a `Result`. A panic in the
 /// closure aborts the process: it may not unwind into C++.
 ///
-/// The closure is `Fn` rather than `FnMut`, since C++ may call it again from
-/// inside a call; state it changes goes in a `Cell` or a `RefCell`.
+/// Outside `once` the closure is `Fn` rather than `FnMut`, since C++ may call
+/// it again from inside a call; state it changes goes in a `Cell` or a
+/// `RefCell`.
 ///
 /// The directive vouches for how long the closure lives and which threads
 /// call it, and for nothing else. The call is otherwise as safe as the

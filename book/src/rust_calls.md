@@ -847,6 +847,7 @@ declaration says, and with it who frees the closure:
 | `notified` | calls come from any thread until C++ calls the destroy function the directive names, exactly once; none starts after that, and C++ does not call it while a call is entering | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | C++, through the destroy function |
 | `forever` | calls come from any thread for the rest of the program | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | nobody: it is leaked |
 | `manual` | calls come from any thread until C++ is done with the callback, which it says some way the declaration does not show | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | Rust, through `unsafe` `CallbackHandle::release` |
+| `once` | at most one call, at any time and on any thread, perhaps before the function returns | `impl FnOnce(A...) -> R + Send + 'static`, moved to the heap | its one call, once it has run; never, if C++ never calls it |
 
 Under `notified` a call already running may make C++ call the destroy
 function, as a callback removing itself does; the closure and what it
@@ -900,6 +901,39 @@ fn main() {
     });
     ffi::work(4);
     assert_eq!(LOGGED.load(Ordering::SeqCst), 6);
+}
+}
+)
+```
+
+Under `once` the closure may consume what it captured, which suits a
+completion callback:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+#include <thread>
+inline void fetch(int32_t key, void (*done)(int32_t, void*), void* user) {
+    std::thread worker([key, done, user] { done(key * 10, user); });
+    worker.join();
+}
+",
+{
+use autocxx::prelude::*;
+use std::sync::mpsc::channel;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("fetch")
+    callback!("fetch", scope = once)
+}
+
+fn main() {
+    let (reply, replies) = channel();
+    ffi::fetch(4, move |value| reply.send(value).unwrap());
+    assert_eq!(replies.recv().unwrap(), 40);
 }
 }
 )
@@ -1046,7 +1080,8 @@ back unchanged and only to this callback, and that no C++ exception and no
 throw calls a [`throws!`](exceptions.md) binding of it and gets a `Result`.
 A panic in the closure aborts the process.
 
-The closure is `Fn`, not `FnMut`: C++ may call it again from inside a call.
+Outside `once` the closure is `Fn`, not `FnMut`: C++ may call it again from
+inside a call.
 Keep what it changes in a `Cell` or a `RefCell`, as above.
 
 The directive vouches for the closure's lifetime and threads, and for
