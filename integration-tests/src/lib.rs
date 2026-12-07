@@ -553,7 +553,7 @@ impl LaneDirs {
     /// Two suite processes at once against one target directory share these
     /// lanes and are not supported. Within one `cargo test` invocation they
     /// cannot overlap: cargo runs test binaries one after another.
-    fn lanes() -> Vec<LaneDirs> {
+    fn lanes() -> Vec<Self> {
         let count = match std::env::var(LANES_VAR) {
             Ok(count) => count
                 .parse()
@@ -575,7 +575,7 @@ impl LaneDirs {
             .map(|lane| {
                 let build_dir = lanes.join(lane.to_string());
                 std::fs::create_dir_all(&build_dir).unwrap();
-                LaneDirs {
+                Self {
                     temp_dir: tempdir().unwrap(),
                     build_dir,
                 }
@@ -1201,22 +1201,22 @@ pub enum TestError {
 impl std::fmt::Debug for TestError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            TestError::AutoCxx(err) => write!(f, "AutoCxx({err:?})"),
-            TestError::CppBuild(diagnostics) => {
+            Self::AutoCxx(err) => write!(f, "AutoCxx({err:?})"),
+            Self::CppBuild(diagnostics) => {
                 write!(f, "CppBuild: the C++ failed to build:\n{diagnostics}")
             }
-            TestError::RsBuild(diagnostics) => {
+            Self::RsBuild(diagnostics) => {
                 write!(
                     f,
                     "RsBuild: the generated Rust failed to build:\n{diagnostics}"
                 )
             }
-            TestError::NoRs => write!(f, "NoRs"),
-            TestError::RsFileOpen(err) => write!(f, "RsFileOpen({err:?})"),
-            TestError::RsFileRead(err) => write!(f, "RsFileRead({err:?})"),
-            TestError::RsFileParse(err) => write!(f, "RsFileParse({err:?})"),
-            TestError::RsCodeExaminationFail(msg) => write!(f, "RsCodeExaminationFail({msg:?})"),
-            TestError::CppCodeExaminationFail => write!(f, "CppCodeExaminationFail"),
+            Self::NoRs => write!(f, "NoRs"),
+            Self::RsFileOpen(err) => write!(f, "RsFileOpen({err:?})"),
+            Self::RsFileRead(err) => write!(f, "RsFileRead({err:?})"),
+            Self::RsFileParse(err) => write!(f, "RsFileParse({err:?})"),
+            Self::RsCodeExaminationFail(msg) => write!(f, "RsCodeExaminationFail({msg:?})"),
+            Self::CppCodeExaminationFail => write!(f, "CppCodeExaminationFail"),
         }
     }
 }

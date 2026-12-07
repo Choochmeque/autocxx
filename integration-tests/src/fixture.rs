@@ -167,7 +167,7 @@ struct BuildMessages {
 
 impl BuildMessages {
     fn parse(stdout: &str) -> Self {
-        let mut messages = BuildMessages::default();
+        let mut messages = Self::default();
         for line in stdout.lines() {
             let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
                 messages.other.push(line.to_owned());
