@@ -363,7 +363,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
         Some(output_path) => {
             std::fs::copy(&concat_path, PathBuf::from(output_path))?;
         }
-    };
+    }
     Ok(())
 }
 
