@@ -3307,10 +3307,8 @@ impl<'a> FnAnalyzer<'a> {
             let Some(rust_name) = note_rust_name(&cpp_name) else {
                 continue;
             };
-            let stem = generated_names::member_item(
-                derived.get_final_item(),
-                &base_method_ident.to_string(),
-            );
+            let stem =
+                generated_names::member_item(derived.get_final_item(), &base_method_ident.clone());
             let mut ident = stem.clone();
             let mut suffix = 1;
             while !taken.insert(QualifiedName::new(
@@ -3604,10 +3602,8 @@ impl<'a> FnAnalyzer<'a> {
                 let Some(rust_name) = note_rust_name(&cpp_name) else {
                     continue;
                 };
-                let stem = generated_names::member_item(
-                    self_ty.get_final_item(),
-                    &member.name.to_string(),
-                );
+                let stem =
+                    generated_names::member_item(self_ty.get_final_item(), &member.name.clone());
                 let mut ident = stem.clone();
                 let mut suffix = 1;
                 while !taken.insert(QualifiedName::new(

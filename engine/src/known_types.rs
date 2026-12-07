@@ -542,7 +542,7 @@ impl TypeDatabase {
     }
 
     pub(crate) fn special_cpp_name(&self, rs: &QualifiedName) -> Option<String> {
-        self.get(rs).map(|x| x.cpp_name.to_string())
+        self.get(rs).map(|x| x.cpp_name.clone())
     }
 
     pub(crate) fn is_known_type(&self, ty: &QualifiedName) -> bool {
