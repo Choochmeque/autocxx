@@ -21,7 +21,7 @@ use crate::{
     conversion::{
         analysis::{
             depth_first::fields_and_bases_first,
-            fun::ReceiverMutability,
+            fun::{ReceiverMutability, UnoverridablePureVirtual},
             tdef::{resolve_typedefs, typedef_targets},
         },
         api::{ApiName, FuncToConvert, TypeKind},
@@ -370,8 +370,40 @@ pub(crate) fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhas
                     analysis,
                     ..
                 } => {
-                    analysis.superclass_destructor_virtual = virtual_destructors
-                        .contains(&resolve_typedefs(&typedef_targets, superclass));
+                    let superclass = resolve_typedefs(&typedef_targets, superclass);
+                    analysis.superclass_destructor_virtual =
+                        virtual_destructors.contains(&superclass);
+                    // The peer overrides only the virtuals the superclass
+                    // declares, so one it inherits unimplemented leaves the
+                    // peer abstract.
+                    let inherited = class_states.get(&superclass).and_then(|state| {
+                        state
+                            .undefined
+                            .iter()
+                            .chain(&state.undefined_through_virtual_base)
+                            .find(|pure| pure.declared_by != superclass)
+                    });
+                    if let (None, Some(pure)) = (&analysis.unoverridable_pure_virtual, inherited) {
+                        let method = pure
+                            .signature
+                            .name
+                            .to_string_for_cpp_generation()
+                            .to_string();
+                        let err = analysis
+                            .inherited_unoverridable_pure_virtuals
+                            .iter()
+                            .find(|(class, unoverridable)| {
+                                class == &pure.declared_by && unoverridable.method == method
+                            })
+                            .map(|(_, unoverridable)| unoverridable.err.clone())
+                            .unwrap_or_else(|| {
+                                ConvertErrorFromCpp::InheritedPureVirtual(
+                                    pure.declared_by.to_cpp_name(),
+                                )
+                            });
+                        analysis.unoverridable_pure_virtual =
+                            Some(UnoverridablePureVirtual { method, err });
+                    }
                 }
                 _ => {}
             }
