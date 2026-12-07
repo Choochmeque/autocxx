@@ -750,3 +750,69 @@ mod clang_arg_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod gendir_tests {
+    use super::{gendir_for_macro, BuilderError};
+    use std::path::PathBuf;
+
+    fn absolute() -> PathBuf {
+        PathBuf::from(if cfg!(windows) {
+            "C:\\autocxx\\gen"
+        } else {
+            "/autocxx/gen"
+        })
+    }
+
+    fn no_current_dir() -> std::io::Result<PathBuf> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "the current directory was removed",
+        ))
+    }
+
+    #[test]
+    fn relative_gendir_is_made_absolute() {
+        let gendir = gendir_for_macro(PathBuf::from("gen"), || Ok(absolute()))
+            .map_err(|err| err.to_string());
+        assert_eq!(gendir, Ok(absolute().join("gen")));
+    }
+
+    #[test]
+    fn absolute_gendir_does_not_need_the_current_directory() {
+        let gendir = gendir_for_macro(absolute(), no_current_dir).map_err(|err| err.to_string());
+        assert_eq!(gendir, Ok(absolute()));
+    }
+
+    #[test]
+    fn unreadable_current_directory_is_reported() {
+        let err = gendir_for_macro(PathBuf::from("gen"), no_current_dir)
+            .expect_err("a relative gendir needs the current directory");
+        assert!(
+            matches!(err, BuilderError::CurrentDirUnreadable { .. }),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains("custom_gendir gen is relative"),
+            "{message}"
+        );
+        assert!(
+            message.contains("the current directory was removed"),
+            "{message}"
+        );
+    }
+
+    /// Only Unix can build a path which is not valid UTF-8 from bytes.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_gendir_is_reported() {
+        use std::os::unix::ffi::OsStrExt;
+        let gendir = PathBuf::from(std::ffi::OsStr::from_bytes(b"/autocxx-gen-\xff"));
+        let err = gendir_for_macro(gendir, no_current_dir).expect_err("cargo cannot pass the path");
+        assert!(matches!(err, BuilderError::NonUtf8Gendir { .. }), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("/autocxx-gen-\u{fffd}"), "{message}");
+        assert!(message.contains("not valid UTF-8"), "{message}");
+    }
+}
