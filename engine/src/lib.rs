@@ -62,6 +62,7 @@ use parse_file::CppBuildable;
 use proc_macro2::TokenStream as TokenStream2;
 use regex::Regex;
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::{
@@ -175,6 +176,8 @@ pub enum Error {
     },
     #[error("autocxx declares {names} in the header it parses to find what each concrete! or extern_cpp_type! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
     ConcreteProbeNameTaken { names: String, diagnostics: String },
+    #[error("the include directory {} is not valid UTF-8. bindgen takes its clang arguments as text, so reach the directory through a path which is valid UTF-8.", .0.display())]
+    NonUtf8IncludeDir(PathBuf),
 }
 
 /// The name bindgen is given for the header it parses, which clang reports
@@ -559,7 +562,7 @@ impl IncludeCppEngine {
         &self,
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
-    ) -> bindgen::Builder {
+    ) -> Result<bindgen::Builder> {
         // The markers we ask bindgen for. Each is a fake type wrapping what it
         // marks, and every one of them is read off the syntax bindgen emits
         // and then stripped, so what they are declared *as* only has to keep
@@ -652,7 +655,7 @@ impl IncludeCppEngine {
             format!("#[allow(unused_imports)] use super::{{{use_list}}}; {char_type_uses}");
 
         let mut builder = bindgen::builder()
-            .clang_args(make_clang_args(inc_dirs, extra_clang_args))
+            .clang_args(bindgen_clang_args(inc_dirs, extra_clang_args)?)
             .derive_copy(false)
             .derive_debug(false)
             // A struct with bitfields can only be built in Rust by filling in
@@ -850,7 +853,7 @@ impl IncludeCppEngine {
                 .map(|f| format!("\"{f}\""))
                 .join(" ")
         );
-        builder
+        Ok(builder)
     }
 
     #[must_use]
@@ -907,8 +910,9 @@ impl IncludeCppEngine {
     /// # Errors
     ///
     /// Returns an [`Error`](enum@Error) when bindgen cannot parse the headers or its output,
-    /// when the headers or directives ask for something autocxx refuses, or when
-    /// a probe compilation fails.
+    /// when the headers or directives ask for something autocxx refuses, when
+    /// a probe compilation fails or when an include directory is not valid
+    /// UTF-8.
     ///
     /// # Panics
     ///
@@ -950,7 +954,7 @@ impl IncludeCppEngine {
             Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
         let mod_name = self.config.get_mod_name();
         let mut builder = self
-            .make_bindgen_builder(&inc_dirs, extra_clang_args)
+            .make_bindgen_builder(&inc_dirs, extra_clang_args)?
             .parse_callbacks(Box::new(AutocxxParseCallbacks::new(
                 dep_recorder,
                 parse_callback_results.clone(),
@@ -1225,6 +1229,47 @@ pub fn make_clang_args<'a>(
     incs: &'a [PathBuf],
     extra_args: &'a [&str],
 ) -> impl Iterator<Item = String> + 'a {
+    clang_args(
+        incs.iter().map(|i| format!("-I{}", i.to_str().unwrap())),
+        extra_args,
+    )
+}
+
+/// [`make_clang_args`] as bindgen takes them, refusing an include directory
+/// which is not valid UTF-8.
+fn bindgen_clang_args(incs: &[PathBuf], extra_args: &[&str]) -> Result<Vec<String>> {
+    let include_args = incs
+        .iter()
+        .map(|dir| {
+            dir.to_str()
+                .map(|dir| format!("-I{dir}"))
+                .ok_or_else(|| Error::NonUtf8IncludeDir(dir.clone()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(clang_args(include_args.into_iter(), extra_args).collect())
+}
+
+/// [`make_clang_args`] as a command line takes them, where an include
+/// directory need not be valid UTF-8.
+fn os_clang_args<'a>(
+    incs: &'a [PathBuf],
+    extra_args: &'a [&str],
+) -> impl Iterator<Item = OsString> + 'a {
+    clang_args(
+        incs.iter().map(|dir| {
+            let mut arg = OsString::from("-I");
+            arg.push(dir);
+            arg
+        }),
+        extra_args,
+    )
+}
+
+/// The arguments clang is given around `include_args`, the `-I` arguments.
+fn clang_args<'a, T: From<String> + From<&'a str> + 'a>(
+    include_args: impl Iterator<Item = T> + 'a,
+    extra_args: &'a [&str],
+) -> impl Iterator<Item = T> + 'a {
     // Which target to parse for, where clang would otherwise guess wrong -
     // see `clang_target`. Nothing here when the caller has already said.
     let target_arg = clang_target::extra_clang_target_arg(extra_args);
@@ -1232,10 +1277,10 @@ pub fn make_clang_args<'a>(
     // argument) can be overridden by extra_args.
     AUTOCXX_CLANG_ARGS
         .iter()
-        .map(std::string::ToString::to_string)
-        .chain(target_arg)
-        .chain(incs.iter().map(|i| format!("-I{}", i.to_str().unwrap())))
-        .chain(extra_args.iter().map(std::string::ToString::to_string))
+        .map(|arg| T::from(*arg))
+        .chain(target_arg.map(T::from))
+        .chain(include_args)
+        .chain(extra_args.iter().map(|arg| T::from(*arg)))
 }
 
 /// Preprocess a file using the same options
@@ -1247,8 +1292,7 @@ pub fn make_clang_args<'a>(
 ///
 /// # Panics
 ///
-/// Panics if `listing_path` or an include directory is not valid UTF-8, if
-/// clang cannot be run or if it fails to preprocess the file.
+/// Panics if clang cannot be run or if it fails to preprocess the file.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,
@@ -1258,8 +1302,8 @@ pub fn preprocess(
     let mut cmd = Command::new(get_clang_path());
     cmd.arg("-E");
     cmd.arg("-C");
-    cmd.args(make_clang_args(incs, extra_clang_args));
-    cmd.arg(listing_path.to_str().unwrap());
+    cmd.args(os_clang_args(incs, extra_clang_args));
+    cmd.arg(listing_path);
     cmd.stderr(Stdio::inherit());
     let result = cmd.output().expect("failed to execute clang++");
     assert!(result.status.success(), "failed to preprocess");
