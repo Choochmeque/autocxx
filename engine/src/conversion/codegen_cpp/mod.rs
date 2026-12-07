@@ -2233,7 +2233,7 @@ impl<'a> CppCodeGenerator<'a> {
             CppFunctionBody::AllocUninitialized(ty) => {
                 let namespaced_ty = self.namespaced_name(ty);
                 (
-                    format!("::new_appropriately<{namespaced_ty}>();",),
+                    format!("::new_appropriately<{namespaced_ty}>();"),
                     String::new(),
                     true,
                 )
@@ -2342,7 +2342,7 @@ impl<'a> CppCodeGenerator<'a> {
             } else {
                 String::new()
             };
-        let definition_after_sig = format!("{field_assignments} {{ {underlying_function_call} }}",);
+        let definition_after_sig = format!("{field_assignments} {{ {underlying_function_call} }}");
         let (declaration, definition) = if requires_rust_declarations {
             (
                 Some(format!("{declaration};")),
