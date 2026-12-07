@@ -423,6 +423,41 @@ jobs:
       - run: cargo run -p autocxx-patch-check
 
   # Detect cases where documentation links don't resolve and such.
+  # Compares the public API of the published library crates with the pull
+  # request's base branch and fails on a change which would break a caller: a
+  # changed signature, a removed item, a variant added to an enum which is not
+  # non_exhaustive. The versions are equal on both sides, so nothing breaking
+  # is allowed through. The baseline is a checkout of its own because the
+  # engine's build script needs the bindgen submodule, which a bare revision
+  # does not carry.
+  public-api:
+    name: Public API
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: semver-baseline
+          submodules: recursive
+      # Default features only: the tool would otherwise turn on the engine's
+      # `runtime` and `static` together, which clang-sys refuses to build.
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          package: autocxx,autocxx-macro,autocxx-parser,autocxx-build
+          feature-group: default-features
+          baseline-root: semver-baseline
+      # The engine's builder API sits behind its `build` feature.
+      - uses: obi1kenobi/cargo-semver-checks-action@v2
+        with:
+          package: autocxx-engine
+          feature-group: default-features
+          features: build
+          baseline-root: semver-baseline
+
   doc:
     name: Docs
     runs-on: ubuntu-latest
