@@ -846,6 +846,7 @@ declaration says, and with it who frees the closure:
 | `call` | every call happens before the function returns, on the thread which called it | `impl Fn(A...) -> R`, borrowed for the call: it may borrow in turn and need not be `Send`, `Sync` or `'static` | nobody: nothing is allocated |
 | `notified` | calls come from any thread until C++ calls the destroy function the directive names, exactly once; none starts after that, and C++ does not call it while a call is entering | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | C++, through the destroy function |
 | `forever` | calls come from any thread for the rest of the program | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | nobody: it is leaked |
+| `manual` | calls come from any thread until C++ is done with the callback, which it says some way the declaration does not show | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | Rust, through `unsafe` `CallbackHandle::release` |
 
 Under `notified` a call already running may make C++ call the destroy
 function, as a callback removing itself does; the closure and what it
@@ -903,6 +904,73 @@ fn main() {
 }
 )
 ```
+
+Under `manual` the function hands back an `autocxx::CallbackHandle` beside
+what it returns, `(R, CallbackHandle)`, or the handle alone where it returns
+nothing. Its `unsafe fn release(self)` frees the closure, and is for once C++
+will not call the callback again and every call of it has returned: after a
+matching unregister call, say. Dropping the handle, or its `leak(self)`,
+leaves the closure alive for good, which is always sound; the handle is
+`#[must_use]` so that doing so is a choice.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+struct Listener {
+    void (*on_event)(int32_t, void*);
+    void* user;
+};
+inline Listener& listener() {
+    static Listener l = {nullptr, nullptr};
+    return l;
+}
+inline int32_t listen(void (*on_event)(int32_t, void*), void* user) {
+    listener() = Listener{on_event, user};
+    return 1;
+}
+inline void stop_listening(int32_t) { listener() = Listener{nullptr, nullptr}; }
+inline void event(int32_t e) {
+    if (listener().on_event) {
+        listener().on_event(e, listener().user);
+    }
+}
+",
+{
+use autocxx::prelude::*;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("listen")
+    generate!("stop_listening")
+    generate!("event")
+    callback!("listen", scope = manual)
+}
+
+fn main() {
+    let events = Arc::new(AtomicI32::new(0));
+    let count = events.clone();
+    let (id, handle) = ffi::listen(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    ffi::event(7);
+    ffi::stop_listening(id);
+    // SAFETY: C++ no longer calls it, and no call of it is running.
+    unsafe { handle.release() };
+    assert_eq!(events.load(Ordering::SeqCst), 1);
+    assert_eq!(Arc::strong_count(&events), 1);
+}
+}
+)
+```
+
+Under [`throws!`](exceptions.md) such a function returns
+`Result<(R, CallbackHandle), Exception>`. `manual` is refused on a function
+which builds its result in place - a constructor, or one returning a class by
+value - which hands back a recipe for the result rather than the result.
 
 A closure C++ keeps is handed over before the call and never taken back,
 even where the call throws: C++ may have kept it before throwing, or freed

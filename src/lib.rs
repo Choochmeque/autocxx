@@ -1281,6 +1281,16 @@ macro_rules! returns_borrow_from {
 /// * `scope = forever`: C++ keeps the callback for the rest of the program and
 ///   calls it from any thread. The closure is an `impl Fn(..) + Send + Sync +
 ///   'static`, moved to the heap and never freed.
+/// * `scope = manual`: C++ keeps the callback and calls it from any thread
+///   until it is done with it, which it says some way the declaration does
+///   not show, such as a matching unregister call. The closure is an `impl
+///   Fn(..) + Send + Sync + 'static`, moved to the heap, and the function
+///   hands back a [`CallbackHandle`] beside what it returns, as `(R,
+///   CallbackHandle)`, or the handle alone where it returns nothing. The
+///   handle frees the closure only through its `unsafe` [`CallbackHandle::release`];
+///   dropping it leaks the closure. Under [`throws!`] the function returns
+///   `Result<(R, CallbackHandle), Exception>`, and the closure is leaked on
+///   `Err`.
 ///
 /// A scope which hands the closure to C++ hands it over before the call, and
 /// Rust never takes it back, even where the call throws: C++ may have kept it
@@ -1333,6 +1343,8 @@ macro_rules! returns_borrow_from {
 ///   function;
 /// * a destroy function which is not a function pointer taking the context
 ///   alone and returning nothing;
+/// * `scope = manual` on a function which builds its result in place: a
+///   constructor, or one returning a class by value;
 /// * a name matching nothing, matching more than one function, or matching a
 ///   function which autocxx did not bind or which nothing generates.
 ///
