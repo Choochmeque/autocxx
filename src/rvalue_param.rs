@@ -44,11 +44,11 @@ where
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked(
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
                 (*Pin::into_inner_unchecked(stack))
                     .as_mut()
                     .expect("Passed a NULL UniquePtr as a C++ rvalue parameter"),
-            )) as *mut T
+            ))
         }
     }
 }
@@ -58,7 +58,9 @@ unsafe impl<T> RValueParam<T> for Pin<Box<T>> {
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked((*Pin::into_inner_unchecked(stack)).as_mut())) as *mut T
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
+                (*Pin::into_inner_unchecked(stack)).as_mut(),
+            ))
         }
     }
 }
@@ -68,7 +70,9 @@ unsafe impl<T> RValueParam<T> for Pin<MoveRef<'_, T>> {
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked((*Pin::into_inner_unchecked(stack)).as_mut())) as *mut T
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
+                (*Pin::into_inner_unchecked(stack)).as_mut(),
+            ))
         }
     }
 }

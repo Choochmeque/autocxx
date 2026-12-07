@@ -117,7 +117,7 @@ unsafe fn release<F>(shared: *const SharedClosure<F>) {
 /// and nothing ever frees it.
 #[doc(hidden)]
 pub fn leak_closure<F: Send + Sync + 'static>(closure: F) -> *mut c_void {
-    (Box::leak(Box::new(closure)) as *mut F).cast()
+    std::ptr::from_mut::<F>(Box::leak(Box::new(closure))).cast()
 }
 
 /// What Rust keeps of a closure passed for a callback a [`callback!`]

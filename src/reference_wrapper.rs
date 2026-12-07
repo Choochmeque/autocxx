@@ -139,7 +139,7 @@ impl<T: ?Sized> CppRef<T> {
     /// undefined behavior _within Rust_ and is therefore not unsafe. It is
     /// however generally unwise, just as it is in C++. Use sparingly.
     pub fn const_cast(&self) -> CppMutRef<T> {
-        CppMutRef(self.0 as *mut T)
+        CppMutRef(self.0.cast_mut())
     }
 }
 
@@ -320,7 +320,7 @@ pub trait AsCppMutRef<T: ?Sized>: AsCppRef<T> {
 
 impl<T: ?Sized> AsCppRef<T> for CppMutRef<T> {
     fn as_cpp_ref(&self) -> CppRef<T> {
-        CppRef::from_ptr(self.0 as *const T)
+        CppRef::from_ptr(self.0.cast_const())
     }
 }
 

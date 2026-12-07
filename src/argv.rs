@@ -143,7 +143,9 @@ impl ArgvHolder {
             storage.push(0);
             let storage = storage.into_boxed_slice();
             let len = storage.len();
-            holder.owned.push((Box::into_raw(storage) as *mut u8, len));
+            holder
+                .owned
+                .push((Box::into_raw(storage).cast::<u8>(), len));
         }
         if c_int::try_from(holder.owned.len()).is_err() {
             return Err(ArgvError::TooManyArguments {

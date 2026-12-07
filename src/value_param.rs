@@ -126,7 +126,7 @@ where
         // Safety: it's OK to (briefly) create a reference to the T because we
         // populated it within `populate_stack_space`. It's OK to unpack the pin
         // because we're not going to move the contents.
-        unsafe { Pin::into_inner_unchecked(stack).assume_init_mut() as *mut T }
+        unsafe { std::ptr::from_mut::<T>(Pin::into_inner_unchecked(stack).assume_init_mut()) }
     }
 
     unsafe fn do_drop(stack: Pin<&mut Self::StackStorage>) {
@@ -214,11 +214,11 @@ where
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked(
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
                 (*Pin::into_inner_unchecked(stack))
                     .as_mut()
                     .expect("Passed a NULL UniquePtr as a C++ value parameter"),
-            )) as *mut T
+            ))
         }
     }
 }
@@ -235,7 +235,9 @@ unsafe impl<T> ValueParam<T> for Pin<Box<T>> {
         // Safety: we won't move/swap the contents of the outer pin, nor of the
         // type stored within the UniquePtr.
         unsafe {
-            (Pin::into_inner_unchecked((*Pin::into_inner_unchecked(stack)).as_mut())) as *mut T
+            std::ptr::from_mut::<T>(Pin::into_inner_unchecked(
+                (*Pin::into_inner_unchecked(stack)).as_mut(),
+            ))
         }
     }
 }
@@ -329,7 +331,9 @@ unsafe impl<N: New> ValueParam<N::Output> for ByNew<N> {
         // Safety: it's OK to (briefly) create a reference to the N::Output because we
         // populated it within `populate_stack_space`. It's OK to unpack the pin
         // because we're not going to move the contents.
-        unsafe { Pin::into_inner_unchecked(stack).assume_init_mut() as *mut N::Output }
+        unsafe {
+            std::ptr::from_mut::<N::Output>(Pin::into_inner_unchecked(stack).assume_init_mut())
+        }
     }
 
     unsafe fn do_drop(stack: Pin<&mut Self::StackStorage>) {
