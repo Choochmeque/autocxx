@@ -51,7 +51,7 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
     mut params: Punctuated<FnArg, Comma>,
     ret_type: Cow<'r, ReturnType>,
     non_pod_types: &HashSet<QualifiedName>,
-    ret_conversion: &Option<TypeConversionPolicy>,
+    ret_conversion: Option<&TypeConversionPolicy>,
 ) -> (
     Option<TokenStream>,
     Punctuated<FnArg, Comma>,
@@ -70,9 +70,8 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
         .iter()
         .any(|pd| pd.conversion.takes_reference_wrapper());
     let return_type_is_impl = return_type_is_impl(&ret_type);
-    let return_type_is_cppref = ret_conversion
-        .as_ref()
-        .is_some_and(TypeConversionPolicy::returns_reference_wrapper);
+    let return_type_is_cppref =
+        ret_conversion.is_some_and(TypeConversionPolicy::returns_reference_wrapper);
     let non_pod_ref_param = reference_parameter_is_non_pod_reference(&params, non_pod_types);
     let ret_type_pod = return_type_is_pod_or_known_type_reference(&ret_type, non_pod_types);
     let returning_impl_with_a_reference_param = return_type_is_impl && any_param_is_reference;

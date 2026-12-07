@@ -2098,7 +2098,7 @@ impl ApiName {
     /// Return the C++ name to use here, which will use the Rust
     /// name unless it's been overridden by a C++ name.
     pub(crate) fn cpp_name(&self) -> CppEffectiveName {
-        CppEffectiveName::from_api_details(&self.cpp_name, &self.name)
+        CppEffectiveName::from_api_details(self.cpp_name.as_ref(), &self.name)
     }
 
     pub(crate) const fn cpp_name_if_present(&self) -> Option<&CppOriginalName> {
@@ -2576,8 +2576,8 @@ impl<T: AnalysisPhase> Api<T> {
 
     /// The name recorded for use in C++, if and only if
     /// it differs from Rust.
-    pub(crate) const fn cpp_name(&self) -> &Option<CppOriginalName> {
-        &self.name_info().cpp_name
+    pub(crate) const fn cpp_name(&self) -> Option<&CppOriginalName> {
+        self.name_info().cpp_name.as_ref()
     }
 
     /// The name for use in C++, whether or not it differs

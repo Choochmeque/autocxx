@@ -111,7 +111,6 @@ impl CppNameMap {
             .iter()
             .filter_map(|api| {
                 api.cpp_name()
-                    .as_ref()
                     .map(|cpp_name| (api.name().clone(), cpp_name.clone()))
             })
             .collect();

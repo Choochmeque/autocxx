@@ -3881,7 +3881,7 @@ impl<'a> FnAnalyzer<'a> {
                     i,
                     ns,
                     &diagnostic_name,
-                    &fun.synthesized_this_type,
+                    fun.synthesized_this_type.as_ref(),
                     true,
                     false,
                     None,
@@ -3945,10 +3945,10 @@ impl<'a> FnAnalyzer<'a> {
         // Part two, work out if this is a function, or method, or whatever.
         // First determine if this is actually a trait implementation.
         let trait_details = self.trait_creation_details_for_synthetic_function(
-            &fun.add_to_trait,
+            fun.add_to_trait.as_ref(),
             ns,
             &ideal_rust_name,
-            &self_ty,
+            self_ty.as_ref(),
         );
         // `Some` only where the overload tracker had to number this function,
         // and then the count of declarations of the same C++ name in the same
@@ -5483,7 +5483,7 @@ impl<'a> FnAnalyzer<'a> {
             fun.inputs.iter().nth(param_idx).unwrap(),
             ns,
             diagnostic_name,
-            &fun.synthesized_this_type,
+            fun.synthesized_this_type.as_ref(),
             false,
             is_move_constructor,
             force_rust_conversion,
@@ -5696,16 +5696,16 @@ impl<'a> FnAnalyzer<'a> {
     /// of a trait, rather than a function/method.
     fn trait_creation_details_for_synthetic_function(
         &mut self,
-        synthesis: &Option<TraitSynthesis>,
+        synthesis: Option<&TraitSynthesis>,
         ns: &Namespace,
         ideal_rust_name: &str,
-        self_ty: &Option<QualifiedName>,
+        self_ty: Option<&QualifiedName>,
     ) -> Option<(FnKind, ErrorContext, String)> {
-        synthesis.as_ref().and_then(|synthesis| match synthesis {
+        synthesis.and_then(|synthesis| match synthesis {
             TraitSynthesis::Cast { to_type, mutable } => {
                 let (rust_name, _) =
                     self.get_function_overload_name(ns, ideal_rust_name.to_string(), None);
-                let from_type = self_ty.as_ref().unwrap();
+                let from_type = self_ty.unwrap();
                 let from_type_path = from_type.to_type_path();
                 let to_type = to_type.to_type_path();
                 let (trait_signature, ty, method_name) = match *mutable {
@@ -5833,7 +5833,7 @@ impl<'a> FnAnalyzer<'a> {
         arg: &FnArg,
         ns: &Namespace,
         diagnostic_name: &QualifiedName,
-        virtual_this: &Option<QualifiedName>,
+        virtual_this: Option<&QualifiedName>,
         treat_this_as_reference: bool,
         is_move_constructor: bool,
         force_rust_conversion: Option<ForcedRustConversion>,
@@ -6416,7 +6416,7 @@ impl<'a> FnAnalyzer<'a> {
         arg: &FnArg,
         ns: &Namespace,
         diagnostic_name: &QualifiedName,
-        virtual_this: &Option<QualifiedName>,
+        virtual_this: Option<&QualifiedName>,
         sophistication: TypeConversionSophistication,
         function_type: &ParamSignature,
     ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
@@ -7263,7 +7263,7 @@ impl<'a> FnAnalyzer<'a> {
                                 &fnarg,
                                 ns,
                                 diagnostic_name,
-                                &None,
+                                None,
                                 false,
                                 false,
                                 Some(ForcedRustConversion::Pointer(

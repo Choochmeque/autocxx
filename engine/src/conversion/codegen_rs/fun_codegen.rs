@@ -165,7 +165,7 @@ pub(super) fn gen_function(
         params,
         Cow::Borrowed(&ret_type),
         non_pod_types,
-        &ret_conversion,
+        ret_conversion.as_ref(),
     );
 
     let mut output_mod_items = Vec::new();
@@ -391,7 +391,7 @@ impl<'a> FnGenerator<'a> {
     fn common_parts<'b>(
         &'b self,
         avoid_self: bool,
-        parameter_reordering: &Option<Vec<usize>>,
+        parameter_reordering: Option<&[usize]>,
         ret_type: Option<ReturnType>,
     ) -> (
         Option<TokenStream>,
@@ -468,7 +468,7 @@ impl<'a> FnGenerator<'a> {
             wrapper_params,
             ret_type,
             self.non_pod_types,
-            self.ret_conversion,
+            self.ret_conversion.as_ref(),
         );
 
         let cxxbridge_name = self.cxxbridge_name;
@@ -658,7 +658,7 @@ impl<'a> FnGenerator<'a> {
         impl_block_type_name: &QualifiedName,
     ) -> Box<ImplBlockDetails> {
         let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(avoid_self, &None, None);
+            self.common_parts(avoid_self, None, None);
         let rust_name = make_ident(self.rust_name);
         let unsafety = self.unsafety.wrapper_token();
         let doc_attrs = self.doc_attrs;
@@ -694,8 +694,11 @@ impl<'a> FnGenerator<'a> {
     /// therefore reaches Rust unmarked. The generated C++ still gets the
     /// pragma which keeps its own build clean.
     fn generate_trait_impl(&self, details: &TraitMethodDetails) -> Box<TraitImplBlockDetails> {
-        let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(details.avoid_self, &details.parameter_reordering, None);
+        let (lifetime_tokens, wrapper_params, ret_type, call_body) = self.common_parts(
+            details.avoid_self,
+            details.parameter_reordering.as_deref(),
+            None,
+        );
         let doc_attrs = self.doc_attrs;
         let unsafety = self.unsafety.wrapper_token();
         let key = details.trt.clone();
@@ -737,7 +740,7 @@ impl<'a> FnGenerator<'a> {
     ) -> Box<ImplBlockDetails> {
         let ret_type = placement_return_type(&parse_quote! { Self }, self.may_throw);
         let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(true, &None, Some(ret_type));
+            self.common_parts(true, None, Some(ret_type));
         let (ret_type, call_body) = if size_unknown_in_rust {
             if self.may_throw {
                 (
@@ -779,7 +782,7 @@ impl<'a> FnGenerator<'a> {
     /// Generate a function call wrapper
     fn generate_function_impl(&self) -> Item {
         let (lifetime_tokens, wrapper_params, ret_type, call_body) =
-            self.common_parts(false, &None, None);
+            self.common_parts(false, None, None);
         let rust_name = make_ident(self.rust_name);
         let doc_attrs = self.doc_attrs;
         let deprecation = self.deprecation;

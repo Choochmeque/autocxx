@@ -280,8 +280,8 @@ impl PerModDiscoveries<'_> {
                 self.search_exprs(mtc.args.iter())?;
             }
             Expr::Range(exr) => {
-                self.search_option_expr(&exr.start)?;
-                self.search_option_expr(&exr.end)?;
+                self.search_option_expr(exr.start.as_deref())?;
+                self.search_option_expr(exr.end.as_deref())?;
             }
             Expr::Repeat(exr) => {
                 self.search_expr(&exr.expr)?;
@@ -296,7 +296,7 @@ impl PerModDiscoveries<'_> {
                 for f in &exst.fields {
                     self.search_expr(&f.expr)?;
                 }
-                self.search_option_expr(&exst.rest)?;
+                self.search_option_expr(exst.rest.as_deref())?;
             }
             Expr::TryBlock(extb) => self.search_stmts(extb.block.stmts.iter())?,
             Expr::Tuple(ext) => self.search_exprs(ext.elems.iter())?,
@@ -305,13 +305,13 @@ impl PerModDiscoveries<'_> {
                 self.search_expr(&exw.cond)?;
                 self.search_stmts(exw.body.stmts.iter())?;
             }
-            Expr::Yield(exy) => self.search_option_expr(&exy.expr)?,
+            Expr::Yield(exy) => self.search_option_expr(exy.expr.as_deref())?,
             _ => {}
         }
         Ok(())
     }
 
-    fn search_option_expr(&mut self, expr: &Option<Box<Expr>>) -> Result<(), DiscoveryErr> {
+    fn search_option_expr(&mut self, expr: Option<&Expr>) -> Result<(), DiscoveryErr> {
         if let Some(expr) = &expr {
             self.search_expr(expr)?;
         }

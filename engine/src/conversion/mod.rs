@@ -653,7 +653,7 @@ impl CppEffectiveName {
     /// it does not: converting a hand-written bindgen mod records no callback
     /// results at all, so every item there falls back on its identifier, which
     /// is the name such a mod stands for C++ using.
-    fn from_api_details(original_name: &Option<CppOriginalName>, api_name: &QualifiedName) -> Self {
+    fn from_api_details(original_name: Option<&CppOriginalName>, api_name: &QualifiedName) -> Self {
         match original_name {
             Some(original_name) => original_name.to_effective_name(),
             None => Self(api_name.get_final_item().to_string()),

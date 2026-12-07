@@ -1320,7 +1320,12 @@ pub fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
             mapped_class,
             allocator_refusal,
         } => {
-            let ordering = key_comparison(&key_cpp, container, operators, specializations);
+            let ordering = key_comparison(
+                &key_cpp,
+                container,
+                operators.as_deref(),
+                specializations.as_deref(),
+            );
             MapLookup::Typed {
                 key,
                 value,
@@ -1348,8 +1353,8 @@ pub fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
 fn key_comparison(
     key_cpp: &str,
     container: MapContainer,
-    operators: &Option<Vec<ComparisonOperator>>,
-    specializations: &Option<Vec<FunctorSpecialization>>,
+    operators: Option<&[ComparisonOperator]>,
+    specializations: Option<&[FunctorSpecialization]>,
 ) -> Option<MapLookupRefusal> {
     let key = || key_cpp.to_string();
     let Some(operators) = operators else {
