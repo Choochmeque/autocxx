@@ -680,7 +680,7 @@ impl Directive for RustType {
         config: &'a IncludeCppConfig,
     ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
         if self.output {
-            Box::new(config.rust_types.iter().map(|rp| rp.to_token_stream()))
+            Box::new(config.rust_types.iter().map(ToTokens::to_token_stream))
         } else {
             Box::new(std::iter::empty())
         }

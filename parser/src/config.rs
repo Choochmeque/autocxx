@@ -127,7 +127,10 @@ impl AllowlistEntry {
 /// one can match anything, and an allowlist entry which matches nothing costs
 /// nothing. See google/autocxx#1422.
 fn bindgen_spellings(item: String) -> impl Iterator<Item = String> {
-    let segments: Vec<String> = item.split("::").map(|s| s.to_string()).collect();
+    let segments: Vec<String> = item
+        .split("::")
+        .map(std::string::ToString::to_string)
+        .collect();
     // Split point `k` treats everything from segment `k` on as one nested
     // type name, so those segments join with `_` and the namespaces before
     // them keep their `::`. `k == segments.len() - 1` reproduces what the
@@ -1234,7 +1237,7 @@ impl IncludeCppConfig {
             "autocxx-{}-gen.rs",
             self.mod_name
                 .as_ref()
-                .map_or_else(|| "ffi-default".into(), |id| id.to_string())
+                .map_or_else(|| "ffi-default".into(), std::string::ToString::to_string)
         )
     }
 
@@ -1517,7 +1520,7 @@ mod parse_tests {
     }
 
     fn vec_of(names: &[&str]) -> Vec<String> {
-        names.iter().map(|name| name.to_string()).collect()
+        names.iter().map(std::string::ToString::to_string).collect()
     }
 
     /// Each `derive!` request with its traits written back out as strings,

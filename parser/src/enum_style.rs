@@ -93,7 +93,7 @@ impl Parse for EnumStyle {
         Self::from_name(&style_ident.to_string()).ok_or_else(|| {
             let known = Self::all()
                 .iter()
-                .map(|style| style.as_str())
+                .map(Self::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
             syn::Error::new(
