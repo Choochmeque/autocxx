@@ -90900,3 +90900,73 @@ fn test_returns_borrow_from_parameter_names() {
         &["names the parameter 'defined'"],
     );
 }
+
+/// The `_fn` entry point takes every function pointer raw whether or not a
+/// `callback!` directive adapts the closure entry point: the callback and the
+/// destroy function alike, null included.
+#[test]
+fn test_callback_raw_entry_point_unchanged() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace rw {
+        inline int32_t install(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+            if (cb) {
+                cb(1, user);
+            }
+            if (destroy) {
+                destroy(user);
+            }
+            return 1;
+        }
+        inline int32_t plain(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+            return install(cb, user, destroy);
+        }
+        inline void keep(void (*cb)(int32_t, void*), void* user) {
+            if (cb) {
+                cb(2, user);
+            }
+        }
+        }
+    "};
+    let rs = quote! {
+        unsafe extern "C" fn add(v: i32, user: *mut ::std::os::raw::c_void) {
+            unsafe { *user.cast::<i32>() += v };
+        }
+        unsafe extern "C" fn destroy(user: *mut ::std::os::raw::c_void) {
+            unsafe { *user.cast::<i32>() += 10 };
+        }
+        // One signature with the directive and without it.
+        let entry_points = [ffi::rw::install_fn as unsafe fn(_, _, _) -> _, ffi::rw::plain_fn];
+        for entry_point in entry_points {
+            let mut n = 0i32;
+            assert_eq!(
+                unsafe { entry_point(Some(add), (&mut n as *mut i32).cast(), Some(destroy)) },
+                1
+            );
+            assert_eq!(n, 11);
+            assert_eq!(
+                unsafe { entry_point(None, ::core::ptr::null_mut(), None) },
+                1
+            );
+        }
+        let mut n = 0i32;
+        unsafe { ffi::rw::keep_fn(Some(add), (&mut n as *mut i32).cast()) };
+        assert_eq!(n, 2);
+        unsafe { ffi::rw::keep_fn(None, ::core::ptr::null_mut()) };
+    };
+    run_test_ex(
+        "",
+        hdr,
+        rs,
+        quote! {
+            generate!("rw::install")
+            generate!("rw::plain")
+            generate!("rw::keep")
+            callback!("rw::install", scope = notified, destroy = "destroy")
+            callback!("rw::keep", scope = forever)
+        },
+        None,
+        None,
+        None,
+    );
+}
