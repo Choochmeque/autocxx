@@ -2085,7 +2085,7 @@ impl<'a> FnAnalyzer<'a> {
                 .clone()
                 .or(analysis.passes_specialization_by_rvalue_reference.clone()),
             fun.is_volatile,
-            operator_override_refusal(&fun).or_else(|| callback_override_refusal(&analysis)),
+            operator_override_refusal(&fun),
         );
         if let (
             FnKind::Method {
@@ -8378,47 +8378,29 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
         Some(ConvertErrorFromCpp::OverrideOfConversionOperator)
     } else if fun.is_call_operator {
         Some(ConvertErrorFromCpp::OverrideOfCallOperator)
-    } else if fun
-        .function_type_params
-        .iter()
-        .flatten()
-        .chain(&fun.function_type_return)
-        .any(|function_type| function_type.signature.is_closure_target())
-    {
-        // An override would receive or return the function value itself,
-        // which crosses only into and out of calls Rust makes.
-        Some(ConvertErrorFromCpp::OverrideWithFunctionType)
     } else {
-        None
-    }
-}
-
-/// Why a Rust subclass cannot override a method taking a callback: the
-/// override would be handed a `std::function` or a function pointer which
-/// nothing turns into a Rust value.
-fn callback_override_refusal(analysis: &FnAnalysis) -> Option<ConvertErrorFromCpp> {
-    if analysis
-        .ret_conversion
-        .as_ref()
-        .is_some_and(TypeConversionPolicy::is_function_pointer)
-    {
-        return Some(ConvertErrorFromCpp::OverrideTakesCallback(
-            "returns a function pointer",
-        ));
-    }
-    analysis.param_details.iter().find_map(|param| {
-        if param.conversion.is_function_pointer() {
-            Some(ConvertErrorFromCpp::OverrideTakesCallback(
-                "takes a function pointer",
+        // An override would receive or return the callable itself, which
+        // crosses only into and out of calls Rust makes.
+        let function_types = || {
+            fun.function_type_params
+                .iter()
+                .flatten()
+                .chain(&fun.function_type_return)
+        };
+        if function_types().any(|function_type| function_type.signature.is_closure_target()) {
+            Some(ConvertErrorFromCpp::OverrideWithFunctionType(
+                "std::function",
             ))
-        } else if param.conversion.closure_glue().is_some() {
-            Some(ConvertErrorFromCpp::OverrideTakesCallback(
-                "takes a std::function",
+        } else if function_types().any(|function_type| {
+            function_type.signature.pointer.is_some() && function_type.passing == Passing::Value
+        }) {
+            Some(ConvertErrorFromCpp::OverrideWithFunctionType(
+                "function pointer",
             ))
         } else {
             None
         }
-    })
+    }
 }
 
 /// `stem`, or its first numbered form not in `taken`, which it then joins.
