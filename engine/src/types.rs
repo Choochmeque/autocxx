@@ -68,9 +68,11 @@ impl Namespace {
 }
 
 /// Whether a namespace segment is the module bindgen invents for an anonymous
-/// namespace.
+/// namespace: `_bindgen_mod_id_` and the item's decimal id.
 fn is_anonymous_namespace_segment(segment: &str) -> bool {
-    segment.starts_with("_bindgen_mod_")
+    segment
+        .strip_prefix("_bindgen_mod_id_")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl Display for Namespace {
