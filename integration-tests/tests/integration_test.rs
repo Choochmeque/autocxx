@@ -91422,10 +91422,13 @@ const CALLBACK_ONCE_HDR: &str = indoc! {"
         t.join();
     }
     inline void immediately(void (*done)(int32_t, void*), void* user) { done(5, user); }
-    inline void never(void (*done)(int32_t, void*), void* user) {
-        (void)done;
-        (void)user;
+    // Keeps the completion and never calls it, as a request cancelled
+    // without notice does: the closure stays C++'s, reachable through here.
+    inline Pending& never_called() {
+        static Pending p = {nullptr, nullptr};
+        return p;
     }
+    inline void never(void (*done)(int32_t, void*), void* user) { never_called() = Pending{done, user}; }
     inline void start_then_throw(void (*done)(int32_t, void*), void* user) {
         start(done, user);
         throw std::runtime_error(\"after starting\");
@@ -91452,7 +91455,7 @@ fn test_callback_scope_once() {
         ffi::on::immediately(move |result| tx.send(result).unwrap());
         assert_eq!(rx.recv().unwrap(), 5);
 
-        // Never called: the closure is leaked, and nothing else happens.
+        // Never called: the closure stays C++'s, and nothing else happens.
         let (tx, rx) = channel::<i32>();
         ffi::on::never(move |result| tx.send(result).unwrap());
         assert!(rx.try_recv().is_err());
