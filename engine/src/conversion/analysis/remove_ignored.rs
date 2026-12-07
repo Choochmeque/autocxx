@@ -121,7 +121,7 @@ pub fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> ApiVec<Fn
 
 fn create_ignore_item(api: Api<FnPhase>, err: ConvertErrorFromCpp) -> Api<FnPhase> {
     let id = api.name().get_final_ident();
-    log::info!("Marking as ignored: {} because {}", id, err);
+    log::info!("Marking as ignored: {id} because {err}");
     Api::IgnoredItem {
         name: api.name_info().clone(),
         err,

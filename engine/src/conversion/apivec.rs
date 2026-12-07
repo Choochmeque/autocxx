@@ -117,7 +117,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         if api.discard_duplicates() {
             // This is already an IgnoredItem or something else where
             // we can silently drop it.
-            log::info!("Discarding duplicate API for {}", name);
+            log::info!("Discarding duplicate API for {name}");
             return;
         }
 
@@ -149,8 +149,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         }
 
         log::info!(
-            "Duplicate API for {} - removing all of them and replacing with an IgnoredItem.",
-            name
+            "Duplicate API for {name} - removing all of them and replacing with an IgnoredItem."
         );
         self.retain(|api| api.name() != &name);
         self.push(Api::IgnoredItem {
@@ -191,9 +190,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
             )),
         ));
         log::info!(
-            "Function {} is hidden by a type of the same name; recording it as {}",
-            hidden,
-            filed_under
+            "Function {hidden} is hidden by a type of the same name; recording it as {filed_under}"
         );
         let display = filed_under.get_final_ident();
         self.insert(Api::IgnoredItem {

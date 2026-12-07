@@ -868,7 +868,7 @@ impl IncludeCppEngine {
         // Manually add the mod ffi {} so that we can ask syn to parse
         // into a single construct.
         let bindings = format!("mod bindgen {{ {bindings} }}");
-        info!("Bindings: {}", bindings);
+        info!("Bindings: {bindings}");
         syn::parse_str::<ItemMod>(&bindings)
             .map_err(|e| Error::BindingsParsing(LocatedSynError::new(e, &bindings)))
     }
@@ -937,7 +937,7 @@ impl IncludeCppEngine {
         let concrete_probes = conversion::concrete_probe::ConcreteProbes::new(&self.config);
         let concrete_probe_line = header_and_prelude.lines().count() + 1;
         let header_and_prelude = format!("{header_and_prelude}{}", concrete_probes.probe_text());
-        log::info!("Header and prelude for bindgen:\n{}", header_and_prelude);
+        log::info!("Header and prelude for bindgen:\n{header_and_prelude}");
         builder = builder.header_contents(PARSED_HEADER, &header_and_prelude);
 
         let bindings = builder.generate().map_err(|err| {
@@ -953,7 +953,7 @@ impl IncludeCppEngine {
         let mut bindings = self.parse_bindings(bindings)?;
         let parse_cplusplus = cpp_standard::take_parse_standard(&mut bindings);
         let parse_callback_results = parse_callback_results.take();
-        log::info!("Parse callback results: {:?}", parse_callback_results);
+        log::info!("Parse callback results: {parse_callback_results:?}");
 
         // Source code contents just used for diagnostics - if we don't have it,
         // use a blank string and miette will not attempt to annotate it nicely.

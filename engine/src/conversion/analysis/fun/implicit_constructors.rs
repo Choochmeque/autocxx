@@ -1028,9 +1028,7 @@ pub(super) fn find_constructors_present(
                     },
                 };
                 log::info!(
-                    "Special member functions (explicits only) found for {:?}: {:?}",
-                    name,
-                    items_found
+                    "Special member functions (explicits only) found for {name:?}: {items_found:?}"
                 );
                 items_found
             } else {
@@ -1380,11 +1378,7 @@ pub(super) fn find_constructors_present(
                         move_constructor: why_no_move_constructor,
                     },
                 };
-                log::info!(
-                    "Special member items found for {:?}: {:?}",
-                    name,
-                    items_found
-                );
+                log::info!("Special member items found for {name:?}: {items_found:?}");
                 items_found
             };
             assert!(

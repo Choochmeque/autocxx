@@ -1214,7 +1214,7 @@ impl<'a> CppCodeGenerator<'a> {
                 type_definitions,
                 declarations
             );
-            log::info!("Additional C++ decls:\n{}", declarations);
+            log::info!("Additional C++ decls:\n{declarations}");
             let header_name = self
                 .cpp_codegen_options
                 .autocxxgen_header_namer
@@ -1227,7 +1227,7 @@ impl<'a> CppCodeGenerator<'a> {
                 let definitions = self.concat_additional_items(|x| x.definition.as_ref());
                 let definitions =
                     format!("{GENERATED_FILE_HEADER}\n#include \"{header_name}\"\n{cpp_headers}\n{definitions}");
-                log::info!("Additional C++ defs:\n{}", definitions);
+                log::info!("Additional C++ defs:\n{definitions}");
                 Some(definitions.into_bytes())
             } else {
                 None

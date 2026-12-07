@@ -1165,13 +1165,11 @@ impl std::fmt::Display for MapLookupRefusal {
         match self {
             Self::FloatKey(k, MapContainer::Ordered) => write!(
                 f,
-                "the key type `{k}` is floating-point; {} (NaN does not order under std::less)",
-                MAP_KEYS
+                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN does not order under std::less)"
             ),
             Self::FloatKey(k, MapContainer::Unordered) => write!(
                 f,
-                "the key type `{k}` is floating-point; {} (NaN is not equal to itself)",
-                MAP_KEYS
+                "the key type `{k}` is floating-point; {MAP_KEYS} (NaN is not equal to itself)"
             ),
             Self::PointerKey(k) => write!(
                 f,
@@ -1179,13 +1177,11 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::CharacterKey(k) => write!(
                 f,
-                "the key type `{k}` is a character type; {}",
-                MAP_KEYS
+                "the key type `{k}` is a character type; {MAP_KEYS}"
             ),
             Self::ContainerKey(k) => write!(
                 f,
-                "the key type `{k}` is a container; {}",
-                MAP_KEYS
+                "the key type `{k}` is a container; {MAP_KEYS}"
             ),
             Self::ClassOrEnumKey(k) => write!(
                 f,
@@ -1193,8 +1189,7 @@ impl std::fmt::Display for MapLookupRefusal {
             ),
             Self::OtherKey(k) => write!(
                 f,
-                "the key type `{k}` is not supported; {}",
-                MAP_KEYS
+                "the key type `{k}` is not supported; {MAP_KEYS}"
             ),
             Self::UserEnumOrdering(k) => write!(
                 f,
