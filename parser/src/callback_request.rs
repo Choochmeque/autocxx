@@ -29,6 +29,9 @@ pub enum CallbackScope {
     /// C++ keeps the callback until Rust, which is told when C++ is done
     /// with it in some way the declaration does not show, frees it.
     Manual,
+    /// C++ calls the callback at most once, at any time and on any thread,
+    /// perhaps before the function returns.
+    Once,
 }
 
 impl CallbackScope {
@@ -39,6 +42,7 @@ impl CallbackScope {
             CallbackScope::Notified,
             CallbackScope::Forever,
             CallbackScope::Manual,
+            CallbackScope::Once,
         ]
     }
 
@@ -49,6 +53,7 @@ impl CallbackScope {
             CallbackScope::Notified => "notified",
             CallbackScope::Forever => "forever",
             CallbackScope::Manual => "manual",
+            CallbackScope::Once => "once",
         }
     }
 
