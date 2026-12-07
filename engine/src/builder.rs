@@ -259,6 +259,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// knows the C++ standard, another which knows the `-D`s - keeps every
     /// piece's flags. What a repeated option then means is clang's to decide; it
     /// takes the last `-std=`.
+    #[must_use]
     pub fn extra_clang_args(mut self, extra_clang_args: &[&str]) -> Self {
         self.extra_clang_args.extend(
             extra_clang_args
@@ -276,6 +277,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     }
 
     /// Update C++ code generation options. See [`CppCodegenOptions`] for details.
+    #[must_use]
     pub fn cpp_codegen_options<F>(mut self, modifier: F) -> Self
     where
         F: FnOnce(&mut CppCodegenOptions),
