@@ -974,7 +974,8 @@ value - which hands back a recipe for the result rather than the result.
 
 A closure C++ keeps is handed over before the call and never taken back,
 even where the call throws: C++ may have kept it before throwing, or freed
-it already. It is leaked unless C++ frees it.
+it already. It is leaked unless C++ frees it. A leak detector reports it
+unless C++ still holds its context when the program ends.
 
 ```rust,ignore,autocxx,hidecpp
 autocxx_integration_tests::doctest(
