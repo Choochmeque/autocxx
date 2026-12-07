@@ -106,7 +106,6 @@ impl<T: Copy> VolatilePtr<T> {
     ///
     /// The read is not atomic: a concurrent write to the same address from
     /// another thread is a data race.
-    #[must_use]
     pub unsafe fn read(self) -> T {
         // SAFETY: the caller has guaranteed the address is valid, aligned and
         // initialized for `T`, which is what `read_volatile` asks. `T: Copy`
@@ -202,7 +201,6 @@ impl<T: Copy> VolatileConstPtr<T> {
     ///
     /// The read is not atomic: a concurrent write to the same address from
     /// another thread is a data race.
-    #[must_use]
     pub unsafe fn read(self) -> T {
         // SAFETY: the caller has guaranteed the address is valid, aligned and
         // initialized for `T`, which is what `read_volatile` asks. `T: Copy`

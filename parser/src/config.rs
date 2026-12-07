@@ -971,12 +971,10 @@ impl IncludeCppConfig {
             }
     }
 
-    #[must_use]
     pub fn is_on_blocklist(&self, cpp_name: &str) -> bool {
         self.blocklist.matches(|request| request == cpp_name)
     }
 
-    #[must_use]
     pub fn is_on_constructor_blocklist(&self, cpp_name: &str) -> bool {
         self.constructor_blocklist
             .matches(|request| request == cpp_name)
@@ -987,7 +985,6 @@ impl IncludeCppConfig {
     /// `cpp_name` is one of the names the function answers to - a method is
     /// asked about under each spelling of the class which declares it - so a
     /// caller asks about every one of them and lets each record its own match.
-    #[must_use]
     pub fn is_on_function_blocklist(&self, cpp_name: &str) -> bool {
         self.function_blocklist
             .matches(|request| function_name_matches_directive(cpp_name, request))
@@ -995,7 +992,6 @@ impl IncludeCppConfig {
 
     /// Whether an `instantiable!` directive named this template instantiation,
     /// which is the user promising that C++ can make one.
-    #[must_use]
     pub fn is_instantiable(&self, cpp_name: &str) -> bool {
         self.instantiable.matches(|request| request == cpp_name)
     }
@@ -1021,7 +1017,6 @@ impl IncludeCppConfig {
 
     /// What a `callback!` directive says of the function autocxx knows by
     /// `cpp_name`, one of the names it answers to.
-    #[must_use]
     pub fn callback_request(&self, cpp_name: &str) -> CallbackMatch {
         self.callbacks.request(cpp_name)
     }
@@ -1038,7 +1033,6 @@ impl IncludeCppConfig {
     /// `cpp_name` is one of the names the function answers to - a method is
     /// asked about under each spelling of the class which declares it - so a
     /// caller asks about every one of them and lets each record its own match.
-    #[must_use]
     pub fn borrow_source(&self, cpp_name: &str) -> BorrowSourceMatch {
         self.returns_borrow_from.borrow_source(cpp_name)
     }
@@ -1051,7 +1045,6 @@ impl IncludeCppConfig {
     /// class-less name, and a caller asks about every spelling so that each
     /// records its own match. A wildcard request answers for every name
     /// under its scope: `"ns::*"` answers for `ns::f` and `other::ns::C::f`.
-    #[must_use]
     pub fn is_on_throws_list(&self, cpp_name: &str) -> bool {
         self.throws_designation(cpp_name).is_some()
     }
@@ -1059,7 +1052,6 @@ impl IncludeCppConfig {
     /// As [`Self::is_on_throws_list`], also saying whether a request names
     /// the function or only wildcards cover it. Every matching request is
     /// recorded as matched either way.
-    #[must_use]
     pub fn throws_designation(&self, cpp_name: &str) -> Option<ThrowsDesignation> {
         let hits = self
             .throws_list
