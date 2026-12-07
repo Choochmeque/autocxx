@@ -2111,6 +2111,52 @@ mod tests {
     /// the marker is read, on Itanium and on MSVC, where a pointer to member
     /// of an incomplete or virtually inheriting class is wider than one of
     /// any other class; a field naming a typedef of one names its target.
+    /// On MSVC a pointer to data member is narrower than a pointer, and
+    /// bindgen writes a field of one as an integer and an array of them as
+    /// an opaque blob, with the marker or without it. Without it is the
+    /// storage autocxx had before reading the marker: the marker is the only
+    /// thing the option changes.
+    #[test]
+    fn msvc_data_member_pointer_fields_keep_their_storage() {
+        const FIELDS: &str = "
+            struct S { int v; };
+            struct Plain { int before; int S::*m; int after; };
+            struct Several { int S::*members[2]; int after; };
+        ";
+        let generate = |marker: bool| {
+            let rs = crate::vendored_bindgen::builder()
+                .header_contents("test.hpp", FIELDS)
+                .clang_args([
+                    "-x",
+                    "c++",
+                    "-std=c++17",
+                    "-target",
+                    "x86_64-pc-windows-msvc",
+                ])
+                .enable_cxx_namespaces()
+                .formatter(crate::vendored_bindgen::Formatter::None)
+                .use_function_pointer_marker(marker)
+                .generate()
+                .expect("bindgen cannot parse the test header")
+                .to_string();
+            let mut module: syn::ItemMod =
+                syn::parse_str(&format!("mod bindgen {{ {rs} }}")).unwrap();
+            read_and_strip_function_signatures(&mut module, true);
+            quote::ToTokens::to_token_stream(&module)
+                .to_string()
+                .split_whitespace()
+                .join(" ")
+        };
+        for marker in [false, true] {
+            let text = generate(marker);
+            assert!(text.contains("pub m : u32 ,"), "{text}");
+            assert!(
+                text.contains("pub members : root :: __BindgenOpaqueArray < [u32 ; 2usize] > ,"),
+                "{text}"
+            );
+        }
+    }
+
     #[test]
     fn data_member_pointer_storage_is_unchanged() {
         const STORAGE: &str = "
