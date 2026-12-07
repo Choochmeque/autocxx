@@ -263,7 +263,7 @@ impl Directive for Generate {
             Allowlist::Specific(items) if !self.0 => Box::new(
                 items
                     .iter()
-                    .flat_map(|i| match i {
+                    .filter_map(|i| match i {
                         AllowlistEntry::Item(s) => Some(s),
                         _ => None,
                     })
@@ -301,7 +301,7 @@ impl Directive for GenerateNs {
             Allowlist::Specific(items) => Box::new(
                 items
                     .iter()
-                    .flat_map(|i| match i {
+                    .filter_map(|i| match i {
                         AllowlistEntry::Namespace(s) => Some(s),
                         _ => None,
                     })
