@@ -844,6 +844,133 @@ declaration says, and with it who frees the closure:
 | `scope` | C++ promises | the closure | freed by |
 |---|---|---|---|
 | `call` | every call happens before the function returns, on the thread which called it | `impl Fn(A...) -> R`, borrowed for the call: it may borrow in turn and need not be `Send`, `Sync` or `'static` | nobody: nothing is allocated |
+| `notified` | calls come from any thread until C++ calls the destroy function the directive names, exactly once; none starts after that, and C++ does not call it while a call is entering | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | C++, through the destroy function |
+| `forever` | calls come from any thread for the rest of the program | `impl Fn(A...) -> R + Send + Sync + 'static`, moved to the heap | nobody: it is leaked |
+
+Under `notified` a call already running may make C++ call the destroy
+function, as a callback removing itself does; the closure and what it
+captured live until that call returns. The destroy function is always named,
+as `destroy = "free"`, and takes the context alone, as a `void*` or `const
+void*`, returning nothing.
+
+Under `forever` the closure is never freed, which suits a callback
+installed once for the life of the program:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+struct Logger {
+    void (*log)(int32_t, void*);
+    void* user;
+};
+inline Logger& logger() {
+    static Logger l = {nullptr, nullptr};
+    return l;
+}
+inline void set_logger(void (*log)(int32_t, void*), void* user) {
+    logger() = Logger{log, user};
+}
+inline void work(int32_t n) {
+    for (int32_t i = 0; i < n; ++i) {
+        logger().log(i, logger().user);
+    }
+}
+",
+{
+use autocxx::prelude::*;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("set_logger")
+    generate!("work")
+    callback!("set_logger", scope = forever)
+}
+
+static LOGGED: AtomicI32 = AtomicI32::new(0);
+
+fn main() {
+    let prefix = String::from("step");
+    ffi::set_logger(move |i| {
+        assert_eq!(prefix, "step");
+        LOGGED.fetch_add(i, Ordering::SeqCst);
+    });
+    ffi::work(4);
+    assert_eq!(LOGGED.load(Ordering::SeqCst), 6);
+}
+}
+)
+```
+
+A closure C++ keeps is handed over before the call and never taken back,
+even where the call throws: C++ may have kept it before throwing, or freed
+it already. It is leaked unless C++ frees it.
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+namespace bus {
+struct Handler {
+    void (*on_message)(int32_t, void*);
+    void* user;
+    void (*free_user)(void*);
+};
+inline Handler& current() {
+    static Handler h = {nullptr, nullptr, nullptr};
+    return h;
+}
+inline void unsubscribe() {
+    Handler old = current();
+    current() = Handler{nullptr, nullptr, nullptr};
+    if (old.free_user) {
+        old.free_user(old.user);
+    }
+}
+inline void subscribe(void (*on_message)(int32_t, void*), void* user, void (*free_user)(void*)) {
+    unsubscribe();
+    current() = Handler{on_message, user, free_user};
+}
+inline void publish(int32_t message) {
+    Handler h = current();
+    if (h.on_message) {
+        h.on_message(message, h.user);
+    }
+}
+}
+",
+{
+use autocxx::prelude::*;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("bus::subscribe")
+    generate!("bus::unsubscribe")
+    generate!("bus::publish")
+    callback!("bus::subscribe", scope = notified, destroy = "free_user")
+}
+
+fn main() {
+    let received = Arc::new(AtomicI32::new(0));
+    let sum = received.clone();
+    ffi::bus::subscribe(move |message| {
+        sum.fetch_add(message, Ordering::SeqCst);
+    });
+    ffi::bus::publish(2);
+    ffi::bus::publish(3);
+    // C++ calls the destroy function, which drops the closure and `sum`.
+    ffi::bus::unsubscribe();
+    assert_eq!(received.load(Ordering::SeqCst), 5);
+    assert_eq!(Arc::strong_count(&received), 1);
+}
+}
+)
+```
 
 Whatever the scope, the directive also asserts that C++ hands the context
 back unchanged and only to this callback, and that no C++ exception and no
@@ -860,7 +987,8 @@ policy makes any call, and a closure returning a raw pointer makes it
 `unsafe`, as it does for every kind of callback.
 
 `callback` and `context` name the two parameters where the short form above
-cannot tell them apart: by the names C++ gives them, or by position as
+cannot tell them apart, and `destroy` names the destroy function, which the
+short form does not count: by the names C++ gives them, or by position as
 `"#0"`, counting the declared parameters from zero without the object a
 method is called on. `context_arg = n` says which of the callback's own
 parameters is the context, where it takes several `void*`:
@@ -874,8 +1002,10 @@ These are build errors, each naming the function:
 * a context which is not a `void*` or `const void*`, such as a typed pointer,
   or a context held in a struct. A small C++ adapter taking a `void*` and
   forwarding to the typed function gives the directive one to name;
-* two function pointer parameters which both take a `void*`, which may share
-  the context;
+* two function pointer parameters which both take a `void*`, other than the
+  destroy function, which may share the context;
+* a destroy function which is not a function pointer taking the context alone
+  and returning nothing;
 * a short form where the function has more than one function pointer taking
   a `void*`, or more than one `void*`;
 * a directive whose name matches nothing, more than one function, or a

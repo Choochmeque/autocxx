@@ -1230,7 +1230,9 @@ macro_rules! returns_borrow_from {
 ///
 /// The syntax is:
 /// `callback!("ns::each", scope = call)`, or with the parameters named,
-/// `callback!("ns::each", scope = call, callback = "visit", context = "user")`.
+/// `callback!("ns::each", scope = call, callback = "visit", context = "user")`;
+/// and for a callback C++ keeps until it calls a destroy function,
+/// `callback!("ns::subscribe", scope = notified, destroy = "free")`.
 ///
 /// C++ callbacks commonly come as a function pointer and a `void*` which the
 /// function hands back to it on every call:
@@ -1265,6 +1267,23 @@ macro_rules! returns_borrow_from {
 ///   The closure is borrowed for the call, so it may borrow in turn and need
 ///   not be `Send`, `Sync` or `'static`: it is an `impl Fn(..)`. Nothing is
 ///   allocated and nothing needs freeing.
+/// * `scope = notified`: C++ keeps the callback, calls it from any thread,
+///   and frees the context by calling the destroy function the directive
+///   names, as `destroy = "free"`, exactly once; after that it never enters
+///   the callback, and it does not call the destroy function while a call of
+///   the callback is entering. A call already running may make C++ destroy
+///   the context, as a callback removing itself does: the closure lives until
+///   that call returns. The closure is an `impl Fn(..) + Send + Sync +
+///   'static`, moved to the heap and freed by the destroy function. The
+///   destroy function takes the context alone, as a `void*` or `const
+///   void*`, and returns nothing.
+/// * `scope = forever`: C++ keeps the callback for the rest of the program and
+///   calls it from any thread. The closure is an `impl Fn(..) + Send + Sync +
+///   'static`, moved to the heap and never freed.
+///
+/// A scope which hands the closure to C++ hands it over before the call, and
+/// Rust never takes it back, even where the call throws: C++ may have kept it
+/// before throwing. Such a closure is leaked unless C++ frees it.
 ///
 /// Every scope also promises that C++ hands the context back unchanged and
 /// only to this callback, and that no C++ exception and no `longjmp` passes
@@ -1290,13 +1309,15 @@ macro_rules! returns_borrow_from {
 /// overloads, and the directive applies to each of them: an overload it
 /// does not fit is a build error rather than left as it was.
 ///
-/// `callback` and `context` name the function pointer parameter and the
-/// `void*` or `const void*` parameter, as C++ names them or by position as
+/// `callback`, `context` and `destroy` name the function pointer parameter,
+/// the `void*` or `const void*` parameter and the destroy function, as C++
+/// names them or by position as
 /// `"#0"`, `"#1"` and so on, counting the declared parameters from zero and
 /// not counting the object a method is called on. Both may be left out
 /// where the function has exactly one function pointer parameter taking
-/// exactly one `void*`, and exactly one `void*` parameter of its own; the
-/// directive then asserts that those two belong together. Where the
+/// exactly one `void*`, and exactly one `void*` parameter of its own, not
+/// counting the destroy function; the directive then asserts that those two
+/// belong together. The destroy function is always named. Where the
 /// callback takes several `void*` parameters, `context_arg = n` says which
 /// of them is the context, counting the callback's parameters from zero.
 ///
@@ -1307,7 +1328,10 @@ macro_rules! returns_borrow_from {
 /// * a context which is not a `void*` or `const void*`, such as a typed
 ///   pointer, or a context held in a struct;
 /// * several callbacks which may share one context, which is a second
-///   function pointer parameter taking a `void*`;
+///   function pointer parameter taking a `void*` other than the destroy
+///   function;
+/// * a destroy function which is not a function pointer taking the context
+///   alone and returning nothing;
 /// * a name matching nothing, matching more than one function, or matching a
 ///   function which autocxx did not bind or which nothing generates.
 ///
