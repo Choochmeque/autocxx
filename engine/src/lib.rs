@@ -2537,3 +2537,129 @@ mod preprocess_tests {
         assert!(!dir.path().join("out.h").exists());
     }
 }
+
+#[cfg(test)]
+mod diagnostic_output_tests {
+    use super::{
+        write_diagnostic_output, DiagnosticOutputError, IncludeCppEngine, AUTOCXX_PREPROCESS,
+    };
+    use std::error::Error as _;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    const NO_CLANG: &str = "autocxx-test-no-such-clang";
+
+    fn engine() -> IncludeCppEngine {
+        let mac: syn::Macro = syn::parse_quote! {
+            autocxx::include_cpp! { generate!("A") }
+        };
+        IncludeCppEngine::new_from_syn(mac, Rc::new(String::new())).expect("the block parses")
+    }
+
+    /// The names of the entries in `dir`.
+    fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir)
+            .expect("the temporary directory can be listed")
+            .map(|entry| entry.expect("the entry can be read").file_name())
+            .collect()
+    }
+
+    #[test]
+    fn preprocessed_header_reports_a_clang_which_cannot_run() {
+        let err = engine()
+            .preprocessed_header(NO_CLANG, "", &[], &[])
+            .expect_err("the program does not exist");
+        assert!(err.to_string().contains(NO_CLANG), "{err}");
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn failed_repro_case_leaves_an_existing_file_alone() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("repro.json");
+        std::fs::write(&path, b"an earlier reproduction").expect("the file can be written");
+        let engine = engine();
+        let err = write_diagnostic_output(super::AUTOCXX_REPRO_CASE, path.clone(), || {
+            engine.repro_case(NO_CLANG, "", &[], &[])
+        })
+        .expect_err("the program does not exist");
+        assert!(
+            matches!(err, DiagnosticOutputError::Produce { .. }),
+            "{err:?}"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("the file is still there"),
+            b"an earlier reproduction"
+        );
+        assert_eq!(entries(dir.path()), ["repro.json"]);
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn failed_repro_case_creates_no_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let engine = engine();
+        let err = write_diagnostic_output(
+            super::AUTOCXX_REPRO_CASE,
+            dir.path().join("repro.json"),
+            || engine.repro_case(NO_CLANG, "", &[], &[]),
+        )
+        .expect_err("the program does not exist");
+        assert!(
+            matches!(err, DiagnosticOutputError::Produce { .. }),
+            "{err:?}"
+        );
+        assert!(entries(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn output_replaces_the_file_once_complete() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("pre.h");
+        std::fs::write(&path, b"old").expect("the file can be written");
+        let written =
+            write_diagnostic_output(AUTOCXX_PREPROCESS, path.clone(), || Ok(b"new".to_vec()));
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(std::fs::read(&path).expect("the file is there"), b"new");
+        assert_eq!(entries(dir.path()), ["pre.h"]);
+    }
+
+    #[test]
+    fn unwritable_output_is_reported_as_a_write() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("missing").join("pre.h");
+        let err = write_diagnostic_output(AUTOCXX_PREPROCESS, path.clone(), || Ok(b"new".to_vec()))
+            .expect_err("the directory does not exist");
+        assert!(
+            matches!(err, DiagnosticOutputError::Write { .. }),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.starts_with(&format!(
+                "could not write {}, the file AUTOCXX_PREPROCESS names: ",
+                path.display()
+            )),
+            "{message}"
+        );
+        assert!(err.source().is_some());
+    }
+
+    #[test]
+    fn failure_to_produce_is_reported_as_such() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("pre.h");
+        let err = write_diagnostic_output(AUTOCXX_PREPROCESS, path.clone(), || {
+            Err(std::io::Error::other("clang failed"))
+        })
+        .expect_err("nothing was produced");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "could not produce the contents of {}, the file AUTOCXX_PREPROCESS names: clang failed",
+                path.display()
+            )
+        );
+        assert!(err.source().is_some());
+    }
+}
