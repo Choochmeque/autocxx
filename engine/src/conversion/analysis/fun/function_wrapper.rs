@@ -798,6 +798,23 @@ impl TypeConversionPolicy {
         )
     }
 
+    /// The class this conversion passes or returns by value, which C++
+    /// destroys in the code making the call.
+    pub(crate) fn value_held(&self) -> Option<&Type> {
+        match self {
+            Self::Whole {
+                ty,
+                cpp:
+                    WholeCppConversion::FromReturnValueToPlacementPtr
+                    | WholeCppConversion::FromValueToUniquePtr { .. }
+                    | WholeCppConversion::FromPtrToValue
+                    | WholeCppConversion::FromUniquePtrToValue,
+                ..
+            } => Some(ty),
+            _ => None,
+        }
+    }
+
     pub(crate) fn populate_return_value(&self) -> bool {
         !matches!(
             self,

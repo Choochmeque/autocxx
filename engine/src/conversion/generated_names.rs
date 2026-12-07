@@ -145,11 +145,47 @@ pub(crate) fn concrete_type_is_hashed_for_length(cpp_definition: &str) -> bool {
 }
 
 fn readable_concrete_type(cpp_definition: &str) -> String {
+    let spelled = spell_references(cpp_definition);
+    // A name ending this way is one no instantiation without a reference
+    // among its arguments is given, whatever its arguments are called, so
+    // theirs stay what they were in any order.
+    let suffix = if spelled == cpp_definition {
+        "AutocxxConcrete"
+    } else {
+        "AutocxxConcreteRef"
+    };
     let ident = format!(
-        "{}_AutocxxConcrete",
-        cpp_definition.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
+        "{}_{suffix}",
+        spelled.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '_'), "_")
     );
     ident.split('_').filter(|s| !s.is_empty()).join("_")
+}
+
+/// `cpp_definition` with each `&` and `&&` among template arguments written
+/// as `_ref_` and `_rref_`, so that two instantiations over references are not
+/// named alike. Those in a function type's parameters are left as they are,
+/// which keeps the names of function value types.
+fn spell_references(cpp_definition: &str) -> String {
+    let mut spelled = String::with_capacity(cpp_definition.len());
+    let mut depth = 0usize;
+    let mut chars = cpp_definition.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 => {
+                if chars.next_if_eq(&'&').is_some() {
+                    spelled.push_str("_rref_");
+                } else {
+                    spelled.push_str("_ref_");
+                }
+                continue;
+            }
+            _ => {}
+        }
+        spelled.push(c);
+    }
+    spelled
 }
 
 /// `AutocxxConcrete<count>`: a written concrete type whose
@@ -358,6 +394,35 @@ mod tests {
         assert_eq!(
             join_without_double_underscores(["As", "Base", ""]),
             "As_Base"
+        );
+    }
+
+    #[test]
+    fn references_among_template_arguments_are_named() {
+        assert_eq!(
+            concrete_type("std::pair<rp::A, rp::B>"),
+            "std_pair_rp_A_rp_B_AutocxxConcrete"
+        );
+        assert_eq!(
+            concrete_type("std::pair<rp::A&, const rp::B&>"),
+            "std_pair_rp_A_ref_const_rp_B_ref_AutocxxConcreteRef"
+        );
+        assert_eq!(
+            concrete_type("std::pair<rp::A&&, rp::B&&>"),
+            "std_pair_rp_A_rref_rp_B_rref_AutocxxConcreteRef"
+        );
+        // A class called `A_ref` keeps the name it always had.
+        assert_eq!(
+            concrete_type("std::pair<A_ref, A_ref>"),
+            "std_pair_A_ref_A_ref_AutocxxConcrete"
+        );
+        assert_ne!(
+            concrete_type("std::pair<A&, A&>"),
+            concrete_type("std::pair<A_ref, A_ref>")
+        );
+        assert_eq!(
+            concrete_type("std::function<void(const std::string&)>"),
+            "std_function_void_const_std_string_AutocxxConcrete"
         );
     }
 

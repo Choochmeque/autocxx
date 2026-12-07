@@ -18,8 +18,12 @@ of `decltype` - and end before the parameter's name, or before the bracket
 closing them where it has none. Reading the declaration's tokens for an `=`
 does not do: `decltype((1 > 0), x)` closes no template bracket.
 
-A default argument C++ gives only on a later redeclaration is not reported:
-bindgen generates the function from its first declaration, which has none.
+C++ adds the default arguments of each redeclaration to those before it,
+so `void f(int); void f(int = 3);` and a member function whose out-of-line
+definition gives the default have one too, though bindgen generates the
+function from its first declaration. The count is over every declaration
+of the function the translation unit has, matched by USR and found in one
+pass over its namespaces and classes on first use.
 
 Purely additive: no generated code changes.
 
@@ -43,7 +47,7 @@ Purely additive: no generated code changes.
      ///
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
-@@ -6752,6 +6752,12 @@ impl CodeGenerator for Function {
+@@ -6853,6 +6853,12 @@ impl CodeGenerator for Function {
                  cb.denote_volatile_member(discovered_id);
              });
          }
@@ -56,20 +60,110 @@ Purely additive: no generated code changes.
          let ref_qualifier = self.ref_qualifier();
          if ref_qualifier != RefQualifier::None {
              ctx.options().for_each_callback(|cb| {
+--- a/ir/context.rs
++++ b/ir/context.rs
+@@ -421,6 +421,10 @@ pub(crate) struct BindgenContext {
+     /// found on first use. See `NamespaceScopeFacts`.
+     namespace_scope_facts: Option<NamespaceScopeFacts>,
+ 
++    /// Which parameters of each function, by its USR, have a default
++    /// argument in some declaration of it, found on first use.
++    redeclared_default_arguments: Option<HashMap<String, Vec<bool>>>,
++
+     /// The translation unit for macro fallback parsing.
+     fallback_tu: Option<clang::FallbackTranslationUnit>,
+ 
+@@ -658,6 +662,7 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             in_codegen: false,
+             translation_unit,
+             namespace_scope_facts: None,
++            redeclared_default_arguments: None,
+             fallback_tu: None,
+             target_info,
+             options,
+@@ -2633,6 +2638,51 @@ If you encounter an error missing from this list, please file an issue or a PR!"
+             .expect("filled in just above")
+     }
+ 
++    /// Which parameters of the function `usr` names have a default argument
++    /// in some declaration of it the translation unit has.
++    pub(crate) fn redeclared_default_arguments(
++        &mut self,
++        usr: &str,
++    ) -> Option<&Vec<bool>> {
++        use clang_sys::*;
++
++        if self.redeclared_default_arguments.is_none() {
++            let mut found: HashMap<String, Vec<bool>> = HashMap::default();
++            self.translation_unit.cursor().visit(|cursor| match cursor.kind() {
++                CXCursor_FunctionDecl |
++                CXCursor_CXXMethod |
++                CXCursor_Constructor |
++                CXCursor_ConversionFunction => {
++                    if let Some(usr) = cursor.usr() {
++                        let defaults =
++                            crate::ir::function::default_arguments(&cursor);
++                        let known = found.entry(usr).or_default();
++                        known.resize(known.len().max(defaults.len()), false);
++                        for (known, default) in known.iter_mut().zip(defaults) {
++                            *known |= default;
++                        }
++                    }
++                    CXChildVisit_Continue
++                }
++                CXCursor_Namespace |
++                CXCursor_LinkageSpec |
++                CXCursor_StructDecl |
++                CXCursor_ClassDecl |
++                CXCursor_UnionDecl |
++                CXCursor_ClassTemplate |
++                CXCursor_ClassTemplatePartialSpecialization => {
++                    CXChildVisit_Recurse
++                }
++                _ => CXChildVisit_Continue,
++            });
++            self.redeclared_default_arguments = Some(found);
++        }
++        self.redeclared_default_arguments
++            .as_ref()
++            .expect("filled in just above")
++            .get(usr)
++    }
++
+     /// Initialize fallback translation unit if it does not exist and
+     /// then return a mutable reference to the fallback translation unit.
+     pub(crate) fn try_ensure_fallback_translation_unit(
 --- a/ir/function.rs
 +++ b/ir/function.rs
-@@ -191,6 +191,42 @@ fn exception_specification(
+@@ -191,6 +191,59 @@ fn exception_specification(
      }
  }
  
 +/// How many of a function's parameters, counting back from the last, have a
-+/// default argument.
-+fn defaulted_parameters(cursor: &clang::Cursor) -> usize {
-+    cursor.args().map_or(0, |args| {
-+        args.iter()
-+            .rev()
-+            .take_while(|parameter| has_default_argument(parameter))
-+            .count()
++/// default argument in any declaration of it the translation unit has: C++
++/// adds those of each redeclaration to the ones before.
++fn defaulted_parameters(
++    cursor: &clang::Cursor,
++    ctx: &mut BindgenContext,
++) -> usize {
++    let own = default_arguments(cursor);
++    let any: Vec<bool> = match cursor
++        .usr()
++        .and_then(|usr| ctx.redeclared_default_arguments(&usr))
++    {
++        Some(all) if all.len() == own.len() => {
++            all.iter().zip(&own).map(|(all, own)| *all || *own).collect()
++        }
++        _ => own,
++    };
++    any.iter().rev().take_while(|default| **default).count()
++}
++
++/// Which of a function declaration's parameters have a default argument in
++/// it, in order.
++pub(crate) fn default_arguments(cursor: &clang::Cursor) -> Vec<bool> {
++    cursor.args().map_or(Vec::new(), |args| {
++        args.iter().map(has_default_argument).collect()
 +    })
 +}
 +
@@ -101,7 +195,7 @@ Purely additive: no generated code changes.
  /// Whether a method's first parameter is a C++23 explicit object parameter.
  ///
  /// libclang has no query for it, so the declaration is read: an explicit
-@@ -453,6 +489,8 @@ pub(crate) struct AutocxxFuncInfo {
+@@ -453,6 +506,8 @@ pub(crate) struct AutocxxFuncInfo {
      explicit_object: bool,
      /// Whether the member function is declared `volatile`.
      volatile: bool,
@@ -110,7 +204,7 @@ Purely additive: no generated code changes.
  }
  
  impl AutocxxFuncInfo {
-@@ -465,6 +503,7 @@ impl AutocxxFuncInfo {
+@@ -465,6 +520,7 @@ impl AutocxxFuncInfo {
          exception_specifications: ExceptionSpecifications,
          explicit_object: bool,
          volatile: bool,
@@ -118,7 +212,7 @@ Purely additive: no generated code changes.
      ) -> Self {
          Self {
              special_member,
-@@ -475,6 +514,7 @@ impl AutocxxFuncInfo {
+@@ -475,6 +531,7 @@ impl AutocxxFuncInfo {
              exception_specifications,
              explicit_object,
              volatile,
@@ -126,7 +220,7 @@ Purely additive: no generated code changes.
          }
      }
  
-@@ -517,6 +557,11 @@ impl AutocxxFuncInfo {
+@@ -517,6 +574,11 @@ impl AutocxxFuncInfo {
      pub fn is_volatile(&self) -> bool {
          self.volatile
      }
@@ -138,7 +232,7 @@ Purely additive: no generated code changes.
  }
  
  /// A deprecation marker on a C++ declaration, and what it was written with.
-@@ -696,6 +741,11 @@ impl Function {
+@@ -696,6 +758,11 @@ impl Function {
      pub fn is_volatile(&self) -> bool {
          self.autocxx.is_volatile()
      }
@@ -150,11 +244,11 @@ Purely additive: no generated code changes.
  }
  
  impl DotAttributes for Function {
-@@ -1455,6 +1505,7 @@ impl ClangSubItemParser for Function {
+@@ -1455,6 +1522,7 @@ impl ClangSubItemParser for Function {
                  has_explicit_object_parameter(&cursor),
              (cursor.kind() == CXCursor_CXXMethod || is_conversion_function) &&
                  cursor.method_is_volatile(),
-+            defaulted_parameters(&cursor),
++            defaulted_parameters(&cursor, context),
          );
  
          let function = Self::new(
