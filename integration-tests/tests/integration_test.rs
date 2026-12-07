@@ -13887,7 +13887,7 @@ fn test_map_index_mut_int_value_seen_by_cpp() {
         },
         || {
             vec![make_string_finder(vec![
-                "# [doc (alias = \"get_mut\")] pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < & 'a mut autocxx :: c_int >"
+                "# [doc (alias = \"get_mut\")] pub fn index_mut (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < & mut autocxx :: c_int >"
                     .to_string(),
                 "pub fn get (& self , key : & autocxx :: c_int) -> :: core :: option :: Option < & autocxx :: c_int >"
                     .to_string(),
@@ -13912,7 +13912,7 @@ fn test_map_index_mut_bool_key_double_value() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & bool) -> :: core :: option :: Option < & 'a mut f64 >"
+                "pub fn index_mut (self : :: core :: pin :: Pin < & mut Self > , key : & bool) -> :: core :: option :: Option < & mut f64 >"
                     .to_string(),
             ])]
         },
@@ -13936,7 +13936,7 @@ fn test_map_index_mut_string_value() {
         },
         || {
             vec![make_string_finder(vec![
-                "# [doc (alias = \"get_mut\")] pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < :: core :: pin :: Pin < & 'a mut cxx :: CxxString > >"
+                "# [doc (alias = \"get_mut\")] pub fn index_mut (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < :: core :: pin :: Pin < & mut cxx :: CxxString > >"
                     .to_string(),
             ])]
         },
@@ -17539,7 +17539,7 @@ fn test_unordered_map_index_mut_int_value_seen_by_cpp() {
         },
         || {
             vec![make_string_finder(vec![
-                "# [doc (alias = \"get_mut\")] pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < & 'a mut autocxx :: c_int >"
+                "# [doc (alias = \"get_mut\")] pub fn index_mut (self : :: core :: pin :: Pin < & mut Self > , key : & autocxx :: c_int) -> :: core :: option :: Option < & mut autocxx :: c_int >"
                     .to_string(),
                 "One `std::unordered_map::find`.".to_string(),
             ])]
@@ -17582,7 +17582,7 @@ fn test_unordered_map_index_mut_string_value() {
         },
         || {
             vec![make_string_finder(vec![
-                "pub fn index_mut < 'a > (self : :: core :: pin :: Pin < & 'a mut Self > , key : & bool) -> :: core :: option :: Option < :: core :: pin :: Pin < & 'a mut cxx :: CxxString > >"
+                "pub fn index_mut (self : :: core :: pin :: Pin < & mut Self > , key : & bool) -> :: core :: option :: Option < :: core :: pin :: Pin < & mut cxx :: CxxString > >"
                     .to_string(),
             ])]
         },
@@ -23336,7 +23336,7 @@ fn test_overloads_beside_consteval_are_called_by_name_forced() {
 /// The stub left for a constructor which `other` makes ambiguous through its
 /// default arguments, under `name`.
 fn default_argument_constructor_stub(name: &str, other: &str) -> String {
-    format!("{other} can be called with every argument written out.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+    format!("{other} can be called with every argument written out.\"] const fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
 }
 
 /// The reason's naming of the overload whose default arguments tie with it.
@@ -25488,7 +25488,7 @@ fn value_or_reference_header(body: &str) -> String {
 
 /// The stub left for a constructor C++ cannot select, under `name`.
 fn ambiguous_constructor_stub(name: &str) -> String {
-    format!("Bind a C++ function of your own which constructs the object the way you want.\"] fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
+    format!("Bind a C++ function of your own which constructs the object the way you want.\"] const fn {name} (_uhoh : autocxx :: BindingGenerationFailure)")
 }
 
 /// The stub left for a method whose wrapper's call C++ cannot resolve.
@@ -78260,11 +78260,11 @@ fn test_returns_borrow_from_self_through_a_wrapper() {
                     -> Pin<&'a mut Wrapped>
             },
             quote! {
-                pub fn set<'a>(
-                    self: ::core::pin::Pin<&'a mut output::rbf_ns::Wrapped>,
+                pub fn set(
+                    self: ::core::pin::Pin<&mut output::rbf_ns::Wrapped>,
                     key: &u32,
                     value: &u32
-                ) -> ::core::pin::Pin<&'a mut output::rbf_ns::Wrapped>
+                ) -> ::core::pin::Pin<&mut output::rbf_ns::Wrapped>
             },
         ])),
         None,
