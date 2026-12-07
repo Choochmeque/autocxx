@@ -90091,3 +90091,387 @@ fn test_value_pair_name_kept_beside_a_reference_pair_in_either_order() {
         );
     }
 }
+
+/// The C++ side of the `callback!` tests: callbacks taking a context.
+const CALLBACK_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    namespace cb {
+    inline void repeat(int32_t times, void (*visit)(int32_t, void*), void* user) {
+        for (int32_t i = 0; i < times; ++i) {
+            visit(i, user);
+        }
+    }
+    // The context first in the callback, and before the callback here.
+    inline int32_t first(void* user, int32_t (*f)(void*, int32_t), int32_t v) {
+        return f(user, v) + f(user, v);
+    }
+    // The context between the callback's other parameters.
+    inline int32_t middle(int32_t (*f)(int32_t, const void*, int32_t), const void* user) {
+        return f(1, user, 2);
+    }
+    // Two void* in the callback: the second is the context.
+    inline void* pick(void* item, void (*f)(void* item, void* user), void* user) {
+        f(item, user);
+        return item;
+    }
+    // The same callback type with the context first: a trampoline of its own.
+    inline void* pick_first(void* item, void (*f)(void* user, void* item), void* user) {
+        f(user, item);
+        return item;
+    }
+    // A callback returning a value C++ uses.
+    inline int32_t sum(int32_t n, int32_t (*f)(int32_t, void*), void* user) {
+        int32_t total = 0;
+        for (int32_t i = 0; i < n; ++i) {
+            total += f(i, user);
+        }
+        return total;
+    }
+    // A callback returning a pointer C++ goes on to use.
+    inline int32_t read(const int32_t* (*f)(void*), void* user) {
+        return *f(user);
+    }
+    // Overloads, every one of which fits.
+    inline int32_t twice(void (*f)(void*), void* user) { f(user); f(user); return 2; }
+    inline int32_t twice(void (*f)(void*), void* user, int32_t extra) {
+        f(user);
+        f(user);
+        return 2 + extra;
+    }
+    // Throws after the callback has returned.
+    inline void then_throw(void (*f)(void*), void* user) {
+        f(user);
+        throw std::runtime_error(\"after\");
+    }
+    class Counter {
+    public:
+        Counter() : n(3) {}
+        int32_t each(void (*f)(int32_t, void*), void* user) const {
+            for (int32_t i = 0; i < n; ++i) {
+                f(i, user);
+            }
+            return n;
+        }
+        static void once(void (*f)(void*), void* user) { f(user); }
+        int32_t n;
+    };
+    class Built {
+    public:
+        Built(void (*f)(int32_t, void*), void* user) : n(5) { f(n, user); }
+        int32_t n;
+    };
+    struct Item {
+        int32_t v;
+    };
+    inline void items(void (*f)(const Item&, void*), void* user) {
+        Item a{1};
+        Item b{2};
+        f(a, user);
+        f(b, user);
+    }
+    }
+"};
+
+/// A closure capturing state, passed for a callback and its context, which
+/// every call of happens before the function returns. The closure borrows a
+/// local, and each closure type gets a trampoline of its own.
+#[test]
+fn test_callback_scope_call() {
+    let rs = quote! {
+        let total = ::std::cell::Cell::new(0);
+        ffi::cb::repeat(4, |i| total.set(total.get() + i));
+        assert_eq!(total.get(), 6);
+        let mut seen = ::std::vec::Vec::new();
+        {
+            let seen_cell = ::std::cell::RefCell::new(&mut seen);
+            ffi::cb::repeat(3, |i| seen_cell.borrow_mut().push(i));
+        }
+        assert_eq!(seen, [0, 1, 2]);
+        let offset = 10;
+        assert_eq!(ffi::cb::first(|v| v + offset, 1), 22);
+        assert_eq!(ffi::cb::middle(|a, b| a * 10 + b + offset), 22);
+        let item = 7u8;
+        let picked = ::std::cell::Cell::new(::core::ptr::null_mut());
+        let returned = unsafe {
+            ffi::cb::pick(
+                (&item as *const u8).cast_mut().cast(),
+                |it| picked.set(it),
+            )
+        };
+        assert_eq!(picked.get(), returned);
+        let picked_first = ::std::cell::Cell::new(::core::ptr::null_mut());
+        let returned_first = unsafe {
+            ffi::cb::pick_first(
+                (&item as *const u8).cast_mut().cast(),
+                |it| picked_first.set(it),
+            )
+        };
+        assert_eq!(picked_first.get(), returned_first);
+        let scale = 3;
+        assert_eq!(ffi::cb::sum(4, |i| i * scale), 18);
+        let calls = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::cb::twice(|| calls.set(calls.get() + 1)), 2);
+        assert_eq!(ffi::cb::twice1(|| calls.set(calls.get() + 1), 5), 7);
+        assert_eq!(calls.get(), 4);
+        let counter = ffi::cb::Counter::new().within_unique_ptr();
+        let visited = ::std::cell::Cell::new(0);
+        assert_eq!(counter.each(|i| visited.set(visited.get() + i + 1)), 3);
+        assert_eq!(visited.get(), 6);
+        let once = ::std::cell::Cell::new(false);
+        ffi::cb::Counter::once(|| once.set(true));
+        assert!(once.get());
+        let got = ::std::cell::Cell::new(0);
+        let built = ffi::cb::Built::new(|v| got.set(v)).within_unique_ptr();
+        assert_eq!(got.get(), 5);
+        assert_eq!(built.n(), 5);
+        let item_total = ::std::cell::Cell::new(0);
+        ffi::cb::items(|item| item_total.set(item_total.get() + item.v));
+        assert_eq!(item_total.get(), 3);
+        // The raw entry point is unchanged.
+        unsafe extern "C" fn count(_: i32, user: *mut ::std::os::raw::c_void) {
+            unsafe { *user.cast::<i32>() += 1 };
+        }
+        let mut raw = 0i32;
+        unsafe { ffi::cb::repeat_fn(5, Some(count), (&mut raw as *mut i32).cast()) };
+        assert_eq!(raw, 5);
+    };
+    run_test_ex(
+        "",
+        CALLBACK_HDR,
+        rs,
+        quote! {
+            generate!("cb::repeat")
+            generate!("cb::first")
+            generate!("cb::middle")
+            generate!("cb::pick")
+            generate!("cb::pick_first")
+            generate!("cb::sum")
+            generate!("cb::twice")
+            generate!("cb::Counter")
+            generate!("cb::Built")
+            generate_pod!("cb::Item")
+            generate!("cb::items")
+            callback!("cb::repeat", scope = call)
+            callback!("cb::first", scope = call)
+            callback!("cb::middle", scope = call, callback = "f", context = "#1")
+            callback!("cb::pick", scope = call, callback = "f", context = "user", context_arg = 1)
+            callback!("cb::pick_first", scope = call, callback = "f", context = "user", context_arg = 0)
+            callback!("cb::sum", scope = call)
+            callback!("cb::twice", scope = call)
+            callback!("cb::Counter::each", scope = call)
+            callback!("cb::Counter::once", scope = call)
+            callback!("cb::Built::Built", scope = call)
+            callback!("cb::items", scope = call)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A closure returning a raw pointer makes the call `unsafe`, as passing C++
+/// a raw pointer does; one returning a plain value leaves it safe.
+#[test]
+fn test_callback_returning_a_pointer_is_unsafe() {
+    let rs = quote! {
+        let value = 42i32;
+        let read = unsafe { ffi::cb::read(|| &value as *const i32) };
+        assert_eq!(read, 42);
+    };
+    run_test_ex(
+        "",
+        CALLBACK_HDR,
+        rs,
+        quote! {
+            generate!("cb::read")
+            callback!("cb::read", scope = call)
+        },
+        None,
+        Some(make_string_finder(vec!["pub unsafe fn read".to_string()])),
+        None,
+    );
+}
+
+/// `throws!` composes with the directive: the closure is borrowed until the
+/// wrapper has caught what C++ threw after calling it.
+#[test]
+fn test_callback_with_throws() {
+    let rs = quote! {
+        let called = ::std::cell::Cell::new(false);
+        let result = ffi::cb::then_throw(|| called.set(true));
+        assert!(called.get());
+        assert!(result.is_err());
+    };
+    run_test_ex(
+        "",
+        CALLBACK_HDR,
+        rs,
+        quote! {
+            generate!("cb::then_throw")
+            throws!("cb::then_throw")
+            callback!("cb::then_throw", scope = call)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// The C++ side of the `callback!` refusals.
+const CALLBACK_REFUSED_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace cr {
+    inline void two_contexts(void (*f)(int32_t, void*), void* a, void* b) {}
+    inline void typed(void (*f)(int32_t*), int32_t* ctx) {}
+    inline void not_callback(int32_t v, void (*f)(void*), void* user) {}
+    inline void missing(void (*f)(void*), void* user) {}
+    inline void several(void (*f)(void*, void*), void* user) {}
+    inline void no_slot(void (*f)(int32_t, void*), void* user) {}
+    inline void shared(void (*f)(void*), void (*g)(void*), void* user) {}
+    inline void unfitting(void (*f)(void*), void* user) {}
+    inline void unfitting(int32_t v) {}
+    inline void blocked(void (*f)(void*), void* user) {}
+    inline void ungenerated(void (*f)(void*), void* user) {}
+    struct Left {
+        int32_t v;
+    };
+    inline void depends(const Left& left, void (*f)(void*), void* user) {}
+    class Locked {
+    public:
+        Locked(void (*f)(void*), void* user) { f(user); }
+        static void make() {}
+    private:
+        ~Locked() {}
+    };
+    }
+    namespace other {
+    inline void missing(void (*f)(void*), void* user) {}
+    }
+"};
+
+/// Each shape `callback!` does not cover is a build error naming the
+/// function and saying why.
+#[test]
+fn test_callback_refusals() {
+    for (directives, expected) in [
+        (
+            quote! {
+                generate!("cr::two_contexts")
+                callback!("cr::two_contexts", scope = call)
+            },
+            "this one has 2 void* parameters",
+        ),
+        (
+            quote! {
+                generate!("cr::typed")
+                callback!("cr::typed", scope = call, callback = "f", context = "ctx")
+            },
+            "names 'ctx' as the context, which autocxx passes as * mut i32",
+        ),
+        (
+            quote! {
+                generate!("cr::not_callback")
+                callback!("cr::not_callback", scope = call, callback = "v", context = "user")
+            },
+            "names 'v' as the callback",
+        ),
+        (
+            quote! {
+                generate!("cr::missing")
+                callback!("cr::missing", scope = call, callback = "g", context = "user")
+            },
+            "names 'g', which is none of its parameters",
+        ),
+        (
+            quote! {
+                generate!("cr::several")
+                callback!("cr::several", scope = call, callback = "f", context = "user")
+            },
+            "the callback takes several void* parameters",
+        ),
+        (
+            quote! {
+                generate!("cr::no_slot")
+                callback!("cr::no_slot", scope = call, callback = "f", context = "user", context_arg = 0)
+            },
+            "context_arg = 0 names no void* parameter of the callback",
+        ),
+        (
+            quote! {
+                generate!("cr::shared")
+                callback!("cr::shared", scope = call, callback = "f", context = "user")
+            },
+            "the function pointer parameter 'g' takes a void* too",
+        ),
+        (
+            quote! {
+                generate!("cr::unfitting")
+                callback!("cr::unfitting", scope = call)
+            },
+            "this one has 0 function pointer parameters taking a void*",
+        ),
+        (
+            quote! {
+                generate!("cr::blocked")
+                block_functions!("cr::blocked")
+                callback!("cr::blocked", scope = call)
+            },
+            "reaches cr::blocked, which autocxx did not bind",
+        ),
+        (
+            quote! {
+                generate!("cr::missing")
+                callback!("cr::ungenerated", scope = call)
+            },
+            "or names one no 'generate' directive brings in",
+        ),
+        (
+            quote! {
+                generate!("cr::depends")
+                block!("cr::Left")
+                callback!("cr::depends", scope = call)
+            },
+            "reaches cr::depends, which autocxx did not bind: Problem handling function argument left",
+        ),
+        (
+            quote! {
+                generate!("cr::Locked")
+                callback!("cr::Locked::Locked", scope = call)
+            },
+            "reaches cr::Locked::Locked, which is not in the bindings",
+        ),
+        (
+            quote! {
+                generate!("cr::missing")
+                callback!("cr::nowhere", scope = call)
+            },
+            "The 'callback' directive for 'cr::nowhere' matched no function",
+        ),
+        (
+            quote! {
+                generate!("cr::missing")
+                generate!("other::missing")
+                callback!("missing", scope = call)
+            },
+            "names more than one function: cr::missing, other::missing",
+        ),
+        (
+            quote! {
+                generate!("cr::missing")
+                callback!("cr::missing", scope = call)
+                callback!("missing", scope = call, callback = "f", context = "user")
+            },
+            "Two 'callback' directives reach cr::missing and say different things",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            CALLBACK_REFUSED_HDR,
+            quote! {},
+            directives,
+            None,
+            &[expected],
+        );
+    }
+}
