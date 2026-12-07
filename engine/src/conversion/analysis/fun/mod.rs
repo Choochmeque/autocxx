@@ -4519,9 +4519,10 @@ impl<'a> FnAnalyzer<'a> {
         // namespace so we might need to prepend some stuff to make it unique.
         let cxxbridge_name = self.get_cxx_bridge_name(
             match kind {
-                FnKind::Method { ref impl_for, .. } => Some(impl_for.get_final_item()),
+                FnKind::Method { ref impl_for, .. } | FnKind::TraitMethod { ref impl_for, .. } => {
+                    Some(impl_for.get_final_item())
+                }
                 FnKind::Function => None,
-                FnKind::TraitMethod { ref impl_for, .. } => Some(impl_for.get_final_item()),
             },
             &rust_name,
             ns,
@@ -8862,8 +8863,9 @@ impl Api<FnPhase> {
     pub(crate) fn name_for_allowlist(&self) -> QualifiedName {
         match &self {
             Self::Function { fun, analysis, .. } => match analysis.kind {
-                FnKind::Method { ref impl_for, .. } => impl_for.clone(),
-                FnKind::TraitMethod { ref impl_for, .. } => impl_for.clone(),
+                FnKind::Method { ref impl_for, .. } | FnKind::TraitMethod { ref impl_for, .. } => {
+                    impl_for.clone()
+                }
                 FnKind::Function => {
                     QualifiedName::new(self.name().get_namespace(), fun.ident.clone())
                 }

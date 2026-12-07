@@ -447,8 +447,9 @@ pub fn unqualified_array_element_type(ty: &Type) -> &Type {
 pub fn denotes_cpp_array(ty: &Type) -> bool {
     match ty {
         Type::Array(_) => true,
-        Type::Reference(TypeReference { elem, .. }) => denotes_cpp_array(elem),
-        Type::Ptr(TypePtr { elem, .. }) => denotes_cpp_array(elem),
+        Type::Reference(TypeReference { elem, .. }) | Type::Ptr(TypePtr { elem, .. }) => {
+            denotes_cpp_array(elem)
+        }
         Type::Path(typ) => {
             matches!(extract_pinned_mutable_reference_type(typ), Some(inner) if denotes_cpp_array(inner))
         }

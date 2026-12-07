@@ -679,10 +679,7 @@ impl StdContainer {
     pub(crate) const fn mutators(self) -> &'static [Mutator] {
         match self {
             Self::Set | Self::UnorderedSet => &[Mutator::TryInsert, Mutator::Erase, Mutator::Clear],
-            Self::Multiset | Self::UnorderedMultiset => {
-                &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
-            }
-            Self::Multimap | Self::UnorderedMultimap => {
+            Self::Multiset | Self::UnorderedMultiset | Self::Multimap | Self::UnorderedMultimap => {
                 &[Mutator::Insert, Mutator::Erase, Mutator::Clear]
             }
             Self::List | Self::Deque => &[
