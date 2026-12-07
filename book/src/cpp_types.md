@@ -566,7 +566,10 @@ An instantiation with `begin` and `end` can also be walked from Rust: see
 ### Naming an instantiation: `concrete!`
 
 autocxx names each instantiation it binds after its C++ spelling:
-`Tea<Tapioca>` is `ffi::Tea_Tapioca_AutocxxConcrete`. A
+`Tea<Tapioca>` is `ffi::Tea_Tapioca_AutocxxConcrete`. A reference among the
+arguments is written out and the name ends differently, so `std::pair<A&, B&>`
+is `ffi::std_pair_A_ref_B_ref_AutocxxConcreteRef` and no name an
+instantiation without one gets is taken. A
 [`concrete!`](https://docs.rs/autocxx/latest/autocxx/macro.concrete.html)
 directive gives one instantiation a name of your choosing:
 
@@ -895,8 +898,11 @@ aliases of the one type. See [Maps](maps.md).)
 A type autocxx binds its own way keeps that route however it is spelled:
 `std::vector<int, std::allocator<int>>` is a `CxxVector`. In a function's
 parameters and return type `std::basic_string<char>` is `std::string`, a
-`CxxString`, with or without its default arguments written out.
-`std::basic_string_view<char>` is refused rather than named a second way.
+`CxxString`, with or without its default arguments written out, and
+`std::basic_string_view<char>` is `std::string_view`. A field spelled
+`std::basic_string<char>` gets no accessor, and one spelled
+`std::basic_string_view<char>` also costs its class the constructors autocxx
+would otherwise generate.
 
 These are refused, with an error saying why:
 
@@ -1070,7 +1076,15 @@ Rust to own one[^inaccessible-destructor]: no `new`, no `make_unique`, no
 `CopyNew` or `MoveNew`. Its methods are still generated, so you can call them
 through a reference or pointer that C++ hands you, which is how such types are
 normally meant to be used. Asking for the constructor anyway gives a compile
-error naming the reason.
+error naming the reason. A function returning one by value, or taking one by
+value, is left out with a note saying so: C++ destroys such a value where the
+call is made, and the generated code may not. So is a Rust subclass's override
+of such a virtual method, which leaves a non-pure one to the superclass and
+refuses a `subclass!` whose superclass declares one pure virtual. A pair,
+standard container or map holding by value a class whose destructor is
+deleted is left out the same way where it is passed or returned by value; one
+whose destructor is only private may be destroyed by a container it befriends,
+so that is left to the C++ build.
 
 Many of the special members may be overloaded in C++. This generally means
 adding `const` or `volatile` qualifiers or extra arguments with defaults.

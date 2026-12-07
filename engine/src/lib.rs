@@ -1691,6 +1691,8 @@ mod function_signature_marker_tests {
         void q_const(Plain<void() const>);
         void q_rvalue(Plain<void() &&>);
         ::std::function<int(int)> returned();
+        using Int = int;
+        void through_typedef(::std::function<Int(Int)>);
         struct Holder { ::std::function<void()> f; };
         }
     ";
@@ -1737,7 +1739,7 @@ mod function_signature_marker_tests {
     #[test]
     fn opaque_instantiation_is_marked_with_its_signature() {
         let rs = generate(true);
-        let signature = "\"std::function\",\"\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int,arg2:__bindgen_marker_Reference<*constroot::fk::Item>,arg3:*mutroot::fk::Item)->f64>";
+        let signature = "\"std::function\",\"\",\"double(int,constfk::Item&,fk::Item*)\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int,arg2:__bindgen_marker_Reference<*constroot::fk::Item>,arg3:*mutroot::fk::Item)->f64>";
         let by_value = declaration(&rs, "by_value");
         assert!(
             by_value.contains(&format!("{MARKER}__bindgen_marker_Opaque<"))
@@ -1747,7 +1749,7 @@ mod function_signature_marker_tests {
         let declared_only = declaration(&rs, "declared_only");
         assert!(
             declared_only.contains(&format!(
-                "{MARKER}root::std::function,\"std::function\",\"\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int)->f32>"
+                "{MARKER}root::std::function,\"std::function\",\"\",\"float(int)\",unsafeextern\"C\"fn(arg1:::std::os::raw::c_int)->f32>"
             )),
             "{declared_only}"
         );
@@ -1776,7 +1778,7 @@ mod function_signature_marker_tests {
         let plain = declaration(&rs, "plain");
         assert!(
             plain.contains(&format!(
-                "{MARKER}root::fk::Plain,\"fk::Plain\",\"\",unsafeextern\"C\"fn("
+                "{MARKER}root::fk::Plain,\"fk::Plain\",\"\",\"void(int)\",unsafeextern\"C\"fn("
             )),
             "{plain}"
         );
@@ -1788,6 +1790,16 @@ mod function_signature_marker_tests {
         assert!(rs.contains(&format!("pubtypeHandler={MARKER}")), "{rs}");
         let decl = declaration(&rs, "via_alias_template");
         assert!(decl.contains("\"std::function\""), "{decl}");
+    }
+
+    #[test]
+    fn canonical_function_type_is_spelled_through_typedefs() {
+        let rs = generate(true);
+        let decl = declaration(&rs, "through_typedef");
+        assert!(
+            decl.contains("\"std::function\",\"\",\"int(int)\","),
+            "{decl}"
+        );
     }
 
     #[test]
@@ -1815,7 +1827,7 @@ mod function_signature_marker_tests {
         }
         // A member template has no namespace-scope name to give.
         assert!(
-            declaration(&rs, "inner").contains(",\"\",\"\",unsafeextern"),
+            declaration(&rs, "inner").contains(",\"\",\"\",\"void(int)\",unsafeextern"),
             "{rs}"
         );
     }
@@ -2150,6 +2162,11 @@ mod default_argument_tests {
         void two(int x = 1, int y = 2);
         void later(int);
         void later(int = 0);
+        void accumulated(int, int);
+        void accumulated(int, int = 1);
+        void accumulated(int = 0, int);
+        struct D { void out_of_line(int x); };
+        void D::out_of_line(int x = 4) { (void)x; }
         struct C {
             C(int x, int y = g());
             void m(int z = h());
@@ -2228,8 +2245,10 @@ mod default_argument_tests {
             ("two", 2),
             ("m", 1),
             ("new", 1),
-            // Generated from the first declaration, which has none.
-            ("later", 0),
+            // Counted over every declaration, as C++ adds them up.
+            ("later", 1),
+            ("accumulated", 2),
+            ("out_of_line", 1),
         ] {
             assert_eq!(
                 reported.get(function),

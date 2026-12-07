@@ -42,7 +42,7 @@ shared. Like the other markers it is a fake type for the caller to replace;
 off by default, so nothing changes unless asked.
 
 diff --git a/codegen/mod.rs b/codegen/mod.rs
-index 731c0d8..c6135a6 100644
+index fb8ef5e..39a2d9a 100644
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
 @@ -6077,6 +6077,10 @@ impl TryToOpaque for Item {
@@ -151,10 +151,10 @@ index 731c0d8..c6135a6 100644
                  }
              }
 diff --git a/ir/function.rs b/ir/function.rs
-index 4f475bb..217c08f 100644
+index bf454bd..ce5dd1f 100644
 --- a/ir/function.rs
 +++ b/ir/function.rs
-@@ -1616,3 +1616,64 @@ impl ComparisonOperatorDeclaration {
+@@ -1633,3 +1633,64 @@ impl ComparisonOperatorDeclaration {
          &self.parameters
      }
  }
@@ -220,7 +220,7 @@ index 4f475bb..217c08f 100644
 +    qualifiers
 +}
 diff --git a/ir/template.rs b/ir/template.rs
-index 1e1adbd..ba6754f 100644
+index 0538f83..740901e 100644
 --- a/ir/template.rs
 +++ b/ir/template.rs
 @@ -27,6 +27,7 @@
@@ -231,7 +231,7 @@ index 1e1adbd..ba6754f 100644
  use super::context::{BindgenContext, ItemId, TypeId};
  use super::item::{IsOpaque, Item, ItemAncestors};
  use super::traversal::{EdgeKind, Trace, Tracer};
-@@ -280,38 +281,9 @@ impl TemplateInstantiation {
+@@ -283,38 +284,10 @@ impl TemplateInstantiation {
              };
              template = primary;
          }
@@ -250,7 +250,7 @@ index 1e1adbd..ba6754f 100644
 -        }
 -        // libclang has no query for a function type's own cv-qualifiers,
 -        // which follow its parameter list in the spelling.
--        let spelling = function.spelling();
+         let spelling = function.spelling();
 -        let trailing = spelling.rsplit_once(')').map_or("", |(_, t)| t);
 -        for word in trailing.split_whitespace() {
 -            match word {
@@ -268,9 +268,9 @@ index 1e1adbd..ba6754f 100644
              template: qualified_template_name(&template),
 -            qualifiers,
 +            qualifiers: function_type_qualifiers(&function, &function),
+             canonical: spelling,
          });
          self
-     }
 diff --git a/ir/ty.rs b/ir/ty.rs
 index b04b0d6..67699da 100644
 --- a/ir/ty.rs

@@ -16,9 +16,11 @@ use crate::conversion::{
     convert_error::ErrorContext,
     type_helpers::{
         is_volatile_qualified, mentions_data_member_pointer, mentions_float128,
-        mentions_long_double, mentions_nullptr, strip_const_markers, unwrap_function_pointer,
+        mentions_long_double, mentions_nullptr, ptr_is_mut, strip_const_markers,
+        unwrap_function_pointer, unwrap_reference,
     },
 };
+use crate::known_types::known_types;
 use crate::minisyn::{minisynize_punctuated, minisynize_vec};
 use crate::types::strip_bindgen_original_suffix_from_ident;
 use crate::vendored_bindgen::callbacks::VariableLinkage;
@@ -30,7 +32,7 @@ use crate::{
 use std::collections::HashMap;
 use syn::{
     Attribute, Block, Expr, ExprCall, ExprLit, ForeignItem, Ident, ImplItem, ItemImpl, Lit, Meta,
-    MetaNameValue, PathArguments, Stmt, Type,
+    MetaNameValue, PathArguments, Stmt, Type, TypePath,
 };
 
 use super::parse_bindgen::api_name;
@@ -285,6 +287,16 @@ fn analyze_static(
         // Read and written through accessors made for it: see
         // `analysis::statics::function_pointer_variables`.
         Type::Path(typ) if unwrap_function_pointer(typ).is_some() => Ok(None),
+        Type::Path(typ)
+            if unwrap_reference(typ, false)
+                .or_else(|| unwrap_reference(typ, true))
+                .is_some() =>
+        {
+            Err(ConvertErrorFromCpp::ReferenceVariable(
+                ident.to_string(),
+                reference_spelling(typ).unwrap_or_else(|| "a reference".to_string()),
+            ))
+        }
         Type::Path(typ) => {
             // A variable's type is recorded as a bare name and nothing else,
             // and the name of a template instantiation says nothing without
@@ -314,6 +326,28 @@ fn analyze_static(
         }
         _ => Err(ConvertErrorFromCpp::StaticDataOfUnsupportedType),
     }
+}
+
+/// The C++ spelling of the reference type bindgen marked `typ`, where its
+/// referent is a type named by a path: `const sr::Thing&`, `int&`.
+fn reference_spelling(typ: &TypePath) -> Option<String> {
+    let (pointer, marks) = match unwrap_reference(typ, false) {
+        Some(pointer) => (pointer, "&"),
+        None => (unwrap_reference(typ, true)?, "&&"),
+    };
+    let Type::Path(referent) = strip_const_markers(&pointer.elem) else {
+        return None;
+    };
+    let name = QualifiedName::from_type_path(referent);
+    let cpp = known_types()
+        .special_cpp_name(&name)
+        .unwrap_or_else(|| name.to_cpp_name());
+    let constness = if ptr_is_mut(&pointer.mutability) {
+        ""
+    } else {
+        "const "
+    };
+    Some(format!("{constness}{cpp}{marks}"))
 }
 
 /// Whether the identifier `bindgen` gave a variable is also the name C++ knows
