@@ -124,10 +124,7 @@ pub(crate) fn layout_assertions(
                         size: layout.size,
                         align: layout.align,
                         assert_rust: true,
-                        assert_cpp: !name
-                            .name
-                            .ns_segment_iter()
-                            .any(|ns| ns.starts_with("_bindgen_mod")),
+                        assert_cpp: !name.name.is_in_anonymous_namespace(),
                         enum_underlying: Some(item.underlying),
                     },
                 )
