@@ -129,6 +129,8 @@ pub fn leak_closure<F: Send + Sync + 'static>(closure: F) -> *mut c_void {
 /// call it. Dropping the handle, or [`Self::leak`], leaves the closure alive
 /// for good, which is always sound: a closure freed while C++ might still
 /// call it is not.
+/// A leak detector reports a closure left so unless C++ still holds its
+/// context when the program ends.
 ///
 /// [`callback!`]: crate::callback!
 #[must_use = "dropping a CallbackHandle leaks its closure; release it once C++ can no longer call it, or leak it to say so"]
