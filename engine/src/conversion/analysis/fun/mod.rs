@@ -6712,11 +6712,7 @@ impl<'a> FnAnalyzer<'a> {
     /// dereferences, which is what a `volatile` object of class type wants.
     /// Answering `None` rather than refusing is what keeps a copy constructor
     /// taking `const volatile T&` bindable.
-    fn volatile_pointee_policy(
-        &self,
-        converted: &Type,
-        is_return: bool,
-    ) -> Option<TypeConversionPolicy> {
+    fn volatile_pointee_policy(converted: &Type, is_return: bool) -> Option<TypeConversionPolicy> {
         let (pointee, is_mut, was_reference) = match converted {
             Type::Ptr(p) => ((*p.elem).clone(), ptr_is_mut(&p.mutability), false),
             Type::Reference(r) => ((*r.elem).clone(), r.mutability.is_some(), true),
@@ -6878,7 +6874,7 @@ impl<'a> FnAnalyzer<'a> {
         // The type converter recorded this, since it is the last place the
         // marker exists.
         if annotated_type.has_volatile_pointee {
-            if let Some(policy) = self.volatile_pointee_policy(ty, false) {
+            if let Some(policy) = Self::volatile_pointee_policy(ty, false) {
                 // An rvalue reference is turned down rather than handled.
                 // Conversion has already made it the same pointer a `T&`
                 // becomes, so the handle could not say which it was, and what
@@ -7217,7 +7213,7 @@ impl<'a> FnAnalyzer<'a> {
                 // accesses. Answered before the branches below, which would
                 // make this an ordinary pointer or reference.
                 let volatile_pointee_conversion = if pointee_was_volatile {
-                    self.volatile_pointee_policy(ty, true)
+                    Self::volatile_pointee_policy(ty, true)
                 } else {
                     None
                 };
