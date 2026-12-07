@@ -27,12 +27,12 @@ and so do an enum and its underlying type in a typedef chain.
 - `written` is the type as written, and the rest are the canonical
   spellings of the function type's return type and of each parameter type.
 
-A pointer to data member, `int S::*`, was rendered as the object pointer
+A pointer to data member, `int S::*`, is rendered as the object pointer
 `*mut c_int`, which it is not: it is an offset, and on some targets not
-even pointer-sized. With the option it is written as
-`__bindgen_marker_DataMemberPointer<B, "written">`, `B` being an integer
-blob of its size and alignment, so that a consumer can refuse it, or keep
-the space it takes in a struct.
+even pointer-sized, where a blob stands in for it. With the option it is
+written as `__bindgen_marker_DataMemberPointer<T, "written">`, `T` being
+what is emitted today, so that a consumer can refuse it where it would be
+read, and keep a struct's storage exactly as it was.
 
 The marker goes wherever the type is written, through typedefs too: a use
 of a typedef of a function pointer carries the facts of the pointer it
@@ -42,7 +42,7 @@ shared. Like the other markers it is a fake type for the caller to replace;
 off by default, so nothing changes unless asked.
 
 diff --git a/codegen/mod.rs b/codegen/mod.rs
-index 731c0d8..1e3b1bd 100644
+index 731c0d8..c6135a6 100644
 --- a/codegen/mod.rs
 +++ b/codegen/mod.rs
 @@ -6077,6 +6077,10 @@ impl TryToOpaque for Item {
@@ -56,7 +56,7 @@ index 731c0d8..1e3b1bd 100644
              _ => blob,
          }
      }
-@@ -6115,6 +6119,61 @@ impl TryToOpaque for Type {
+@@ -6115,6 +6119,54 @@ impl TryToOpaque for Type {
      }
  }
  
@@ -70,15 +70,8 @@ index 731c0d8..1e3b1bd 100644
 +        inner: syn::Type,
 +    ) -> syn::Type {
 +        if let Some(written) = self.data_member_pointer() {
-+            // Nothing a pointer to data member is rendered as is one: it is an
-+            // offset, of the width the target gives it.
-+            let blob = self.layout(ctx).map_or(inner, |layout| {
-+                helpers::integer_type(layout)
-+                    .filter(|_| layout.size == layout.align)
-+                    .unwrap_or_else(|| helpers::blob_inner(ctx, layout, true))
-+            });
 +            return syn::parse_quote! {
-+                __bindgen_marker_DataMemberPointer<#blob, #written>
++                __bindgen_marker_DataMemberPointer<#inner, #written>
 +            };
 +        }
 +        let Some(facts) = self.function_pointer() else {
@@ -118,7 +111,7 @@ index 731c0d8..1e3b1bd 100644
  impl TryToRustTy for Type {
      type Extra = Item;
  
-@@ -6248,7 +6307,17 @@ impl Type {
+@@ -6248,7 +6300,17 @@ impl Type {
                  {
                      Ok(ty)
                  } else {
@@ -136,17 +129,7 @@ index 731c0d8..1e3b1bd 100644
                  }
              }
              TypeKind::Comp(ref info) => {
-@@ -6262,6 +6331,9 @@ impl Type {
-                 utils::build_path(item, ctx)
-             }
-             TypeKind::Opaque => self.try_to_opaque(ctx, item),
-+            TypeKind::Pointer(_) if self.data_member_pointer().is_some() => {
-+                Ok(self.function_pointer_marker(ctx, c_void(ctx)))
-+            }
-             TypeKind::Pointer(inner) | TypeKind::Reference(inner, _) => {
-                 // Check that this type has the same size as the target's pointer type.
-                 let size = self.get_layout(ctx, item).size;
-@@ -6311,8 +6383,9 @@ impl Type {
+@@ -6311,8 +6373,9 @@ impl Type {
  
                  // Avoid the first function pointer level, since it's already
                  // represented in Rust.
@@ -158,6 +141,15 @@ index 731c0d8..1e3b1bd 100644
                      Ok(ty)
                  } else if ctx.options().generate_cxx_nonnull_references &&
                      matches!(self.kind(), TypeKind::Reference(..))
+@@ -6331,7 +6394,7 @@ impl Type {
+                             *rvalue,
+                             ctx,
+                         )),
+-                        _ => Ok(ty_ptr),
++                        _ => Ok(self.function_pointer_marker(ctx, ty_ptr)),
+                     }
+                 }
+             }
 diff --git a/ir/function.rs b/ir/function.rs
 index 4f475bb..217c08f 100644
 --- a/ir/function.rs
@@ -453,7 +445,7 @@ index c1f246a..56913de 100644
              use_float128_newtype_wrapper,
              use_nullptr_newtype_wrapper,
 diff --git a/options/mod.rs b/options/mod.rs
-index 1efeefe..c998ca3 100644
+index 1efeefe..4c4e7a5 100644
 --- a/options/mod.rs
 +++ b/options/mod.rs
 @@ -576,6 +576,32 @@ options! {
@@ -471,9 +463,9 @@ index 1efeefe..c998ca3 100644
 +    /// function pointer, `written` the type as written and the rest the
 +    /// canonical spellings of the function type's return type and parameter
 +    /// types. A pointer to data member is written as
-+    /// `__bindgen_marker_DataMemberPointer<B, "written">` instead of the
-+    /// object pointer it would be, `B` being an integer blob of its size and
-+    /// alignment.
++    /// `__bindgen_marker_DataMemberPointer<T, "written">`, `T` being what
++    /// would otherwise be emitted: the object pointer it is not, or the blob
++    /// standing in for one wider than a pointer.
 +    use_function_pointer_marker: bool {
 +        methods: {
 +            /// If this is true, mark pointers and references to functions
