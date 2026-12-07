@@ -277,7 +277,7 @@ pub fn mark_types_abstract(apis: ApiVec<FnPrePhase3>) -> ApiVec<FnPrePhase3> {
             let mut self_cs = class_states.get(&name.name).cloned().unwrap_or_default();
 
             // then add pure virtuals of bases
-            for base in bases.iter() {
+            for base in bases {
                 // Whether the inheritance is virtual is recorded against the
                 // name the base was reported under; which class's pure virtuals
                 // those are is a question for the class that name resolves to.

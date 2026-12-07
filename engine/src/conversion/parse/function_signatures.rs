@@ -1425,7 +1425,7 @@ impl VisitMut for UnaliasDataMemberFields<'_> {
         if self.typedefs.is_empty() {
             return;
         }
-        for field in s.fields.iter_mut() {
+        for field in &mut s.fields {
             if self.unalias(&mut field.ty) {
                 self.note(&s.ident, field);
             }
@@ -1436,7 +1436,7 @@ impl VisitMut for UnaliasDataMemberFields<'_> {
         if self.typedefs.is_empty() {
             return;
         }
-        for field in u.fields.named.iter_mut() {
+        for field in &mut u.fields.named {
             if self.unalias(&mut field.ty) {
                 self.note(&u.ident, field);
             }
@@ -1601,7 +1601,7 @@ impl VisitMut for Strip {
 
     fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
         let class = s.ident.to_string();
-        for field in s.fields.iter_mut() {
+        for field in &mut s.fields {
             if self.visit_storage(&mut field.ty) {
                 self.note_data_member_field(&class, field);
             }
@@ -1620,7 +1620,7 @@ impl VisitMut for Strip {
 
     fn visit_item_union_mut(&mut self, u: &mut syn::ItemUnion) {
         let class = u.ident.to_string();
-        for field in u.fields.named.iter_mut() {
+        for field in &mut u.fields.named {
             if self.visit_storage(&mut field.ty) {
                 self.note_data_member_field(&class, field);
             }

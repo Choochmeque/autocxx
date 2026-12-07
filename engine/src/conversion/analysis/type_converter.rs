@@ -2054,7 +2054,7 @@ impl<'a> TypeConverter<'a> {
                 // param of the surrounding struct.
                 for seg in &typ.path.segments {
                     if let PathArguments::AngleBracketed(args) = &seg.arguments {
-                        for arg in args.args.iter() {
+                        for arg in &args.args {
                             if let GenericArgument::Type(Type::Path(typ)) = arg {
                                 if let Some(seg) = typ.path.segments.last() {
                                     if typ.path.segments.len() == 1
@@ -2218,7 +2218,7 @@ impl<'a> TypeConverter<'a> {
         let mut new_pun = Punctuated::new();
         let mut types_encountered = HashSet::new();
         let mut extra_apis = ApiVec::new();
-        for arg in pun.into_iter() {
+        for arg in pun {
             new_pun.push(match arg {
                 GenericArgument::Type(t) => {
                     let mut innerty = self.convert_type(t, ns, ctx)?;
@@ -2500,7 +2500,7 @@ impl<'a> TypeConverter<'a> {
         else {
             return Ok(false);
         };
-        for arg in args.args.iter() {
+        for arg in &args.args {
             if let GenericArgument::Type(Type::Path(inner)) = arg {
                 if self.arg_is_const_qualified(inner)? {
                     return Ok(true);
@@ -2967,9 +2967,9 @@ impl<'a> TypeConverter<'a> {
                         return self.look_through_anonymous_aliases(target.ty.clone());
                     }
                 }
-                for segment in typ.path.segments.iter_mut() {
+                for segment in &mut typ.path.segments {
                     if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
-                        for arg in args.args.iter_mut() {
+                        for arg in &mut args.args {
                             if let GenericArgument::Type(inner) = arg {
                                 *inner = self.look_through_anonymous_aliases(inner.clone());
                             }
@@ -4067,9 +4067,9 @@ fn nested_bindgen_paths(typ: &TypePath) -> Vec<TypePath> {
         }
     }
     let mut collect = Collect(Vec::new());
-    for segment in typ.path.segments.iter() {
+    for segment in &typ.path.segments {
         if let PathArguments::AngleBracketed(args) = &segment.arguments {
-            for arg in args.args.iter() {
+            for arg in &args.args {
                 if let GenericArgument::Type(arg) = arg {
                     collect.visit_type_mut(&mut arg.clone());
                 }

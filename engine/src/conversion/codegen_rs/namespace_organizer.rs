@@ -55,7 +55,7 @@ impl<'a, T: HasNs> NamespaceEntries<'a, T> {
             root.entries.push(api);
         }
 
-        for (k, v) in kids_by_child_ns.into_iter() {
+        for (k, v) in kids_by_child_ns {
             root.children
                 .insert(k, Self::sort_by_inner_namespace(v, depth + 1));
         }

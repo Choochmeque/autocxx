@@ -1557,7 +1557,7 @@ fn unbind_in_mod(
                 else {
                     continue;
                 };
-                for field in s.fields.iter_mut() {
+                for field in &mut s.fields {
                     let Some((_, reason)) = unbound
                         .iter()
                         .find(|(name, _)| field.ident.as_ref().is_some_and(|id| id == name))

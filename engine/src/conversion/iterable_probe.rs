@@ -380,7 +380,7 @@ fn recognise_std_string(ty: &mut Type) {
         return;
     }
     if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
-        for arg in args.args.iter_mut() {
+        for arg in &mut args.args {
             if let GenericArgument::Type(inner) = arg {
                 match inner {
                     Type::Ptr(ptr) => recognise_std_string(&mut ptr.elem),

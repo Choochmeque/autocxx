@@ -158,7 +158,7 @@ impl CppNameMap {
 
     /// Spell namespaces bindgen renamed as C++ does.
     pub(crate) fn with_namespace_spellings(mut self, spellings: NamespaceSpellings) -> Self {
-        for (name, alias) in self.unshadowing_aliases.iter_mut() {
+        for (name, alias) in &mut self.unshadowing_aliases {
             alias.original_cpp_name = unaliased_cpp_name(&self.original_names, &spellings, name);
         }
         self.namespace_spellings = spellings;

@@ -67,7 +67,7 @@ where
     P: Default,
 {
     let mut new_pun = Punctuated::new();
-    for arg in pun.into_iter() {
+    for arg in pun {
         new_pun.push(match arg {
             GenericArgument::Type(t) => GenericArgument::Type(unqualify_type(t, bridge_type_names)),
             _ => arg,

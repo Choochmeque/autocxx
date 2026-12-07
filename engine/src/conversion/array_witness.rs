@@ -60,7 +60,7 @@ pub fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<QualifiedName
                 if analysis.ignore_reason.is_err() || !analysis.externally_callable {
                     continue;
                 }
-                for param in analysis.params.iter() {
+                for param in &analysis.params {
                     note_fn_arg(param, &mut witnesses);
                 }
                 note_return(&analysis.ret_type, &mut witnesses);
@@ -71,13 +71,13 @@ pub fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<QualifiedName
             // certificate follows the signature rather than the other way
             // round, if that restriction is ever lifted.
             Api::RustFn { details, .. } => {
-                for param in details.sig.inputs.iter() {
+                for param in &details.sig.inputs {
                     note_fn_arg(param, &mut witnesses);
                 }
                 note_return(&details.sig.output, &mut witnesses);
             }
             Api::RustSubclassFn { details, .. } => {
-                for param in details.params.iter() {
+                for param in &details.params {
                     note_fn_arg(param, &mut witnesses);
                 }
                 note_return(&details.ret, &mut witnesses);

@@ -3008,7 +3008,7 @@ impl<'a> FnAnalyzer<'a> {
         // which inherits the name from the base: made from the family rather
         // than from what was imported, so a family nothing of which was
         // imported has one too.
-        for ((base, cpp_name), family) in families.iter() {
+        for ((base, cpp_name), family) in &families {
             let (Some((ident, original)), Some(base_cpp_spelling)) =
                 (&family.note_name, nameable_classes.get(base))
             else {
@@ -3041,13 +3041,13 @@ impl<'a> FnAnalyzer<'a> {
         // C++ is reserved there: each import's own, and each member and data
         // member of the bases imported from. A numbered import then takes
         // only a name nothing from C++ asked for.
-        for (name, fun) in imports.iter() {
+        for (name, fun) in &imports {
             if let Some(derived) = &fun.self_ty {
                 let ideal = self.ideal_rust_name_of(name, fun);
                 self.reserve_on(derived, &ideal);
             }
         }
-        for (derived, base) in sources.iter() {
+        for (derived, base) in &sources {
             let names: Vec<String> = declared_names
                 .get(base)
                 .into_iter()
@@ -3097,7 +3097,7 @@ impl<'a> FnAnalyzer<'a> {
         // Member function templates of each name, which arrive apart from the
         // functions and make a family with one of them.
         let mut templates: HashMap<(QualifiedName, String), usize> = HashMap::new();
-        for (base, members) in self.member_function_templates.iter() {
+        for (base, members) in &self.member_function_templates {
             for member in members
                 .iter()
                 .filter(|member| !matches!(member.kind, CppMethodKind::Constructor))
@@ -3230,7 +3230,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         }
         // Member function templates arrive apart from the functions.
-        for ((base, cpp_name), family) in families.iter_mut() {
+        for ((base, cpp_name), family) in &mut families {
             for member in self
                 .member_function_templates
                 .get(base)
@@ -7413,7 +7413,7 @@ impl<'a> FnAnalyzer<'a> {
         // Filled in by the destructor case below, and read by the pass which
         // annotates each struct, so that codegen can assert what we assumed.
         let mut destructors_omitted_as_trivial: HashSet<QualifiedName> = HashSet::new();
-        for (self_ty, items_found) in all_items_found.iter() {
+        for (self_ty, items_found) in &all_items_found {
             // Asked before `exclude_impls` bows out, so that a
             // `block_constructors!` naming this class counts as matched
             // whichever of the two reasons stops the synthesis below. It is
@@ -7742,7 +7742,7 @@ fn look_up_member(
             return MemberLookup::Ambiguous;
         }
         let mut found = MemberLookup::Nothing;
-        for base in here.bases.iter() {
+        for base in &here.bases {
             let through_here = walk(ancestry, declared, flat_scope, base, name, depth - 1);
             found = match (found, through_here) {
                 (MemberLookup::Ambiguous, _) | (_, MemberLookup::Ambiguous) => {

@@ -170,7 +170,7 @@ impl PerModDiscoveries<'_> {
                     .insert(seg_iter.map(|seg| seg.ident.to_string()).join("::"));
             }
         }
-        for seg in path.segments.iter() {
+        for seg in &path.segments {
             self.search_path_arguments(&seg.arguments)?;
         }
         Ok(())

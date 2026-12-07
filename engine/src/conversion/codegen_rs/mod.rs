@@ -1517,7 +1517,7 @@ impl<'a> RsCodeGenerator<'a> {
         // withheld from codegen, and an impl calling a binding which isn't
         // there resolves back to the trait and recurses for ever.
         let emitted = emitted_method_names(apis, |ty| results.contains_key(ty));
-        for (superclass, contents) in results.iter_mut() {
+        for (superclass, contents) in &mut results {
             let emitted = emitted.get(superclass);
             contents.superclass_implements_traits = contents.methods.iter().all(|method| {
                 emitted.is_some_and(|emitted| emitted.contains(method.name.to_string().as_str()))
@@ -1587,14 +1587,14 @@ impl<'a> RsCodeGenerator<'a> {
                     .push(&trait_impl_entry.item);
             }
         }
-        for (ty, entries) in impl_entries_by_type.into_iter() {
+        for (ty, entries) in impl_entries_by_type {
             output_items.push(Item::Impl(parse_quote! {
                 impl #ty {
                     #(#entries)*
                 }
             }));
         }
-        for (key, entries) in trait_impl_entries_by_trait_and_ty.into_iter() {
+        for (key, entries) in trait_impl_entries_by_trait_and_ty {
             let unsafety = key.unsafety;
             let ty = key.ty;
             let trt = key.trait_signature;

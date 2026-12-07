@@ -1164,7 +1164,7 @@ impl<'a> CppCodeGenerator<'a> {
             }
         }
 
-        for api in deferred_apis.into_iter() {
+        for api in deferred_apis {
             match api {
                 Api::Subclass {
                     name,

@@ -225,7 +225,7 @@ impl VisitMut for Resolve<'_> {
             }
             Item::Struct(s) => strip_fields(&mut s.fields, self.0.record),
             Item::Union(u) => {
-                for field in u.fields.named.iter_mut() {
+                for field in &mut u.fields.named {
                     strip(&mut field.ty, self.0.record);
                 }
             }
@@ -295,9 +295,9 @@ fn resolve(ty: &mut Type, cx: Cx) {
                 return;
             }
             let holds_a_use = holds_a_use(typ);
-            for segment in typ.path.segments.iter_mut() {
+            for segment in &mut typ.path.segments {
                 if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
-                    for arg in args.args.iter_mut() {
+                    for arg in &mut args.args {
                         if let GenericArgument::Type(arg) = arg {
                             if holds_a_use {
                                 resolve(arg, cx);
@@ -314,7 +314,7 @@ fn resolve(ty: &mut Type, cx: Cx) {
         Type::Paren(p) => resolve(&mut p.elem, cx),
         Type::Group(g) => resolve(&mut g.elem, cx),
         Type::FnPtr(f) => {
-            for input in f.inputs.iter_mut() {
+            for input in &mut f.inputs {
                 resolve(&mut input.ty, cx);
             }
             if let syn::ReturnType::Type(_, ret) = &mut f.output {
