@@ -664,7 +664,7 @@ impl Allowlist {
                 return Err(AllowlistErr::ConflictingGenerateAndGenerateAll);
             }
             Self::Specific(list) => list.push(item),
-        };
+        }
         Ok(())
     }
 
