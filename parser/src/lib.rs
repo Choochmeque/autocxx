@@ -87,12 +87,21 @@ impl IncludeCpp {
     }
 
     /// Generate the Rust bindings.
+    ///
+    /// Where the generated bindings cannot be found, what is returned is a
+    /// `compile_error!` saying why, located at the macro invocation.
     #[must_use]
     pub fn generate_rs(&self) -> TokenStream2 {
+        self.generate_rs_from(&FileLocationStrategy::new())
+    }
+
+    fn generate_rs_from(&self, strategy: &FileLocationStrategy) -> TokenStream2 {
         if self.config.parse_only {
             return TokenStream2::new();
         }
-        FileLocationStrategy::new().make_include(self)
+        strategy.make_include(self).unwrap_or_else(|err| {
+            syn::Error::new(proc_macro2::Span::call_site(), err).into_compile_error()
+        })
     }
 
     #[must_use]
