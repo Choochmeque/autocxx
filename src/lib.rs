@@ -23,6 +23,8 @@
 // autocxx_macro::include_cpp_impl.
 
 mod argv;
+#[doc(hidden)]
+pub mod callback;
 mod exception;
 mod fallible;
 #[doc(hidden)]
