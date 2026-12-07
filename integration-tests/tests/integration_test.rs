@@ -11538,18 +11538,6 @@ fn test_map_lookup_helpers_only_read() {
             assert_eq!(ffi::make_ints().len(), 2);
         },
         || {
-            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
-                Box::new(CppLineCount(
-                    &[
-                        "_autocxx_get_0x",
-                        "const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second);",
-                    ],
-                    1,
-                )),
-                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
-                Box::new(CppLineCount(&["_autocxx_len_0x", "{ return self.size(); }"], 1)),
-                Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
-            ];
             const FORBIDDEN: &[[&str; 2]] = &[
                 ["_autocxx_len_0x", "insert"],
                 ["_autocxx_len_0x", "emplace"],
@@ -11569,6 +11557,19 @@ fn test_map_lookup_helpers_only_read() {
                 ["_autocxx_get_0x", ".at("],
                 ["_autocxx_get_0x", "erase"],
                 ["_autocxx_get_0x", "[key]"],
+            ];
+
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "_autocxx_get_0x",
+                        "const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second);",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
+                Box::new(CppLineCount(&["_autocxx_len_0x", "{ return self.size(); }"], 1)),
+                Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
             ];
             for forbidden in FORBIDDEN {
                 checks.push(Box::new(CppLineCount(forbidden, 0)));
@@ -14188,6 +14189,15 @@ fn test_map_index_mut_helper_is_one_find() {
             assert_eq!(ffi::make_ints().len(), 2);
         },
         || {
+            const FORBIDDEN: &[[&str; 2]] = &[
+                ["_autocxx_index_mut_0x", "insert"],
+                ["_autocxx_index_mut_0x", "emplace"],
+                ["_autocxx_index_mut_0x", "operator[]"],
+                ["_autocxx_index_mut_0x", ".at("],
+                ["_autocxx_index_mut_0x", "erase"],
+                ["_autocxx_index_mut_0x", "[key]"],
+            ];
+
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
                 Box::new(CppLineCount(
                     &[
@@ -14198,14 +14208,6 @@ fn test_map_index_mut_helper_is_one_find() {
                     1,
                 )),
                 Box::new(CppLineCount(&["inline ", "_autocxx_index_mut_0x"], 1)),
-            ];
-            const FORBIDDEN: &[[&str; 2]] = &[
-                ["_autocxx_index_mut_0x", "insert"],
-                ["_autocxx_index_mut_0x", "emplace"],
-                ["_autocxx_index_mut_0x", "operator[]"],
-                ["_autocxx_index_mut_0x", ".at("],
-                ["_autocxx_index_mut_0x", "erase"],
-                ["_autocxx_index_mut_0x", "[key]"],
             ];
             for forbidden in FORBIDDEN {
                 checks.push(Box::new(CppLineCount(forbidden, 0)));
@@ -14712,6 +14714,32 @@ fn test_map_insert_helper_text() {
             assert_eq!(ffi::make_names().len(), 1);
         },
         || {
+            const FORBIDDEN: &[[&str; 3]] = &[
+                [
+                    "inline bool ",
+                    "_autocxx_try_insert_0x",
+                    "autocxx_hint->second =",
+                ],
+                ["inline bool ", "_autocxx_try_insert_0x", ".emplace("],
+                ["inline bool ", "_autocxx_try_insert_0x", ".insert("],
+                ["inline bool ", "_autocxx_try_insert_0x", "try_emplace"],
+                ["inline bool ", "_autocxx_try_insert_0x", "::std::move"],
+                ["inline bool ", "_autocxx_try_insert_0x", "operator[]"],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", ".emplace("],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", ".insert("],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    ".insert_or_assign(",
+                ],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "::std::move",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", "operator[]"],
+            ];
+
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
                 Box::new(CppLineCount(
                     &[
@@ -14746,31 +14774,6 @@ fn test_map_insert_helper_text() {
                 Box::new(CppLineCount(&["inline bool ", "_autocxx_insert_or_assign_0x"], 2)),
                 Box::new(CppLineCount(&["inline bool ", "_autocxx_erase_0x"], 2)),
                 Box::new(CppLineCount(&["#include <tuple>"], 1)),
-            ];
-            const FORBIDDEN: &[[&str; 3]] = &[
-                [
-                    "inline bool ",
-                    "_autocxx_try_insert_0x",
-                    "autocxx_hint->second =",
-                ],
-                ["inline bool ", "_autocxx_try_insert_0x", ".emplace("],
-                ["inline bool ", "_autocxx_try_insert_0x", ".insert("],
-                ["inline bool ", "_autocxx_try_insert_0x", "try_emplace"],
-                ["inline bool ", "_autocxx_try_insert_0x", "::std::move"],
-                ["inline bool ", "_autocxx_try_insert_0x", "operator[]"],
-                ["inline bool ", "_autocxx_insert_or_assign_0x", ".emplace("],
-                ["inline bool ", "_autocxx_insert_or_assign_0x", ".insert("],
-                [
-                    "inline bool ",
-                    "_autocxx_insert_or_assign_0x",
-                    ".insert_or_assign(",
-                ],
-                [
-                    "inline bool ",
-                    "_autocxx_insert_or_assign_0x",
-                    "::std::move",
-                ],
-                ["inline bool ", "_autocxx_insert_or_assign_0x", "operator[]"],
             ];
             for forbidden in FORBIDDEN {
                 checks.push(Box::new(CppLineCount(forbidden, 0)));
@@ -17220,18 +17223,6 @@ fn test_unordered_map_lookup_helpers_only_read() {
             assert_eq!(ffi::make_ints().len(), 2);
         },
         || {
-            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
-                Box::new(CppLineCount(
-                    &[
-                        "_autocxx_get_0x",
-                        "const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second);",
-                    ],
-                    1,
-                )),
-                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
-                Box::new(CppLineCount(&["_autocxx_len_0x", "{ return self.size(); }"], 1)),
-                Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
-            ];
             const FORBIDDEN: &[[&str; 2]] = &[
                 ["_autocxx_len_0x", "insert"],
                 ["_autocxx_len_0x", "emplace"],
@@ -17265,6 +17256,19 @@ fn test_unordered_map_lookup_helpers_only_read() {
                 ["_autocxx_next_0x", "[key]"],
                 ["_autocxx_next_0x", "rehash"],
                 ["_autocxx_next_0x", "reserve"],
+            ];
+
+            let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
+                Box::new(CppLineCount(
+                    &[
+                        "_autocxx_get_0x",
+                        "const auto found = self.find(key); return found == self.end() ? nullptr : ::std::addressof(found->second);",
+                    ],
+                    1,
+                )),
+                Box::new(CppLineCount(&["inline ", "_autocxx_get_0x"], 1)),
+                Box::new(CppLineCount(&["_autocxx_len_0x", "{ return self.size(); }"], 1)),
+                Box::new(CppLineCount(&["_autocxx_is_empty_0x", "{ return self.empty(); }"], 1)),
             ];
             for forbidden in FORBIDDEN {
                 checks.push(Box::new(CppLineCount(forbidden, 0)));
@@ -18137,6 +18141,37 @@ fn test_unordered_map_insert_helper_text() {
             assert_eq!(ffi::make_flags().len(), 1);
         },
         || {
+            const FORBIDDEN: &[[&str; 3]] = &[
+                [
+                    "inline bool ",
+                    "_autocxx_try_insert_0x",
+                    "autocxx_hint->second =",
+                ],
+                ["inline bool ", "_autocxx_try_insert_0x", "lower_bound"],
+                ["inline bool ", "_autocxx_try_insert_0x", "emplace_hint"],
+                ["inline bool ", "_autocxx_try_insert_0x", ".insert("],
+                ["inline bool ", "_autocxx_try_insert_0x", "try_emplace"],
+                ["inline bool ", "_autocxx_try_insert_0x", "::std::move"],
+                ["inline bool ", "_autocxx_try_insert_0x", "operator[]"],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "lower_bound",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", ".insert("],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    ".insert_or_assign(",
+                ],
+                [
+                    "inline bool ",
+                    "_autocxx_insert_or_assign_0x",
+                    "::std::move",
+                ],
+                ["inline bool ", "_autocxx_insert_or_assign_0x", "operator[]"],
+            ];
+
             let mut checks: Vec<autocxx_integration_tests::CodeChecker> = vec![
                 Box::new(CppLineCount(
                     &[
@@ -18167,36 +18202,6 @@ fn test_unordered_map_insert_helper_text() {
                 Box::new(CppLineCount(&["inline bool ", "_autocxx_erase_0x"], 2)),
                 Box::new(CppLineCount(&["#include <tuple>"], 1)),
                 Box::new(CppLineCount(&["#include <map>"], 0)),
-            ];
-            const FORBIDDEN: &[[&str; 3]] = &[
-                [
-                    "inline bool ",
-                    "_autocxx_try_insert_0x",
-                    "autocxx_hint->second =",
-                ],
-                ["inline bool ", "_autocxx_try_insert_0x", "lower_bound"],
-                ["inline bool ", "_autocxx_try_insert_0x", "emplace_hint"],
-                ["inline bool ", "_autocxx_try_insert_0x", ".insert("],
-                ["inline bool ", "_autocxx_try_insert_0x", "try_emplace"],
-                ["inline bool ", "_autocxx_try_insert_0x", "::std::move"],
-                ["inline bool ", "_autocxx_try_insert_0x", "operator[]"],
-                [
-                    "inline bool ",
-                    "_autocxx_insert_or_assign_0x",
-                    "lower_bound",
-                ],
-                ["inline bool ", "_autocxx_insert_or_assign_0x", ".insert("],
-                [
-                    "inline bool ",
-                    "_autocxx_insert_or_assign_0x",
-                    ".insert_or_assign(",
-                ],
-                [
-                    "inline bool ",
-                    "_autocxx_insert_or_assign_0x",
-                    "::std::move",
-                ],
-                ["inline bool ", "_autocxx_insert_or_assign_0x", "operator[]"],
             ];
             for forbidden in FORBIDDEN {
                 checks.push(Box::new(CppLineCount(forbidden, 0)));

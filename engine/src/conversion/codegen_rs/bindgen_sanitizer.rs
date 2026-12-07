@@ -452,24 +452,8 @@ fn normalise_newtype_enums_in_mod(item_mod: &mut ItemMod, ns: &Namespace, enums:
 /// In a bitfield setter or constructor, store a newtype enum by its field:
 /// bindgen writes `let val: u32 = val as _;`, which only a Rust enum casts.
 fn cast_newtype_enum_bitfields(f: &mut ImplItemFn, enums: &NewtypeEnums) {
-    let params: HashMap<String, bool> = f
-        .sig
-        .inputs
-        .iter()
-        .filter_map(|arg| match arg {
-            FnArg::Typed(pat) => match &*pat.pat {
-                Pat::Ident(ident) => enums
-                    .field_of_type(&pat.ty)
-                    .map(|field| (ident.ident.to_string(), field.wrapped)),
-                _ => None,
-            },
-            FnArg::Receiver(_) => None,
-        })
-        .collect();
-    if params.is_empty() {
-        return;
-    }
     struct Casts(HashMap<String, bool>);
+
     impl syn::visit_mut::VisitMut for Casts {
         fn visit_expr_cast_mut(&mut self, cast: &mut syn::ExprCast) {
             syn::visit_mut::visit_expr_cast_mut(self, cast);
@@ -488,6 +472,24 @@ fn cast_newtype_enum_bitfields(f: &mut ImplItemFn, enums: &NewtypeEnums) {
                 None => {}
             }
         }
+    }
+
+    let params: HashMap<String, bool> = f
+        .sig
+        .inputs
+        .iter()
+        .filter_map(|arg| match arg {
+            FnArg::Typed(pat) => match &*pat.pat {
+                Pat::Ident(ident) => enums
+                    .field_of_type(&pat.ty)
+                    .map(|field| (ident.ident.to_string(), field.wrapped)),
+                _ => None,
+            },
+            FnArg::Receiver(_) => None,
+        })
+        .collect();
+    if params.is_empty() {
+        return;
     }
     syn::visit_mut::VisitMut::visit_block_mut(&mut Casts(params), &mut f.block);
 }
@@ -1584,7 +1586,6 @@ mod tests {
     use syn::parse_quote;
 
     fn count_aliases(item_mod: &ItemMod) -> usize {
-        let mut count = 0;
         fn walk(item_mod: &ItemMod, count: &mut usize) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
@@ -1596,6 +1597,8 @@ mod tests {
                 }
             }
         }
+
+        let mut count = 0;
         walk(item_mod, &mut count);
         count
     }
@@ -2026,7 +2029,6 @@ mod tests {
     }
 
     fn default_impl_self_types(item_mod: &ItemMod) -> Vec<String> {
-        let mut found = Vec::new();
         fn walk(item_mod: &ItemMod, found: &mut Vec<String>) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
@@ -2040,6 +2042,8 @@ mod tests {
                 }
             }
         }
+
+        let mut found = Vec::new();
         walk(item_mod, &mut found);
         found
     }
@@ -2228,7 +2232,6 @@ mod tests {
     }
 
     fn attrs_of(item_mod: &ItemMod, name: &str) -> Vec<Attribute> {
-        let mut found = Vec::new();
         fn walk(item_mod: &ItemMod, name: &str, found: &mut Vec<Attribute>) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
@@ -2241,6 +2244,8 @@ mod tests {
                 }
             }
         }
+
+        let mut found = Vec::new();
         walk(item_mod, name, &mut found);
         found
     }
@@ -2249,7 +2254,6 @@ mod tests {
     /// the whitespace normalized away, so that a test can say what it expects
     /// without minding how `quote` spaces it.
     fn method_tokens(item_mod: &ItemMod, name: &str) -> String {
-        let mut found = None;
         fn walk(item_mod: &ItemMod, name: &str, found: &mut Option<String>) {
             if let Some((_, items)) = &item_mod.content {
                 for item in items {
@@ -2269,6 +2273,8 @@ mod tests {
                 }
             }
         }
+
+        let mut found = None;
         walk(item_mod, name, &mut found);
         found.unwrap_or_else(|| panic!("no method called {name}"))
     }

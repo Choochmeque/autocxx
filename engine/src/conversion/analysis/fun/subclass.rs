@@ -311,6 +311,8 @@ pub(super) fn create_subclass_function(
 /// shim it writes, so this one has to differ from all of them: numbered
 /// until it does, because no name is one a C++ parameter cannot have.
 fn holder_arg_name<'a>(method_params: impl Iterator<Item = &'a crate::minisyn::FnArg>) -> Ident {
+    const NAME: &str = "autocxx_gen_holder";
+
     let taken: Vec<String> = method_params
         .filter_map(|param| match &param.0 {
             FnArg::Typed(PatType { pat, .. }) => match &**pat {
@@ -320,7 +322,6 @@ fn holder_arg_name<'a>(method_params: impl Iterator<Item = &'a crate::minisyn::F
             FnArg::Receiver(_) => None,
         })
         .collect();
-    const NAME: &str = "autocxx_gen_holder";
     let name = std::iter::once(NAME.to_string())
         .chain((2..).map(|n| format!("{NAME}{n}")))
         .find(|name| !taken.contains(name))

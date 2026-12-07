@@ -1359,10 +1359,11 @@ pub fn do_run_test_manual(
     builder_modifier: Option<BuilderModifier>,
     rust_code_checker: Option<CodeChecker>,
 ) -> Result<(), TestError> {
+    const HEADER_NAME: &str = "input.h";
+
     init_logging();
     let builder_modifier = consider_forcing_wrapper_generation(builder_modifier);
 
-    const HEADER_NAME: &str = "input.h";
     // Step 2: Write the C++ header snippet to a temp file
     let tdir = tempdir().unwrap();
     write_to_file(&tdir, HEADER_NAME, &format!("#pragma once\n{header_code}"));

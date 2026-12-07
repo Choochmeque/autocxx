@@ -120,6 +120,8 @@ impl OutputRegistry {
     /// `gen_dir` is the directory holding all of one builder's output, and
     /// `origin` the Rust file being generated for.
     pub(crate) fn open(gen_dir: &Path, origin: &Path) -> Self {
+        static BUILDERS: AtomicU64 = AtomicU64::new(0);
+
         let gen_dir = canonical(gen_dir);
         let marker = gen_dir.join(RUN_MARKER);
         let mut generated = lock();
@@ -136,7 +138,6 @@ impl OutputRegistry {
                 taken: BTreeSet::new(),
                 written: BTreeMap::new(),
             });
-        static BUILDERS: AtomicU64 = AtomicU64::new(0);
         Self {
             gen_dir,
             builder: BUILDERS.fetch_add(1, Ordering::Relaxed),

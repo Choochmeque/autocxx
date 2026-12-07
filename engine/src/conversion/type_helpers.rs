@@ -64,10 +64,11 @@ pub fn array_element_type(mut ty: &Type) -> &Type {
 
 /// Whether this type path is a `Pin`
 fn is_pin(tp: &TypePath) -> bool {
+    static EXPECTED_SEGMENTS: &[&[&str]] = &[&["std", "core"], &["pin"], &["Pin"]];
+
     if tp.path.segments.len() != 3 {
         return false;
     }
-    static EXPECTED_SEGMENTS: &[&[&str]] = &[&["std", "core"], &["pin"], &["Pin"]];
 
     for (seg, expected_name) in tp.path.segments.iter().zip(EXPECTED_SEGMENTS.iter()) {
         if !expected_name

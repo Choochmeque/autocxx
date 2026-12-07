@@ -99,7 +99,7 @@ fn parse_file_contents(
         extra_superclasses: Vec<Subclass>,
         discoveries: Discoveries,
     }
-    let file_contents = Rc::new(file_contents.to_string());
+
     impl State {
         fn parse_item(
             &mut self,
@@ -202,6 +202,8 @@ fn parse_file_contents(
             Ok(())
         }
     }
+
+    let file_contents = Rc::new(file_contents.to_string());
     let mut state = State {
         auto_allowlist,
         ..Default::default()

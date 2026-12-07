@@ -3376,14 +3376,15 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         apis: ApiVec<FnPrePhase1>,
     ) -> ApiVec<FnPrePhase1> {
-        if self.template_member_functions.is_empty() {
-            return apis;
-        }
         // What to do with each member, in the order the members were declared,
         // because that is the order the overload tracker has to number them in.
         enum Member {
             Bind(ApiName, Box<FuncToConvert>, QualifiedName, String),
             Refuse(ApiName, QualifiedName, String, ConvertErrorFromCpp),
+        }
+
+        if self.template_member_functions.is_empty() {
+            return apis;
         }
         let mut members_to_add = Vec::new();
         for api in apis.iter() {

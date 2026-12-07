@@ -207,6 +207,9 @@ impl OverloadTracker {
         cpp_method_name: String,
         original_name: Option<&str>,
     ) -> (String, Option<usize>) {
+        static EMPTY: once_cell::sync::Lazy<HashSet<String>> =
+            once_cell::sync::Lazy::new(HashSet::new);
+
         let Self {
             fn_names,
             method_names_by_type,
@@ -214,8 +217,6 @@ impl OverloadTracker {
             reserved_method_names_by_type,
             ..
         } = self;
-        static EMPTY: once_cell::sync::Lazy<HashSet<String>> =
-            once_cell::sync::Lazy::new(HashSet::new);
         let (scope, reserved_names) = match type_name {
             Some(type_name) => (
                 method_names_by_type

@@ -280,6 +280,15 @@ impl ByValueChecker {
     /// one ever appeared it would simply be emitted where it was reached
     /// rather than followed round for ever.
     fn structs_in_dependency_order(apis: &ApiVec<TypedefPhase>) -> Vec<(&ItemStruct, &Namespace)> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Progress {
+            Unseen,
+            /// Reached, and somewhere below us on the stack, so anything
+            /// naming it again is naming a cycle.
+            UnderWay,
+            Ordered,
+        }
+
         let structs: Vec<(&QualifiedName, &ItemStruct)> = apis
             .iter()
             .filter_map(|api| match api {
@@ -292,14 +301,6 @@ impl ByValueChecker {
             .enumerate()
             .map(|(position, (name, _))| (*name, position))
             .collect();
-        #[derive(Clone, Copy, PartialEq)]
-        enum Progress {
-            Unseen,
-            /// Reached, and somewhere below us on the stack, so anything
-            /// naming it again is naming a cycle.
-            UnderWay,
-            Ordered,
-        }
         let mut order = Vec::with_capacity(structs.len());
         let mut progress = vec![Progress::Unseen; structs.len()];
         // An explicit stack rather than recursion: the depth is the depth of
