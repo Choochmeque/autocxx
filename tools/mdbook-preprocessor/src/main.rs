@@ -132,7 +132,7 @@ fn preprocess(args: &ArgMatches) -> Result<(), Error> {
                     if case.cpp17 { Some("c++17") } else { None },
                 );
                 let desc = match err {
-                    Ok(_) => "passed".to_string(),
+                    Ok(()) => "passed".to_string(),
                     Err(ref err) => format!("failed: {err:?}"),
                 };
                 eprintln!(
