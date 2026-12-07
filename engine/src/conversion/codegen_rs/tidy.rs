@@ -45,7 +45,7 @@ pub(super) fn end_unit_tails(items: &mut [Item]) {
             // An assignment is `()` wherever it stands.
             if let Some(Stmt::Expr(expr, semi @ None)) = block.stmts.last_mut() {
                 if is_assignment(expr) {
-                    *semi = Some(Default::default());
+                    *semi = Some(syn::token::Semi::default());
                 }
             }
             syn::visit_mut::visit_block_mut(self, block);
@@ -92,9 +92,9 @@ fn end_tail(block: &mut Block) {
         }
         Expr::Match(inner) => end_arms(inner),
         Expr::Call(_) | Expr::MethodCall(_) | Expr::Macro(_) => {
-            *semi = Some(Default::default());
+            *semi = Some(syn::token::Semi::default());
         }
-        _ if is_assignment(expr) => *semi = Some(Default::default()),
+        _ if is_assignment(expr) => *semi = Some(syn::token::Semi::default()),
         _ => {}
     }
 }
@@ -113,7 +113,7 @@ fn end_arms(matched: &mut syn::ExprMatch) {
     }
 }
 
-fn is_assignment(expr: &Expr) -> bool {
+const fn is_assignment(expr: &Expr) -> bool {
     match expr {
         Expr::Assign(_) => true,
         Expr::Binary(binary) => is_compound_assignment(&binary.op),
@@ -161,7 +161,7 @@ pub(super) fn wrap_unsafe_calls_in_bindgen_fns(bindgen_mod: &mut ItemMod) {
     Wrap.visit_item_mod_mut(bindgen_mod);
 }
 
-fn is_one_unsafe_block(block: &Block) -> bool {
+const fn is_one_unsafe_block(block: &Block) -> bool {
     matches!(block.stmts.as_slice(), [Stmt::Expr(Expr::Unsafe(_), None)])
 }
 
@@ -288,6 +288,21 @@ pub(super) fn elide_single_lifetimes(items: &mut [Item]) {
 }
 
 fn elide_in_signature(sig: &mut syn::Signature) {
+    struct Strip<'l>(&'l syn::Lifetime);
+    impl VisitMut for Strip<'_> {
+        fn visit_type_reference_mut(&mut self, r: &mut syn::TypeReference) {
+            if r.lifetime.as_ref() == Some(self.0) {
+                r.lifetime = None;
+            }
+            syn::visit_mut::visit_type_reference_mut(self, r);
+        }
+        fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) {
+            if l == self.0 {
+                *l = syn::Lifetime::new("'_", l.apostrophe);
+            }
+        }
+    }
+
     let params: Vec<_> = sig.generics.params.iter().collect();
     let [syn::GenericParam::Lifetime(only)] = params.as_slice() else {
         return;
@@ -330,20 +345,6 @@ fn elide_in_signature(sig: &mut syn::Signature) {
         });
     if !is_receiver && others_borrow {
         return;
-    }
-    struct Strip<'l>(&'l syn::Lifetime);
-    impl VisitMut for Strip<'_> {
-        fn visit_type_reference_mut(&mut self, r: &mut syn::TypeReference) {
-            if r.lifetime.as_ref() == Some(self.0) {
-                r.lifetime = None;
-            }
-            syn::visit_mut::visit_type_reference_mut(self, r);
-        }
-        fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) {
-            if l == self.0 {
-                *l = syn::Lifetime::new("'_", l.apostrophe);
-            }
-        }
     }
     for input in &mut sig.inputs {
         Strip(&lifetime).visit_fn_arg_mut(input);
