@@ -33,11 +33,10 @@ impl CodeCheckerFns for ErrorFinder {
         // Ensure there's some kind of struct entry for this symbol
         let error_item = ffi_items
             .into_iter()
-            .filter_map(|i| match i {
+            .find_map(|i| match i {
                 Item::Struct(its) if its.ident == self.0 => Some(its),
                 _ => None,
             })
-            .next()
             .ok_or_else(|| TestError::RsCodeExaminationFail("Couldn't find item".into()))?;
         // Ensure doc attribute
         error_item
@@ -53,11 +52,10 @@ fn find_ffi_items(f: syn::File) -> Result<Vec<Item>, TestError> {
     let md = f
         .items
         .into_iter()
-        .filter_map(|i| match i {
+        .find_map(|i| match i {
             Item::Mod(itm) => Some(itm),
             _ => None,
         })
-        .next()
         .ok_or_else(|| TestError::RsCodeExaminationFail("No mods in file".into()))?;
     let mut items = Vec::new();
     find_all_non_mod_items(md, &mut items);
