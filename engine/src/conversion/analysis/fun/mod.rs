@@ -1205,6 +1205,15 @@ impl<'a> FnAnalyzer<'a> {
                     name.to_string(),
                     None,
                 );
+                // The potentially throwing type, whichever pointer of this
+                // signature was met first: a `noexcept` one converts to it,
+                // and a throwing one cast to a `noexcept` type is called as
+                // one which cannot throw.
+                let mut pointer = pointer;
+                if let Some(facts) = pointer.pointer.as_mut() {
+                    facts.noexcept = false;
+                    facts.noexcept_false = false;
+                }
                 let fun = function_value_from_pointer(&ty, pointer, ident, cpp_name);
                 self.analyze_and_add(
                     api_name,
