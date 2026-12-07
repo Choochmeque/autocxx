@@ -121,7 +121,7 @@ impl<'a> ParseBindgen<'a> {
         self.add_apis_from_config(source_file_contents, text_directives)
             .map_err(ConvertError::Rust)?;
         let root_ns = Namespace::new();
-        self.parse_mod_items(items, root_ns);
+        self.parse_mod_items(items, &root_ns);
         self.confirm_all_generate_directives_obeyed()
             .map_err(ConvertError::Cpp)?;
         self.replace_extern_cpp_types(concrete_names);
@@ -298,7 +298,7 @@ impl<'a> ParseBindgen<'a> {
 
     /// Interpret the bindgen-generated .rs for a particular
     /// mod, which corresponds to a C++ namespace.
-    fn parse_mod_items(&mut self, items: Option<&Vec<Item>>, ns: Namespace) {
+    fn parse_mod_items(&mut self, items: Option<&Vec<Item>>, ns: &Namespace) {
         // This object maintains some state specific to this namespace, i.e.
         // this particular mod.
         let mut mod_converter = ParseForeignMod::new(ns.clone(), self.parse_callback_results);
@@ -307,8 +307,8 @@ impl<'a> ParseBindgen<'a> {
         let items = items.unwrap_or(&empty_vec);
         let impls = ImplFacts::of(items);
         for item in items {
-            report_any_error(&ns, &mut more_apis, || {
-                self.parse_item(item, &mut mod_converter, &ns, &impls)
+            report_any_error(ns, &mut more_apis, || {
+                self.parse_item(item, &mut mod_converter, ns, &impls)
             });
         }
         self.apis.append(&mut more_apis);
@@ -558,7 +558,7 @@ impl<'a> ParseBindgen<'a> {
             Item::Mod(itm) => {
                 if let Some((_, items)) = &itm.content {
                     let new_ns = ns.push(itm.ident.to_string());
-                    self.parse_mod_items(Some(items), new_ns);
+                    self.parse_mod_items(Some(items), &new_ns);
                 }
                 Ok(())
             }

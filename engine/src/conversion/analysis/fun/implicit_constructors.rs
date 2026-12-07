@@ -599,7 +599,7 @@ pub(super) fn find_constructors_present(
                     })
                 } else if let Some(constructor_details) = known_types().get_constructor_details(qn)
                 {
-                    Some(known_type_items_found(constructor_details))
+                    Some(known_type_items_found(&constructor_details))
                 } else {
                     all_items_found.get(qn).cloned()
                 }
@@ -1791,7 +1791,7 @@ fn source_is_const_volatile_reference(
 }
 
 /// Returns the information for a given known type.
-fn known_type_items_found(constructor_details: KnownTypeConstructorDetails) -> ItemsFound {
+fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> ItemsFound {
     let exists_public = SpecialMemberFound::Explicit(CppVisibility::Public);
     let exists_public_if = |exists| {
         if exists {

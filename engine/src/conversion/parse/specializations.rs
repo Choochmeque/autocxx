@@ -1164,7 +1164,7 @@ mod tests {
     }
 
     /// `f` taking `ty`.
-    fn taker(ty: syn::Type) -> Item {
+    fn taker(ty: &syn::Type) -> Item {
         parse_quote! {
             extern "C" {
                 pub fn f(m: #ty);
@@ -1172,15 +1172,15 @@ mod tests {
         }
     }
 
-    fn map_taker(value: syn::Type) -> Item {
-        let map = map(&value);
-        taker(parse_quote! { *const #map })
+    fn map_taker(value: &syn::Type) -> Item {
+        let map = map(value);
+        taker(&parse_quote! { *const #map })
     }
 
     const INT: &str = "__bindgen_marker_CppName<::std::os::raw::c_int, \"int\">";
 
     fn completed(value: &str) -> bool {
-        let text = analysed(map_taker(syn::parse_str(value).unwrap()));
+        let text = analysed(map_taker(&syn::parse_str(value).unwrap()));
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
         text.contains("root :: std :: map <")
     }
@@ -1254,7 +1254,7 @@ mod tests {
     }
 
     fn completed_with_member_names(value: &str) -> bool {
-        let text = analysed_with(map_taker(syn::parse_str(value).unwrap()), &member_names);
+        let text = analysed_with(map_taker(&syn::parse_str(value).unwrap()), &member_names);
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
         text.contains("root :: std :: map <")
     }
@@ -1291,9 +1291,9 @@ mod tests {
     #[test]
     fn map_as_another_templates_argument_is_written_back() {
         let map = map(&syn::parse_str(INT).unwrap());
-        let text = analysed(taker(parse_quote! { *const root::W<#map> }));
+        let text = analysed(taker(&parse_quote! { *const root::W<#map> }));
         assert!(text.contains("root :: W < root :: std :: map >"), "{text}");
-        let text = analysed(taker(parse_quote! { root::std::unique_ptr<#map> }));
+        let text = analysed(taker(&parse_quote! { root::std::unique_ptr<#map> }));
         assert!(
             text.contains("root :: std :: unique_ptr < root :: std :: map <"),
             "{text}"
@@ -1315,7 +1315,7 @@ mod tests {
 
     /// `f` taking a `std::map<int, value>`, as analysed.
     fn map_of(value: &syn::Type) -> String {
-        let text = analysed(map_taker(value.clone()));
+        let text = analysed(map_taker(value));
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
         text
     }
@@ -1347,7 +1347,7 @@ mod tests {
             None,
         );
         for inner in [&misspelled, &off_list, &map_element(&off_list, None)] {
-            let text = analysed(map_taker(inner.clone()));
+            let text = analysed(map_taker(inner));
             assert!(text.contains("m : * const root :: std :: map)"), "{text}");
             assert!(!text.contains("__bindgen_marker"), "{text}");
         }
@@ -1378,7 +1378,7 @@ mod tests {
             )>
         };
         for map in [keyed, compared] {
-            let text = analysed(taker(parse_quote! { *const #map }));
+            let text = analysed(taker(&parse_quote! { *const #map }));
             assert!(text.contains("m : * const root :: std :: map)"), "{text}");
         }
     }
@@ -1479,11 +1479,11 @@ mod tests {
             parse_quote! { ::std::option::Option<unsafe extern "C" fn(a: *const #flipped)> },
         ];
         for ty in uses {
-            let text = analysed(taker(ty));
+            let text = analysed(taker(&ty));
             assert!(text.contains(DIRECT), "{text}");
             assert!(!text.contains("__bindgen_marker"), "{text}");
         }
-        let text = analysed(taker(parse_quote! { [#flipped; 2] }));
+        let text = analysed(taker(&parse_quote! { [#flipped; 2] }));
         assert!(text.contains(KEPT), "{text}");
         let text = analysed(parse_quote! { pub type T = #flipped; });
         assert!(text.contains(KEPT), "{text}");
@@ -1524,7 +1524,7 @@ mod tests {
                     root::Pair<root::Cell, ::std::os::raw::c_char>, ({char_}, {nested},)>>"
             ))
             .unwrap();
-            let text = analysed(taker(parse_quote! { *const #flipped }));
+            let text = analysed(taker(&parse_quote! { *const #flipped }));
             assert!(text.contains(direct), "{text}");
             assert!(!text.contains("__bindgen_marker"), "{text}");
         }
@@ -1541,7 +1541,7 @@ mod tests {
                  __bindgen_marker_CppName<root::X, \"X\">,)>>",
         )
         .unwrap();
-        let text = analysed(taker(parse_quote! { *const #flipped }));
+        let text = analysed(taker(&parse_quote! { *const #flipped }));
         assert!(text.contains(KEPT), "{text}");
     }
 
@@ -1585,12 +1585,12 @@ mod tests {
             drops_parameter: &drops_set,
             ..facts(&|_| None)
         };
-        let text = analysed_with_facts(taker(parse_quote! { *const #set }), &dropping);
+        let text = analysed_with_facts(taker(&parse_quote! { *const #set }), &dropping);
         assert!(text.contains(COMPLETED_SET), "{text}");
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
         let text = analysed_with_facts(parse_quote! { pub struct S { pub m: #set } }, &dropping);
         assert!(text.contains("pub m : root :: std :: set }"), "{text}");
-        let text = analysed(taker(parse_quote! { *const #set }));
+        let text = analysed(taker(&parse_quote! { *const #set }));
         assert!(text.contains("m : * const root :: std :: set)"), "{text}");
     }
 
@@ -1605,7 +1605,7 @@ mod tests {
             )>
         };
         let text = analysed_with_facts(
-            taker(parse_quote! { *const #range }),
+            taker(&parse_quote! { *const #range }),
             &TemplateFacts {
                 drops_parameter: &drops_set,
                 ..facts(&|_| None)
@@ -1634,7 +1634,7 @@ mod tests {
             )>
         };
         let text = analysed_with_facts(
-            taker(parse_quote! { *const #wrapper }),
+            taker(&parse_quote! { *const #wrapper }),
             &TemplateFacts {
                 drops_parameter: &|name| name.to_cpp_name() != "Wrapper",
                 ..facts(&|_| None)
@@ -1673,7 +1673,7 @@ mod tests {
             "root::std::__cxx11::basic_string",
         ] {
             let s = string(path);
-            let text = analysed_with_facts(taker(parse_quote! { *const #s }), &dropping);
+            let text = analysed_with_facts(taker(&parse_quote! { *const #s }), &dropping);
             assert!(!text.contains("__bindgen_marker_CppName"), "{text}");
             let w: syn::Type = parse_quote! {
                 __bindgen_marker_Specialization<root::W<#s>, (
@@ -1681,7 +1681,7 @@ mod tests {
                 )>
             };
             let text = analysed_with_facts(
-                taker(parse_quote! { *const #w }),
+                taker(&parse_quote! { *const #w }),
                 &TemplateFacts {
                     drops_parameter: &|name| name.to_cpp_name() != "W",
                     ..facts(&|_| None)
@@ -1722,7 +1722,7 @@ mod tests {
     fn directed_and_known_templates_are_written_back() {
         let set = set_of_item();
         let text = analysed_with_facts(
-            taker(parse_quote! { *const #set }),
+            taker(&parse_quote! { *const #set }),
             &TemplateFacts {
                 drops_parameter: &drops_set,
                 directed: &drops_set,
@@ -1738,7 +1738,7 @@ mod tests {
             )>
         };
         let text = analysed_with_facts(
-            taker(parse_quote! { *const #vector }),
+            taker(&parse_quote! { *const #vector }),
             &TemplateFacts {
                 drops_parameter: &|_| true,
                 ..facts(&|_| None)
@@ -1761,7 +1761,7 @@ mod tests {
             )>
         };
         let text = analysed_with_facts(
-            taker(parse_quote! { *const #fixed }),
+            taker(&parse_quote! { *const #fixed }),
             &TemplateFacts {
                 drops_parameter: &|_| true,
                 ..facts(&|_| None)
@@ -1773,7 +1773,7 @@ mod tests {
     #[test]
     fn written_arguments_differ_on_a_map_is_completed() {
         let allowed = map(&syn::parse_str(INT).unwrap());
-        let text = analysed(taker(parse_quote! {
+        let text = analysed(taker(&parse_quote! {
             *const __bindgen_marker_WrittenArgumentsDiffer<#allowed>
         }));
         assert!(text.contains("root :: std :: map <"), "{text}");
@@ -1783,7 +1783,7 @@ mod tests {
             "__bindgen_marker_CppName<root::Outer_Inner, \"Outer::Inner\">",
         )
         .unwrap());
-        let text = analysed(taker(parse_quote! {
+        let text = analysed(taker(&parse_quote! {
             *const __bindgen_marker_WrittenArgumentsDiffer<#outside>
         }));
         assert!(
@@ -1830,7 +1830,7 @@ mod tests {
 
     fn completed_map(template: &str, functors: &[String]) -> bool {
         let map = int_map(template, functors);
-        let text = analysed(taker(parse_quote! { *const #map }));
+        let text = analysed(taker(&parse_quote! { *const #map }));
         assert!(!text.contains("__bindgen_marker_Specialization"), "{text}");
         text.contains(&format!("root :: std :: {template} <"))
     }
@@ -2008,7 +2008,7 @@ mod tests {
                 user_template("root::Alloc", &[INT], "Alloc<int>"),
             ))
             .unwrap();
-            let text = analysed(taker(parse_quote! { *const #map }));
+            let text = analysed(taker(&parse_quote! { *const #map }));
             assert!(!text.contains("root :: std :: map <"), "{text}");
         }
     }

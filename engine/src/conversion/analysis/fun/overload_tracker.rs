@@ -139,7 +139,7 @@ impl OverloadTracker {
                 .deferred_taken
                 .insert((type_name.to_string(), found_name.clone()))
             {
-                return self.get_deferred_name(type_name, found_name, original_name, group_size);
+                return self.get_deferred_name(type_name, &found_name, original_name, group_size);
             }
         }
         self.get_name(Some(type_name), found_name, original_name)
@@ -151,7 +151,7 @@ impl OverloadTracker {
     fn get_deferred_name(
         &mut self,
         type_name: &str,
-        found_name: String,
+        found_name: &str,
         original_name: Option<&str>,
         group_size: usize,
     ) -> (String, Option<usize>) {
@@ -173,13 +173,13 @@ impl OverloadTracker {
         let reserved_numbered = reserved
             .iter()
             .filter(|name| {
-                name.strip_prefix(found_name.as_str())
+                name.strip_prefix(found_name)
                     .is_some_and(|n| n.parse::<usize>().is_ok())
             })
             .count();
         let mut n = group_size - 1 + reserved_numbered;
         loop {
-            let candidate = generated_names::numbered(&found_name, n);
+            let candidate = generated_names::numbered(found_name, n);
             if !reserved.contains(&candidate) && !scope.assigned.contains(&candidate) {
                 scope.assigned.insert(candidate.clone());
                 return (candidate, declaration_ordinal);

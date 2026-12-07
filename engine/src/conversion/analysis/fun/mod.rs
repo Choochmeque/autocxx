@@ -878,7 +878,7 @@ impl<'a> FnAnalyzer<'a> {
         convert_apis(
             apis,
             &mut results,
-            |name, fun, ()| Ok(me.analyze_foreign_fn_and_subclasses(name, fun)),
+            |name, fun, ()| Ok(me.analyze_foreign_fn_and_subclasses(&name, fun)),
             Api::struct_unchanged,
             Api::enum_unchanged,
             Api::typedef_unchanged,
@@ -1175,7 +1175,7 @@ impl<'a> FnAnalyzer<'a> {
                 None => self.get_function_overload_name(&ns, candidate, None).0,
             };
             let (analysis, api_name) = self.analyze_foreign_fn(
-                api_name,
+                &api_name,
                 &entry_point,
                 TypeConversionSophistication::Regular,
                 Some(rust_name),
@@ -1222,7 +1222,7 @@ impl<'a> FnAnalyzer<'a> {
                 );
                 let fun = function_value_member(&ty, &signature, member, ident, cpp_name);
                 self.analyze_and_add(
-                    api_name,
+                    &api_name,
                     fun,
                     &mut results,
                     TypeConversionSophistication::Regular,
@@ -1255,7 +1255,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 let fun = function_value_from_pointer(&ty, pointer, ident, cpp_name);
                 self.analyze_and_add(
-                    api_name,
+                    &api_name,
                     fun,
                     &mut results,
                     TypeConversionSophistication::Regular,
@@ -1816,7 +1816,7 @@ impl<'a> FnAnalyzer<'a> {
         rust_name: &str,
         returns_reference: bool,
         unsettled_reference_return: Option<&ConvertErrorFromCpp>,
-        passes_specialization: Option<CanonicalTemplate>,
+        passes_specialization: Option<&CanonicalTemplate>,
         is_volatile: bool,
         operator_refusal: Option<ConvertErrorFromCpp>,
     ) -> Option<ConvertErrorFromCpp> {
@@ -1831,11 +1831,7 @@ impl<'a> FnAnalyzer<'a> {
             })
         });
         reference_refusal
-            .or_else(|| {
-                passes_specialization
-                    .as_ref()
-                    .map(CanonicalTemplate::by_value_refusal)
-            })
+            .or_else(|| passes_specialization.map(CanonicalTemplate::by_value_refusal))
             .or_else(|| is_volatile.then_some(ConvertErrorFromCpp::VolatileMemberFunction))
             .or(operator_refusal)
     }
@@ -1885,7 +1881,8 @@ impl<'a> FnAnalyzer<'a> {
                     unsettled_reference_return,
                     self.specialization_by_value
                         .clone()
-                        .or(self.specialization_by_rvalue_reference.clone()),
+                        .or(self.specialization_by_rvalue_reference.clone())
+                        .as_ref(),
                     fun.is_volatile,
                     operator_override_refusal(fun),
                 )
@@ -2000,9 +1997,9 @@ impl<'a> FnAnalyzer<'a> {
                     // Create a subclass constructor. This is a synthesized function
                     // which didn't exist in the original C++.
                     let (subclass_constructor_func, subclass_constructor_name) =
-                        create_subclass_constructor(sub, analysis, sup, fun);
+                        create_subclass_constructor(&sub, analysis, sup, fun);
                     self.analyze_and_add(
-                        subclass_constructor_name.clone(),
+                        &subclass_constructor_name,
                         subclass_constructor_func.clone(),
                         &mut results,
                         TypeConversionSophistication::Regular,
@@ -2059,7 +2056,7 @@ impl<'a> FnAnalyzer<'a> {
     /// to fill out.
     fn analyze_foreign_fn_and_subclasses(
         &mut self,
-        name: ApiName,
+        name: &ApiName,
         fun: Box<FuncToConvert>,
     ) -> Box<dyn Iterator<Item = Api<FnPrePhase1>>> {
         let (analysis, name) =
@@ -2102,7 +2099,8 @@ impl<'a> FnAnalyzer<'a> {
             analysis
                 .passes_specialization_by_value
                 .clone()
-                .or(analysis.passes_specialization_by_rvalue_reference.clone()),
+                .or(analysis.passes_specialization_by_rvalue_reference.clone())
+                .as_ref(),
             fun.is_volatile,
             operator_override_refusal(&fun),
         );
@@ -2148,7 +2146,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         if let Some((sup, receiver_mutability)) = subclass_source {
             let (simpler_analysis, _) = self.analyze_foreign_fn(
-                name.clone(),
+                &name,
                 &fun,
                 TypeConversionSophistication::SimpleForSubclasses,
                 Some(analysis.rust_name.clone()),
@@ -2250,7 +2248,7 @@ impl<'a> FnAnalyzer<'a> {
                         )),
                     );
                     let super_fn_call_api_name = self.analyze_and_add(
-                        super_fn_name,
+                        &super_fn_name,
                         maybe_wrap,
                         &mut results,
                         TypeConversionSophistication::SimpleForSubclasses,
@@ -2518,7 +2516,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut results = apis;
         for (name, fun) in imports {
             self.analyze_and_add(
-                name,
+                &name,
                 fun,
                 &mut results,
                 TypeConversionSophistication::Regular,
@@ -2539,7 +2537,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut results = apis;
         for (name, fun) in beside_own_members.imports {
             self.analyze_and_add(
-                name,
+                &name,
                 fun,
                 &mut results,
                 TypeConversionSophistication::Regular,
@@ -3064,7 +3062,7 @@ impl<'a> FnAnalyzer<'a> {
         let mut results = apis;
         for (name, fun) in imports {
             self.analyze_and_add(
-                name,
+                &name,
                 fun,
                 &mut results,
                 TypeConversionSophistication::Regular,
@@ -3448,7 +3446,7 @@ impl<'a> FnAnalyzer<'a> {
                 // which has to be named as the method would have been.
                 let rust_name = ideal_rust_name(ident.to_string(), Some(&cpp_name));
                 members_to_add.push(
-                    match template_member_function(&name.name, member, ident, cpp_name) {
+                    match template_member_function(&name.name, member, ident, &cpp_name) {
                         Ok(fun) => Member::Bind(api_name, fun, name.name.clone(), rust_name),
                         Err(err) => Member::Refuse(api_name, name.name.clone(), rust_name, err),
                     },
@@ -3478,7 +3476,7 @@ impl<'a> FnAnalyzer<'a> {
             match member {
                 Member::Bind(name, fun, _, _) => {
                     self.analyze_and_add(
-                        name,
+                        &name,
                         fun,
                         &mut results,
                         TypeConversionSophistication::Regular,
@@ -3808,7 +3806,7 @@ impl<'a> FnAnalyzer<'a> {
     /// for others to depend on this.
     fn analyze_and_add<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
         &mut self,
-        name: ApiName,
+        name: &ApiName,
         new_func: Box<FuncToConvert>,
         results: &mut ApiVec<P>,
         sophistication: TypeConversionSophistication,
@@ -3842,7 +3840,7 @@ impl<'a> FnAnalyzer<'a> {
     /// The output of this analysis phase is used by both Rust and C++ codegen.
     fn analyze_foreign_fn(
         &mut self,
-        name: ApiName,
+        name: &ApiName,
         fun: &FuncToConvert,
         sophistication: TypeConversionSophistication,
         predetermined_rust_name: Option<String>,
@@ -3909,7 +3907,7 @@ impl<'a> FnAnalyzer<'a> {
 
         // End of parameter processing.
         // Work out naming, part one.
-        let ideal_rust_name = self.ideal_rust_name_of(&name, fun);
+        let ideal_rust_name = self.ideal_rust_name_of(name, fun);
 
         // The name C++ declares this function under, keying the count of which
         // declaration of that name this is. Falls back to the ideal Rust name,
@@ -4184,8 +4182,8 @@ impl<'a> FnAnalyzer<'a> {
             .filter(|_| {
                 self.bindgen_declarations
                     .get(&(
-                        signature_check::declaration_scope(&name, fun),
-                        signature_check::member_key(&name, fun),
+                        signature_check::declaration_scope(name, fun),
+                        signature_check::member_key(name, fun),
                     ))
                     .is_some_and(|count| *count > 1)
             })
@@ -5079,8 +5077,8 @@ impl<'a> FnAnalyzer<'a> {
         let overloaded = self
             .bindgen_declarations
             .get(&(
-                signature_check::declaration_scope(&name, fun),
-                signature_check::member_key(&name, fun),
+                signature_check::declaration_scope(name, fun),
+                signature_check::member_key(name, fun),
             ))
             .is_some_and(|count| *count > 1);
         let is_static = matches!(
@@ -5407,7 +5405,7 @@ impl<'a> FnAnalyzer<'a> {
         }
 
         let signature_check = if ignore_reason.is_ok() && externally_callable {
-            self.signature_check(&name, fun, &kind, &param_details, declared_return.as_ref())
+            self.signature_check(name, fun, &kind, &param_details, declared_return.as_ref())
         } else {
             None
         };
@@ -7333,12 +7331,9 @@ impl<'a> FnAnalyzer<'a> {
                             UnsafePolicy::ReferencesWrappedAllFunctionsSafe
                         );
                         let conversion = Some(if was_rvalue_reference {
-                            TypeConversionPolicy::return_rvalue_reference(
-                                ty.clone(),
-                                wraps_references,
-                            )?
+                            TypeConversionPolicy::return_rvalue_reference(ty, wraps_references)?
                         } else if was_reference && wraps_references {
-                            TypeConversionPolicy::return_reference_into_wrapper(ty.clone())?
+                            TypeConversionPolicy::return_reference_into_wrapper(ty)?
                         } else {
                             TypeConversionPolicy::new_unconverted(ty.clone())
                         });
@@ -7550,11 +7545,11 @@ impl<'a> FnAnalyzer<'a> {
             report_any_error(&ns, &mut any_errors, || {
                 let special_member_desc = special_member_to_string(special_member);
                 Ok(self.analyze_foreign_fn_and_subclasses(
-                    fake_api_name,
+                    &fake_api_name,
                     Box::new(FuncToConvert {
                         self_ty: Some(self_ty.clone()),
                         ident,
-                        doc_attrs: make_doc_attrs(format!("Synthesized {special_member_desc}."))
+                        doc_attrs: make_doc_attrs(&format!("Synthesized {special_member_desc}."))
                             .into_iter()
                             .map(Into::into)
                             .collect(),
@@ -7967,7 +7962,7 @@ fn function_value_member(
     Box::new(FuncToConvert {
         provenance: Provenance::SynthesizedOther,
         ident,
-        doc_attrs: make_doc_attrs(member.doc().to_string())
+        doc_attrs: make_doc_attrs(member.doc())
             .into_iter()
             .map(Into::into)
             .collect(),
@@ -8017,10 +8012,7 @@ fn function_value_from_pointer(
     Box::new(FuncToConvert {
         provenance: Provenance::SynthesizedOther,
         ident,
-        doc_attrs: make_doc_attrs(doc.to_string())
-            .into_iter()
-            .map(Into::into)
-            .collect(),
+        doc_attrs: make_doc_attrs(doc).into_iter().map(Into::into).collect(),
         inputs: {
             let inputs: Punctuated<syn::FnArg, Comma> =
                 parse_quote! { f: *mut ::std::os::raw::c_void };
@@ -8103,7 +8095,7 @@ fn template_member_function(
     self_ty: &QualifiedName,
     member: &TemplateMemberFunction,
     ident: crate::minisyn::Ident,
-    cpp_name: CppOriginalName,
+    cpp_name: &CppOriginalName,
 ) -> Result<Box<FuncToConvert>, ConvertErrorFromCpp> {
     let signature = member
         .signature
@@ -8548,7 +8540,7 @@ fn conversion_doc(
         CppRefQualifier::LValue => " &",
         CppRefQualifier::RValue => " &&",
     };
-    make_doc_attrs(format!(
+    make_doc_attrs(&format!(
         " C++: conversion operator `operator {target}(){constness}{volatility}{ref_qualifier}`."
     ))
 }
@@ -8632,7 +8624,7 @@ fn rename_doc(
             ),
             (None, _) => String::new(),
         };
-        return make_doc_attrs(format!(" C++: {what} `{signature}`{position}."));
+        return make_doc_attrs(&format!(" C++: {what} `{signature}`{position}."));
     }
     let note = match (overload_index, is_constructor) {
         // A constructor's C++ name is the type's, so naming it says nothing the
@@ -8655,7 +8647,7 @@ fn rename_doc(
         (None, false) if rust_name != cpp_name => format!(" C++: `{cpp_name}`."),
         (None, false) => return Vec::new(),
     };
-    make_doc_attrs(note)
+    make_doc_attrs(&note)
 }
 
 /// `cpp_name(parameters)` with the receiver's qualifiers, as C++ declares the
@@ -8704,7 +8696,7 @@ fn inherited_overload_doc(
     };
     let declaration = cpp_signature(cpp_name, params, receiver, ref_qualifier)
         .unwrap_or_else(|| cpp_name.to_string());
-    make_doc_attrs(format!(
+    make_doc_attrs(&format!(
         " C++: overload `{declaration}`, inherited from `{base}`."
     ))
 }

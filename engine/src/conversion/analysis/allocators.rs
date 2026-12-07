@@ -38,10 +38,10 @@ pub fn create_alloc_and_frees(
         .flat_map(|api| -> Box<dyn Iterator<Item = Api<PodPhase>>> {
             match &api {
                 Api::Struct { name, .. } => {
-                    Box::new(create_alloc_and_free(name.name.clone()).chain(std::iter::once(api)))
+                    Box::new(create_alloc_and_free(&name.name).chain(std::iter::once(api)))
                 }
                 Api::Subclass { name, .. } => {
-                    Box::new(create_alloc_and_free(name.cpp()).chain(std::iter::once(api)))
+                    Box::new(create_alloc_and_free(&name.cpp()).chain(std::iter::once(api)))
                 }
                 // A concrete template instantiation the user declared
                 // `instantiable!` is an ordinary C++ class which autocxx has
@@ -49,7 +49,7 @@ pub fn create_alloc_and_frees(
                 // See google/autocxx#723 and `instantiable_concrete_types`,
                 // which is where the directive is required and why.
                 Api::ConcreteType { name, .. } if instantiable.contains(&name.name) => {
-                    Box::new(create_alloc_and_free(name.name.clone()).chain(std::iter::once(api)))
+                    Box::new(create_alloc_and_free(&name.name).chain(std::iter::once(api)))
                 }
                 _ => Box::new(std::iter::once(api)),
             }
@@ -57,7 +57,7 @@ pub fn create_alloc_and_frees(
         .collect()
 }
 
-fn create_alloc_and_free(ty_name: QualifiedName) -> impl Iterator<Item = Api<PodPhase>> {
+fn create_alloc_and_free(ty_name: &QualifiedName) -> impl Iterator<Item = Api<PodPhase>> {
     let typ = ty_name.to_type_path();
     let free_inputs: Punctuated<FnArg, Comma> = parse_quote! {
         arg0: *mut #typ
@@ -68,14 +68,14 @@ fn create_alloc_and_free(ty_name: QualifiedName) -> impl Iterator<Item = Api<Pod
     [
         (
             TraitSynthesis::AllocUninitialized(ty_name.clone()),
-            get_alloc_name(&ty_name),
+            get_alloc_name(ty_name),
             Punctuated::new(),
             alloc_return,
             CppFunctionBody::AllocUninitialized(ty_name.clone()),
         ),
         (
             TraitSynthesis::FreeUninitialized(ty_name.clone()),
-            get_free_name(&ty_name),
+            get_free_name(ty_name),
             free_inputs,
             ReturnType::Default,
             CppFunctionBody::FreeUninitialized(ty_name.clone()),

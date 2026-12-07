@@ -111,7 +111,7 @@ impl AllowlistEntry {
     /// [`bindgen_spellings`].
     fn to_bindgen_items(&self) -> Box<dyn Iterator<Item = String>> {
         match self {
-            Self::Item(i) => Box::new(bindgen_spellings(i.clone())),
+            Self::Item(i) => Box::new(bindgen_spellings(i)),
             Self::Namespace(ns) => Box::new(std::iter::once(format!("{ns}::.*"))),
         }
     }
@@ -126,7 +126,7 @@ impl AllowlistEntry {
 /// every split: for `a::b::c` that is `a::b::c`, `a::b_c` and `a_b_c`. Only
 /// one can match anything, and an allowlist entry which matches nothing costs
 /// nothing. See google/autocxx#1422.
-fn bindgen_spellings(item: String) -> impl Iterator<Item = String> {
+fn bindgen_spellings(item: &str) -> impl Iterator<Item = String> {
     let segments: Vec<String> = item
         .split("::")
         .map(std::string::ToString::to_string)
@@ -162,8 +162,8 @@ pub fn name_matches_directive(cpp_name: &str, directive: &str) -> bool {
     // known by is bindgen's where a conversion asks, and C++'s where it was
     // rebuilt from a `concrete!` expression, and a directive written either way
     // means the same template.
-    let candidates: Vec<String> = bindgen_spellings(cpp_name.to_string()).collect();
-    bindgen_spellings(directive.to_string()).any(|spelling| {
+    let candidates: Vec<String> = bindgen_spellings(cpp_name).collect();
+    bindgen_spellings(directive).any(|spelling| {
         candidates.iter().any(|candidate| {
             *candidate == spelling || candidate.ends_with(&format!("::{spelling}"))
         })
@@ -891,7 +891,6 @@ impl IncludeCppConfig {
                         self.pod_requests
                             .iter()
                             .chain(self.exception_classes())
-                            .map(ToString::to_string)
                             .flat_map(bindgen_spellings),
                     )
                     .chain(self.active_utilities())

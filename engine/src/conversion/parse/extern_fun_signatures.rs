@@ -203,13 +203,13 @@ mod tests {
 
     use super::*;
 
-    fn run_test_expect_ok(sig: Signature, expected_deps: &[&str]) {
+    fn run_test_expect_ok(sig: &Signature, expected_deps: &[&str]) {
         let expected_as_set: HashSet<QualifiedName> = expected_deps
             .iter()
             .copied()
             .map(QualifiedName::new_from_cpp_name)
             .collect();
-        let result = assemble_extern_fun_deps(&sig, "").unwrap();
+        let result = assemble_extern_fun_deps(sig, "").unwrap();
         let actual_as_set: HashSet<QualifiedName> = result.into_iter().collect();
         assert_eq!(expected_as_set, actual_as_set);
     }
@@ -217,8 +217,8 @@ mod tests {
     /// Asserts which of `ConvertErrorFromRust`'s reasons refused the signature,
     /// not merely that one of them did. Every signature below is refused, so a
     /// bug which refused them all for a single wrong reason would otherwise pass.
-    fn run_test_expect_fail(sig: Signature, expected: ConvertErrorFromRust) {
-        let err = assemble_extern_fun_deps(&sig, "").expect_err("unexpected success");
+    fn run_test_expect_fail(sig: &Signature, expected: &ConvertErrorFromRust) {
+        let err = assemble_extern_fun_deps(sig, "").expect_err("unexpected success");
         let reported = format!("{err:?}");
         let expected = format!("{expected:?}");
         assert!(
@@ -231,92 +231,92 @@ mod tests {
     #[test]
     fn test_assemble_extern_fun_deps() {
         run_test_expect_fail(
-            parse_quote! { fn function(self: A::B)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(self: A::B)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(self: Self)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(self: Self)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(self: Self)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(self: Self)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(self)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(self)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(&self)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(&self)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(&mut self)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(&mut self)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(self: Pin<&mut Self>)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(self: Pin<&mut Self>)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(self: Pin<&mut A::B>)},
-            ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
+            &parse_quote! { fn function(self: Pin<&mut A::B>)},
+            &ConvertErrorFromRust::ExternRustFunRequiresFullyQualifiedReceiver,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: Pin<A>)},
-            ConvertErrorFromRust::UnsupportedTypeForExternFun,
+            &parse_quote! { fn function(a: Pin<A>)},
+            &ConvertErrorFromRust::UnsupportedTypeForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: Pin<A::B>)},
-            ConvertErrorFromRust::UnsupportedTypeForExternFun,
+            &parse_quote! { fn function(a: Pin<A::B>)},
+            &ConvertErrorFromRust::UnsupportedTypeForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: A::B)},
-            ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
+            &parse_quote! { fn function(a: A::B)},
+            &ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: &mut A)},
-            ConvertErrorFromRust::PinnedReferencesRequiredForExternFun,
+            &parse_quote! { fn function(a: &mut A)},
+            &ConvertErrorFromRust::PinnedReferencesRequiredForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function() -> A::B},
-            ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
+            &parse_quote! { fn function() -> A::B},
+            &ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function() -> &A::B},
-            ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
+            &parse_quote! { fn function() -> &A::B},
+            &ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: ())},
-            ConvertErrorFromRust::UnsupportedTypeForExternFun,
+            &parse_quote! { fn function(a: ())},
+            &ConvertErrorFromRust::UnsupportedTypeForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: &[A])},
-            ConvertErrorFromRust::UnsupportedTypeForExternFun,
+            &parse_quote! { fn function(a: &[A])},
+            &ConvertErrorFromRust::UnsupportedTypeForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: Bob<A>)},
-            ConvertErrorFromRust::UnsupportedTypeForExternFun,
+            &parse_quote! { fn function(a: Bob<A>)},
+            &ConvertErrorFromRust::UnsupportedTypeForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: Box<A, B>)},
-            ConvertErrorFromRust::UnsupportedTypeForExternFun,
+            &parse_quote! { fn function(a: Box<A, B>)},
+            &ConvertErrorFromRust::UnsupportedTypeForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: a::Pin<&mut A>)},
-            ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
+            &parse_quote! { fn function(a: a::Pin<&mut A>)},
+            &ConvertErrorFromRust::NamespacesNotSupportedForExternFun,
         );
         run_test_expect_fail(
-            parse_quote! { fn function(a: Pin<&A>)},
-            ConvertErrorFromRust::UnsupportedTypeForExternFun,
+            &parse_quote! { fn function(a: Pin<&A>)},
+            &ConvertErrorFromRust::UnsupportedTypeForExternFun,
         );
-        run_test_expect_ok(parse_quote! { fn function(a: A, b: B)}, &["A", "B"]);
-        run_test_expect_ok(parse_quote! { fn function(a: Box<A>)}, &["A"]);
-        run_test_expect_ok(parse_quote! { fn function(a: Vec<A>)}, &["A"]);
-        run_test_expect_ok(parse_quote! { fn function(a: &A)}, &["A"]);
-        run_test_expect_ok(parse_quote! { fn function(a: Pin<&mut A>)}, &["A"]);
+        run_test_expect_ok(&parse_quote! { fn function(a: A, b: B)}, &["A", "B"]);
+        run_test_expect_ok(&parse_quote! { fn function(a: Box<A>)}, &["A"]);
+        run_test_expect_ok(&parse_quote! { fn function(a: Vec<A>)}, &["A"]);
+        run_test_expect_ok(&parse_quote! { fn function(a: &A)}, &["A"]);
+        run_test_expect_ok(&parse_quote! { fn function(a: Pin<&mut A>)}, &["A"]);
         run_test_expect_ok(
-            parse_quote! { fn function(a: A, b: B) -> Box<C>},
+            &parse_quote! { fn function(a: A, b: B) -> Box<C>},
             &["A", "B", "C"],
         );
     }

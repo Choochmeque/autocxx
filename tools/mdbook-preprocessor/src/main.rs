@@ -205,7 +205,7 @@ fn substitute_chapter(chapter: &str, filename: &str, test_cases: &mut Vec<TestCa
                         filename: filename.to_string(),
                         start_line: line_no - lines.len(),
                     };
-                    out.extend(handle_code_block(flags, lines, location, test_cases));
+                    out.extend(handle_code_block(&flags, &lines, location, test_cases));
                     push_line = false;
                     ChapterParseState::Start
                 }
@@ -294,8 +294,8 @@ fn recognize_line(line: &str) -> LineType {
 }
 
 fn handle_code_block(
-    flags: HashSet<String>,
-    lines: Vec<String>,
+    flags: &HashSet<String>,
+    lines: &[String],
     location: MiniSpan,
     test_cases: &mut Vec<TestCase>,
 ) -> impl Iterator<Item = String> {
@@ -307,9 +307,9 @@ fn handle_code_block(
         _ => panic!("Parsing unexpected"),
     };
     let mut args_iter = fn_call.args.iter();
-    let cpp = unescape_quotes(&extract_span(&lines, args_iter.next().unwrap().span()));
-    let hdr = unescape_quotes(&extract_span(&lines, args_iter.next().unwrap().span()));
-    let rs = extract_span(&lines, args_iter.next().unwrap().span());
+    let cpp = unescape_quotes(&extract_span(lines, args_iter.next().unwrap().span()));
+    let hdr = unescape_quotes(&extract_span(lines, args_iter.next().unwrap().span()));
+    let rs = extract_span(lines, args_iter.next().unwrap().span());
     // Labels are italic paragraphs, not headings or bold: a chapter has many
     // examples, and headings would repeat and skip levels in its outline,
     // while bold would mark the same few words as important over and over.

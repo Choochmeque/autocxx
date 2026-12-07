@@ -1217,8 +1217,8 @@ mod tests {
     use quote::ToTokens;
     use syn::{parse_quote, Type};
 
-    fn element(ty: Type) -> String {
-        argument_of(&ty, 0).unwrap().0.to_token_stream().to_string()
+    fn element(ty: &Type) -> String {
+        argument_of(ty, 0).unwrap().0.to_token_stream().to_string()
     }
 
     #[test]
@@ -1255,7 +1255,7 @@ mod tests {
     #[test]
     fn element_of_a_completed_instantiation() {
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::set<
                     __bindgen_marker_CppName<root::Item, "Item">,
                     __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<root::Item, "Item">>, "std::less<Item>">,
@@ -1265,7 +1265,7 @@ mod tests {
             "root :: Item"
         );
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::list<
                     __bindgen_marker_CppName<__bindgen_marker_Const<::std::os::raw::c_int>, "const int">,
                     __bindgen_marker_CppName<root::std::allocator<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::allocator<const int>">
@@ -1288,13 +1288,13 @@ mod tests {
             }
         };
         assert_eq!(
-            element(string(
+            element(&string(
                 "std::basic_string<char, std::char_traits<char>, std::allocator<char>>"
             )),
             "root :: std :: string"
         );
         assert_eq!(
-            element(string(
+            element(&string(
                 "std::basic_string<char, Traits, std::allocator<char>>"
             )),
             "root :: std :: __cxx11 :: basic_string < __bindgen_marker_CppName < :: std :: os :: raw :: c_char , \"char\" > >"
@@ -1304,13 +1304,13 @@ mod tests {
     #[test]
     fn element_of_an_instantiation_written_in_full() {
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::deque<root::Item, root::std::allocator<root::Item>>
             }),
             "root :: Item"
         );
         assert_eq!(
-            element(parse_quote! {
+            element(&parse_quote! {
                 root::std::list<root::std::string>
             }),
             "root :: std :: string"
@@ -1416,8 +1416,8 @@ mod tests {
         })
     }
 
-    fn key(ty: Type, container: StdContainer) -> Result<String, Withheld> {
-        lookup_key(&ty, container, &mut convert).map(|(key, _)| key.to_token_stream().to_string())
+    fn key(ty: &Type, container: StdContainer) -> Result<String, Withheld> {
+        lookup_key(ty, container, &mut convert).map(|(key, _)| key.to_token_stream().to_string())
     }
 
     const INT: &str = "autocxx :: c_int";
@@ -1427,14 +1427,14 @@ mod tests {
         for key_type in [quote::quote! { root::Key }, quote::quote! { root::KeyKey }] {
             assert_eq!(
                 key(
-                    parse_quote! { root::std::multiset<#key_type, root::std::less<::std::os::raw::c_int>> },
+                    &parse_quote! { root::std::multiset<#key_type, root::std::less<::std::os::raw::c_int>> },
                     StdContainer::Multiset
                 ),
                 Ok(INT.into())
             );
             assert_eq!(
                 key(
-                    parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<#key_type>> },
+                    &parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<#key_type>> },
                     StdContainer::Set
                 ),
                 Ok(INT.into())
@@ -1442,14 +1442,14 @@ mod tests {
         }
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::Colour> },
+                &parse_quote! { root::std::set<root::Colour> },
                 StdContainer::Set
             ),
             Err(Withheld::UnsupportedKey("Colour".into()))
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::Unconvertible> },
+                &parse_quote! { root::std::set<root::Unconvertible> },
                 StdContainer::Set
             ),
             Err(Withheld::KeyNotGenerated(
@@ -1470,14 +1470,14 @@ mod tests {
         };
         assert_eq!(
             key(
-                parse_quote! { root::std::set<u32, root::std::less<::std::os::raw::c_uint>> },
+                &parse_quote! { root::std::set<u32, root::std::less<::std::os::raw::c_uint>> },
                 StdContainer::Set
             ),
             unreadable("std::less")
         );
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_uint, "unsigned int">,
                         __bindgen_marker_CppName<root::std::less<u32>, "std::less<uint32_t>">
@@ -1489,7 +1489,7 @@ mod tests {
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<u32, root::std::less<u64>> },
+                &parse_quote! { root::std::set<u32, root::std::less<u64>> },
                 StdContainer::Set
             ),
             Err(Withheld::UserFunctor {
@@ -1504,7 +1504,7 @@ mod tests {
     fn keys_of_completed_instantiations() {
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multiset<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
@@ -1522,7 +1522,7 @@ mod tests {
         };
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::unordered_set<
                         #string,
                         __bindgen_marker_CppName<root::std::hash<#string>, "std::hash<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>">,
@@ -1536,7 +1536,7 @@ mod tests {
         // A multimap's comparator follows its mapped type.
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multimap<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::Item, "Item">,
@@ -1553,7 +1553,7 @@ mod tests {
         );
         assert_eq!(
             key(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_void, "void">>, "std::less<void>">
@@ -1572,35 +1572,35 @@ mod tests {
     fn keys_of_instantiations_written_in_full() {
         assert_eq!(
             key(
-                parse_quote! { root::std::set<::std::os::raw::c_int> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int> },
                 StdContainer::Set
             ),
             Ok(INT.into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Unbound> },
+                &parse_quote! { root::std::multimap<::std::os::raw::c_int, root::Unbound> },
                 StdContainer::Multimap
             ),
             Ok(INT.into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<u32, root::std::less<u32>> },
+                &parse_quote! { root::std::set<u32, root::std::less<u32>> },
                 StdContainer::Set
             ),
             Ok("u32".into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::std::string, root::std::less<root::std::string>> },
+                &parse_quote! { root::std::set<root::std::string, root::std::less<root::std::string>> },
                 StdContainer::Set
             ),
             Ok("cxx :: CxxString".into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::multiset<::std::os::raw::c_int, root::std::less> },
+                &parse_quote! { root::std::multiset<::std::os::raw::c_int, root::std::less> },
                 StdContainer::Multiset
             ),
             Err(Withheld::UnreadableFunctor {
@@ -1611,7 +1611,7 @@ mod tests {
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_void>> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_void>> },
                 StdContainer::Set
             ),
             Err(Withheld::TransparentFunctor {
@@ -1622,7 +1622,7 @@ mod tests {
         // A comparator over another type than the key is not the default.
         assert_eq!(
             key(
-                parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_long>> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int, root::std::less<::std::os::raw::c_long>> },
                 StdContainer::Set
             ),
             Err(Withheld::UserFunctor {
@@ -1637,7 +1637,7 @@ mod tests {
     fn hasher_and_key_equality_are_checked_apart() {
         let hashed = |hasher: Type, equality: Type| {
             key(
-                parse_quote! { root::std::unordered_multiset<::std::os::raw::c_int, #hasher, #equality> },
+                &parse_quote! { root::std::unordered_multiset<::std::os::raw::c_int, #hasher, #equality> },
                 StdContainer::UnorderedMultiset,
             )
         };
@@ -1684,7 +1684,7 @@ mod tests {
         // the hasher alone leaves the key equality the default.
         assert_eq!(
             key(
-                parse_quote! { root::std::unordered_set<::std::os::raw::c_int, root::std::hash<::std::os::raw::c_int>> },
+                &parse_quote! { root::std::unordered_set<::std::os::raw::c_int, root::std::hash<::std::os::raw::c_int>> },
                 StdContainer::UnorderedSet
             ),
             Ok(INT.into())
@@ -1703,34 +1703,34 @@ mod tests {
             let spelling = syn::LitStr::new(spelling, proc_macro2::Span::call_site());
             assert_eq!(
                 key(
-                    parse_quote! { root::std::set<__bindgen_marker_CppName<#ty, #spelling>> },
+                    &parse_quote! { root::std::set<__bindgen_marker_CppName<#ty, #spelling>> },
                     StdContainer::Set
                 ),
                 Err(Withheld::UnsupportedKey(spelling.value()))
             );
         }
         assert_eq!(
-            key(parse_quote! { root::std::set<bool> }, StdContainer::Set),
+            key(&parse_quote! { root::std::set<bool> }, StdContainer::Set),
             Ok("bool".into())
         );
         assert_eq!(
             key(
-                parse_quote! { root::std::set<root::bool> },
+                &parse_quote! { root::std::set<root::bool> },
                 StdContainer::Set
             ),
             Err(Withheld::UnsupportedKey("bool".into()))
         );
     }
 
-    fn allocator(ty: Type, container: StdContainer) -> Result<(), Withheld> {
-        check_allocator(&ty, container, &mut convert)
+    fn allocator(ty: &Type, container: StdContainer) -> Result<(), Withheld> {
+        check_allocator(ty, container, &mut convert)
     }
 
     #[test]
     fn std_allocator_of_the_element_in_either_spelling() {
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
@@ -1743,28 +1743,28 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::set<::std::os::raw::c_int> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int> },
                 StdContainer::Set
             ),
             Ok(())
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::list<root::Item, root::std::allocator<root::Item>> },
+                &parse_quote! { root::std::list<root::Item, root::std::allocator<root::Item>> },
                 StdContainer::List
             ),
             Ok(())
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::deque<root::Key, root::std::allocator<::std::os::raw::c_int>> },
+                &parse_quote! { root::std::deque<root::Key, root::std::allocator<::std::os::raw::c_int>> },
                 StdContainer::Deque
             ),
             Ok(())
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::unordered_multiset<
                         ::std::os::raw::c_int,
                         root::std::hash<::std::os::raw::c_int>,
@@ -1783,7 +1783,7 @@ mod tests {
         };
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::forward_list<
                         #string,
                         __bindgen_marker_CppName<root::std::allocator<#string>, "std::allocator<std::basic_string<char, std::char_traits<char>, std::allocator<char>>>">
@@ -1799,7 +1799,7 @@ mod tests {
     fn a_multimaps_allocator_is_of_its_pair() {
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multimap<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::Item, "Item">,
@@ -1818,7 +1818,7 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::unordered_multimap<
                         ::std::os::raw::c_int,
                         root::Item,
@@ -1833,7 +1833,7 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::multimap<
                         ::std::os::raw::c_int,
                         root::Item,
@@ -1851,14 +1851,14 @@ mod tests {
     fn other_allocators_are_refused() {
         assert_eq!(
             allocator(
-                parse_quote! { root::std::list<::std::os::raw::c_int, root::Pool<::std::os::raw::c_int>> },
+                &parse_quote! { root::std::list<::std::os::raw::c_int, root::Pool<::std::os::raw::c_int>> },
                 StdContainer::List
             ),
             Err(Withheld::UserAllocator("Pool".into()))
         );
         assert_eq!(
             allocator(
-                parse_quote! {
+                &parse_quote! {
                     root::std::set<
                         __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                         __bindgen_marker_CppName<root::std::less<__bindgen_marker_CppName<::std::os::raw::c_int, "int">>, "std::less<int>">,
@@ -1871,7 +1871,7 @@ mod tests {
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator<::std::os::raw::c_long>> },
+                &parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator<::std::os::raw::c_long>> },
                 StdContainer::Deque
             ),
             Err(Withheld::UserAllocator("std::allocator".into()))
@@ -1879,14 +1879,14 @@ mod tests {
         // bindgen may drop an argument it found unused.
         assert_eq!(
             allocator(
-                parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator> },
+                &parse_quote! { root::std::deque<::std::os::raw::c_int, root::std::allocator> },
                 StdContainer::Deque
             ),
             Err(Withheld::UnreadableAllocator("std::allocator".into()))
         );
         assert_eq!(
             allocator(
-                parse_quote! { root::std::list<u32, root::std::allocator<::std::os::raw::c_uint>> },
+                &parse_quote! { root::std::list<u32, root::std::allocator<::std::os::raw::c_uint>> },
                 StdContainer::List
             ),
             Err(Withheld::UnreadableAllocator("std::allocator".into()))
@@ -1894,7 +1894,7 @@ mod tests {
         // The comparator is not taken for the allocator.
         assert_eq!(
             allocator(
-                parse_quote! { root::std::set<::std::os::raw::c_int, root::Descending> },
+                &parse_quote! { root::std::set<::std::os::raw::c_int, root::Descending> },
                 StdContainer::Set
             ),
             Ok(())
@@ -1922,8 +1922,8 @@ mod tests {
         assert_eq!(StdContainer::Pair.mutators(), []);
     }
 
-    fn value(ty: Type) -> Result<(String, bool), Withheld> {
-        inserted_value(&ty, StdContainer::List, &mut convert).map(|(value, kind)| {
+    fn value(ty: &Type) -> Result<(String, bool), Withheld> {
+        inserted_value(ty, StdContainer::List, &mut convert).map(|(value, kind)| {
             (
                 value.to_token_stream().to_string(),
                 kind == InsertedKind::String,
@@ -1934,23 +1934,23 @@ mod tests {
     #[test]
     fn sequences_take_numbers_bools_and_strings() {
         assert_eq!(
-            value(parse_quote! { root::std::list<__bindgen_marker_CppName<f64, "double">> }),
+            value(&parse_quote! { root::std::list<__bindgen_marker_CppName<f64, "double">> }),
             Ok(("f64".into(), false))
         );
         assert_eq!(
-            value(parse_quote! { root::std::deque<f32, root::std::allocator<f32>> }),
+            value(&parse_quote! { root::std::deque<f32, root::std::allocator<f32>> }),
             Ok(("f32".into(), false))
         );
         assert_eq!(
-            value(parse_quote! { root::std::forward_list<root::Key> }),
+            value(&parse_quote! { root::std::forward_list<root::Key> }),
             Ok((INT.into(), false))
         );
         assert_eq!(
-            value(parse_quote! { root::std::list<root::std::string> }),
+            value(&parse_quote! { root::std::list<root::std::string> }),
             Ok(("cxx :: CxxString".into(), true))
         );
         assert_eq!(
-            value(parse_quote! { root::std::list<bool> }),
+            value(&parse_quote! { root::std::list<bool> }),
             Ok(("bool".into(), false))
         );
         for (ty, spelling) in [
@@ -1963,14 +1963,14 @@ mod tests {
         ] {
             let spelling = syn::LitStr::new(spelling, proc_macro2::Span::call_site());
             assert_eq!(
-                value(parse_quote! { root::std::list<__bindgen_marker_CppName<#ty, #spelling>> }),
+                value(&parse_quote! { root::std::list<__bindgen_marker_CppName<#ty, #spelling>> }),
                 Err(Withheld::UnsupportedValue(spelling.value()))
             );
         }
     }
 
-    fn mapped(ty: Type) -> Result<(String, bool), Withheld> {
-        inserted_value(&ty, StdContainer::Multimap, &mut convert).map(|(value, kind)| {
+    fn mapped(ty: &Type) -> Result<(String, bool), Withheld> {
+        inserted_value(ty, StdContainer::Multimap, &mut convert).map(|(value, kind)| {
             (
                 value.to_token_stream().to_string(),
                 kind == InsertedKind::String,
@@ -2015,7 +2015,7 @@ mod tests {
     #[test]
     fn multimaps_insert_numbers_bools_and_strings() {
         assert_eq!(
-            mapped(parse_quote! {
+            mapped(&parse_quote! {
                 root::std::multimap<
                     __bindgen_marker_CppName<root::std::string, "std::string">,
                     __bindgen_marker_CppName<f64, "double">
@@ -2024,11 +2024,11 @@ mod tests {
             Ok(("f64".into(), false))
         );
         assert_eq!(
-            mapped(parse_quote! { root::std::unordered_multimap<root::Key, root::std::string> }),
+            mapped(&parse_quote! { root::std::unordered_multimap<root::Key, root::std::string> }),
             Ok(("cxx :: CxxString".into(), true))
         );
         assert_eq!(
-            mapped(parse_quote! {
+            mapped(&parse_quote! {
                 root::std::multimap<
                     __bindgen_marker_CppName<::std::os::raw::c_int, "int">,
                     __bindgen_marker_CppName<::std::os::raw::c_char, "char">

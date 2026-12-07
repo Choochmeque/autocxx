@@ -102,13 +102,13 @@ fn subclass_impl(attr: TokenStream, item: TokenStream) -> Result<proc_macro2::To
 /// in the `extern "Rust"` section of the generated `cxx` bindings.
 #[proc_macro_attribute]
 pub fn extern_rust_type(attr: TokenStream, input: TokenStream) -> TokenStream {
-    match check_extern_rust_type(attr, input.clone()) {
+    match check_extern_rust_type(&attr, input.clone()) {
         Ok(()) => input,
         Err(err) => refuse(err),
     }
 }
 
-fn check_extern_rust_type(attr: TokenStream, input: TokenStream) -> Result<()> {
+fn check_extern_rust_type(attr: &TokenStream, input: TokenStream) -> Result<()> {
     if !attr.is_empty() {
         return Err(Error::new(Span::call_site(), "Expected no attributes"));
     }
@@ -124,13 +124,13 @@ fn check_extern_rust_type(attr: TokenStream, input: TokenStream) -> Result<()> {
 /// in the `extern "Rust"` section of the generated `cxx` bindings.
 #[proc_macro_attribute]
 pub fn extern_rust_function(attr: TokenStream, input: TokenStream) -> TokenStream {
-    match check_extern_rust_function(attr, input.clone()) {
+    match check_extern_rust_function(&attr, input.clone()) {
         Ok(()) => input,
         Err(err) => refuse(err),
     }
 }
 
-fn check_extern_rust_function(attr: TokenStream, input: TokenStream) -> Result<()> {
+fn check_extern_rust_function(attr: &TokenStream, input: TokenStream) -> Result<()> {
     if !attr.is_empty() {
         return Err(Error::new(Span::call_site(), "Expected no attributes"));
     }

@@ -702,7 +702,7 @@ fn rewrite_bitfield_getter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
     let Some(converted) = safe_conversion(arg.clone(), &cast.ty, dest, aliases) else {
         return false;
     };
-    f.block = accessor_body(needs_unsafe, vec![Stmt::Expr(converted, None)]);
+    f.block = accessor_body(needs_unsafe, &[Stmt::Expr(converted, None)]);
     true
 }
 
@@ -743,7 +743,7 @@ fn rewrite_bitfield_setter(f: &mut ImplItemFn, aliases: &TypeAliases) -> bool {
         return false;
     };
     let stmts = vec![Stmt::Local(rewritten), tail.clone()];
-    f.block = accessor_body(needs_unsafe, stmts);
+    f.block = accessor_body(needs_unsafe, &stmts);
     true
 }
 
@@ -1070,7 +1070,7 @@ fn is_self(expr: &Expr) -> bool {
 }
 
 /// An accessor body holding `stmts`, inside an `unsafe` block or not.
-fn accessor_body(needs_unsafe: StillUnsafe, stmts: Vec<Stmt>) -> Block {
+fn accessor_body(needs_unsafe: StillUnsafe, stmts: &[Stmt]) -> Block {
     match needs_unsafe {
         StillUnsafe::Yes => parse_quote! { { unsafe { #(#stmts)* } } },
         StillUnsafe::No => parse_quote! { { #(#stmts)* } },
@@ -2397,7 +2397,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "plain_int"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn plain_int(&self) -> ::std::os::raw::c_int {
                     self._bitfield_1.get(4usize, 4u8) as u32 as ::std::os::raw::c_int
@@ -2406,7 +2406,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_plain_int"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_plain_int(&mut self, val: ::std::os::raw::c_int) {
                     let val: u32 = val as u32;
@@ -2425,7 +2425,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "plain_unsigned"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn plain_unsigned(&self) -> ::std::os::raw::c_uint {
                     self._bitfield_1.get(0usize, 4u8) as u32
@@ -2434,7 +2434,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_plain_unsigned"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_plain_unsigned(&mut self, val: ::std::os::raw::c_uint) {
                     let val: u32 = val;
@@ -2451,7 +2451,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn flag(&self) -> bool {
                     self._bitfield_1.get(8usize, 1u8) as u8 != 0
@@ -2460,7 +2460,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_flag(&mut self, val: bool) {
                     let val: u8 = val as u8;
@@ -2498,7 +2498,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "new_bitfield_1"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn new_bitfield_1(
                     plain_int: ::std::os::raw::c_int,
@@ -2573,7 +2573,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn flag(&self) -> bool {
                     unsafe { self._bitfield_1.as_ref().get(0usize, 1u8) as u8 != 0 }
@@ -2582,7 +2582,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_flag(&mut self, val: bool) {
                     unsafe {
@@ -2615,7 +2615,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "sz"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn sz(&self) -> usize {
                     self._bitfield_1.get(0usize, 8u8) as u64 as usize
@@ -2659,7 +2659,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "handle"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn handle(&self) -> root::Alias {
                     self._bitfield_1.get(0usize, 4u8) as u32 as root::Alias
@@ -2668,7 +2668,7 @@ mod tests {
         );
         assert_eq!(
             method_tokens(&m, "set_flag"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn set_flag(&mut self, val: root::Flag) {
                     let val: u8 = val as u8;
@@ -2758,7 +2758,7 @@ mod tests {
         simplify_bitfield_transmutes(&mut m);
         assert_eq!(
             method_tokens(&m, "deep"),
-            expected_method(parse_quote! {
+            expected_method(&parse_quote! {
                 #[inline]
                 pub fn deep(&self) -> #last {
                     self._bitfield_1.get(0usize, 4u8) as u32 as #last
@@ -2855,7 +2855,7 @@ mod tests {
 
     /// An expected method, rendered the same way `method_tokens` renders the
     /// real one so that the two are comparable.
-    fn expected_method(f: syn::ImplItemFn) -> String {
+    fn expected_method(f: &syn::ImplItemFn) -> String {
         f.to_token_stream().to_string()
     }
 }

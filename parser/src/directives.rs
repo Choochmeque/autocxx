@@ -248,7 +248,7 @@ impl Directive for Generate {
         config
             .allowlist
             .push(AllowlistEntry::Item(generate.value()))
-            .map_err(|e| allowlist_err_to_syn_err(e, span))?;
+            .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
         if self.0 {
             config.pod_requests.push(generate.value());
         }
@@ -289,7 +289,7 @@ impl Directive for GenerateNs {
         config
             .allowlist
             .push(AllowlistEntry::Namespace(generate.value()))
-            .map_err(|e| allowlist_err_to_syn_err(e, span))?;
+            .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
         Ok(())
     }
 
@@ -326,7 +326,7 @@ impl Directive for GenerateAll {
         config
             .allowlist
             .set_all()
-            .map_err(|e| allowlist_err_to_syn_err(e, span))?;
+            .map_err(|e| allowlist_err_to_syn_err(&e, span))?;
         Ok(())
     }
 
@@ -369,7 +369,7 @@ impl Directive for Safety {
     }
 }
 
-fn allowlist_err_to_syn_err(err: AllowlistErr, span: &Span) -> syn::Error {
+fn allowlist_err_to_syn_err(err: &AllowlistErr, span: &Span) -> syn::Error {
     syn::Error::new(*span, format!("{err}"))
 }
 

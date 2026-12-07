@@ -1750,14 +1750,14 @@ mod tests {
         );
     }
 
-    fn shape(qualifiers: &str, function: Type) -> SignatureShape {
-        shape_of(qualifiers, &function, false)
+    fn shape(qualifiers: &str, function: &Type) -> SignatureShape {
+        shape_of(qualifiers, function, false)
     }
 
     /// The kinds of a supported signature's parameters and return type.
     fn kinds(
         qualifiers: &str,
-        function: Type,
+        function: &Type,
     ) -> (Vec<SignatureTypeKind>, Option<SignatureTypeKind>) {
         match shape(qualifiers, function) {
             SignatureShape::Supported { params, ret } => (
@@ -1768,7 +1768,7 @@ mod tests {
         }
     }
 
-    fn reason(qualifiers: &str, function: Type) -> UnsupportedSignature {
+    fn reason(qualifiers: &str, function: &Type) -> UnsupportedSignature {
         match shape(qualifiers, function) {
             SignatureShape::Unsupported(reason) => reason,
             other => panic!("{other:?}"),
@@ -1779,21 +1779,21 @@ mod tests {
     fn classifies_unsupported_shapes() {
         use UnsupportedSignature::*;
         assert_eq!(
-            reason("variadic", parse_quote!(unsafe extern "C" fn(a: i32, ...))),
+            reason("variadic", &parse_quote!(unsafe extern "C" fn(a: i32, ...))),
             CVariadic
         );
         assert_eq!(
-            reason("noexcept", parse_quote!(unsafe extern "C" fn())),
+            reason("noexcept", &parse_quote!(unsafe extern "C" fn())),
             Noexcept
         );
         assert_eq!(
-            reason("const &", parse_quote!(unsafe extern "C" fn())),
+            reason("const &", &parse_quote!(unsafe extern "C" fn())),
             QualifiedFunctionType("const &".into())
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(
+                &parse_quote!(
                     unsafe extern "C" fn(
                         a: __bindgen_marker_FunctionSignature<
                             __bindgen_marker_Opaque<[u64; 4]>,
@@ -1808,17 +1808,20 @@ mod tests {
             NestedFunction
         );
         assert_eq!(
-            kinds("", parse_quote!(unsafe extern "C" fn(a: root::demo::c_int))),
+            kinds(
+                "",
+                &parse_quote!(unsafe extern "C" fn(a: root::demo::c_int))
+            ),
             (vec![SignatureTypeKind::Named], None)
         );
         assert_eq!(
-            kinds("", parse_quote!(unsafe extern "C" fn() -> root::u32)),
+            kinds("", &parse_quote!(unsafe extern "C" fn() -> root::u32)),
             (vec![], Some(SignatureTypeKind::Named))
         );
         assert!(matches!(
             shape(
                 "",
-                parse_quote!(
+                &parse_quote!(
                     unsafe extern "C" fn(
                         a: __bindgen_marker_Reference<*const __bindgen_marker_Const<bool>>,
                     )
@@ -1829,7 +1832,7 @@ mod tests {
         assert_eq!(
             reason(
                 "",
-                parse_quote!(
+                &parse_quote!(
                     unsafe extern "C" fn(a: __bindgen_marker_Reference<*const bindgen_cchar32_t>)
                 )
             ),
@@ -1838,14 +1841,14 @@ mod tests {
         assert!(matches!(
             shape(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: ::std::os::raw::c_int, b: bool) -> f64)
+                &parse_quote!(unsafe extern "C" fn(a: ::std::os::raw::c_int, b: bool) -> f64)
             ),
             SignatureShape::Supported { .. }
         ));
         assert_eq!(
             kinds(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: i32, b: root::Thing))
+                &parse_quote!(unsafe extern "C" fn(a: i32, b: root::Thing))
             ),
             (
                 vec![SignatureTypeKind::Scalar, SignatureTypeKind::Named],
@@ -1853,27 +1856,27 @@ mod tests {
             )
         );
         assert_eq!(
-            kinds("", parse_quote!(unsafe extern "C" fn() -> root::Thing)),
+            kinds("", &parse_quote!(unsafe extern "C" fn() -> root::Thing)),
             (vec![], Some(SignatureTypeKind::Named))
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(unsafe extern "C" fn() -> __bindgen_marker_Reference<*const i32>)
+                &parse_quote!(unsafe extern "C" fn() -> __bindgen_marker_Reference<*const i32>)
             ),
             ReferenceReturn
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_Reference<*mut i32>))
+                &parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_Reference<*mut i32>))
             ),
             MutableReferenceParameter(0)
         );
         assert_eq!(
             reason(
                 "",
-                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_RValueReference<*mut i32>))
+                &parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_RValueReference<*mut i32>))
             ),
             RValueReferenceParameter(0)
         );
@@ -2037,7 +2040,7 @@ mod tests {
         );
         // The same calling convention rule holds for a `std::function`.
         assert_eq!(
-            reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
+            reason("", &parse_quote!(unsafe extern "stdcall" fn(a: i32))),
             CallingConvention("stdcall".into())
         );
     }
@@ -2105,7 +2108,7 @@ mod tests {
     #[test]
     fn computed_noexcept_is_refused() {
         assert_eq!(
-            reason("noexcept(computed)", parse_quote!(unsafe extern "C" fn())),
+            reason("noexcept(computed)", &parse_quote!(unsafe extern "C" fn())),
             UnsupportedSignature::ComputedNoexcept
         );
     }

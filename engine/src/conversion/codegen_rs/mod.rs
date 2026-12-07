@@ -539,7 +539,7 @@ impl<'a> RsCodeGenerator<'a> {
             extern "C++" {}
         );
         extern_c_mod.items.append(&mut extern_c_mod_items);
-        bridge_items.push(Self::make_foreign_mod_unsafe(extern_c_mod));
+        bridge_items.push(Self::make_foreign_mod_unsafe(&extern_c_mod));
         let mut extern_rust_mod: ItemForeignMod = parse_quote!(
             extern "Rust" {}
         );
@@ -959,7 +959,7 @@ impl<'a> RsCodeGenerator<'a> {
                     #[doc(hidden)]
                     fn #str_id(container: &#bridge_range, key: &str) -> #bridge_returns;
                 });
-                string_param_call(quote! { key }, &id, &str_id, quote! {})
+                string_param_call(&quote! { key }, &id, &str_id, &quote! {})
             } else {
                 quote! { cxxbridge::#id(self, key) }
             };
@@ -1276,11 +1276,11 @@ impl<'a> RsCodeGenerator<'a> {
                         #[doc(hidden)]
                         fn #str_id(container: Pin<&mut #bridge_range> #(, #str_params)*) #bridge_returns;
                     });
-                    string_param_call(param.clone(), &shim_id, &str_id, quote! {})
+                    string_param_call(param, &shim_id, &str_id, &quote! {})
                 }
                 _ if moves => {
                     let released = released_value();
-                    moved_value_call(quote! { cxxbridge::#shim_id(self, #released) })
+                    moved_value_call(&quote! { cxxbridge::#shim_id(self, #released) })
                 }
                 _ => {
                     let args = param.iter();
@@ -1416,7 +1416,7 @@ impl<'a> RsCodeGenerator<'a> {
         };
         let (call, null_check, unique_ptr_bound) = if moved {
             (
-                moved_value_call(call),
+                moved_value_call(&call),
                 Some(moved_value_null_check(
                     "insert",
                     mutation
@@ -1525,7 +1525,7 @@ impl<'a> RsCodeGenerator<'a> {
         results
     }
 
-    fn make_foreign_mod_unsafe(ifm: ItemForeignMod) -> Item {
+    fn make_foreign_mod_unsafe(ifm: &ItemForeignMod) -> Item {
         // At the moment syn does not support outputting 'unsafe extern "C"' except in verbatim
         // items. See https://github.com/dtolnay/syn/pull/938
         Item::Verbatim(quote! {
@@ -1675,7 +1675,7 @@ impl<'a> RsCodeGenerator<'a> {
                 analysis,
                 non_pod_types,
                 types_with_no_rust_storage,
-                FunctionNaming {
+                &FunctionNaming {
                     bridge_type_names: self.bridge_type_names,
                     cpp_names: &self.original_name_map,
                 },
@@ -1761,8 +1761,7 @@ impl<'a> RsCodeGenerator<'a> {
                          reference or pointer obtained from C++. Note that a C++ function \
                          which itself returns or takes a `std::unique_ptr` of this type is \
                          still bound, and cxx still generates the deleting C++ for it, which \
-                         your compiler may then refuse."
-                            .to_string(),
+                         your compiler may then refuse.",
                     ));
                 }
                 if constructors.destructor_inaccessible {
@@ -1775,8 +1774,7 @@ impl<'a> RsCodeGenerator<'a> {
                          because this type's C++ destructor is inaccessible (private, \
                          protected or deleted) and so Rust could never destroy one. \
                          You can still call its methods via a reference or pointer \
-                         obtained from C++."
-                            .to_string(),
+                         obtained from C++.",
                     ));
                 } else {
                     // Otherwise, explain any constructor C++'s rules withheld,
@@ -1794,7 +1792,7 @@ impl<'a> RsCodeGenerator<'a> {
                         (SpecialMemberKind::MoveConstructor, &why.move_constructor),
                     ] {
                         if let Some(why) = why {
-                            doc_attrs.extend(make_doc_attrs(why.describe(member)));
+                            doc_attrs.extend(make_doc_attrs(&why.describe(member)));
                         }
                     }
                 }
@@ -1804,7 +1802,7 @@ impl<'a> RsCodeGenerator<'a> {
                     // these. Every position which would destroy one in the
                     // generated C++ is refused during analysis; this is the
                     // one autocxx adds of its own accord.
-                    doc_attrs.extend(make_doc_attrs(format!(
+                    doc_attrs.extend(make_doc_attrs(&format!(
                         "autocxx has not added its usual `UniquePtr`, `SharedPtr`, `WeakPtr` and \
                          `CxxVector` support for this type, because C++ writes its destructor in \
                          this translation unit - it provides none of its own, and defaulting one \
@@ -1825,12 +1823,12 @@ impl<'a> RsCodeGenerator<'a> {
                     && constructors.undestroyable_member.is_none();
                 self.generate_type(
                     &name,
-                    bridge_id,
+                    &bridge_id,
                     kind,
                     constructors.move_constructor && deletable,
                     constructors.destructor && deletable,
                     || Some(Item::Struct(details.item.into())),
-                    doc_attrs,
+                    &doc_attrs,
                     associated_methods,
                     num_generics,
                 )
@@ -1839,13 +1837,13 @@ impl<'a> RsCodeGenerator<'a> {
                 let doc_attrs = get_doc_attrs(item.attrs());
                 self.generate_type(
                     &name,
-                    bridge_id,
+                    &bridge_id,
                     TypeKind::Pod,
                     true,
                     true,
                     // Read for generics only, which an enum has none of.
                     || None,
-                    doc_attrs,
+                    &doc_attrs,
                     associated_methods,
                     0,
                 )
@@ -1869,14 +1867,14 @@ impl<'a> RsCodeGenerator<'a> {
                 // `ConvertErrorFromCpp::InstantiationOnIncompleteType`.
                 let mut doc_attrs = Vec::new();
                 if generated_names::concrete_type_is_hashed_for_length(&cpp_definition) {
-                    doc_attrs.extend(make_doc_attrs(format!(
+                    doc_attrs.extend(make_doc_attrs(&format!(
                         "The C++ type `{cpp_definition}`, named by a hash of that spelling \
                          because a name spelling it out would be too long for some C++ \
                          compilers."
                     )));
                 }
                 if let Some(argument) = &incomplete_argument {
-                    doc_attrs.extend(make_doc_attrs(format!(
+                    doc_attrs.extend(make_doc_attrs(&format!(
                         "autocxx has not added its usual `UniquePtr`, `SharedPtr` and `WeakPtr` \
                          support for this type, because it is a template instantiation whose \
                          argument `{}` is a type this header only declares. Each of those asks \
@@ -1895,7 +1893,7 @@ impl<'a> RsCodeGenerator<'a> {
                     _ => None,
                 };
                 if let Some((ty, why)) = no_destructor {
-                    doc_attrs.extend(make_doc_attrs(format!(
+                    doc_attrs.extend(make_doc_attrs(&format!(
                         "autocxx has not added its usual `UniquePtr`, `SharedPtr` and `WeakPtr` \
                          support for this type, because destroying one destroys a `{ty}`, which \
                          C++ does not let anyone destroy: {why}. You can still reach one through \
@@ -1903,14 +1901,14 @@ impl<'a> RsCodeGenerator<'a> {
                     )));
                 }
                 for withheld in self.iterables.withheld(&name) {
-                    doc_attrs.extend(make_doc_attrs(format!(
+                    doc_attrs.extend(make_doc_attrs(&format!(
                         "autocxx has not generated `{}` for this type, because {}.",
                         withheld.method, withheld.why
                     )));
                 }
                 let mut result = self.generate_type(
                     &name,
-                    bridge_id.clone(),
+                    &bridge_id,
                     TypeKind::Abstract,
                     false, // assume for now that these types can't be kept in a Vector
                     // A completed specialization's destructor destroys what it
@@ -1924,7 +1922,7 @@ impl<'a> RsCodeGenerator<'a> {
                         && (provenance != ConcreteProvenance::CanonicalSpecialization
                             || is_named_by_directive(&name, self.config)),
                     || None,
-                    doc_attrs.clone(),
+                    &doc_attrs,
                     associated_methods,
                     0,
                 );
@@ -1934,7 +1932,7 @@ impl<'a> RsCodeGenerator<'a> {
                     result.extern_c_mod_items = vec![self.generate_cxxbridge_type_as(
                         &name,
                         false,
-                        doc_attrs,
+                        &doc_attrs,
                         Some(bridge_alias_name(&name, self.config)),
                     )];
                 }
@@ -1982,14 +1980,14 @@ impl<'a> RsCodeGenerator<'a> {
             }
             Api::ForwardDeclaration { .. } | Api::OpaqueTypedef { .. } => self.generate_type(
                 &name,
-                bridge_id,
+                &bridge_id,
                 TypeKind::Abstract,
                 false, // these types can't be kept in a Vector
                 // Except a typedef of a `std::function` which is a function
                 // value type, these types can't be put in a smart pointer.
                 self.function_value_types.contains(&name),
                 || None,
-                Vec::new(),
+                &Vec::new(),
                 associated_methods,
                 0,
             ),
@@ -2039,7 +2037,7 @@ impl<'a> RsCodeGenerator<'a> {
             }
             Api::RustSubclassFn {
                 details, subclass, ..
-            } => self.generate_subclass_fn(id.into(), *details, subclass),
+            } => self.generate_subclass_fn(&id.into(), *details, &subclass),
             Api::Subclass {
                 name,
                 superclass,
@@ -2059,7 +2057,7 @@ impl<'a> RsCodeGenerator<'a> {
                     .copied()
                     .unwrap_or(PeerConstructorImpl::LeftToAuthor);
                 self.generate_subclass(
-                    name,
+                    &name,
                     &superclass,
                     superclass_destructor_visibility,
                     superclass_destructor_virtual,
@@ -2075,20 +2073,20 @@ impl<'a> RsCodeGenerator<'a> {
                 let stored_in_rust = !opaque
                     && definition == ImportedDefinition::Instantiation
                     && self.constructed_into_rust_storage.contains(&name);
-                self.generate_extern_cpp_type(&name, rust_path, stored_in_rust)
+                self.generate_extern_cpp_type(&name, &rust_path, stored_in_rust)
             }
             Api::IgnoredItem {
                 err,
                 ctx: Some(ctx),
                 ..
-            } => Self::generate_error_entry(err, ctx),
+            } => Self::generate_error_entry(&err, ctx),
             Api::IgnoredItem { .. } | Api::SubclassTraitItem { .. } => RsCodegenResult::default(),
         }
     }
 
     fn generate_subclass(
         &self,
-        sub: SubclassName,
+        sub: &SubclassName,
         superclass: &QualifiedName,
         superclass_destructor_visibility: Option<CppVisibility>,
         superclass_destructor_virtual: bool,
@@ -2143,7 +2141,7 @@ impl<'a> RsCodeGenerator<'a> {
             },
         ];
         let mut extern_c_mod_items = vec![
-            self.generate_cxxbridge_type(&full_cpp, false, Vec::new()),
+            self.generate_cxxbridge_type(&full_cpp, false, &Vec::new()),
             parse_quote! {
                 fn #relinquish_ownership_call(self: &#cpp_id);
             },
@@ -2312,9 +2310,9 @@ impl<'a> RsCodeGenerator<'a> {
 
     fn generate_subclass_fn(
         &self,
-        api_name: Ident,
+        api_name: &Ident,
         details: RustSubclassFnDetails,
-        subclass: SubclassName,
+        subclass: &SubclassName,
     ) -> RsCodegenResult {
         let params = details.params;
         let ret = details.ret;
@@ -3321,7 +3319,7 @@ impl<'a> RsCodeGenerator<'a> {
             let id = make_ident(shim.cpp_name(name, self.config));
             if string_key {
                 let str_id = make_ident(str_shim.cpp_name(name, self.config));
-                string_param_call(quote! { key }, &id, &str_id, rest)
+                string_param_call(&quote! { key }, &id, &str_id, &rest)
             } else {
                 quote! { cxxbridge::#id(self, key #rest) }
             }
@@ -3620,7 +3618,7 @@ impl<'a> RsCodeGenerator<'a> {
                 };
                 let moved_call = |call: TokenStream| -> TokenStream {
                     if moved {
-                        moved_value_call(call)
+                        moved_value_call(&call)
                     } else {
                         call
                     }
@@ -3874,7 +3872,7 @@ impl<'a> RsCodeGenerator<'a> {
         let policy = self.unsafe_policy;
         let holder_doc = map_holder_doc(
             container,
-            MapSurface {
+            &MapSurface {
                 new: construction.new_fn().is_ok(),
                 lookup: lookup.operations(policy).0.is_ok()
                     || matches!(lookup.get_copied(policy), Some(Ok(_))),
@@ -3922,12 +3920,12 @@ impl<'a> RsCodeGenerator<'a> {
     fn generate_type<F>(
         &self,
         name: &QualifiedName,
-        id: crate::minisyn::Ident,
+        id: &crate::minisyn::Ident,
         type_kind: TypeKind,
         movable: bool,
         destroyable: bool,
         item_creator: F,
-        doc_attrs: Vec<Attribute>,
+        doc_attrs: &[Attribute],
         associated_methods: &HashMap<QualifiedName, SuperclassTraitContents>,
         num_generics: usize,
     ) -> RsCodegenResult
@@ -3969,7 +3967,7 @@ impl<'a> RsCodeGenerator<'a> {
                 //    A is a class rather than a namespace.
                 output_mod_items.push(match type_kind {
                     TypeKind::Pod => Self::generate_bindgen_use_stmt(name),
-                    _ => non_pod_struct::generate_opaque_type(name, &bindgen_generics, &doc_attrs),
+                    _ => non_pod_struct::generate_opaque_type(name, &bindgen_generics, doc_attrs),
                 });
                 if num_generics > 0 {
                     // Still generate the type as emitted by bindgen,
@@ -3981,7 +3979,7 @@ impl<'a> RsCodeGenerator<'a> {
                 } else {
                     output_mod_items.append(&mut self.generate_extern_type_impl(type_kind, name));
                     RsCodegenResult {
-                        bridge_items: create_impl_items(&id, movable, destroyable, self.config),
+                        bridge_items: create_impl_items(id, movable, destroyable, self.config),
                         extern_c_mod_items: vec![
                             self.generate_cxxbridge_type(name, true, doc_attrs)
                         ],
@@ -4003,14 +4001,14 @@ impl<'a> RsCodeGenerator<'a> {
                     output_mod_items.push(non_pod_struct::generate_opaque_type(
                         name,
                         &bindgen_generics,
-                        &doc_attrs,
+                        doc_attrs,
                     ));
                     output_mod_items.append(&mut self.generate_extern_type_impl(type_kind, name));
                     RsCodegenResult {
                         extern_c_mod_items: vec![
                             self.generate_cxxbridge_type(name, true, doc_attrs)
                         ],
-                        bridge_items: create_impl_items(&id, movable, destroyable, self.config),
+                        bridge_items: create_impl_items(id, movable, destroyable, self.config),
                         output_mod_items,
                         ..Default::default()
                     }
@@ -4021,14 +4019,14 @@ impl<'a> RsCodeGenerator<'a> {
                     let rust_id = name.get_final_ident();
                     output_mod_items.push(generate_cxx_use_stmt_for_id(
                         name,
-                        &id,
-                        (id != rust_id).then_some(&rust_id.0),
+                        id,
+                        (*id != rust_id).then_some(&rust_id.0),
                     ));
                     RsCodegenResult {
                         extern_c_mod_items: vec![
                             self.generate_cxxbridge_type(name, false, doc_attrs)
                         ],
-                        bridge_items: create_impl_items(&id, movable, destroyable, self.config),
+                        bridge_items: create_impl_items(id, movable, destroyable, self.config),
                         output_mod_items,
                         ..Default::default()
                     }
@@ -4319,7 +4317,7 @@ impl<'a> RsCodeGenerator<'a> {
     fn generate_extern_cpp_type(
         &self,
         name: &QualifiedName,
-        rust_path: TypePath,
+        rust_path: &TypePath,
         stored_in_rust: bool,
     ) -> RsCodegenResult {
         let name_final = name.get_final_ident();
@@ -4335,7 +4333,7 @@ impl<'a> RsCodeGenerator<'a> {
             });
         }
         RsCodegenResult {
-            extern_c_mod_items: vec![self.generate_cxxbridge_type(name, true, Vec::new())],
+            extern_c_mod_items: vec![self.generate_cxxbridge_type(name, true, &Vec::new())],
             output_mod_items,
             ..Default::default()
         }
@@ -4344,7 +4342,7 @@ impl<'a> RsCodeGenerator<'a> {
     /// Generates something in the output mod that will carry a docstring
     /// explaining why a given type or function couldn't have bindings
     /// generated.
-    fn generate_error_entry(err: ConvertErrorFromCpp, ctx: ErrorContext) -> RsCodegenResult {
+    fn generate_error_entry(err: &ConvertErrorFromCpp, ctx: ErrorContext) -> RsCodegenResult {
         let ctx = ctx.into_type();
         if !ctx.is_declarable() {
             // No name Rust would let us hang the docstring on - see
@@ -4478,7 +4476,7 @@ impl<'a> RsCodeGenerator<'a> {
         &self,
         name: &QualifiedName,
         references_bindgen: bool,
-        doc_attrs: Vec<Attribute>,
+        doc_attrs: &[Attribute],
     ) -> ForeignItem {
         self.generate_cxxbridge_type_as(name, references_bindgen, doc_attrs, None)
     }
@@ -4489,7 +4487,7 @@ impl<'a> RsCodeGenerator<'a> {
         &self,
         name: &QualifiedName,
         references_bindgen: bool,
-        doc_attrs: Vec<Attribute>,
+        doc_attrs: &[Attribute],
         cxx_name_override: Option<String>,
     ) -> ForeignItem {
         let ns = name.get_namespace();
@@ -5128,7 +5126,7 @@ struct MapSurface {
     erase: bool,
 }
 
-fn map_holder_doc(container: MapContainer, surface: MapSurface) -> String {
+fn map_holder_doc(container: MapContainer, surface: &MapSurface) -> String {
     let owned = if surface.new {
         "created empty with `new()` or owned through a smart pointer C++ hands over"
     } else {
@@ -5219,10 +5217,10 @@ fn map_get_str_doc() -> String {
 /// string to the shim `id` taking `key_type`, a Rust string to its `_str`
 /// twin `str_id`.
 fn string_param_call(
-    param: TokenStream,
+    param: &TokenStream,
     id: &crate::minisyn::Ident,
     str_id: &crate::minisyn::Ident,
-    rest: TokenStream,
+    rest: &TokenStream,
 ) -> TokenStream {
     quote! {
         match autocxx::StringParam::string_form(&#param) {
@@ -5266,7 +5264,7 @@ fn released_value() -> TokenStream {
 }
 
 /// `call`, which hands a shim the pointer [`released_value`] released.
-fn moved_value_call(call: TokenStream) -> TokenStream {
+fn moved_value_call(call: &TokenStream) -> TokenStream {
     // SAFETY: the shim gets the non-null pointer `into_raw` released, owned
     // by nothing else; its first act is to own it in a `std::unique_ptr`,
     // which destroys it moved-from or not.
@@ -5884,7 +5882,7 @@ mod map_surface_tests {
     }
 
     /// The Rust items generated for a map `IntMap` with `lookup`.
-    fn surface(lookup: &MapLookup, policy: UnsafePolicy) -> Vec<String> {
+    fn surface(lookup: &MapLookup, policy: &UnsafePolicy) -> Vec<String> {
         let config = IncludeCppConfig::default();
         let apis = ApiVec::new();
         let (bridge_type_names, _) = BridgeTypeNames::new(&apis);
@@ -5892,7 +5890,7 @@ mod map_surface_tests {
         let duplicated = HashSet::new();
         let newtype_enums = indexmap::IndexMap::new();
         let generator = RsCodeGenerator {
-            unsafe_policy: &policy,
+            unsafe_policy: policy,
             include_list: &[],
             bindgen_mod: parse_quote! { mod bindgen {} },
             original_name_map: CppNameMap::new_from_apis(&apis, &HashSet::new(), &HashSet::new()),
@@ -5934,7 +5932,7 @@ mod map_surface_tests {
 
     #[test]
     fn into_iterator_only_beside_a_generated_iter() {
-        let items = surface(&int_lookup(None), UnsafePolicy::AllFunctionsSafe);
+        let items = surface(&int_lookup(None), &UnsafePolicy::AllFunctionsSafe);
         let impls = into_iterator(&items);
         assert_eq!(impls.len(), 1, "{items:#?}");
         let expected: syn::Item = parse_quote! {
@@ -5955,7 +5953,7 @@ mod map_surface_tests {
         // `iter` withheld under the wrapped-references policy.
         let items = surface(
             &int_lookup(None),
-            UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
+            &UnsafePolicy::ReferencesWrappedAllFunctionsSafe,
         );
         assert!(into_iterator(&items).is_empty(), "{items:#?}");
         assert!(!items.iter().any(|item| item.contains("pub fn iter")));
@@ -5964,7 +5962,7 @@ mod map_surface_tests {
         let refused = int_lookup(Some(Err(MapLookupRefusal::UnknownEnumOrdering(
             "E".to_string(),
         ))));
-        let items = surface(&refused, UnsafePolicy::AllFunctionsSafe);
+        let items = surface(&refused, &UnsafePolicy::AllFunctionsSafe);
         assert!(into_iterator(&items).is_empty(), "{items:#?}");
         assert!(items
             .iter()
@@ -5978,7 +5976,7 @@ mod map_surface_tests {
             construction: EnumConstruction::Variants,
             by_reference: false,
         })));
-        let items = surface(&copied, UnsafePolicy::AllFunctionsSafe);
+        let items = surface(&copied, &UnsafePolicy::AllFunctionsSafe);
         let impls = into_iterator(&items);
         assert_eq!(impls.len(), 1, "{items:#?}");
         assert!(
@@ -6003,7 +6001,7 @@ mod map_surface_tests {
         if let MapLookup::Typed { value_enum, .. } = &mut copied {
             *value_enum = Some(Box::new(colour));
         }
-        let items = surface(&copied, UnsafePolicy::ReferencesWrappedAllFunctionsSafe);
+        let items = surface(&copied, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe);
         let impls = into_iterator(&items);
         assert_eq!(impls.len(), 1, "{items:#?}");
         assert!(

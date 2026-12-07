@@ -510,57 +510,60 @@ mod tests {
     use indexmap::map::IndexMap as HashMap;
     use syn::{parse_quote, Type};
 
-    fn spell(ty: Type) -> String {
+    fn spell(ty: &Type) -> String {
         let map = CppNameMap {
             original_names: HashMap::new(),
             unshadowing_aliases: HashMap::new(),
             namespace_spellings: NamespaceSpellings::default(),
         };
-        map.type_to_cpp(&ty).unwrap()
+        map.type_to_cpp(ty).unwrap()
     }
 
     #[test]
     fn const_goes_before_a_pointee_which_is_not_a_pointer() {
-        assert_eq!(spell(parse_quote! { *const Foo }), "const Foo*");
-        assert_eq!(spell(parse_quote! { *mut Foo }), "Foo*");
-        assert_eq!(spell(parse_quote! { &Foo }), "const Foo&");
-        assert_eq!(spell(parse_quote! { &mut Foo }), "Foo&");
-        assert_eq!(spell(parse_quote! { *mut *const Foo }), "const Foo**");
+        assert_eq!(spell(&parse_quote! { *const Foo }), "const Foo*");
+        assert_eq!(spell(&parse_quote! { *mut Foo }), "Foo*");
+        assert_eq!(spell(&parse_quote! { &Foo }), "const Foo&");
+        assert_eq!(spell(&parse_quote! { &mut Foo }), "Foo&");
+        assert_eq!(spell(&parse_quote! { *mut *const Foo }), "const Foo**");
     }
 
     #[test]
     fn const_goes_after_a_pointee_which_is_a_pointer() {
-        assert_eq!(spell(parse_quote! { *const *mut Foo }), "Foo* const*");
+        assert_eq!(spell(&parse_quote! { *const *mut Foo }), "Foo* const*");
         assert_eq!(
-            spell(parse_quote! { *const *const Foo }),
+            spell(&parse_quote! { *const *const Foo }),
             "const Foo* const*"
         );
         assert_eq!(
-            spell(parse_quote! { *const *const *mut Foo }),
+            spell(&parse_quote! { *const *const *mut Foo }),
             "Foo* const* const*"
         );
-        assert_eq!(spell(parse_quote! { *mut *const *mut Foo }), "Foo* const**");
-        assert_eq!(spell(parse_quote! { &*mut Foo }), "Foo* const&");
-        assert_eq!(spell(parse_quote! { &*const Foo }), "const Foo* const&");
-        assert_eq!(spell(parse_quote! { &mut *const Foo }), "const Foo*&");
+        assert_eq!(
+            spell(&parse_quote! { *mut *const *mut Foo }),
+            "Foo* const**"
+        );
+        assert_eq!(spell(&parse_quote! { &*mut Foo }), "Foo* const&");
+        assert_eq!(spell(&parse_quote! { &*const Foo }), "const Foo* const&");
+        assert_eq!(spell(&parse_quote! { &mut *const Foo }), "const Foo*&");
     }
 
     #[test]
     fn const_marker_on_a_pointee_is_said_once() {
         assert_eq!(
-            spell(parse_quote! { *const __bindgen_marker_Const<Foo> }),
+            spell(&parse_quote! { *const __bindgen_marker_Const<Foo> }),
             "const Foo*"
         );
         assert_eq!(
-            spell(parse_quote! { *const __bindgen_marker_Const<*mut Foo> }),
+            spell(&parse_quote! { *const __bindgen_marker_Const<*mut Foo> }),
             "Foo* const*"
         );
         assert_eq!(
-            spell(parse_quote! { &__bindgen_marker_Const<*mut Foo> }),
+            spell(&parse_quote! { &__bindgen_marker_Const<*mut Foo> }),
             "Foo* const&"
         );
         assert_eq!(
-            spell(parse_quote! {
+            spell(&parse_quote! {
                 *const __bindgen_marker_Const<*const __bindgen_marker_Const<*mut Foo>>
             }),
             "Foo* const* const*"
@@ -570,17 +573,17 @@ mod tests {
     #[test]
     fn qualifiers_on_a_volatile_pointer_stay_on_the_pointer() {
         assert_eq!(
-            spell(parse_quote! { *const __bindgen_marker_Volatile<*mut Foo> }),
+            spell(&parse_quote! { *const __bindgen_marker_Volatile<*mut Foo> }),
             "Foo* volatile const*"
         );
         assert_eq!(
-            spell(parse_quote! {
+            spell(&parse_quote! {
                 __bindgen_marker_Const<__bindgen_marker_Volatile<*mut Foo>>
             }),
             "Foo* volatile const"
         );
         assert_eq!(
-            spell(parse_quote! {
+            spell(&parse_quote! {
                 __bindgen_marker_Const<__bindgen_marker_Volatile<Foo>>
             }),
             "const volatile Foo"

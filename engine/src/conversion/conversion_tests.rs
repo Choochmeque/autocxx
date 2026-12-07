@@ -38,8 +38,8 @@ fn do_test(input: ItemMod) {
     let parse_callback_results = UnindexedParseCallbackResults::with_only_a_root_mod().index(true);
     bc.convert(
         input,
-        parse_callback_results,
-        UnsafePolicy::AllFunctionsSafe,
+        &parse_callback_results,
+        &UnsafePolicy::AllFunctionsSafe,
         inclusions,
         &CodegenOptions::default(),
         "",

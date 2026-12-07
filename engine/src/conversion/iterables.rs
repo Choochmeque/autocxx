@@ -1583,12 +1583,12 @@ mod tests {
         }
     }
 
-    fn iteration(apis: &ApiVec<FnPhase>, policy: UnsafePolicy) -> Result<(), Withheld> {
+    fn iteration(apis: &ApiVec<FnPhase>, policy: &UnsafePolicy) -> Result<(), Withheld> {
         let api = apis
             .iter()
             .find(|api| api.name().get_final_item() == "ItemList")
             .unwrap();
-        automatic_operations(api, apis, &policy)
+        automatic_operations(api, apis, policy)
             .unwrap()
             .iteration
             .map(|_| ())
@@ -1603,13 +1603,13 @@ mod tests {
         });
         apis.push(list(None));
         assert_eq!(
-            iteration(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            iteration(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             Err(Withheld::IncompleteElement("Item".into()))
         );
         let mut apis = ApiVec::new();
         apis.push(list(Some("Fwd")));
         assert_eq!(
-            iteration(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            iteration(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             Err(Withheld::IncompleteArgument("Fwd".into()))
         );
     }
@@ -1662,7 +1662,7 @@ mod tests {
         let mut apis = ApiVec::new();
         apis.push(list(None));
         assert_eq!(
-            iteration(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
+            iteration(&apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe),
             Err(Withheld::WrappedReferences)
         );
     }
@@ -1929,13 +1929,13 @@ mod tests {
     /// decided.
     fn mutators(
         apis: &ApiVec<FnPhase>,
-        policy: UnsafePolicy,
+        policy: &UnsafePolicy,
     ) -> Vec<(&'static str, Result<(), Withheld>)> {
         let api = apis
             .iter()
             .find(|api| api.name().get_final_item() == "ItemList")
             .unwrap();
-        automatic_operations(api, apis, &policy)
+        automatic_operations(api, apis, policy)
             .unwrap()
             .mutators
             .into_iter()
@@ -2002,7 +2002,7 @@ mod tests {
         ] {
             let mut apis = ApiVec::new();
             apis.push(int_container(container));
-            let decided = mutators(&apis, UnsafePolicy::AllFunctionsUnsafe);
+            let decided = mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe);
             assert_eq!(
                 decided,
                 methods
@@ -2022,7 +2022,7 @@ mod tests {
     fn wrapped_references_withhold_every_mutator_and_the_lookups() {
         let mut apis = ApiVec::new();
         apis.push(int_container(StdContainer::Multiset));
-        for (_, outcome) in mutators(&apis, UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
+        for (_, outcome) in mutators(&apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe) {
             assert_eq!(outcome, Err(Withheld::WrappedMutation));
         }
         let api = apis.iter().next().unwrap();
@@ -2047,7 +2047,7 @@ mod tests {
             facts.allocator = Err(Withheld::UserAllocator("Pool<int>".into()));
         }
         apis.push(set);
-        for (_, outcome) in mutators(&apis, UnsafePolicy::AllFunctionsUnsafe) {
+        for (_, outcome) in mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe) {
             assert_eq!(outcome, Err(Withheld::UserAllocator("Pool<int>".into())));
         }
         let api = apis.iter().next().unwrap();
@@ -2071,7 +2071,7 @@ mod tests {
         apis.push(set);
         let unsupported = Err(Withheld::UnsupportedKey("Colour".into()));
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("try_insert", unsupported.clone()),
                 ("erase", unsupported),
@@ -2093,7 +2093,7 @@ mod tests {
             )),
         });
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", Ok(())),
                 ("erase", Ok(())),
@@ -2143,7 +2143,7 @@ mod tests {
             "it comes from another include_cpp! block, so this one does not know its destructor",
         );
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", unsupported()),
                 ("erase", imported.clone()),
@@ -2158,7 +2158,7 @@ mod tests {
         apis.push(multimap_of_item());
         let declared = undestroyable("it is only declared by the headers this block includes");
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", unsupported()),
                 ("erase", declared.clone()),
@@ -2168,7 +2168,7 @@ mod tests {
         let mut apis = ApiVec::new();
         apis.push(multimap_of_item());
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[2],
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)[2],
             (
                 "clear",
                 undestroyable("nothing the headers this block includes declares it")
@@ -2183,7 +2183,7 @@ mod tests {
         });
         apis.push(multimap_of_item());
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("insert", unsupported()),
                 ("erase", Ok(())),
@@ -2207,7 +2207,7 @@ mod tests {
             .filter(|api| api.name().get_final_item() != "Item")
             .collect();
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[2],
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)[2],
             (
                 "clear",
                 Err(Withheld::Undestroyable(
@@ -2232,7 +2232,7 @@ mod tests {
         apis.push(list);
         let unsupported = Err(Withheld::UnsupportedValue("Colour".into()));
         assert_eq!(
-            mutators(&apis, UnsafePolicy::AllFunctionsUnsafe),
+            mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe),
             [
                 ("push_back", unsupported.clone()),
                 ("push_front", unsupported),
@@ -2305,7 +2305,7 @@ mod tests {
         config: &autocxx_parser::IncludeCppConfig,
     ) -> Vec<(&'static str, Result<(), Withheld>)> {
         let apis = super::settle_class_values(apis, config, &Default::default());
-        mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)
+        mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)
             .into_iter()
             .filter(|(method, _)| ["push_back", "push_front", "insert"].contains(method))
             .collect()
@@ -2384,7 +2384,7 @@ mod tests {
             let blocked = std::iter::once(QualifiedName::new_from_cpp_name("Item")).collect();
             let apis = super::settle_class_values(apis, &config, &blocked);
             assert!(matches!(
-                mutators(&apis, UnsafePolicy::AllFunctionsUnsafe)[0],
+                mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)[0],
                 (
                     _,
                     Err(Withheld::UnsupportedValue(_) | Withheld::UnsupportedMapped(_))

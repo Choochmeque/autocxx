@@ -643,9 +643,9 @@ impl TypeConversionPolicy {
     /// The value of a C++ function which returns a reference, under
     /// `ReferencesWrappedAllFunctionsSafe`, which wants Rust to receive a
     /// `CppRef`/`CppMutRef` rather than the raw pointer the bridge carries.
-    pub(crate) fn return_reference_into_wrapper(ty: Type) -> Result<Self, ConvertErrorFromCpp> {
+    pub(crate) fn return_reference_into_wrapper(ty: &Type) -> Result<Self, ConvertErrorFromCpp> {
         Ok(Self::pointer(
-            reference_return_as_pointer(&ty)?,
+            reference_return_as_pointer(ty)?,
             PointerCppConversion::FromReferenceToPointer,
             PointerRustConversion::FromPointerToReferenceWrapper,
         ))
@@ -666,11 +666,11 @@ impl TypeConversionPolicy {
     /// referent, which is what the extra `&` means, is between the override
     /// and the header it is implementing, exactly as it is in C++.
     pub(crate) fn return_rvalue_reference(
-        ty: Type,
+        ty: &Type,
         wrap: bool,
     ) -> Result<Self, ConvertErrorFromCpp> {
         Ok(Self::pointer(
-            reference_return_as_pointer(&ty)?,
+            reference_return_as_pointer(ty)?,
             PointerCppConversion::FromRValueReferenceToPointer,
             if wrap {
                 PointerRustConversion::FromPointerToReferenceWrapper

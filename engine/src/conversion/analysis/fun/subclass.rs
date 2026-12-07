@@ -329,7 +329,7 @@ fn holder_arg_name<'a>(method_params: impl Iterator<Item = &'a crate::minisyn::F
 }
 
 pub(super) fn create_subclass_constructor(
-    sub: SubclassName,
+    sub: &SubclassName,
     analysis: &FnAnalysis,
     sup: &QualifiedName,
     fun: &FuncToConvert,

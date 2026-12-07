@@ -245,7 +245,7 @@ fn accessor_for(
                     self_ty.get_final_item(),
                     name,
                 ),
-                ..getter(self_ty, &api_name, field, cpp_name, shape, types)
+                ..getter(self_ty, &api_name, field, cpp_name, &shape, types)
             }),
             analysis: (),
         },
@@ -306,7 +306,7 @@ fn getter(
     api_name: &QualifiedName,
     field: &Field,
     cpp_name: &str,
-    shape: Shape,
+    shape: &Shape,
     types: &TypeFacts,
 ) -> FuncToConvert {
     let self_ty_path = self_ty.to_type_path();

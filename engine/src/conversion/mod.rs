@@ -175,8 +175,8 @@ impl<'a> BridgeConverter<'a> {
     pub(crate) fn convert(
         &self,
         mut bindgen_mod: ItemMod,
-        parse_callback_results: ParseCallbackResults,
-        unsafe_policy: UnsafePolicy,
+        parse_callback_results: &ParseCallbackResults,
+        unsafe_policy: &UnsafePolicy,
         inclusions: String,
         codegen_options: &CodegenOptions,
         source_file_contents: &str,
@@ -243,7 +243,7 @@ impl<'a> BridgeConverter<'a> {
                 // happen before parsing, which discards the hiding declaration.
                 let shadowed_types = find_shadowed_types(items);
                 // Parse the bindgen mod.
-                let parser = ParseBindgen::new(self.config, &parse_callback_results);
+                let parser = ParseBindgen::new(self.config, parse_callback_results);
                 let parse::ParsedItems {
                     apis,
                     blocked_enums,
@@ -288,7 +288,7 @@ impl<'a> BridgeConverter<'a> {
                 let apis = convert_typedef_targets(
                     self.config,
                     apis,
-                    &parse_callback_results,
+                    parse_callback_results,
                     &concrete_names,
                 );
                 let apis = concrete_probes
@@ -302,7 +302,7 @@ impl<'a> BridgeConverter<'a> {
                 // This returns a new list of `Api`s, which will be parameterized with
                 // the analysis results.
                 let analyzed_apis =
-                    analyze_pod_apis(apis, self.config, &parse_callback_results, &concrete_names)
+                    analyze_pod_apis(apis, self.config, parse_callback_results, &concrete_names)
                         .map_err(ConvertError::Cpp)?;
                 Self::dump_apis("pod analysis", &analyzed_apis);
                 // A variable can only be re-exported if its type is one which
@@ -325,7 +325,7 @@ impl<'a> BridgeConverter<'a> {
                 let analyzed_apis = add_field_accessors(
                     analyzed_apis,
                     self.config,
-                    &parse_callback_results,
+                    parse_callback_results,
                     &function_signatures,
                 );
                 let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
@@ -348,9 +348,9 @@ impl<'a> BridgeConverter<'a> {
                     .collect();
                 let analyzed_apis = FnAnalyzer::analyze_functions(
                     analyzed_apis,
-                    &unsafe_policy,
+                    unsafe_policy,
                     self.config,
-                    &parse_callback_results,
+                    parse_callback_results,
                     &concrete_names,
                     codegen_options.force_wrapper_gen,
                     CallbackFacts {
@@ -395,7 +395,7 @@ impl<'a> BridgeConverter<'a> {
                 // which cannot be bound costs a std::map its `get` alone.
                 let analyzed_apis = analysis::map_lookup::settle_map_lookups(
                     analyzed_apis,
-                    &parse_callback_results,
+                    parse_callback_results,
                     self.config,
                     &blocked_enums,
                 );
@@ -413,12 +413,12 @@ impl<'a> BridgeConverter<'a> {
                 // Before garbage collection, which keeps an element only an
                 // iteration which is generated names.
                 let analyzed_apis =
-                    iterables::withhold_automatic_iteration(analyzed_apis, &unsafe_policy);
+                    iterables::withhold_automatic_iteration(analyzed_apis, unsafe_policy);
 
                 // After maps are settled, which says whether a map's own
                 // iterator stands.
                 let pending_iterables =
-                    iterables::settle_native(iterable_discoveries, &analyzed_apis, &unsafe_policy);
+                    iterables::settle_native(iterable_discoveries, &analyzed_apis, unsafe_policy);
                 callback_late_refusals.extend(late_refusals(&analyzed_apis));
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
@@ -514,7 +514,7 @@ impl<'a> BridgeConverter<'a> {
                 .map_err(ConvertError::Cpp)?;
                 let rs = RsCodeGenerator::generate_rs_code(
                     analyzed_apis,
-                    &unsafe_policy,
+                    unsafe_policy,
                     self.include_list,
                     bindgen_mod,
                     self.config,

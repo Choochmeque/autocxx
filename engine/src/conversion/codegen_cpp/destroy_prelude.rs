@@ -31,11 +31,10 @@ pub(super) fn destroy_prelude() -> String {
     format!(
         "#ifndef AUTOCXX_DESTROY_PRELUDE\n#define AUTOCXX_DESTROY_PRELUDE\n{}\n#endif // AUTOCXX_DESTROY_PRELUDE\n",
         silence_deprecation(
-            indoc! {"
+            &indoc! {"
                 struct autocxx_destroyer {
                   template <typename T> static void destroy(T* ptr) { ptr->T::~T(); }
                 };"}
-            .to_string()
         )
     )
 }

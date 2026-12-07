@@ -1111,7 +1111,7 @@ impl<'a> TypeConverter<'a> {
                         unwritten_volatile: *unwritten_volatile,
                         target,
                     };
-                    return self.convert_reference_target(referent, stored, ns, ctx, deps);
+                    return self.convert_reference_target(referent, &stored, ns, ctx, deps);
                 }
                 let resolved_tn = QualifiedName::from_type_path(resolved_tp);
                 deps.insert(resolved_tn.clone());
@@ -1187,7 +1187,7 @@ impl<'a> TypeConverter<'a> {
                             unwritten_volatile: *unwritten_volatile,
                             target,
                         };
-                        return self.convert_reference_target(referent, stored, ns, ctx, deps);
+                        return self.convert_reference_target(referent, &stored, ns, ctx, deps);
                     }
                     // `&str`, which is a `rust::Str` *value* and no reference
                     // to anything C++ wrote.
@@ -1235,7 +1235,7 @@ impl<'a> TypeConverter<'a> {
     fn convert_reference_target(
         &mut self,
         referent: Type,
-        stored: StoredReference,
+        stored: &StoredReference,
         ns: &Namespace,
         ctx: &TypeConversionContext,
         deps: &mut HashSet<QualifiedName>,

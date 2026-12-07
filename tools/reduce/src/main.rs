@@ -205,13 +205,13 @@ fn main() {
     // things the person driving the reduction has to act on - a creduce we
     // can't run, a reduction which gave up - and a backtrace round them helps
     // nobody.
-    if let Err(err) = run(matches) {
+    if let Err(err) = run(&matches) {
         eprintln!("autocxx-reduce: {err}");
         std::process::exit(1);
     }
 }
 
-fn run(matches: ArgMatches) -> Result<(), std::io::Error> {
+fn run(matches: &ArgMatches) -> Result<(), std::io::Error> {
     let keep_tmp = matches.get_flag("keep");
     let tmp_dir = TempDir::new()?;
     let r = do_run(matches, &tmp_dir);
@@ -230,7 +230,7 @@ struct ReproCase {
     header: String,
 }
 
-fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> {
+fn do_run(matches: &ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> {
     let rs_path = tmp_dir.path().join("input.rs");
     let concat_path = tmp_dir.path().join("concat.h");
     match matches.subcommand_matches("repro") {
@@ -328,7 +328,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
     std::fs::create_dir(&demo_interestingness_test_dir).unwrap();
     let interestingness_test = demo_interestingness_test_dir.join("test-demo.sh");
     create_interestingness_test(
-        &matches,
+        matches,
         gen_cmd,
         &interestingness_test,
         None,
@@ -342,7 +342,7 @@ fn do_run(matches: ArgMatches, tmp_dir: &TempDir) -> Result<(), std::io::Error> 
     // Now the main interestingness test
     let interestingness_test = tmp_dir.path().join("test.sh");
     create_interestingness_test(
-        &matches,
+        matches,
         gen_cmd,
         &interestingness_test,
         Some(matches.get_one::<String>("problem").unwrap().as_str()),

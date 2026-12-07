@@ -149,7 +149,7 @@ fn render(ty: &Type, facts: &dyn IdentityFacts, seen: &mut HashSet<QualifiedName
                     .collect(),
                 _ => Vec::new(),
             };
-            with_arguments(typ, arguments)
+            with_arguments(typ, &arguments)
         }
         Type::Ptr(ptr) => format!(
             "{}({})",
@@ -184,11 +184,11 @@ fn render_marker(
     match (written, arguments) {
         (Type::Path(written), Type::Tuple(arguments)) => with_arguments(
             written,
-            arguments
+            &arguments
                 .elems
                 .iter()
                 .map(|argument| render(argument, facts, seen))
-                .collect(),
+                .collect::<Vec<_>>(),
         ),
         _ => written.to_token_stream().to_string(),
     }
@@ -196,7 +196,7 @@ fn render_marker(
 
 /// The template `typ` names, by bindgen's path to it, applied to
 /// `arguments`; a path without arguments where there are none.
-fn with_arguments(typ: &TypePath, arguments: Vec<String>) -> String {
+fn with_arguments(typ: &TypePath, arguments: &[String]) -> String {
     let template = typ
         .path
         .segments

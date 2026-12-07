@@ -99,7 +99,7 @@ pub(super) fn gen_function(
     analysis: FnAnalysis,
     non_pod_types: &HashSet<QualifiedName>,
     types_with_no_rust_storage: &HashSet<QualifiedName>,
-    naming: FunctionNaming<'_>,
+    naming: &FunctionNaming<'_>,
     exception_copies: Option<&Ident>,
 ) -> RsCodegenResult {
     if analysis.ignore_reason.is_err() || !analysis.externally_callable {
@@ -420,7 +420,7 @@ impl<'a> FnGenerator<'a> {
             };
             let rust_for_param = pd
                 .conversion
-                .rust_conversion(parse_quote! { #wrapper_arg_name }, &mut locals);
+                .rust_conversion(&parse_quote! { #wrapper_arg_name }, &mut locals);
             match rust_for_param {
                 RustParamConversion::Param {
                     ty,
@@ -532,7 +532,7 @@ impl<'a> FnGenerator<'a> {
                 //   do_return_conversion(temp_ret_val)
                 // by returning a vector of MaybeUnsafes within call_body.
                 let expr = maybe_unsafes_to_tokens(vec![call_body], context_is_unsafe);
-                let conv = ret_conversion.rust_conversion(parse_quote! { #expr }, &mut locals);
+                let conv = ret_conversion.rust_conversion(&parse_quote! { #expr }, &mut locals);
                 let (conversion, requires_unsafe, ty) = match conv {
                     RustParamConversion::Param {
                         local_variables, ..
@@ -816,11 +816,11 @@ mod tests {
     use quote::ToTokens;
     use syn::{parse_quote, ReturnType};
 
-    fn must_use_message(ret_type: ReturnType) -> Option<String> {
-        must_use_attr_if_impl_new(&ret_type).map(|attr| attr.to_token_stream().to_string())
+    fn must_use_message(ret_type: &ReturnType) -> Option<String> {
+        must_use_attr_if_impl_new(ret_type).map(|attr| attr.to_token_stream().to_string())
     }
 
-    fn is_must_use(ret_type: ReturnType) -> bool {
+    fn is_must_use(ret_type: &ReturnType) -> bool {
         must_use_message(ret_type).is_some()
     }
 
@@ -828,12 +828,12 @@ mod tests {
     fn impl_new_returns_are_marked() {
         // What a constructor gets.
         assert!(is_must_use(
-            parse_quote! { -> impl autocxx::moveit::new::New<Output=Self> }
+            &parse_quote! { -> impl autocxx::moveit::new::New<Output=Self> }
         ));
         // What a function returning a non-POD type by value gets, after
         // `add_explicit_lifetime_if_necessary` has been at it.
         assert!(is_must_use(
-            parse_quote! { -> impl autocxx::moveit::new::New<Output = Bob> + 'a }
+            &parse_quote! { -> impl autocxx::moveit::new::New<Output = Bob> + 'a }
         ));
     }
 
@@ -842,7 +842,7 @@ mod tests {
     #[test]
     fn impl_try_new_returns_are_marked_with_the_fallible_finishers() {
         let message = must_use_message(
-            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output=Self, Error = autocxx::Exception> },
+            &parse_quote! { -> impl autocxx::moveit::new::TryNew<Output=Self, Error = autocxx::Exception> },
         )
         .expect("a TryNew return should be must_use");
         assert!(
@@ -851,23 +851,23 @@ mod tests {
         );
         // And the lifetime-annotated form a non-POD by-value return gets.
         assert!(is_must_use(
-            parse_quote! { -> impl autocxx::moveit::new::TryNew<Output = Bob, Error = autocxx::Exception> + 'a }
+            &parse_quote! { -> impl autocxx::moveit::new::TryNew<Output = Bob, Error = autocxx::Exception> + 'a }
         ));
     }
 
     #[test]
     fn ordinary_returns_are_left_alone() {
-        assert!(!is_must_use(ReturnType::Default));
-        assert!(!is_must_use(parse_quote! { -> u32 }));
-        assert!(!is_must_use(parse_quote! { -> cxx::UniquePtr<Bob> }));
+        assert!(!is_must_use(&ReturnType::Default));
+        assert!(!is_must_use(&parse_quote! { -> u32 }));
+        assert!(!is_must_use(&parse_quote! { -> cxx::UniquePtr<Bob> }));
         // A `Result` of something else is already `#[must_use]` by virtue of
         // being a `Result`, and has no object to emplace.
         assert!(!is_must_use(
-            parse_quote! { -> Result<u32, autocxx::Exception> }
+            &parse_quote! { -> Result<u32, autocxx::Exception> }
         ));
         // Not every `impl Trait` we could ever return is a `New`.
         assert!(!is_must_use(
-            parse_quote! { -> impl std::iter::Iterator<Item = u32> }
+            &parse_quote! { -> impl std::iter::Iterator<Item = u32> }
         ));
     }
 
