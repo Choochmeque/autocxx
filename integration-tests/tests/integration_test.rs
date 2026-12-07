@@ -91585,6 +91585,7 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
         quote! { generate!("an::current") },
         quote! { generate!("an::each") callback!("an::each", scope = call) },
         quote! { generate!("an::each") callback!("an::each", scope = forever) },
+        quote! { generate!("an::each") callback!("an::each", scope = manual) },
         quote! {
             generate!("an::kept")
             callback!("an::kept", scope = notified, destroy = "destroy")
