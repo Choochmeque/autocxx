@@ -91,7 +91,7 @@ impl ToTokens for UnsafePolicy {
 
 impl UnsafePolicy {
     /// Whether we are treating C++ references as a different thing from Rust
-    /// references and therefore have to generate lots of code for a CppRef type
+    /// references and therefore have to generate lots of code for a `CppRef` type
     pub fn requires_cpprefs(&self) -> bool {
         matches!(self, Self::ReferencesWrappedAllFunctionsSafe)
     }
