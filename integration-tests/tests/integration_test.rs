@@ -91661,7 +91661,8 @@ const ANON_FNPTR_HDR: &str = indoc! {"
 /// A function pointer or callback whose signature names a type in an
 /// anonymous namespace is refused with the anonymous-namespace refusal,
 /// wherever it is: a parameter by either entry point, a function value, a
-/// return, a variable or an opaque class's field accessor. A POD struct's field of one is data, as one pointing at such a
+/// return, a callback a `callback!` directive pairs with its context, a
+/// variable or an opaque class's field accessor. A POD struct's field of one is data, as one pointing at such a
 /// type is, and binds as bindgen wrote it.
 #[test]
 fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
@@ -91673,6 +91674,13 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
         quote! { generate!("an::each") },
         quote! { generate!("an::value") },
         quote! { generate!("an::current") },
+        quote! { generate!("an::each") callback!("an::each", scope = call) },
+        quote! { generate!("an::each") callback!("an::each", scope = forever) },
+        quote! { generate!("an::each") callback!("an::each", scope = manual) },
+        quote! {
+            generate!("an::kept")
+            callback!("an::kept", scope = notified, destroy = "destroy")
+        },
     ] {
         run_test_expect_fail_with_errors_ex(
             "",
