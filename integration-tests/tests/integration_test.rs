@@ -8458,7 +8458,7 @@ fn test_map_identity_reference_constructor_beside_by_value_constructor_is_refuse
         Some(make_checks(vec![
             make_string_finder(vec![
                 "except that one of the two takes m by value and the other by reference".to_string(),
-                "which the override would take by value.\"] fn new1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
+                "which the override would take by value.\"] const fn new1 (_uhoh : autocxx :: BindingGenerationFailure)".to_string(),
             ]),
             make_string_absence_finder(vec!["pub fn new <".to_string(), "pub fn new1 <".to_string()]),
         ])),

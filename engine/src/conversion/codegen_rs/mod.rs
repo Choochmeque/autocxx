@@ -590,6 +590,8 @@ impl<'a> RsCodeGenerator<'a> {
         }));
         all_items.append(&mut output_mod_items);
         tidy::end_unit_tails(&mut all_items);
+        tidy::elide_single_lifetimes(&mut all_items);
+        tidy::self_in_impls(&mut all_items);
         all_items
     }
 
@@ -2261,6 +2263,7 @@ impl<'a> RsCodeGenerator<'a> {
             let rs_as_unique_ptr_id = make_ident(rs_as_unique_ptr);
             output_mod_items.push(parse_quote! {
                 impl super::#id {
+                    #[must_use]
                     pub fn #rs_as_unique_ptr_id(u: cxx::UniquePtr<#cpp_id>) -> cxx::UniquePtr<cxxbridge::#super_cxxxbridge_id> {
                         cxxbridge::#as_unique_ptr_id(u)
                     }
@@ -3274,7 +3277,7 @@ impl<'a> RsCodeGenerator<'a> {
                 let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
                 parse_quote! {
                     #[doc = #doc]
-                    fn new(_uhoh: autocxx::BindingGenerationFailure) {}
+                    const fn new(_uhoh: autocxx::BindingGenerationFailure) {}
                 }
             }
         };
@@ -3349,7 +3352,7 @@ impl<'a> RsCodeGenerator<'a> {
                 let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
                 parse_quote! {
                     #[doc = #doc]
-                    fn get(_uhoh: autocxx::BindingGenerationFailure) {}
+                    const fn get(_uhoh: autocxx::BindingGenerationFailure) {}
                 }
             }
         };
@@ -3400,7 +3403,7 @@ impl<'a> RsCodeGenerator<'a> {
                         let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
                         parse_quote! {
                             #[doc = #doc]
-                            fn get_copied(_uhoh: autocxx::BindingGenerationFailure) {}
+                            const fn get_copied(_uhoh: autocxx::BindingGenerationFailure) {}
                         }
                     }
                 });
@@ -3486,7 +3489,7 @@ impl<'a> RsCodeGenerator<'a> {
                 let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
                 parse_quote! {
                     #[doc = #doc]
-                    fn index_mut(_uhoh: autocxx::BindingGenerationFailure) {}
+                    const fn index_mut(_uhoh: autocxx::BindingGenerationFailure) {}
                 }
             }
         };
@@ -3660,11 +3663,11 @@ impl<'a> RsCodeGenerator<'a> {
                 [
                     parse_quote! {
                         #[doc = #doc]
-                        fn try_insert(_uhoh: autocxx::BindingGenerationFailure) {}
+                        const fn try_insert(_uhoh: autocxx::BindingGenerationFailure) {}
                     },
                     parse_quote! {
                         #[doc = #doc]
-                        fn insert_or_assign(_uhoh: autocxx::BindingGenerationFailure) {}
+                        const fn insert_or_assign(_uhoh: autocxx::BindingGenerationFailure) {}
                     },
                 ]
             }
@@ -3697,7 +3700,7 @@ impl<'a> RsCodeGenerator<'a> {
                 let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
                 parse_quote! {
                     #[doc = #doc]
-                    fn erase(_uhoh: autocxx::BindingGenerationFailure) {}
+                    const fn erase(_uhoh: autocxx::BindingGenerationFailure) {}
                 }
             }
         };
@@ -3855,7 +3858,7 @@ impl<'a> RsCodeGenerator<'a> {
                 let doc = format!(" autocxx bindings couldn't be generated: {refusal}");
                 parse_quote! {
                     #[doc = #doc]
-                    fn iter(_uhoh: autocxx::BindingGenerationFailure) {}
+                    const fn iter(_uhoh: autocxx::BindingGenerationFailure) {}
                 }
             }
         };
@@ -4352,8 +4355,7 @@ impl<'a> RsCodeGenerator<'a> {
                 Some(Box::new(ImplBlockDetails {
                     item: parse_quote! {
                         #[doc = #err]
-                        fn #method(_uhoh: autocxx::BindingGenerationFailure) {
-                        }
+                        const fn #method(_uhoh: autocxx::BindingGenerationFailure) {}
                     },
                     ty: parse_quote! { #self_ty },
                 })),
@@ -5241,9 +5243,7 @@ fn moved_value_null_check(method: &str, class: &str, into: &str) -> TokenStream 
         "{method} was handed a null UniquePtr<{class}>, so there is no value to move into {into}"
     );
     quote! {
-        if value.is_null() {
-            ::core::panic!("{}", #message);
-        }
+        ::core::assert!(!value.is_null(), "{}", #message);
     }
 }
 

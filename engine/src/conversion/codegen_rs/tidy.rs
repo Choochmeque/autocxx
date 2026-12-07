@@ -253,3 +253,178 @@ fn rounded_up_eighths(expr: &Expr) -> Option<Expr> {
 fn is_int_literal(expr: &Expr, value: &str) -> bool {
     matches!(expr, Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. }) if int.base10_digits() == value)
 }
+
+/// Drops a function's only lifetime parameter where Rust's elision rules
+/// would give every output the same one: it is named by exactly one input,
+/// which is the receiver or the sole input holding a reference, and the
+/// function has no other generic parameters.
+pub(super) fn elide_single_lifetimes(items: &mut [Item]) {
+    struct Elide;
+    impl VisitMut for Elide {
+        fn visit_item_fn_mut(&mut self, f: &mut ItemFn) {
+            if !f.block.to_token_stream().to_string().contains('\'') {
+                elide_in_signature(&mut f.sig);
+            }
+            syn::visit_mut::visit_item_fn_mut(self, f);
+        }
+        fn visit_impl_item_fn_mut(&mut self, f: &mut ImplItemFn) {
+            if !f.block.to_token_stream().to_string().contains('\'') {
+                elide_in_signature(&mut f.sig);
+            }
+            syn::visit_mut::visit_impl_item_fn_mut(self, f);
+        }
+        fn visit_item_mod_mut(&mut self, m: &mut ItemMod) {
+            // cxx returns a reference whose lifetime is elided through an
+            // out-parameter rather than directly, so the bridge keeps its
+            // explicit lifetimes.
+            if !is_cxx_bridge(m) {
+                syn::visit_mut::visit_item_mod_mut(self, m);
+            }
+        }
+    }
+    for item in items {
+        Elide.visit_item_mut(item);
+    }
+}
+
+fn elide_in_signature(sig: &mut syn::Signature) {
+    let params: Vec<_> = sig.generics.params.iter().collect();
+    let [syn::GenericParam::Lifetime(only)] = params.as_slice() else {
+        return;
+    };
+    if sig.generics.where_clause.is_some() || !only.bounds.is_empty() {
+        return;
+    }
+    let lifetime = only.lifetime.clone();
+    let mentions = |tokens: TokenStream| {
+        tokens.to_string().split_whitespace().any(|word| {
+            word.trim_matches(|c: char| !(c == '\'' || c.is_alphanumeric() || c == '_'))
+                == lifetime.to_string()
+        })
+    };
+    let holding: Vec<&syn::FnArg> = sig
+        .inputs
+        .iter()
+        .filter(|arg| mentions(arg.to_token_stream()))
+        .collect();
+    let [named] = holding.as_slice() else {
+        return;
+    };
+    // An `impl Trait` input's lifetime cannot be elided on stable Rust.
+    if named.to_token_stream().to_string().contains("impl ") {
+        return;
+    }
+    let is_receiver = match named {
+        syn::FnArg::Receiver(_) => true,
+        syn::FnArg::Typed(pat) => {
+            matches!(&*pat.pat, syn::Pat::Ident(ident) if ident.ident == "self")
+        }
+    };
+    let others_borrow = sig
+        .inputs
+        .iter()
+        .filter(|arg| !mentions(arg.to_token_stream()))
+        .any(|arg| {
+            let text = arg.to_token_stream().to_string();
+            text.contains('&') || text.contains('\'')
+        });
+    if !is_receiver && others_borrow {
+        return;
+    }
+    struct Strip<'l>(&'l syn::Lifetime);
+    impl VisitMut for Strip<'_> {
+        fn visit_type_reference_mut(&mut self, r: &mut syn::TypeReference) {
+            if r.lifetime.as_ref() == Some(self.0) {
+                r.lifetime = None;
+            }
+            syn::visit_mut::visit_type_reference_mut(self, r);
+        }
+        fn visit_lifetime_mut(&mut self, l: &mut syn::Lifetime) {
+            if l == self.0 {
+                *l = syn::Lifetime::new("'_", l.apostrophe);
+            }
+        }
+    }
+    for input in &mut sig.inputs {
+        Strip(&lifetime).visit_fn_arg_mut(input);
+    }
+    Strip(&lifetime).visit_return_type_mut(&mut sig.output);
+    sig.generics.params.clear();
+    sig.generics.lt_token = None;
+    sig.generics.gt_token = None;
+}
+
+/// Spells an inherent or trait impl's own type as `Self` in the signatures of
+/// its functions and in the type of its constants, where it is written out
+/// exactly as the impl names it. Impls with generic parameters are left
+/// alone, as is the cxx bridge.
+pub(super) fn self_in_impls(items: &mut [Item]) {
+    struct Impls;
+    impl VisitMut for Impls {
+        fn visit_item_mod_mut(&mut self, m: &mut ItemMod) {
+            if !is_cxx_bridge(m) {
+                syn::visit_mut::visit_item_mod_mut(self, m);
+            }
+        }
+        fn visit_item_impl_mut(&mut self, imp: &mut syn::ItemImpl) {
+            if imp.generics.params.is_empty() {
+                if let syn::Type::Path(path) = &*imp.self_ty {
+                    let generic = path
+                        .path
+                        .segments
+                        .iter()
+                        .any(|seg| !seg.arguments.is_none());
+                    if path.qself.is_none() && !generic {
+                        let written = imp.self_ty.to_token_stream().to_string();
+                        let mut to_self = ToSelf(&written);
+                        for item in &mut imp.items {
+                            match item {
+                                syn::ImplItem::Fn(f) => {
+                                    for input in &mut f.sig.inputs {
+                                        to_self.visit_fn_arg_mut(input);
+                                        if let syn::FnArg::Receiver(receiver) = input {
+                                            shorten_receiver(receiver);
+                                        }
+                                    }
+                                    to_self.visit_return_type_mut(&mut f.sig.output);
+                                }
+                                syn::ImplItem::Const(c) => to_self.visit_type_mut(&mut c.ty),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            syn::visit_mut::visit_item_impl_mut(self, imp);
+        }
+    }
+    struct ToSelf<'w>(&'w str);
+    impl VisitMut for ToSelf<'_> {
+        fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+            if matches!(ty, syn::Type::Path(_)) && ty.to_token_stream().to_string() == self.0 {
+                *ty = parse_quote! { Self };
+            } else {
+                syn::visit_mut::visit_type_mut(self, ty);
+            }
+        }
+    }
+    for item in items {
+        Impls.visit_item_mut(item);
+    }
+}
+
+/// `self: Self`, `self: &Self` and `self: &mut Self` in their short forms.
+fn shorten_receiver(receiver: &mut syn::Receiver) {
+    let syn::ReceiverKind::Typed(_, ty) = &receiver.kind else {
+        return;
+    };
+    let is_self = |ty: &syn::Type| matches!(ty, syn::Type::Path(path) if path.qself.is_none() && path.path.is_ident("Self"));
+    let short = match &**ty {
+        ty if is_self(ty) => syn::ReceiverKind::Value,
+        syn::Type::Reference(r) if r.lifetime.is_none() && is_self(&r.elem) => {
+            syn::ReceiverKind::Reference(r.and_token, None, r.mutability)
+        }
+        _ => return,
+    };
+    receiver.kind = short;
+}
