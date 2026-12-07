@@ -480,22 +480,21 @@ pub fn automatic_operations(
 /// settled before garbage collection, or as `apis` say where that has not
 /// happened yet.
 fn destruction(facts: &StdContainerFacts, apis: &ApiVec<FnPhase>) -> Result<(), Withheld> {
-    match &facts.destruction {
-        Some(settled) => settled.clone(),
-        None => {
-            let outcomes: Vec<_> = facts
-                .parts
-                .iter()
-                .map(|part| part_destruction(part, apis))
-                .collect();
-            // A part known to have no destructor is the answer whatever the
-            // others are.
-            outcomes
-                .iter()
-                .find(|outcome| matches!(outcome, Err(Withheld::NoDestructor(..))))
-                .cloned()
-                .unwrap_or_else(|| outcomes.into_iter().collect())
-        }
+    if let Some(settled) = &facts.destruction {
+        settled.clone()
+    } else {
+        let outcomes: Vec<_> = facts
+            .parts
+            .iter()
+            .map(|part| part_destruction(part, apis))
+            .collect();
+        // A part known to have no destructor is the answer whatever the
+        // others are.
+        outcomes
+            .iter()
+            .find(|outcome| matches!(outcome, Err(Withheld::NoDestructor(..))))
+            .cloned()
+            .unwrap_or_else(|| outcomes.into_iter().collect())
     }
 }
 

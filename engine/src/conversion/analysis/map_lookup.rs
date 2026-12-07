@@ -652,23 +652,20 @@ pub fn settle_construction(
     facts: impl Fn(&QualifiedName) -> ClassFacts,
 ) -> MapConstruction {
     for (key, spelling) in &checks.hashed {
-        match facts(key) {
-            ClassFacts::Enum(specializations) => {
-                if let Some(refusal) = specialized_functor(
-                    specializations.as_deref(),
-                    spelling,
-                    &[StandardFunctor::Hash, StandardFunctor::EqualTo],
-                ) {
-                    return MapConstruction::Refused(refusal);
-                }
+        if let ClassFacts::Enum(specializations) = facts(key) {
+            if let Some(refusal) = specialized_functor(
+                specializations.as_deref(),
+                spelling,
+                &[StandardFunctor::Hash, StandardFunctor::EqualTo],
+            ) {
+                return MapConstruction::Refused(refusal);
             }
-            _ => {
-                let cpp = key.to_cpp_name();
-                return MapConstruction::Refused(MapNewRefusal::KeyHash {
-                    hasher: format!("std::hash<{cpp}>"),
-                    key: cpp,
-                });
-            }
+        } else {
+            let cpp = key.to_cpp_name();
+            return MapConstruction::Refused(MapNewRefusal::KeyHash {
+                hasher: format!("std::hash<{cpp}>"),
+                key: cpp,
+            });
         }
     }
     if let Some((key, spelling)) = checks.ordered.as_deref() {

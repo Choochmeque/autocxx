@@ -1950,31 +1950,28 @@ impl<'a> TypeConverter<'a> {
 
         // Now let's see if it's a known type.
         // (We may entirely reject some types at this point too.)
-        let mut typ = match known_types().consider_substitution(&tn) {
-            Some(mut substitute_type) => {
-                if let Some(last_seg_args) = typ
-                    .path
-                    .segments
-                    .into_iter()
-                    .next_back()
-                    .map(|ps| ps.arguments)
-                {
-                    let last_seg = substitute_type.path.segments.last_mut().unwrap();
-                    last_seg.arguments = last_seg_args;
-                }
-                substitute_type
+        let mut typ = if let Some(mut substitute_type) = known_types().consider_substitution(&tn) {
+            if let Some(last_seg_args) = typ
+                .path
+                .segments
+                .into_iter()
+                .next_back()
+                .map(|ps| ps.arguments)
+            {
+                let last_seg = substitute_type.path.segments.last_mut().unwrap();
+                last_seg.arguments = last_seg_args;
             }
-            None => {
-                // Pass through as-is, but replacing `root` with `output`
-                // in the first path element. We don't just create a whole
-                // new `TypePath` because that would discard any generics.
-                if let Some(first_seg) = typ.path.segments.get_mut(0) {
-                    if first_seg.ident == "root" {
-                        first_seg.ident = make_ident("output").0;
-                    }
+            substitute_type
+        } else {
+            // Pass through as-is, but replacing `root` with `output`
+            // in the first path element. We don't just create a whole
+            // new `TypePath` because that would discard any generics.
+            if let Some(first_seg) = typ.path.segments.get_mut(0) {
+                if first_seg.ident == "root" {
+                    first_seg.ident = make_ident("output").0;
                 }
-                typ
             }
+            typ
         };
 
         let mut extra_apis = ApiVec::new();
@@ -3065,105 +3062,97 @@ impl<'a> TypeConverter<'a> {
         // We just use this as a hash key, essentially.
         let cpp_definition = self.original_name_map.type_to_cpp(rs_definition)?;
         let e = self.concrete_templates.get(&cpp_definition);
-        match e {
-            Some(tn) => {
-                if let Some(found @ None) = self.found_definitions.get_mut(tn) {
-                    *found = Some(rs_definition.clone());
-                }
-                Ok((tn.clone(), None))
+        if let Some(tn) = e {
+            if let Some(found @ None) = self.found_definitions.get_mut(tn) {
+                *found = Some(rs_definition.clone());
             }
-            None => {
-                // Another block's type, which this one declares and makes
-                // nothing of.
-                if let Some(imported) = self.import_for(rs_definition) {
-                    self.concrete_templates
-                        .insert(cpp_definition, imported.clone());
-                    return Ok((imported, None));
-                }
-                let directive_name = self.directive_name_for(rs_definition);
-                // Another spelling of the type a directive named made it
-                // already, in this phase or an earlier one.
-                if let Some((name, identity)) = &directive_name {
-                    let made = self
-                        .concrete_templates
-                        .values()
-                        .find(|made| {
-                            made.get_namespace().is_empty() && made.get_final_item() == name
-                        })
-                        .cloned();
-                    if let Some(made) = made {
-                        if self.identity_of_made(&made) != Some(identity) {
-                            return Err(ConvertErrorFromCpp::ConcreteNameOfAnotherType(
-                                name.clone(),
-                            ));
-                        }
-                        self.concrete_templates.insert(cpp_definition, made.clone());
-                        return Ok((made, None));
-                    }
-                }
-                let synthetic_ident = match directive_name {
-                    Some((name, identity)) => {
-                        self.directive_identities
-                            .insert(QualifiedName::new_from_cpp_name(&name), identity);
-                        name
-                    }
-                    None => self.generated_concrete_name(&cpp_definition, provenance, count),
-                };
-                // The arguments are read here, before anything converts them,
-                // because this is the only place they are looked at at all: a
-                // later phase finds this instantiation by name in
-                // `concrete_templates` and never sees what it was built from.
-                let incomplete_argument = self.incomplete_argument_of(rs_definition);
-                let holder_surface = match provenance {
-                    ConcreteProvenance::Written | ConcreteProvenance::Directive => None,
-                    ConcreteProvenance::CanonicalSpecialization => 'surface: {
-                        let Some(container) =
-                            canonical_template(rs_definition, &cpp_definition).map()
-                        else {
-                            break 'surface None;
-                        };
-                        let lookup = self.map_lookup(rs_definition, container);
-                        let lookup = match key_class(rs_definition, container) {
-                            Some((key, key_cpp)) => MapLookup::KeyUnsettled {
-                                key,
-                                key_cpp,
-                                container,
-                                lookup: Box::new(lookup),
-                            },
-                            None => lookup,
-                        };
-                        Some(HolderSurface::Map {
-                            lookup,
-                            container,
-                            construction: construction(rs_definition, container),
-                        })
-                    }
-                };
-                let api = UnanalyzedApi::ConcreteType {
-                    name: ApiName::new_in_root_namespace(make_ident(synthetic_ident)),
-                    cpp_definition: cpp_definition.clone(),
-                    rs_definition: Some(Box::new(rs_definition.clone().into())),
-                    holder_surface,
-                    constructor_and_allocator_deps: Vec::new(),
-                    incomplete_argument: incomplete_argument.clone(),
-                    provenance,
-                    std_container: None,
-                };
-                if provenance == ConcreteProvenance::CanonicalSpecialization {
-                    self.canonical_specializations.insert(
-                        api.name().clone(),
-                        canonical_template(rs_definition, &cpp_definition),
-                    );
-                }
-                if let Some(argument) = incomplete_argument {
-                    self.instantiations_on_incomplete_types
-                        .insert(api.name().clone(), argument);
-                }
-                self.note_pair(rs_definition, api.name());
+            Ok((tn.clone(), None))
+        } else {
+            // Another block's type, which this one declares and makes
+            // nothing of.
+            if let Some(imported) = self.import_for(rs_definition) {
                 self.concrete_templates
-                    .insert(cpp_definition, api.name().clone());
-                Ok((api.name().clone(), Some(api)))
+                    .insert(cpp_definition, imported.clone());
+                return Ok((imported, None));
             }
+            let directive_name = self.directive_name_for(rs_definition);
+            // Another spelling of the type a directive named made it
+            // already, in this phase or an earlier one.
+            if let Some((name, identity)) = &directive_name {
+                let made = self
+                    .concrete_templates
+                    .values()
+                    .find(|made| made.get_namespace().is_empty() && made.get_final_item() == name)
+                    .cloned();
+                if let Some(made) = made {
+                    if self.identity_of_made(&made) != Some(identity) {
+                        return Err(ConvertErrorFromCpp::ConcreteNameOfAnotherType(name.clone()));
+                    }
+                    self.concrete_templates.insert(cpp_definition, made.clone());
+                    return Ok((made, None));
+                }
+            }
+            let synthetic_ident = match directive_name {
+                Some((name, identity)) => {
+                    self.directive_identities
+                        .insert(QualifiedName::new_from_cpp_name(&name), identity);
+                    name
+                }
+                None => self.generated_concrete_name(&cpp_definition, provenance, count),
+            };
+            // The arguments are read here, before anything converts them,
+            // because this is the only place they are looked at at all: a
+            // later phase finds this instantiation by name in
+            // `concrete_templates` and never sees what it was built from.
+            let incomplete_argument = self.incomplete_argument_of(rs_definition);
+            let holder_surface = match provenance {
+                ConcreteProvenance::Written | ConcreteProvenance::Directive => None,
+                ConcreteProvenance::CanonicalSpecialization => 'surface: {
+                    let Some(container) = canonical_template(rs_definition, &cpp_definition).map()
+                    else {
+                        break 'surface None;
+                    };
+                    let lookup = self.map_lookup(rs_definition, container);
+                    let lookup = match key_class(rs_definition, container) {
+                        Some((key, key_cpp)) => MapLookup::KeyUnsettled {
+                            key,
+                            key_cpp,
+                            container,
+                            lookup: Box::new(lookup),
+                        },
+                        None => lookup,
+                    };
+                    Some(HolderSurface::Map {
+                        lookup,
+                        container,
+                        construction: construction(rs_definition, container),
+                    })
+                }
+            };
+            let api = UnanalyzedApi::ConcreteType {
+                name: ApiName::new_in_root_namespace(make_ident(synthetic_ident)),
+                cpp_definition: cpp_definition.clone(),
+                rs_definition: Some(Box::new(rs_definition.clone().into())),
+                holder_surface,
+                constructor_and_allocator_deps: Vec::new(),
+                incomplete_argument: incomplete_argument.clone(),
+                provenance,
+                std_container: None,
+            };
+            if provenance == ConcreteProvenance::CanonicalSpecialization {
+                self.canonical_specializations.insert(
+                    api.name().clone(),
+                    canonical_template(rs_definition, &cpp_definition),
+                );
+            }
+            if let Some(argument) = incomplete_argument {
+                self.instantiations_on_incomplete_types
+                    .insert(api.name().clone(), argument);
+            }
+            self.note_pair(rs_definition, api.name());
+            self.concrete_templates
+                .insert(cpp_definition, api.name().clone());
+            Ok((api.name().clone(), Some(api)))
         }
     }
 

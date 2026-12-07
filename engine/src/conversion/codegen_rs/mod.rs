@@ -953,16 +953,15 @@ impl<'a> RsCodeGenerator<'a> {
                 #[doc(hidden)]
                 fn #id(container: &#bridge_range, key: &#bridge_key) -> #bridge_returns;
             });
-            let call = match &shim.str_shim {
-                Some(str_shim) => {
-                    let str_id = make_ident(str_shim);
-                    result.extern_c_mod_items.push(parse_quote! {
-                        #[doc(hidden)]
-                        fn #str_id(container: &#bridge_range, key: &str) -> #bridge_returns;
-                    });
-                    string_param_call(quote! { key }, &id, &str_id, quote! {})
-                }
-                None => quote! { cxxbridge::#id(self, key) },
+            let call = if let Some(str_shim) = &shim.str_shim {
+                let str_id = make_ident(str_shim);
+                result.extern_c_mod_items.push(parse_quote! {
+                    #[doc(hidden)]
+                    fn #str_id(container: &#bridge_range, key: &str) -> #bridge_returns;
+                });
+                string_param_call(quote! { key }, &id, &str_id, quote! {})
+            } else {
+                quote! { cxxbridge::#id(self, key) }
             };
             let name = make_ident(name);
             let body = wrap(call);
@@ -3722,15 +3721,12 @@ impl<'a> RsCodeGenerator<'a> {
                 let next_id = make_ident(MapShim::Next.cpp_name(name, self.config));
                 let (copied_key, copied_value) = lookup.copied();
                 let bridge_out = |ty: &Type, copied: Option<&CopiedEnum>| -> Type {
-                    match copied {
-                        Some(copied) => {
-                            let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
-                            parse_quote! { #repr }
-                        }
-                        None => {
-                            let ty = unqualify_type(ty.clone(), self.bridge_type_names);
-                            parse_quote! { *const #ty }
-                        }
+                    if let Some(copied) = copied {
+                        let repr = Ident::new(copied.repr.rust_name(), Span::call_site());
+                        parse_quote! { #repr }
+                    } else {
+                        let ty = unqualify_type(ty.clone(), self.bridge_type_names);
+                        parse_quote! { *const #ty }
                     }
                 };
                 let bridge_key = bridge_out(key, copied_key);

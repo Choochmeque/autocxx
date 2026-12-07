@@ -2002,16 +2002,17 @@ impl<'a> CppCodeGenerator<'a> {
                     false,
                 )
             }
-            CppFunctionBody::FunctionCall(ns, id) => match receiver {
-                Some(receiver) => (
-                    format!(
-                        "{receiver}.{}({arg_list})",
-                        id.to_string_for_cpp_generation()
-                    ),
-                    String::new(),
-                    false,
-                ),
-                None => {
+            CppFunctionBody::FunctionCall(ns, id) => {
+                if let Some(receiver) = receiver {
+                    (
+                        format!(
+                            "{receiver}.{}({arg_list})",
+                            id.to_string_for_cpp_generation()
+                        ),
+                        String::new(),
+                        false,
+                    )
+                } else {
                     let underlying_function_call = self
                         .original_name_map
                         .in_namespace(ns, id.to_string_for_cpp_generation());
@@ -2023,7 +2024,7 @@ impl<'a> CppCodeGenerator<'a> {
                         false,
                     )
                 }
-            },
+            }
             CppFunctionBody::FunctionPointerCall(ns, id) => {
                 let (ret, params) = callee_type()?;
                 let target = format!(

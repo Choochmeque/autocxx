@@ -5922,11 +5922,12 @@ impl<'a> FnAnalyzer<'a> {
                                 // `this` parameter refuses the blob a moment
                                 // later, which is what saves us today; say it
                                 // here, where the pretense would start.
-                                Type::Path(typ) => match unwrap_has_opaque(typ) {
-                                    Some(blob) => Err(ConvertErrorFromCpp::BindgenOpaqueBlob(
-                                        blob.to_token_stream().to_string(),
-                                    )),
-                                    None => {
+                                Type::Path(typ) => {
+                                    if let Some(blob) = unwrap_has_opaque(typ) {
+                                        Err(ConvertErrorFromCpp::BindgenOpaqueBlob(
+                                            blob.to_token_stream().to_string(),
+                                        ))
+                                    } else {
                                         let receiver_mutability = if ptr_is_mut(mutability) {
                                             ReceiverMutability::Mutable
                                         } else {
@@ -5944,7 +5945,7 @@ impl<'a> FnAnalyzer<'a> {
                                         };
                                         Ok((this_type, receiver_mutability))
                                     }
-                                },
+                                }
                                 _ => Err(ConvertErrorFromCpp::UnexpectedThisType(
                                     diagnostic_name.clone(),
                                 )),
@@ -8774,12 +8775,11 @@ fn exact_signature(
         .ok_or(InexactSignature::Unspellable(what))
     };
     // No conversion is `void`.
-    let (ret, spelled_ret) = match ret.conversion {
-        None => (None, "void".to_string()),
-        Some(_) => {
-            let (ty, spelled) = exact(ret.declared_cpp.as_ref(), "return type".to_string())?;
-            (Some(ty), spelled)
-        }
+    let (ret, spelled_ret) = if ret.conversion.is_none() {
+        (None, "void".to_string())
+    } else {
+        let (ty, spelled) = exact(ret.declared_cpp.as_ref(), "return type".to_string())?;
+        (Some(ty), spelled)
     };
     let (params, spelled_params): (Vec<_>, Vec<_>) = params
         .iter()

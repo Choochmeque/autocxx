@@ -231,8 +231,8 @@ fn pair_callback(
         param_type(params[index]).is_some_and(is_void_pointer)
             && !param_details[index].conversion.is_function_pointer()
     };
-    let (callback, context) = match (&request.callback, &request.context) {
-        (Some(callback), Some(context)) => {
+    let (callback, context) =
+        if let (Some(callback), Some(context)) = (&request.callback, &request.context) {
             let callback_index = find_parameter(callback, function, cpp_names, param_details)?;
             if param_details[callback_index]
                 .conversion
@@ -254,8 +254,7 @@ fn pair_callback(
                 });
             }
             (callback_index, context_index)
-        }
-        _ => {
+        } else {
             let short_form = |reason: String| ConvertErrorFromCpp::CallbackShortForm {
                 function: function.to_string(),
                 reason,
@@ -282,8 +281,7 @@ fn pair_callback(
                 )));
             };
             (callback, context)
-        }
-    };
+        };
     let slots = context_slots(&param_details[callback]);
     let slot = match request.context_arg {
         Some(slot) if slots.contains(&slot) => slot,
