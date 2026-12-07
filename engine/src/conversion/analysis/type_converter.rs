@@ -2020,11 +2020,9 @@ impl<'a> TypeConverter<'a> {
                 }
                 // The instantiation is written out again in C++, where an alias
                 // declared in an anonymous namespace has no spelling either; what
-                // it names does, and is the same type.
-                typ = match self.look_through_anonymous_aliases(Type::Path(typ)) {
-                    Type::Path(typ) => typ,
-                    _ => unreachable!("a path's arguments are replaced, not the path"),
-                };
+                // it names does, and is the same type. The path itself is no
+                // alias: `resolve_typedef_target` followed those above.
+                typ = self.look_through_anonymous_aliases_in_arguments(typ);
                 let map = TypeDatabase::is_identity_template(&qn);
                 // Completed from bindgen's specialization marker, every
                 // argument named: see `conversion::parse::specializations`.
@@ -2956,23 +2954,14 @@ impl<'a> TypeConverter<'a> {
     /// reference target or an array element.
     fn look_through_anonymous_aliases(&self, ty: Type) -> Type {
         match ty {
-            Type::Path(mut typ) => {
+            Type::Path(typ) => {
                 let qn = QualifiedName::from_type_path(&typ);
                 if qn.is_in_anonymous_namespace() {
                     if let Some(target) = self.typedefs.get(&qn) {
                         return self.look_through_anonymous_aliases(target.ty.clone());
                     }
                 }
-                for segment in &mut typ.path.segments {
-                    if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
-                        for arg in &mut args.args {
-                            if let GenericArgument::Type(inner) = arg {
-                                *inner = self.look_through_anonymous_aliases(inner.clone());
-                            }
-                        }
-                    }
-                }
-                Type::Path(typ)
+                Type::Path(self.look_through_anonymous_aliases_in_arguments(typ))
             }
             Type::Ptr(mut ptr) => {
                 *ptr.elem = self.look_through_anonymous_aliases(*ptr.elem);
@@ -2988,6 +2977,21 @@ impl<'a> TypeConverter<'a> {
             }
             ty => ty,
         }
+    }
+
+    /// `typ` with [`Self::look_through_anonymous_aliases`] applied to each of
+    /// its template arguments.
+    fn look_through_anonymous_aliases_in_arguments(&self, mut typ: TypePath) -> TypePath {
+        for segment in &mut typ.path.segments {
+            if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
+                for arg in &mut args.args {
+                    if let GenericArgument::Type(inner) = arg {
+                        *inner = self.look_through_anonymous_aliases(inner.clone());
+                    }
+                }
+            }
+        }
+        typ
     }
 
     fn anonymous_namespace_type_within_inner(
