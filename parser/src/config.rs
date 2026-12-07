@@ -543,7 +543,7 @@ impl BorrowSourceList {
 }
 
 /// The `callback!` requests, as function name and what the directive says
-/// of it, held as [`BorrowSourceList`] holds its requests.
+/// of it, held as `returns_borrow_from!` requests are.
 #[derive(Debug, Default)]
 pub struct CallbackList {
     functions: DirectiveList,
