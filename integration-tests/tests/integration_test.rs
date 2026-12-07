@@ -65977,6 +65977,60 @@ fn test_unbound_function_pointer_fields_keep_their_derives() {
     );
 }
 
+/// `from_function_pointer` calls the pointer as one which may throw, whether
+/// a `noexcept` pointer of the signature or a throwing one was met first.
+#[test]
+fn test_function_pointer_into_function_value_may_throw() {
+    let quiet = "inline Quiet quiet() { return &cpp_quiet; }";
+    let loud = "inline Loud loud() { return &cpp_loud; }";
+    for (first, second) in [(quiet, loud), (loud, quiet)] {
+        let hdr = format!(
+            "
+            #include <cstdint>
+            #include <functional>
+            #include <stdexcept>
+            namespace nt {{
+            inline int32_t cpp_quiet(int32_t v) noexcept {{ return v; }}
+            inline int32_t cpp_loud(int32_t v) {{
+                if (v < 0) {{
+                    throw std::runtime_error(\"negative\");
+                }}
+                return v;
+            }}
+            using Quiet = int32_t (*)(int32_t) noexcept;
+            using Loud = int32_t (*)(int32_t);
+            {first}
+            {second}
+            }}
+            "
+        );
+        run_test_ex(
+            "",
+            &hdr,
+            quote! {
+                let loud = unsafe { ffi::Value::from_function_pointer(ffi::nt::loud().unwrap()) };
+                assert!(loud.call(-1).is_err());
+                assert_eq!(loud.call(2).unwrap(), 2);
+                let quiet = unsafe { ffi::Value::from_function_pointer(ffi::nt::quiet().unwrap()) };
+                assert_eq!(quiet.call(3).unwrap(), 3);
+            },
+            directives_from_lists(
+                &["nt::quiet", "nt::loud"],
+                &[],
+                Some(quote! { concrete!("std::function<int32_t(int32_t)>", Value) }),
+            ),
+            make_cpp17_adder(),
+            // Throwing through a pointer called as `noexcept` is undefined,
+            // and need not fail where it can be seen, so the cast is read.
+            Some(Box::new(CppMatcher::new(
+                &["make_unique<Value>(reinterpret_cast<int (*)(int)>(arg0))"],
+                &["make_unique<Value>(reinterpret_cast<int (*)(int) noexcept"],
+            ))),
+            None,
+        );
+    }
+}
+
 /// The C++ side of the function pointer return tests.
 const FNPTR_RETURN_HDR: &str = indoc! {"
     #include <cstdint>
