@@ -458,10 +458,11 @@ impl<'a> CppCodeGenerator<'a> {
                 // segment first, or a::b would come out as
                 // `namespace b { namespace a { ... } }`.
                 let ns = self.original_name_map.namespace(name.get_namespace());
-                let segments: Vec<_> = ns.split("::").filter(|s| !s.is_empty()).collect();
-                segments.into_iter().rev().fold(typedef, |inner, segment| {
-                    format!("namespace {segment} {{ {inner} }}")
-                })
+                ns.rsplit("::")
+                    .filter(|s| !s.is_empty())
+                    .fold(typedef, |inner, segment| {
+                        format!("namespace {segment} {{ {inner} }}")
+                    })
             })
             .join("\n");
         if typedefs.is_empty() {
