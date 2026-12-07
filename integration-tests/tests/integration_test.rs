@@ -65931,6 +65931,52 @@ fn test_function_pointer_into_function_value() {
     );
 }
 
+/// A struct whose function pointer field became an
+/// `autocxx::UnboundFunctionPointer` still takes every derive the `Option` it
+/// replaced did, comparing and hashing by address.
+#[test]
+fn test_unbound_function_pointer_fields_keep_their_derives() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace ud {
+        inline void cpp_take_string(std::string) {}
+        struct Hooks {
+            void (*named)(std::string);
+            int32_t v;
+        };
+        inline Hooks make(bool set) { return Hooks{set ? &cpp_take_string : nullptr, 1}; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            use std::collections::HashSet;
+            let a = ffi::ud::make(true);
+            let b = ffi::ud::make(true);
+            let none = ffi::ud::make(false);
+            assert!(a == b);
+            assert!(a != none);
+            assert!(none < a);
+            assert_eq!(none.cmp(&a), std::cmp::Ordering::Less);
+            let set: HashSet<_> = [a, b, none].into_iter().collect();
+            assert_eq!(set.len(), 2);
+            let _ = format!("{:?}", a.clone());
+        },
+        directives_from_lists(
+            &["ud::make"],
+            &["ud::Hooks"],
+            Some(quote! {
+                derive!("ud::Hooks", "Clone", "Copy", "Debug", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash")
+            }),
+        ),
+        None,
+        None,
+        None,
+    );
+}
+
 /// The C++ side of the function pointer return tests.
 const FNPTR_RETURN_HDR: &str = indoc! {"
     #include <cstdint>

@@ -718,7 +718,9 @@ one is:
   pointer to member function, or where the bindings generator misread its
   type. Such a field is an `autocxx::UnboundFunctionPointer` of the same size
   and alignment instead, documented with the reason: Rust can copy it, see
-  whether it is null and read its address, and cannot call it. The rules
+  whether it is null, read its address, and compare, order and hash it by
+  that address, so a struct deriving those traits still does; it cannot call
+  it. The rules
   above for parameters do not apply to fields: a field whose signature they
   refuse for other reasons keeps the type it always had, and calling through
   it is the caller's `unsafe` call as before.
