@@ -261,6 +261,11 @@ pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
     ///
     /// The default implementation is for the overwhelming majority of
     /// subclasses, whose peer constructor cannot fail.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw. The
+    /// default implementation never fails.
     fn try_make_peer(
         &mut self,
         peer_holder: CppSubclassRustPeerHolder<Self>,
@@ -397,6 +402,10 @@ pub trait CppSubclass<CppPeer: CppSubclassCppPeer>: CppPeerConstructor<CppPeer> 
     ///
     /// If the C++ constructor throws, no peer is created and this subclass
     /// instance is dropped; nothing is left registered anywhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw.
     fn try_new_cpp_owned(me: Self) -> Result<UniquePtr<CppPeer>, crate::Exception> {
         make_cpp_owned_peer(me, Self::try_make_peer)
     }
@@ -417,6 +426,10 @@ pub trait CppSubclass<CppPeer: CppSubclassCppPeer>: CppPeerConstructor<CppPeer> 
 
     /// As [`CppSubclass::new_rust_owned`], but for a subclass whose peer
     /// constructor can throw - see [`CppPeerConstructor::try_make_peer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw.
     fn try_new_rust_owned(me: Self) -> Result<Rc<RefCell<Self>>, crate::Exception> {
         make_owning_peer(me, Self::try_make_peer, |me| {
             CppSubclassRustPeerHolder::Unowned(Rc::downgrade(&me))
@@ -449,6 +462,10 @@ pub trait CppSubclassSelfOwned<CppPeer: CppSubclassCppPeer>: CppSubclass<CppPeer
     /// As [`CppSubclassSelfOwned::new_self_owned`], but for a subclass whose
     /// peer constructor can throw - see
     /// [`CppPeerConstructor::try_make_peer`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`crate::Exception`] the C++ peer constructor threw.
     fn try_new_self_owned(me: Self) -> Result<Rc<RefCell<Self>>, crate::Exception> {
         make_owning_peer(me, Self::try_make_peer, CppSubclassRustPeerHolder::Owned)
     }

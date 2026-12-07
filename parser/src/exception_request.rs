@@ -117,6 +117,11 @@ const ACCEPTED: &str = "It registers a class or an enum, named as C++ spells it 
 impl<'a> ExceptionRequest<'a> {
     /// What `request` registers, or why it registers nothing, as the message
     /// to refuse it with.
+    ///
+    /// # Errors
+    ///
+    /// Returns the refusal message when `request` names nothing `exception!`
+    /// can register.
     pub fn new(request: &'a str) -> Result<Self, String> {
         let spelling = normalize(request);
         let spelling = spelling.strip_prefix("::").unwrap_or(&spelling);

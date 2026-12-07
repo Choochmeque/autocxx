@@ -48,6 +48,11 @@ impl MultiBindings {
     /// because the second would replace the first and the first block's macro
     /// would then expand to the other block's bindings. Two blocks share a key
     /// when they hash alike, which is what the macro has to go on too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConflictingBindingsErr`] when different bindings are already
+    /// stored under `config_hash`.
     pub fn insert(
         &mut self,
         config_hash: ConfigHash,
@@ -67,6 +72,12 @@ impl MultiBindings {
     }
 
     /// Retrieves the bindings for a given `include_cpp!` block.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MultiBindingsErr::MissingBindings`] when nothing is stored
+    /// under `config_hash`, and [`MultiBindingsErr::BindingsNotParseable`] when
+    /// what is stored does not parse as Rust tokens.
     pub fn get(&self, config_hash: ConfigHash) -> Result<TokenStream, MultiBindingsErr> {
         match self.0.get(&config_hash.0) {
             None => Err(MultiBindingsErr::MissingBindings),

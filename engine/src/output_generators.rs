@@ -44,6 +44,8 @@ impl RsOutput<'_> {
 /// If you use this, you will want to tell `autocxx_macro` how to find this file
 /// using the `AUTOCXX_RS_JSON_ARCHIVE` environment variable.
 ///
+/// # Errors
+///
 /// Fails where two blocks would claim one entry with different bindings; see
 /// [`MultiBindings::insert`].
 pub fn generate_rs_archive<'a>(

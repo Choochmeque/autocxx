@@ -26,6 +26,7 @@ impl RustPath {
         Self(self.0.iter().cloned().chain(std::iter::once(id)).collect())
     }
 
+    /// The last segment of the path.
     pub fn get_final_ident(&self) -> &Ident {
         self.0.last().unwrap()
     }

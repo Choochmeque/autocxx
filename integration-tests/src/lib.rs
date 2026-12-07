@@ -75,6 +75,11 @@ fn init_logging() {
 ///
 /// Writes nothing into this process's environment: the mdbook preprocessor
 /// calls this from several threads at once.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
 pub fn doctest(cxx_code: &str, header_code: &str, rust_code: TokenStream) -> Result<(), TestError> {
     doctest_with_std(cxx_code, header_code, rust_code, None)
 }
@@ -84,6 +89,11 @@ pub fn doctest(cxx_code: &str, header_code: &str, rust_code: TokenStream) -> Res
 /// mentions `std::string_view`, say.
 ///
 /// Both halves of the build are told, since nothing else makes them agree.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
 pub fn doctest_with_std(
     cxx_code: &str,
     header_code: &str,
@@ -396,6 +406,11 @@ pub enum RsFindMode {
 }
 
 /// API to test building pre-generated files.
+///
+/// # Errors
+///
+/// Returns [`TestError::CppBuild`] or [`TestError::RsBuild`] when the C++ or
+/// the Rust fails to build.
 pub fn build_from_folder(
     folder: &Path,
     main_rs_file: &Path,
@@ -946,9 +961,19 @@ pub fn run_test(
 // A trait for objects which can check the output of the code creation
 // process.
 pub trait CodeCheckerFns {
+    /// Checks the generated Rust.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] saying what the check found wrong.
     fn check_rust(&self, _rs: syn::File) -> Result<(), TestError> {
         Ok(())
     }
+    /// Checks the generated C++ files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`TestError`] saying what the check found wrong.
     fn check_cpp(&self, _cpp: &[PathBuf]) -> Result<(), TestError> {
         Ok(())
     }
@@ -1245,6 +1270,13 @@ pub fn directives_from_lists(
     }
 }
 
+/// Generates bindings for `header_code`, builds them with `cxx_code` and runs
+/// `rust_code` against them.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
 #[allow(clippy::too_many_arguments)] // least typing for each test
 pub fn do_run_test(
     cxx_code: &str,
@@ -1295,6 +1327,13 @@ impl BuilderContext for TestBuilderContext {
     }
 }
 
+/// As [`do_run_test`], with `rust_code` holding the whole `include_cpp!`
+/// block.
+///
+/// # Errors
+///
+/// Returns a [`TestError`] naming the step which failed: generating the
+/// bindings, building the C++ or the Rust, or a check of the generated code.
 pub fn do_run_test_manual(
     cxx_code: &str,
     header_code: &str,

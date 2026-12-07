@@ -492,6 +492,12 @@ impl Parse for IncludeCppEngine {
 }
 
 impl IncludeCppEngine {
+    /// Parses the body of an `include_cpp!` macro found in `file_contents`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::MacroParsing`] when the body is not a valid
+    /// `include_cpp!` configuration.
     pub fn new_from_syn(mac: Macro, file_contents: Rc<String>) -> Result<Self> {
         let mut this = mac
             .parse_body::<Self>()
@@ -522,6 +528,7 @@ impl IncludeCppEngine {
         &self.config
     }
 
+    /// The configuration, to change before [`Self::generate`] runs.
     pub fn config_mut(&mut self) -> &mut IncludeCppConfig {
         assert!(
             matches!(self.state, State::NotGenerated),
@@ -879,6 +886,12 @@ impl IncludeCppEngine {
     /// headers properly.
     ///
     /// See documentation for this type for flow diagrams and more details.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`](enum@Error) when bindgen cannot parse the headers or its output,
+    /// when the headers or directives ask for something autocxx refuses, or when
+    /// a probe compilation fails.
     pub fn generate(
         &mut self,
         inc_dirs: Vec<PathBuf>,
@@ -1107,6 +1120,11 @@ static ALL_KNOWN_SYSTEM_HEADERS: &[&str] = &[
     "sys/types.h",
 ];
 
+/// Generates the C++ side of the bridge `rs` declares.
+///
+/// # Errors
+///
+/// Returns cxx's error when it refuses the bridge.
 pub fn do_cxx_cpp_generation(
     rs: TokenStream2,
     cpp_codegen_options: &CppCodegenOptions,
@@ -1194,6 +1212,10 @@ pub fn make_clang_args<'a>(
 
 /// Preprocess a file using the same options
 /// as is used by autocxx. Input: `listing_path`, output: `preprocess_path`.
+///
+/// # Errors
+///
+/// Returns the I/O error from creating or writing `preprocess_path`.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,

@@ -67,6 +67,12 @@ pub enum ParseError {
 }
 
 /// Parse a Rust file, and spot any `include_cpp` macros within it.
+///
+/// # Errors
+///
+/// Returns a [`ParseError`] when the file cannot be opened or read, is not
+/// valid Rust, or holds `include_cpp!` blocks or subclass declarations which
+/// cannot be parsed or which conflict.
 pub fn parse_file<P1: AsRef<Path>>(
     rs_file: P1,
     auto_allowlist: bool,
@@ -459,6 +465,12 @@ impl ParsedFile {
         do_get_include_dirs(&self.0)
     }
 
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ParseError`] when two blocks would generate the same mod, when
+    /// discovering the C++ the Rust uses fails, or when generating any block's
+    /// bindings fails.
     pub fn resolve_all(
         &mut self,
         autocxx_inc: Vec<PathBuf>,

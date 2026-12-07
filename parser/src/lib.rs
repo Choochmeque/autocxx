@@ -76,6 +76,12 @@ impl Parse for IncludeCpp {
 }
 
 impl IncludeCpp {
+    /// Parses the body of an `include_cpp!` macro.
+    ///
+    /// # Errors
+    ///
+    /// Returns the parse error for a body which is not a valid `include_cpp!`
+    /// configuration.
     pub fn new_from_syn(mac: Macro) -> ParseResult<Self> {
         mac.parse_body::<Self>()
     }

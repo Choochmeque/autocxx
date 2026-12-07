@@ -350,6 +350,13 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// `-std=c++17` flag. However, this won't affect the header parsing which
     /// autocxx does internally (by means of bindgen) so you _additionally_
     /// should call [`extra_clang_args`] with that same option.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`BuilderError`] when the Rust file cannot be parsed or holds
+    /// no `include_cpp!` block, when generating the bindings fails, when the
+    /// generated files cannot be written or two blocks would write the same ones,
+    /// or when the linked cxx and cxx-gen name their symbols differently.
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
     }
@@ -357,6 +364,10 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// For use in tests only, this does the build and returns additional information
     /// about the files generated which can subsequently be examined for correctness.
     /// In production, please use simply [`build`].
+    ///
+    /// # Errors
+    ///
+    /// As [`build`].
     pub fn build_listing_files(self) -> Result<BuilderSuccess, BuilderError> {
         let clang_args = &self
             .extra_clang_args
