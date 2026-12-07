@@ -447,16 +447,16 @@ pub(super) fn prune_unused_imports(items: &mut Vec<Item>) {
             }
         }
     }
-    let named = idents_outside_private_uses(items);
+    let uses = Uses::of(items);
     items.retain_mut(|item| match item {
-        Item::Use(u) if is_private_allowed_use(u) => {
-            if prune_tree(&mut u.tree, &named) {
+        Item::Use(u) if is_private_allowed_use(u) => match prune_tree(&mut u.tree, &uses) {
+            Kept::Nothing => false,
+            Kept::Used => {
                 u.attrs.retain(|attr| !is_allow_unused_imports(attr));
                 true
-            } else {
-                false
             }
-        }
+            Kept::Unsure => true,
+        },
         _ => true,
     });
 }
@@ -470,66 +470,243 @@ fn is_allow_unused_imports(attr: &syn::Attribute) -> bool {
         && attr.meta.to_token_stream().to_string() == "allow (unused_imports)"
 }
 
-/// Every identifier in `items` apart from the private imports being pruned
-/// and the modules nested in them, which import for themselves, plus the
-/// names those modules import from here.
-fn idents_outside_private_uses(items: &[Item]) -> std::collections::HashSet<String> {
-    // A name after `::` is reached through its path, not through an import.
-    fn collect(tokens: TokenStream, into: &mut std::collections::HashSet<String>) {
-        let mut colons = 0;
-        for tree in tokens {
-            match tree {
-                proc_macro2::TokenTree::Ident(ident) => {
-                    if colons < 2 {
-                        into.insert(ident.to_string());
-                    }
-                    colons = 0;
-                }
-                proc_macro2::TokenTree::Punct(punct) if punct.as_char() == ':' => colons += 1,
-                proc_macro2::TokenTree::Group(group) => {
-                    collect(group.stream(), into);
-                    colons = 0;
-                }
-                _ => colons = 0,
-            }
-        }
-    }
-    let mut named = std::collections::HashSet::new();
-    for item in items {
-        match item {
-            Item::Use(u) if is_private_allowed_use(u) => {}
-            Item::Mod(m) => {
-                // What a child imports from here through `super`.
-                for child in m.content.iter().flat_map(|(_, content)| content) {
-                    if let Item::Use(u) = child {
-                        if matches!(&u.tree, syn::UseTree::Path(path) if path.ident == "super") {
-                            collect(u.tree.to_token_stream(), &mut named);
+/// The names a module's code reaches through its imports: the first segment
+/// of a path, anywhere a path is written - a type, an expression, a pattern,
+/// a trait bound, a macro or an attribute - or of another import. Field,
+/// binding, parameter and member names are not paths, so they do not count.
+/// A one-segment path in an expression or pattern may name a local variable
+/// rather than the import, and a macro's tokens are not parsed, so a name
+/// seen only there is `unsure`: its import stays, and keeps its allow.
+#[derive(Default)]
+struct Uses {
+    used: std::collections::HashSet<String>,
+    unsure: std::collections::HashSet<String>,
+}
+
+impl Uses {
+    fn of(items: &[Item]) -> Self {
+        let mut uses = Self::default();
+        for item in items {
+            match item {
+                Item::Use(u) if is_private_allowed_use(u) => {}
+                Item::Mod(m) => {
+                    // What a child imports from here through `super`.
+                    for child in m.content.iter().flat_map(|(_, content)| content) {
+                        if let Item::Use(u) = child {
+                            if let syn::UseTree::Path(path) = &u.tree {
+                                if path.ident == "super" {
+                                    uses.use_tree_leaves(&path.tree);
+                                }
+                            }
                         }
                     }
                 }
+                Item::Use(u) => uses.use_tree_root(&u.tree),
+                other => uses.visit_item_mut(&mut other.clone()),
             }
-            other => collect(other.to_token_stream(), &mut named),
+        }
+        uses
+    }
+
+    fn use_tree_root(&mut self, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(path) => {
+                self.used.insert(path.ident.to_string());
+            }
+            syn::UseTree::Name(name) => {
+                self.used.insert(name.ident.to_string());
+            }
+            syn::UseTree::Rename(rename) => {
+                self.used.insert(rename.ident.to_string());
+            }
+            syn::UseTree::Group(group) => group.items.iter().for_each(|t| self.use_tree_root(t)),
+            syn::UseTree::Glob(_) => {}
         }
     }
-    named
+
+    fn use_tree_leaves(&mut self, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(path) => self.use_tree_leaves(&path.tree),
+            syn::UseTree::Name(name) => {
+                self.used.insert(name.ident.to_string());
+            }
+            syn::UseTree::Rename(rename) => {
+                self.used.insert(rename.ident.to_string());
+            }
+            syn::UseTree::Group(group) => group.items.iter().for_each(|t| self.use_tree_leaves(t)),
+            syn::UseTree::Glob(_) => {}
+        }
+    }
+
+    fn unsure_tokens(&mut self, tokens: TokenStream) {
+        for tree in tokens {
+            match tree {
+                proc_macro2::TokenTree::Ident(ident) => {
+                    self.unsure.insert(ident.to_string());
+                }
+                proc_macro2::TokenTree::Group(group) => self.unsure_tokens(group.stream()),
+                _ => {}
+            }
+        }
+    }
 }
 
-/// Keeps the parts of `tree` which bind a name in `named`; whether anything
-/// is left.
-fn prune_tree(tree: &mut syn::UseTree, named: &std::collections::HashSet<String>) -> bool {
+impl VisitMut for Uses {
+    fn visit_item_mod_mut(&mut self, _: &mut ItemMod) {}
+    fn visit_item_use_mut(&mut self, u: &mut syn::ItemUse) {
+        self.use_tree_root(&u.tree);
+    }
+    fn visit_type_path_mut(&mut self, ty: &mut syn::TypePath) {
+        if ty.qself.is_none() && ty.path.leading_colon.is_none() {
+            if let Some(first) = ty.path.segments.first() {
+                self.used.insert(first.ident.to_string());
+            }
+        }
+        syn::visit_mut::visit_type_path_mut(self, ty);
+    }
+    fn visit_path_mut(&mut self, path: &mut syn::Path) {
+        if path.leading_colon.is_none() {
+            if let Some(first) = path.segments.first() {
+                let name = first.ident.to_string();
+                if path.segments.len() > 1 {
+                    self.used.insert(name);
+                } else {
+                    self.unsure.insert(name);
+                }
+            }
+        }
+        syn::visit_mut::visit_path_mut(self, path);
+    }
+    fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
+        self.visit_path_mut(&mut mac.path);
+        self.unsure_tokens(mac.tokens.clone());
+    }
+}
+
+/// What is left of an import once the names nothing uses are dropped.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum Kept {
+    Nothing,
+    /// Every name left is used.
+    Used,
+    /// Some name left may be unused.
+    Unsure,
+}
+
+impl Kept {
+    const fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Nothing, k) | (k, Self::Nothing) => k,
+            (Self::Unsure, _) | (_, Self::Unsure) => Self::Unsure,
+            (Self::Used, Self::Used) => Self::Used,
+        }
+    }
+}
+
+fn kept_name(name: &str, uses: &Uses) -> Kept {
+    if uses.used.contains(name) {
+        Kept::Used
+    } else if uses.unsure.contains(name) {
+        Kept::Unsure
+    } else {
+        Kept::Nothing
+    }
+}
+
+/// Keeps the parts of `tree` which bind a name `uses` names, saying whether
+/// all of them are surely used.
+fn prune_tree(tree: &mut syn::UseTree, uses: &Uses) -> Kept {
     match tree {
-        syn::UseTree::Path(path) => prune_tree(&mut path.tree, named),
-        syn::UseTree::Name(name) => named.contains(&name.ident.to_string()),
-        syn::UseTree::Rename(rename) => named.contains(&rename.rename.to_string()),
-        syn::UseTree::Glob(_) => true,
+        syn::UseTree::Path(path) => prune_tree(&mut path.tree, uses),
+        syn::UseTree::Name(name) => kept_name(&name.ident.to_string(), uses),
+        syn::UseTree::Rename(rename) => kept_name(&rename.rename.to_string(), uses),
+        syn::UseTree::Glob(_) => Kept::Unsure,
         syn::UseTree::Group(group) => {
-            let kept: syn::punctuated::Punctuated<syn::UseTree, syn::Token![,]> =
+            let mut kept = Kept::Nothing;
+            let items: syn::punctuated::Punctuated<syn::UseTree, syn::Token![,]> =
                 std::mem::take(&mut group.items)
                     .into_iter()
-                    .filter_map(|mut tree| prune_tree(&mut tree, named).then_some(tree))
+                    .filter_map(|mut tree| {
+                        let this = prune_tree(&mut tree, uses);
+                        kept = kept.and(this);
+                        (this != Kept::Nothing).then_some(tree)
+                    })
                     .collect();
-            group.items = kept;
-            !group.items.is_empty()
+            group.items = items;
+            kept
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prune_unused_imports;
+    use quote::ToTokens;
+    use syn::{parse_quote, Item, ItemMod};
+
+    fn pruned(m: ItemMod) -> String {
+        let mut items = vec![Item::Mod(m)];
+        prune_unused_imports(&mut items);
+        items[0].to_token_stream().to_string()
+    }
+
+    #[test]
+    fn a_field_named_like_an_import_does_not_use_it() {
+        let out = pruned(parse_quote! {
+            mod n {
+                #[allow(unused_imports)]
+                use self::super::super::root;
+                pub struct S {
+                    pub root: i32,
+                }
+            }
+        });
+        assert!(!out.contains("use self"), "{out}");
+    }
+
+    #[test]
+    fn a_parameter_named_like_an_import_does_not_use_it() {
+        let out = pruned(parse_quote! {
+            mod n {
+                #[allow(unused_imports)]
+                use self::super::super::root;
+                pub fn f(root: i32) -> i32 {
+                    let x = Point { root };
+                    x.root
+                }
+            }
+        });
+        // `Point { root }` reads a local, which a one-segment path cannot
+        // tell from the import: kept, with its allow.
+        assert!(out.contains("use self :: super :: super :: root"), "{out}");
+        assert!(out.contains("allow (unused_imports)"), "{out}");
+    }
+
+    #[test]
+    fn a_name_used_only_inside_a_macro_keeps_its_import_and_allow() {
+        let out = pruned(parse_quote! {
+            mod n {
+                #[allow(unused_imports)]
+                use self::super::super::root;
+                pub fn f() {
+                    assert!(root::G == 0);
+                }
+            }
+        });
+        assert!(out.contains("use self :: super :: super :: root"), "{out}");
+        assert!(out.contains("allow (unused_imports)"), "{out}");
+    }
+
+    #[test]
+    fn a_path_through_an_import_uses_it() {
+        let out = pruned(parse_quote! {
+            mod n {
+                #[allow(unused_imports)]
+                use self::super::super::root;
+                pub type T = root::n::S;
+            }
+        });
+        assert!(out.contains("use self :: super :: super :: root"), "{out}");
+        assert!(!out.contains("allow (unused_imports)"), "{out}");
     }
 }

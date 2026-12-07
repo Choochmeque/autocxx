@@ -74442,6 +74442,43 @@ fn test_noexcept_virtual_method_call_unaffected() {
 /// leaves that one alone; checked against rustc 1.98. Generated bindings
 /// legitimately hold items a given fixture never calls, so for `dead_code` that
 /// is the behaviour to want.
+/// A field and a parameter named like a module bindgen's output imports
+/// (`root`) are not uses of that import, so the import has to
+/// go or keep its allow: the bindings compile under `deny(unused_imports)`.
+#[test]
+fn test_generated_imports_survive_deny_unused_imports() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        namespace n {
+        struct S {
+            int32_t root;
+        };
+        inline int32_t twice(int32_t root) { return root * 2; }
+        }
+    "};
+    do_run_test(
+        "",
+        hdr,
+        quote! {
+            let s = ffi::n::S { root: 3 };
+            assert_eq!(s.root, 3);
+            assert_eq!(ffi::n::twice(4), 8);
+        },
+        quote! {
+            generate_pod!("n::S")
+            generate!("n::twice")
+        },
+        None,
+        None,
+        None,
+        "unsafe_ffi",
+        Some(quote! {
+            #![deny(unused_imports)]
+        }),
+    )
+    .unwrap();
+}
+
 #[test]
 fn test_generated_code_is_warning_free() {
     let hdr = indoc! {"
