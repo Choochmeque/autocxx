@@ -166,6 +166,7 @@ impl ArgvHolder {
     /// This is `std::os::raw::c_int`, the plain integer a C declaration wants,
     /// not autocxx's [`crate::c_int`] newtype. A generated autocxx signature
     /// asking for the latter takes `autocxx::c_int(holder.argc())`.
+    #[must_use]
     pub const fn argc(&self) -> c_int {
         // The count was checked to fit in `new`, and nothing adds to it after.
         (self.argv.len() - 1) as c_int

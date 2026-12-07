@@ -102,6 +102,7 @@ pub struct CppRef<T: ?Sized>(*const T);
 
 impl<T: ?Sized> CppRef<T> {
     /// Retrieve the underlying C++ pointer.
+    #[must_use]
     pub const fn as_ptr(&self) -> *const T {
         self.0
     }
@@ -117,6 +118,7 @@ impl<T: ?Sized> CppRef<T> {
     ///
     /// Callers must also be sure that the C++ reference is properly
     /// aligned, not null, pointing to valid data, etc.
+    #[must_use]
     pub const unsafe fn as_ref(&self) -> &T {
         // Safety: rests on the caller's promises above.
         unsafe { &*self.as_ptr() }
@@ -138,6 +140,7 @@ impl<T: ?Sized> CppRef<T> {
     /// Because we never dereference a `CppRef` in Rust, this cannot create
     /// undefined behavior _within Rust_ and is therefore not unsafe. It is
     /// however generally unwise, just as it is in C++. Use sparingly.
+    #[must_use]
     pub const fn const_cast(&self) -> CppMutRef<T> {
         CppMutRef(self.0.cast_mut())
     }
@@ -204,6 +207,7 @@ impl<T: ?Sized> CppLtRef<'_, T> {
     /// Because `CppRef`s are never dereferenced in Rust, misuse of this API
     /// cannot lead to undefined behavior _in Rust_ and is therefore not
     /// unsafe. Nevertheless this can lead to UB in C++, so use carefully.
+    #[must_use]
     pub const fn lifetime_cast(&self) -> CppRef<T> {
         CppRef(self.ptr.as_ptr())
     }
@@ -231,6 +235,7 @@ pub struct CppMutRef<T: ?Sized>(*mut T);
 
 impl<T: ?Sized> CppMutRef<T> {
     /// Retrieve the underlying C++ pointer.
+    #[must_use]
     pub const fn as_mut_ptr(&self) -> *mut T {
         self.0
     }
@@ -398,6 +403,7 @@ impl<T: ?Sized> CppPin<T> {
     ///
     /// If the item is already in a `Box`, this is slightly more efficient than
     /// `new` because it will avoid moving/reallocating it.
+    #[must_use]
     pub fn from_box(mut item: Box<T>) -> Self {
         let ptr = std::ptr::addr_of_mut!(*item);
         Self(item, CppMutRef(ptr))
@@ -410,6 +416,7 @@ impl<T: ?Sized> CppPin<T> {
     ///
     /// If the item is already in a `Box`, this is slightly more efficient than
     /// `new` because it will avoid moving/reallocating it.
+    #[must_use]
     pub fn from_pinned_box(item: Pin<Box<T>>) -> Self {
         // Safety: it's OK to un-pin the Box because we'll be putting it
         // into a CppPin which upholds the same pinned-ness contract.
@@ -417,6 +424,7 @@ impl<T: ?Sized> CppPin<T> {
     }
 
     /// Get an immutable pointer to the underlying object.
+    #[must_use]
     pub fn as_ptr(&self) -> *const T {
         // The address of a place, as in [`Self::as_mut_ptr`], so no Rust
         // reference to the contents is made here either. What it gets is a
@@ -451,6 +459,7 @@ impl<T: ?Sized> CppPin<T> {
     ///
     /// You must guarantee that C++ will not mutate the object while the
     /// reference exists.
+    #[must_use]
     pub unsafe fn as_ref(&self) -> &T {
         // Safety: rests on the caller's promises above.
         unsafe { &*self.as_ptr() }
@@ -485,6 +494,7 @@ impl<T: ?Sized> CppPin<T> {
     /// Callers promise that no remaining C++ references exist either
     /// in the form of Rust [`CppRef`]/[`CppMutRef`] or any remaining pointers/
     /// references within C++.
+    #[must_use]
     pub unsafe fn extract(self) -> Box<T> {
         self.0
     }
@@ -530,6 +540,7 @@ impl<T: UniquePtrTarget> CppUniquePtrPin<T> {
     /// Imprison the type within a `CppPin`. This eliminates any remaining
     /// Rust references (since we take the item by value) and this object
     /// subsequently only vends C++ style references, not Rust references.
+    #[must_use]
     pub fn new(item: UniquePtr<T>) -> Self {
         let ptr = item.as_mut_ptr();
         Self(item, CppMutRef::from_ptr(ptr))
@@ -541,6 +552,7 @@ impl<T: UniquePtrTarget> CppUniquePtrPin<T> {
     ///
     /// Panics if the [`UniquePtr`] is null, since a C++ reference can never
     /// be null and so there is nothing to point at.
+    #[must_use]
     pub fn as_ptr(&self) -> *const T {
         // Deliberately *not* `self.0.as_ref()`. Materializing even a transient
         // Rust `&T` would assert Rust's aliasing rules over an object whose

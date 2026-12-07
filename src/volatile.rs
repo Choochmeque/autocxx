@@ -83,12 +83,14 @@ impl<T: Copy> VolatilePtr<T> {
     ///
     /// Reading through the result is an ordinary load and drops the promise
     /// this type exists to keep.
+    #[must_use]
     pub const fn as_raw(self) -> *mut T {
         self.ptr
     }
 
     /// Whether the address is null. C++ can return a null `volatile T*`; a
     /// `volatile T&` position never yields one.
+    #[must_use]
     pub const fn is_null(self) -> bool {
         self.ptr.is_null()
     }
@@ -104,6 +106,7 @@ impl<T: Copy> VolatilePtr<T> {
     ///
     /// The read is not atomic: a concurrent write to the same address from
     /// another thread is a data race.
+    #[must_use]
     pub unsafe fn read(self) -> T {
         // SAFETY: the caller has guaranteed the address is valid, aligned and
         // initialized for `T`, which is what `read_volatile` asks. `T: Copy`
@@ -178,11 +181,13 @@ impl<T: Copy> VolatileConstPtr<T> {
     ///
     /// Reading through the result is an ordinary load and drops the promise
     /// this type exists to keep.
+    #[must_use]
     pub const fn as_raw(self) -> *const T {
         self.ptr
     }
 
     /// Whether the address is null.
+    #[must_use]
     pub const fn is_null(self) -> bool {
         self.ptr.is_null()
     }
@@ -197,6 +202,7 @@ impl<T: Copy> VolatileConstPtr<T> {
     ///
     /// The read is not atomic: a concurrent write to the same address from
     /// another thread is a data race.
+    #[must_use]
     pub unsafe fn read(self) -> T {
         // SAFETY: the caller has guaranteed the address is valid, aligned and
         // initialized for `T`, which is what `read_volatile` asks. `T: Copy`

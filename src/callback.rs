@@ -53,6 +53,7 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
     /// `context` is one [`Self::into_context`] returned for this `F`, and
     /// some reference to it is held until this returns: C++'s, which it does
     /// not release while a call is entering.
+    #[must_use]
     pub unsafe fn enter(context: *const c_void) -> SharedClosureCall<F> {
         let shared: *const Self = context.cast();
         // SAFETY: the allocation is live while a reference is held, which
@@ -79,6 +80,7 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
 
 impl<F> SharedClosureCall<F> {
     /// The closure, for as long as this call holds its reference.
+    #[must_use]
     pub const fn closure(&self) -> &F {
         // SAFETY: this call's reference keeps the allocation live for as long
         // as `self`, and nothing but the last release takes `&mut` to it.

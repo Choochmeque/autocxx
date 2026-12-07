@@ -84,6 +84,7 @@ pub enum CppSubclassRustPeerHolder<T> {
 }
 
 impl<T> CppSubclassRustPeerHolder<T> {
+    #[must_use]
     pub fn get(&self) -> Option<Rc<RefCell<T>>> {
         match self {
             Self::Owned(strong) => Some(strong.clone()),
@@ -102,6 +103,7 @@ impl<T> CppSubclassRustPeerHolder<T> {
     /// moved-from across it - and destroys whatever the subclass owns,
     /// including the peer itself where the pair is self-owned. See
     /// `CppCodeGenerator::generate_subclass`.
+    #[must_use]
     pub fn unowned(&self) -> Self {
         match self {
             Self::Owned(strong) => Self::Unowned(Rc::downgrade(strong)),

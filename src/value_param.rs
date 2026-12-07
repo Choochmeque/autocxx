@@ -388,6 +388,7 @@ impl<T, VP: ValueParam<T>> ValueParamHandler<T, VP> {
     /// # Panics
     ///
     /// Panics if [`populate`] has not been called.
+    #[must_use]
     pub fn get_ptr(self: Pin<&mut Self>) -> *mut T {
         // Structural pinning, as documented in [`std::pin`]. `map_unchecked_mut` doesn't play
         // nicely with `unwrap`, so we have to do it manually.

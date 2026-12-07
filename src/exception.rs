@@ -74,6 +74,7 @@ impl Exception {
     /// The message the exception carried: what a `std::exception`'s `what()`
     /// returned, or `C++ threw an exception which is not a std::exception`
     /// for anything else.
+    #[must_use]
     pub fn what(&self) -> &str {
         self.inner.what()
     }
@@ -87,6 +88,7 @@ impl Exception {
     /// a registered type autocxx maps to `T` was thrown, matched exactly as a
     /// C++ `catch` matches it. It touches no C++ object: for an enum it reads
     /// the value kept.
+    #[must_use]
     pub fn is<T: ExceptionType>(&self) -> bool {
         self.find::<T>().is_some()
     }
@@ -243,6 +245,7 @@ pub unsafe trait ExceptionType: Sized {
     ///
     /// `copy` is the content of an entry for `Self`, not yet taken.
     #[doc(hidden)]
+    #[must_use]
     unsafe fn __autocxx_exception_holds(copy: NonNull<c_void>) -> bool {
         let _ = copy;
         true
@@ -433,6 +436,7 @@ pub struct ExceptionValue {
 
 impl ExceptionValue {
     #[doc(hidden)]
+    #[must_use]
     pub const fn new<T: ExceptionType + 'static>(index: usize) -> Self {
         Self {
             index,
@@ -481,6 +485,7 @@ pub struct ExceptionSlot {
 
 impl ExceptionSlot {
     #[doc(hidden)]
+    #[must_use]
     pub const fn new(classes: &'static ExceptionClasses) -> Self {
         Self {
             entries: ptr::null_mut(),
@@ -497,6 +502,7 @@ impl ExceptionSlot {
 
     /// The error for `inner`, with the copies the wrapper handed back.
     #[doc(hidden)]
+    #[must_use]
     pub fn into_exception(mut self, inner: cxx::Exception) -> Exception {
         let entries = std::mem::replace(&mut self.entries, ptr::null_mut());
         Exception {

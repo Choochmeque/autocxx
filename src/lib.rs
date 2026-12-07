@@ -1525,11 +1525,13 @@ pub struct UnboundFunctionPointer(Option<unsafe extern "C" fn()>);
 
 impl UnboundFunctionPointer {
     /// Whether C++ stored a null pointer here.
+    #[must_use]
     pub fn is_null(&self) -> bool {
         self.0.is_none()
     }
 
     /// The address C++ stored here.
+    #[must_use]
     pub fn as_ptr(&self) -> *const ::core::ffi::c_void {
         match self.0 {
             None => ::core::ptr::null(),
