@@ -321,10 +321,7 @@ fn analyze_struct(
         .map(|(base, _)| base.clone())
         .collect();
     let num_generics = details.item.generics.params.len();
-    let in_anonymous_namespace = name
-        .name
-        .ns_segment_iter()
-        .any(|ns| ns.starts_with("_bindgen_mod"));
+    let in_anonymous_namespace = name.name.is_in_anonymous_namespace();
     Ok(Box::new(std::iter::once(Api::Struct {
         name,
         details,
