@@ -1898,7 +1898,7 @@ mod parse_tests {
         // The point of the second config is the `syn` types, so it is worth
         // knowing they are in there rather than silently dropped.
         assert!(!with_syn_types.extern_rust_funs.is_empty());
-        assert!(!with_syn_types.rust_types.is_empty());
+        assert_ne!(with_syn_types.rust_types, []);
         assert!(with_syn_types.mod_name.is_some());
 
         // And a third for the name-matching directive lists the two above
