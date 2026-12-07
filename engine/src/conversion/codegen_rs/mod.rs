@@ -27,6 +27,7 @@ use crate::vendored_bindgen::callbacks::SpecialMemberKind;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
+use std::fmt::Write as _;
 
 use autocxx_parser::{CallbackScope, ExternCppType, IncludeCppConfig, RustFun, UnsafePolicy};
 
@@ -5159,7 +5160,7 @@ fn map_holder_doc(container: MapContainer, surface: &MapSurface) -> String {
         (false, true) => doc.push_str(" Entries may be removed with `erase`."),
         (false, false) => {}
     }
-    doc.push_str(&format!(" Neither Send nor Sync, and {owned}."));
+    let _ = write!(doc, " Neither Send nor Sync, and {owned}.");
     doc
 }
 

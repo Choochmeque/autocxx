@@ -17,6 +17,8 @@
 //! `_MSVC_LANG` before `__cplusplus`, because cl.exe reports the latter as
 //! `199711L` whatever `/std:` says unless `/Zc:__cplusplus` is passed.
 
+use std::fmt::Write as _;
+
 /// Defined by a build which compiles at an older standard knowingly.
 pub const IGNORE_MISMATCH_MACRO: &str = "AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH";
 
@@ -79,11 +81,12 @@ pub fn standard_check(parse_cplusplus: u32) -> String {
     );
     let mut first = true;
     for (value, name) in STANDARDS.iter().rev().filter(|(v, _)| *v < parse_cplusplus) {
-        check.push_str(&format!(
-            "#{} !{}\n",
+        let _ = writeln!(
+            check,
+            "#{} !{}",
             if first { "if" } else { "elif" },
             compiled_below(*value)
-        ));
+        );
         check.push_str(&report(&message(name)));
         first = false;
     }

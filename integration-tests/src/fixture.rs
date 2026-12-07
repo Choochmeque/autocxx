@@ -8,6 +8,7 @@
 
 //! Builds a fixture as a cargo package of its own and runs it.
 
+use std::fmt::Write as _;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -223,9 +224,9 @@ fn run_failure_report(
         let content = String::from_utf8_lossy(content);
         let content = content.trim_end();
         if content.is_empty() {
-            report.push_str(&format!("\n{name}: (empty)\n"));
+            let _ = writeln!(report, "\n{name}: (empty)");
         } else {
-            report.push_str(&format!("\n{name}:\n{content}\n"));
+            let _ = writeln!(report, "\n{name}:\n{content}");
         }
     }
     report

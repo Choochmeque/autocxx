@@ -32,6 +32,7 @@ use indexmap::set::IndexSet as HashSet;
 use indoc::indoc;
 use itertools::Itertools;
 use std::borrow::Cow;
+use std::fmt::Write as _;
 use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
@@ -556,7 +557,7 @@ impl<'a> CppCodeGenerator<'a> {
                     assertions.push(format!(
                         "static_assert(sizeof({ty}) == sizeof({repr}), \"exception!(\\\"{spelling}\\\") registers {spelling}, which Rust reads as a {repr}.\");"
                     ));
-                    members.push_str(&format!(" {ty} value{index};"));
+                    let _ = write!(members, " {ty} value{index};");
                     captures.push(Self::exception_value_capture(&ty, index, &copies));
                 }
                 ExceptionEntry::Scalar { cpp, .. } => {
@@ -567,7 +568,7 @@ impl<'a> CppCodeGenerator<'a> {
                     } else {
                         cpp.to_string()
                     };
-                    members.push_str(&format!(" {ty} value{index};"));
+                    let _ = write!(members, " {ty} value{index};");
                     captures.push(Self::exception_value_capture(&ty, index, &copies));
                 }
                 ExceptionEntry::Text(kinds) => {
@@ -1461,7 +1462,7 @@ impl<'a> CppCodeGenerator<'a> {
                      the underlying type clang reported when it read this header. This \
                      compiler gives it another. {LAYOUT_REMEDY}"
                 );
-                declaration.push_str(&format!("\nstatic_assert({condition}, \"{message}\");"));
+                let _ = write!(declaration, "\nstatic_assert({condition}, \"{message}\");");
                 headers.push(Header::System("type_traits"));
             }
             self.additional_functions.push(ExtraCpp {
