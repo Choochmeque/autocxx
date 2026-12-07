@@ -256,6 +256,7 @@ impl<'a> BridgeConverter<'a> {
                 )?;
                 let apis = function_signatures.annotate(apis);
                 let apis = function_pointer_variables(apis, &function_signatures);
+                let apis = function_signatures.refuse_data_member_pointer_typedefs(apis);
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later

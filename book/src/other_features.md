@@ -337,11 +337,12 @@ copies, so a struct holding one can be POD, and Rust can put one of its own
 which make it an `autocxx::UnboundFunctionPointer` instead.
 
 A pointer to data member, `int S::*`, is an offset into an object rather than
-an address, and on some targets not the size of a pointer, so a signature or
-a variable naming one is refused. A struct field of such a type keeps its
-place, size and alignment as bytes Rust does not interpret, so the struct
-itself, POD or not, is still generated; an opaque class gets no accessor
-for it.
+an address, and on some targets not the size of a pointer, so a signature, a
+variable or a typedef naming one is refused. A struct field of such a type is
+stored exactly as before, as the object pointer or the blob of bytes the
+bindings generator writes for it, documented as a pointer to member Rust must
+not dereference or interpret, so the struct itself, POD or not, is still
+generated; an opaque class gets no accessor for it.
 
 For anything a closure cannot cover, either subclass a C++ observer class from
 Rust or hand C++ a named Rust function; both are described under
