@@ -793,3 +793,91 @@ AArch64 and Windows on x86-64 with MSVC and with the GNU toolchain. Builds
 with pointer authentication (`arm64e`) or control-flow integrity
 instrumentation are not tested.
 
+### Callbacks with a context pointer
+
+A C++ callback often comes as a function pointer and a `void*` which C++
+hands back to it on every call: the place a C caller keeps its state. Named
+in a [`callback!`](https://docs.rs/autocxx/latest/autocxx/macro.callback.html)
+directive, the two become one closure parameter, and the closure may
+capture whatever it likes:
+
+```rust,ignore,autocxx,hidecpp
+autocxx_integration_tests::doctest(
+"",
+"#include <cstdint>
+inline void each(const int32_t* values, int32_t n, void (*visit)(int32_t, void*), void* user) {
+    for (int32_t i = 0; i < n; ++i) {
+        visit(values[i], user);
+    }
+}
+",
+{
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("each")
+    callback!("each", scope = call)
+}
+
+fn main() {
+    let values = [3, 4, 5];
+    let total = std::cell::Cell::new(0);
+    unsafe { ffi::each(values.as_ptr(), 3, |v| total.set(total.get() + v)) };
+    assert_eq!(total.get(), 12);
+}
+}
+)
+```
+
+(The call is `unsafe` here only for the `const int32_t*` it passes.)
+
+The closure takes the callback's parameters other than the context, as for a
+plain function pointer, and returns what the callback returns. The `_fn`
+entry point is unchanged: it still takes the function pointer and the
+`void*` raw, for anything the directive does not cover.
+
+`scope` says how long C++ may go on calling the callback, which nothing in a
+declaration says, and with it who frees the closure:
+
+| `scope` | C++ promises | the closure | freed by |
+|---|---|---|---|
+| `call` | every call happens before the function returns, on the thread which called it | `impl Fn(A...) -> R`, borrowed for the call: it may borrow in turn and need not be `Send`, `Sync` or `'static` | nobody: nothing is allocated |
+
+Whatever the scope, the directive also asserts that C++ hands the context
+back unchanged and only to this callback, and that no C++ exception and no
+`longjmp` passes through the closure. A closure which calls C++ that may
+throw calls a [`throws!`](exceptions.md) binding of it and gets a `Result`.
+A panic in the closure aborts the process.
+
+The closure is `Fn`, not `FnMut`: C++ may call it again from inside a call.
+Keep what it changes in a `Cell` or a `RefCell`, as above.
+
+The directive vouches for the closure's lifetime and threads, and for
+nothing else: the call is as safe as the block's [`safety!`](safety.md)
+policy makes any call, and a closure returning a raw pointer makes it
+`unsafe`, as it does for every kind of callback.
+
+`callback` and `context` name the two parameters where the short form above
+cannot tell them apart: by the names C++ gives them, or by position as
+`"#0"`, counting the declared parameters from zero without the object a
+method is called on. `context_arg = n` says which of the callback's own
+parameters is the context, where it takes several `void*`:
+
+```rust,ignore
+callback!("ns::pick", scope = call, callback = "f", context = "user", context_arg = 1)
+```
+
+These are build errors, each naming the function:
+
+* a context which is not a `void*` or `const void*`, such as a typed pointer,
+  or a context held in a struct. A small C++ adapter taking a `void*` and
+  forwarding to the typed function gives the directive one to name;
+* two function pointer parameters which both take a `void*`, which may share
+  the context;
+* a short form where the function has more than one function pointer taking
+  a `void*`, or more than one `void*`;
+* a directive whose name matches nothing, more than one function, or a
+  function autocxx did not bind or which is not in the bindings. Every
+  overload of the function named has to fit what the directive says.
