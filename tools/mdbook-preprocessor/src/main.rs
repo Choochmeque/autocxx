@@ -80,9 +80,8 @@ fn main() {
             == Some("html")
         {
             process::exit(0);
-        } else {
-            process::exit(1);
         }
+        process::exit(1);
     }
     preprocess(&matches).unwrap();
 }
