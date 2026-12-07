@@ -67,10 +67,7 @@ impl BuilderModifierFns for UnsignedCharAdder {
     }
 
     fn modify_cc_builder<'a>(&self, builder: &'a mut cc::Build) -> &'a mut cc::Build {
-        let msvc = builder
-            .try_get_compiler()
-            .map(|c| c.is_like_msvc())
-            .unwrap_or(false);
+        let msvc = builder.try_get_compiler().is_ok_and(|c| c.is_like_msvc());
         builder.flag(if msvc { "/J" } else { "-funsigned-char" })
     }
 }
