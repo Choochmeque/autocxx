@@ -152,7 +152,10 @@ pub struct CppMatcher<'a> {
 }
 
 impl<'a> CppMatcher<'a> {
-    pub(crate) fn new(positive_matches: &'a [&'a str], negative_matches: &'a [&'a str]) -> Self {
+    pub(crate) const fn new(
+        positive_matches: &'a [&'a str],
+        negative_matches: &'a [&'a str],
+    ) -> Self {
         Self {
             positive_matches,
             negative_matches,

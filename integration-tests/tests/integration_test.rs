@@ -1964,7 +1964,7 @@ fn test_enum_with_funcs() {
 
 /// A flag enum, plus a C++ function which inspects one, for the
 /// `enum_style!` tests below.
-fn flags_header() -> &'static str {
+const fn flags_header() -> &'static str {
     indoc! {"
         #include <cstdint>
         enum Flags : int {
@@ -55365,7 +55365,7 @@ fn test_issue_1239_static_methods() {
 
 /// The C++ side of google/autocxx#1265: a class whose only member is a
 /// `std::string`, i.e. a type that is emphatically not trivially relocatable.
-fn issue_1265_header() -> &'static str {
+const fn issue_1265_header() -> &'static str {
     indoc! {"
         #include <string>
 
@@ -55498,7 +55498,7 @@ fn test_issue_1265_sound_swap() {
 /// inherited `Send` from it. The user-declared destructor is what makes the
 /// class non-POD, and it is also the hazard: `~fx_Affine` running on a thread
 /// that never constructed the object is precisely what `!Send` has to prevent.
-fn thread_affinity_header() -> &'static str {
+const fn thread_affinity_header() -> &'static str {
     indoc! {"
         #include <cstddef>
         #include <cstdint>
@@ -55521,7 +55521,7 @@ fn thread_affinity_header() -> &'static str {
 
 /// The same, as a class template, for the generic wrapper tests. Non-POD for
 /// the same reason, and its member is a parameter rather than a pointer.
-fn generic_thread_affinity_header() -> &'static str {
+const fn generic_thread_affinity_header() -> &'static str {
     indoc! {"
         template<class T> struct fx_Gen {
           T value;
@@ -56655,7 +56655,7 @@ fn test_no_default_derive_on_enum_opaqued_by_name() {
 }
 
 /// A struct mixing bitfields with an ordinary field, for the tests below.
-fn bitfield_header() -> &'static str {
+const fn bitfield_header() -> &'static str {
     indoc! {"
         #include <cstdint>
         struct Bitfieldy {
