@@ -121,6 +121,12 @@ pub use volatile::{VolatileConstPtr, VolatilePtr};
 ///   Effectively this is just a debug option to discover such problems. Don't
 ///   use it!
 ///
+/// # Lints
+///
+/// An attribute such as `#[allow(..)]` written on the `include_cpp!`
+/// invocation itself has no effect, as Rust does not hand it to the macro;
+/// put it on the module enclosing the invocation instead.
+///
 /// # Internals
 ///
 /// For documentation on how this all actually _works_, see
