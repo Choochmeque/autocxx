@@ -785,7 +785,7 @@ pub struct ParseCallbackResults {
 
 impl ParseCallbackResults {
     fn get_item_by_parentage(&self, search_key: &NameAndParent) -> Option<DiscoveredItemId> {
-        self.index.get(search_key).cloned()
+        self.index.get(search_key).copied()
     }
 
     pub(crate) fn get_fn_original_name(&self, name: &QualifiedName) -> Option<CppOriginalName> {
@@ -800,7 +800,7 @@ impl ParseCallbackResults {
 
     pub(crate) fn get_virtualness(&self, name: &QualifiedName) -> Option<Virtualness> {
         self.id_by_name(name)
-            .and_then(|id| self.results.virtuals.get(&id).cloned())
+            .and_then(|id| self.results.virtuals.get(&id).copied())
     }
 
     fn id_by_name(&self, name: &QualifiedName) -> Option<DiscoveredItemId> {
@@ -884,13 +884,13 @@ impl ParseCallbackResults {
 
     pub(crate) fn get_cpp_visibility(&self, name: &QualifiedName) -> Visibility {
         self.id_by_name(name)
-            .and_then(|id| self.results.visibility.get(&id).cloned())
+            .and_then(|id| self.results.visibility.get(&id).copied())
             .unwrap_or(Visibility::Public)
     }
 
     pub(crate) fn special_member_kind(&self, name: &QualifiedName) -> Option<SpecialMemberKind> {
         self.id_by_name(name)
-            .and_then(|id| self.results.special_member_kinds.get(&id).cloned())
+            .and_then(|id| self.results.special_member_kinds.get(&id).copied())
     }
 
     /// What C++ says a method is. `None` means bindgen reported no kind for
@@ -898,7 +898,7 @@ impl ParseCallbackResults {
     /// or one autocxx synthesized and bindgen never saw.
     pub(crate) fn get_method_kind(&self, name: &QualifiedName) -> Option<MethodKind> {
         self.id_by_name(name)
-            .and_then(|id| self.results.method_kinds.get(&id).cloned())
+            .and_then(|id| self.results.method_kinds.get(&id).copied())
     }
 
     /// Whether C++ declared a member function with a C++23 explicit object
@@ -1016,7 +1016,7 @@ impl ParseCallbackResults {
 
     pub(crate) fn get_deleted_or_defaulted(&self, name: &QualifiedName) -> Option<Explicitness> {
         self.id_by_name(name)
-            .and_then(|id| self.results.explicitness.get(&id).cloned())
+            .and_then(|id| self.results.explicitness.get(&id).copied())
     }
 
     /// `None` if bindgen did not report this item as an alias template, which
@@ -1026,7 +1026,7 @@ impl ParseCallbackResults {
         name: &QualifiedName,
     ) -> Option<AliasTemplateParams> {
         self.id_by_name(name)
-            .and_then(|id| self.results.alias_templates.get(&id).cloned())
+            .and_then(|id| self.results.alias_templates.get(&id).copied())
     }
 
     /// The C++ data members of a struct or union, in declaration order.

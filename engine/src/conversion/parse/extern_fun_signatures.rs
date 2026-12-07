@@ -206,7 +206,7 @@ mod tests {
     fn run_test_expect_ok(sig: Signature, expected_deps: &[&str]) {
         let expected_as_set: HashSet<QualifiedName> = expected_deps
             .iter()
-            .cloned()
+            .copied()
             .map(QualifiedName::new_from_cpp_name)
             .collect();
         let result = assemble_extern_fun_deps(&sig, "").unwrap();
