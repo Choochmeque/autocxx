@@ -24,7 +24,8 @@ use crate::{
         parse::CppRefQualifier,
         parse::FunctionSignatures,
         type_helpers::{
-            is_pointer_like, nullptr_target, strip_const_markers, strip_layout_markers,
+            find_in_paths, is_pointer_like, nullptr_target, strip_const_markers,
+            strip_layout_markers,
         },
         ConvertErrorFromCpp, CppOriginalName,
     },
@@ -192,12 +193,28 @@ fn accessor_for(
     // a refusal is not fatal to a non-POD class - the class is opaque and the
     // field is never rendered, so the reason is dropped rather than reported -
     // and there is no type here to write a signature with. A member which is
-    // unusable because its own type is unusable is the one case here which
-    // says nothing about itself.
-    let field_info = analysis
+    // unusable because its own type is unusable says nothing about itself,
+    // unless that type names one from an anonymous namespace.
+    let Some(field_info) = analysis
         .field_info
         .iter()
-        .find(|info| info.name.as_deref() == Some(name.as_str()))?;
+        .find(|info| info.name.as_deref() == Some(name.as_str()))
+    else {
+        let anonymous = find_in_paths(&field.ty, &mut |path| {
+            let qn = QualifiedName::from_type_path(path);
+            qn.is_in_anonymous_namespace().then_some(qn)
+        })?;
+        let api_name = first_free_name(self_ty, name, names_taken);
+        names_taken.insert(api_name.clone());
+        return Some(Api::IgnoredItem {
+            name: ApiName::new_from_qualified_name(api_name),
+            err: ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous),
+            ctx: Some(ErrorContext::new_for_method(
+                self_ty.get_final_ident(),
+                make_ident(name),
+            )),
+        });
+    };
     let api_name = first_free_name(self_ty, name, names_taken);
     names_taken.insert(api_name.clone());
     if function_signatures.is_data_member_pointer_field(
@@ -239,7 +256,10 @@ fn accessor_for(
         // mod, exactly as a method autocxx cannot generate does.
         Err(refusal) => Api::IgnoredItem {
             name: ApiName::new_from_qualified_name(api_name),
-            err: refusal.into_error(format!("{}::{cpp_name}", self_ty.to_cpp_name())),
+            err: refusal.into_error(format!(
+                "{}::{cpp_name}",
+                self_ty.to_cpp_name_for_diagnostics()
+            )),
             ctx: Some(ErrorContext::new_for_method(
                 self_ty.get_final_ident(),
                 make_ident(name),
@@ -385,6 +405,9 @@ impl Refusal {
     fn into_error(self, member: String) -> ConvertErrorFromCpp {
         match self {
             Self::Kind(kind) => ConvertErrorFromCpp::UnrepresentableDataMember(member, kind),
+            Self::NotNameable(ty) if ty.is_in_anonymous_namespace() => {
+                ConvertErrorFromCpp::TypeInAnonymousNamespace(ty)
+            }
             Self::NotNameable(ty) => {
                 ConvertErrorFromCpp::DataMemberOfNonAllowlistedType(member, ty)
             }
