@@ -118,7 +118,7 @@ impl IncludeCpp {
 
 #[cfg(test)]
 mod parse_tests {
-    use crate::IncludeCpp;
+    use crate::{FileLocationStrategy, IncludeCpp};
     use syn::parse_quote;
 
     #[test]
@@ -126,5 +126,25 @@ mod parse_tests {
         let _i: IncludeCpp = parse_quote! {
             generate_all!()
         };
+    }
+
+    #[test]
+    fn bindings_which_cannot_be_found_become_a_compile_error() {
+        let block: IncludeCpp = parse_quote! {
+            generate!("A")
+        };
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let output = block
+            .generate_rs_from(&FileLocationStrategy::FromAutocxxRsJsonArchive(
+                dir.path().join("gen.rs.json"),
+            ))
+            .to_string();
+        assert!(output.contains("compile_error"), "{output}");
+        assert!(
+            output.contains("none of the paths listed in AUTOCXX_RS_JSON_ARCHIVE"),
+            "{output}"
+        );
+        // The path itself is escaped inside the string literal on Windows.
+        assert!(output.contains("gen.rs.json"), "{output}");
     }
 }
