@@ -2012,6 +2012,10 @@ pub(crate) struct FuncToConvert {
     /// How many of its parameters, counting back from the last, have a
     /// default argument.
     pub(crate) defaulted_parameters: usize,
+    /// The name C++ declares each of `inputs` with, `None` for one it leaves
+    /// unnamed; empty where bindgen reported none, as for a function autocxx
+    /// made. `inputs` holds the names bindgen made fit for Rust.
+    pub(crate) cpp_param_names: Vec<Option<String>>,
     /// For each parameter, by position, the signature carried by its type if
     /// that is an instantiation over a function type, such as `std::function`,
     /// taken directly or through a typedef. Empty where there is none, and for

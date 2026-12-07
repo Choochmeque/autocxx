@@ -4686,6 +4686,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 BorrowSourceMatch::One(source) => match resolve_borrow_source(
                     &source,
+                    &fun.cpp_param_names,
                     &param_details,
                     &params,
                     &directive_name_for(&kind, &diagnostic_name),
@@ -7553,6 +7554,7 @@ impl<'a> FnAnalyzer<'a> {
                         is_call_operator: false,
                         default_calling_convention: true,
                         defaulted_parameters: 0,
+                        cpp_param_names: Vec::new(),
                         function_type_params: Vec::new(),
                         function_type_return: None,
                     }),
@@ -7964,6 +7966,7 @@ fn function_value_member(
         is_call_operator: false,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
         ref_qualifier: CppRefQualifier::None,
@@ -8020,6 +8023,7 @@ fn function_value_from_pointer(
         is_call_operator: false,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
         function_type_params: vec![Some(ParamSignature {
             signature: pointer,
             passing: Passing::Value,
@@ -8159,6 +8163,7 @@ fn template_member_function(
         is_call_operator: false,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
         // A class may declare both qualifications of one name, and the shim
@@ -9122,6 +9127,7 @@ fn undirected_reference_refusal(
 /// still declined; see the `resolve_borrow_source` call site.
 fn resolve_borrow_source(
     source: &BorrowSource,
+    cpp_names: &[Option<String>],
     param_details: &[ArgumentAnalysis],
     params: &Punctuated<FnArg, Comma>,
     function: &str,
@@ -9153,7 +9159,9 @@ fn resolve_borrow_source(
                 parameter: source.to_string(),
             })?,
         BorrowSource::Named(name) => declared()
-            .find(|(_, (pd, _))| matches!(&pd.name.0, Pat::Ident(id) if id.ident == *name))
+            .find(|(index, (pd, _))| {
+                declared_parameter_name(cpp_names, pd, *index).as_deref() == Some(name)
+            })
             .ok_or_else(not_a_parameter)?,
         BorrowSource::Position(position) => {
             declared().nth(*position).ok_or_else(not_a_parameter)?
@@ -9192,6 +9200,24 @@ fn resolve_borrow_source(
         });
     }
     Ok(index)
+}
+
+/// The name C++ declares the parameter at `index` with, which a directive
+/// names it by: not the one bindgen made fit for Rust, `type_` for `type` or
+/// `arg1` for an unnamed one, which has none. Where bindgen reported no names
+/// - a function autocxx made - the parameter's own.
+fn declared_parameter_name(
+    cpp_names: &[Option<String>],
+    pd: &ArgumentAnalysis,
+    index: usize,
+) -> Option<String> {
+    if cpp_names.is_empty() {
+        return match &pd.name.0 {
+            Pat::Ident(id) => Some(id.ident.to_string()),
+            _ => None,
+        };
+    }
+    cpp_names.get(index).cloned().flatten()
 }
 
 /// The name a directive would have been written with to reach this function,

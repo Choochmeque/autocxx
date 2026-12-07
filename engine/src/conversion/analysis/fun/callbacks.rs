@@ -10,7 +10,7 @@
 //! C++ hands back to it, passed one Rust closure.
 
 use autocxx_parser::{BorrowSource, CallbackMatch, CallbackRequest};
-use syn::{punctuated::Punctuated, token::Comma, Pat, Type};
+use syn::{punctuated::Punctuated, token::Comma, Type};
 
 use crate::conversion::ConvertErrorFromCpp;
 use crate::minisyn::FnArg;
@@ -18,8 +18,8 @@ use crate::types::QualifiedName;
 
 use super::function_wrapper::{ContextGlue, TypeConversionPolicy};
 use super::{
-    directive_name_for, is_c_void, parameter_type_description, ArgumentAnalysis, FnAnalyzer,
-    FnKind, FuncToConvert, UnsafetyNeeded,
+    declared_parameter_name, directive_name_for, is_c_void, parameter_type_description,
+    ArgumentAnalysis, FnAnalyzer, FnKind, FuncToConvert, UnsafetyNeeded,
 };
 
 /// Which parameters a `callback!` directive pairs, by index into the
@@ -40,13 +40,6 @@ fn param_type(param: &FnArg) -> Option<&Type> {
     match &param.0 {
         syn::FnArg::Typed(pt) => Some(&pt.ty),
         syn::FnArg::Receiver(_) => None,
-    }
-}
-
-fn param_ident(pd: &ArgumentAnalysis) -> Option<&syn::Ident> {
-    match &pd.name.0 {
-        Pat::Ident(id) => Some(&id.ident),
-        _ => None,
     }
 }
 
@@ -136,8 +129,14 @@ impl FnAnalyzer<'_> {
             }
             CallbackMatch::One(index, _) if !params_converted => (vec![(index, function)], Ok(())),
             CallbackMatch::One(index, request) => {
-                let applied = pair_callback(&request, &function, params, param_details)
-                    .map(|pairing| apply_pairing(&request, &pairing, params, param_details));
+                let applied = pair_callback(
+                    &request,
+                    &function,
+                    &fun.cpp_param_names,
+                    params,
+                    param_details,
+                )
+                .map(|pairing| apply_pairing(&request, &pairing, params, param_details));
                 (vec![(index, function)], applied)
             }
         }
@@ -171,11 +170,14 @@ fn context_slots(pd: &ArgumentAnalysis) -> Vec<usize> {
 fn find_parameter(
     parameter: &BorrowSource,
     function: &str,
+    cpp_names: &[Option<String>],
     param_details: &[ArgumentAnalysis],
 ) -> Result<usize, ConvertErrorFromCpp> {
     let found = match parameter {
-        BorrowSource::Named(name) => declared(param_details)
-            .find(|index| param_ident(&param_details[*index]).is_some_and(|id| id == name)),
+        BorrowSource::Named(name) => declared(param_details).find(|index| {
+            declared_parameter_name(cpp_names, &param_details[*index], *index).as_deref()
+                == Some(name)
+        }),
         BorrowSource::Position(position) => declared(param_details).nth(*position),
         BorrowSource::Receiver => None,
     };
@@ -188,6 +190,7 @@ fn find_parameter(
 fn pair_callback(
     request: &CallbackRequest,
     function: &str,
+    cpp_names: &[Option<String>],
     params: &Punctuated<FnArg, Comma>,
     param_details: &[ArgumentAnalysis],
 ) -> Result<CallbackPairing, ConvertErrorFromCpp> {
@@ -199,7 +202,7 @@ fn pair_callback(
     };
     let (callback, context) = match (&request.callback, &request.context) {
         (Some(callback), Some(context)) => {
-            let callback_index = find_parameter(callback, function, param_details)?;
+            let callback_index = find_parameter(callback, function, cpp_names, param_details)?;
             if param_details[callback_index]
                 .conversion
                 .stateless_closure_glue()
@@ -211,7 +214,7 @@ fn pair_callback(
                     rust_type: parameter_type_description(params[callback_index]),
                 });
             }
-            let context_index = find_parameter(context, function, param_details)?;
+            let context_index = find_parameter(context, function, cpp_names, param_details)?;
             if !is_context(context_index) {
                 return Err(ConvertErrorFromCpp::CallbackTypedContext {
                     function: function.to_string(),
@@ -286,9 +289,12 @@ fn pair_callback(
     {
         return Err(ConvertErrorFromCpp::CallbackSharedContext {
             function: function.to_string(),
-            other: param_ident(&param_details[other])
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| format!("#{other}")),
+            other: declared_parameter_name(cpp_names, &param_details[other], other).unwrap_or_else(
+                || {
+                    let position = declared(param_details).position(|i| i == other);
+                    format!("#{}", position.unwrap_or(other))
+                },
+            ),
         });
     }
     Ok(CallbackPairing {
