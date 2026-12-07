@@ -35724,6 +35724,125 @@ fn test_anonymous_namespace_types_in_template_arguments_are_refused() {
     );
 }
 
+/// A class template of the header's own instantiated over a type from an
+/// anonymous namespace, which autocxx names in C++ by writing the arguments
+/// out again: directly, nested, through a pointer, as an enum and inside a
+/// function type, as a parameter, a return and a data member. GCC's
+/// `-Wsubobject-linkage` is off for the class holding one, which is what it
+/// warns about.
+#[test]
+fn test_anonymous_namespace_types_in_user_template_arguments_are_refused() {
+    let hdr = indoc! {"
+        namespace {
+            struct A { int x; };
+            enum E { EX, EY };
+        }
+        template <class T> struct Wrap { T value; };
+        inline int inspect(const Wrap<A>& w) { return w.value.x; }
+        inline Wrap<A> make_wrap() { return Wrap<A>{A{1}}; }
+        inline int nested(const Wrap<Wrap<A>>& w) { return w.value.value.x; }
+        inline int through_pointer(const Wrap<A*>& w) { return w.value->x; }
+        inline int of_enum(const Wrap<E>& w) { return static_cast<int>(w.value); }
+        inline int of_function(const Wrap<int (*)(A)>& w) { return w.value ? 1 : 0; }
+        inline int pointer_to_pointer(A** a) { return (*a)->x; }
+        #if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC diagnostic push
+        #pragma GCC diagnostic ignored \"-Wsubobject-linkage\"
+        #endif
+        struct Holder {
+            Wrap<A> wrapped;
+            int get() const { return 3; }
+        };
+        #if defined(__GNUC__) && !defined(__clang__)
+        #pragma GCC diagnostic pop
+        #endif
+        inline int plain() { return 4; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::plain(), c_int(4));
+        },
+        quote! { generate_all!() },
+        None,
+        Some(make_checks(vec![
+            make_error_finder("inspect"),
+            make_error_finder("make_wrap"),
+            make_error_finder("nested"),
+            make_error_finder("through_pointer"),
+            make_error_finder("of_enum"),
+            make_error_finder("of_function"),
+            make_error_finder("pointer_to_pointer"),
+            make_string_finder(vec![
+                anonymous_namespace_refusal("(anonymous namespace)::A"),
+                anonymous_namespace_refusal("(anonymous namespace)::E"),
+                "fn wrapped (_uhoh".into(),
+            ]),
+        ])),
+        None,
+    );
+}
+
+/// The standard library's own templates over such a type, each of which
+/// autocxx otherwise names by writing the arguments out again.
+#[test]
+fn test_anonymous_namespace_types_in_std_template_arguments_are_refused() {
+    let hdr = indoc! {"
+        #include <deque>
+        #include <map>
+        #include <utility>
+        namespace {
+            struct A { int x; };
+        }
+        struct Reader {
+            int pair(const std::pair<int, A>& p) const { return p.first; }
+            int map(const std::map<int, A>& m) const { return static_cast<int>(m.size()); }
+            int deque(const std::deque<A>& d) const { return static_cast<int>(d.size()); }
+            int other() const { return 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::Reader::new().within_unique_ptr().other(), c_int(1));
+        },
+        directives_from_lists(&["Reader"], &[], None),
+        None,
+        Some(make_string_finder(vec![
+            anonymous_namespace_refusal("(anonymous namespace)::A"),
+            "fn pair (_uhoh".into(),
+            "fn map (_uhoh".into(),
+            "fn deque (_uhoh".into(),
+        ])),
+        None,
+    );
+}
+
+/// An alias declared in an anonymous namespace for a type autocxx can name
+/// is written as what it names, so an instantiation over it binds.
+#[test]
+fn test_anonymous_namespace_alias_in_template_argument_binds() {
+    let hdr = indoc! {"
+        namespace {
+            typedef int Count;
+        }
+        template <class T> struct Wrap { T value; };
+        inline Wrap<Count> make() { return Wrap<Count>{5}; }
+        inline int inspect(const Wrap<Count>& w) { return w.value; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::inspect(&ffi::make()), c_int(5));
+        },
+        &["make", "inspect"],
+        &[],
+    );
+}
+
 /// A named namespace whose name looks like the one bindgen invents for an
 /// anonymous namespace is an ordinary namespace.
 #[test]
