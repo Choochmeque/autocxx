@@ -263,7 +263,7 @@ mod tests {
     }
 
     fn drops() -> usize {
-        DROPS.with(|d| d.get())
+        DROPS.with(std::cell::Cell::get)
     }
 
     /// A constructor which fails part-way, as a throwing C++ one does. The
