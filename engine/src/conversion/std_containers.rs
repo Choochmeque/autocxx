@@ -1919,7 +1919,7 @@ mod tests {
             StdContainer::ForwardList.mutators(),
             [Mutator::PushFront, Mutator::PopFront, Mutator::Clear]
         );
-        assert!(StdContainer::Pair.mutators().is_empty());
+        assert_eq!(StdContainer::Pair.mutators(), []);
     }
 
     fn value(ty: Type) -> Result<(String, bool), Withheld> {

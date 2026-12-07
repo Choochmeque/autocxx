@@ -667,8 +667,8 @@ mod flag_tests {
         // A build which did not ask for the sanitizer is not instrumented behind
         // the caller's back, and gcc and clang read `/Zc:__cplusplus` as the name
         // of a file to compile.
-        assert!(msvc_flags(false).is_empty());
-        assert!(sanitizer_flags(false).is_empty());
+        assert_eq!(msvc_flags(false), [] as [&str; 0]);
+        assert_eq!(sanitizer_flags(false), [] as [&str; 0]);
     }
 }
 

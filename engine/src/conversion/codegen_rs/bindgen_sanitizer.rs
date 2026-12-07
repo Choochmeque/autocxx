@@ -2177,7 +2177,10 @@ mod tests {
             derives_at(&m, &["root", "Point"]),
             vec!["Default", "Debug", "PartialEq"]
         );
-        assert!(derives_at(&m, &["root", "ns", "Point"]).is_empty());
+        assert_eq!(
+            derives_at(&m, &["root", "ns", "Point"]),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

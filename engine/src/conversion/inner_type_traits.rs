@@ -111,7 +111,10 @@ mod tests {
 
     #[test]
     fn no_parameters_needs_nothing() {
-        assert!(required_of(parse_quote! { struct A { a: u8 } }).is_empty());
+        assert_eq!(
+            required_of(parse_quote! { struct A { a: u8 } }),
+            Vec::<Vec<String>>::new()
+        );
     }
 
     #[test]

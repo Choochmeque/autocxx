@@ -1559,7 +1559,7 @@ mod tests {
             );
         }
         for policy in whole_policies() {
-            assert!(!spelt(&policy.cxxbridge_type()).is_empty());
+            assert_ne!(spelt(&policy.cxxbridge_type()), "");
         }
     }
 

@@ -719,7 +719,7 @@ mod tests {
             "{text}"
         );
         let none: IncludeCppConfig = parse_quote! { generate!("A") };
-        assert!(ProbeNames::new(&none).probe_text(&[]).is_empty());
+        assert_eq!(ProbeNames::new(&none).probe_text(&[]), "");
     }
 
     #[test]

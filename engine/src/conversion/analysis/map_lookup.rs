@@ -2665,7 +2665,7 @@ mod tests {
                 QualifiedName::new_from_cpp_name("V")
             ]
         );
-        assert!(checks.hashed.is_empty());
+        assert_eq!(checks.hashed, []);
         let vector_of_v: Type = parse_quote! {
             __bindgen_marker_CppName<root::std::vector<__bindgen_marker_CppName<root::V, "V">>, "std::vector<V>">
         };
@@ -2871,7 +2871,7 @@ mod tests {
         let inner = map_element(&int(), &v);
         let checks = unsettled(ordered_new(&int(), &inner, &less(&int()), &allocator()));
         assert_eq!(checks.destroyed, [QualifiedName::new_from_cpp_name("V")]);
-        assert!(checks.functors.is_empty());
+        assert_eq!(checks.functors, []);
         let hashed = unordered(
             &k,
             &int(),
@@ -2881,7 +2881,7 @@ mod tests {
         let hashed: Type =
             parse_quote! { __bindgen_marker_CppName<#hashed, "std::unordered_map<K, int>"> };
         let checks = unsettled(ordered_new(&int(), &hashed, &less(&int()), &allocator()));
-        assert!(checks.hashed.is_empty());
+        assert_eq!(checks.hashed, []);
         assert_eq!(
             checks.inner_hashed,
             vec![QualifiedName::new_from_cpp_name("K")]
@@ -2891,7 +2891,7 @@ mod tests {
         let custom: Type =
             parse_quote! { __bindgen_marker_CppName<#custom, "std::map<int, int, ByDesc>"> };
         let checks = unsettled(ordered_new(&int(), &custom, &less(&int()), &allocator()));
-        assert!(checks.destroyed.is_empty());
+        assert_eq!(checks.destroyed, []);
         assert_eq!(
             checks.functors,
             [functor(
