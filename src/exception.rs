@@ -301,17 +301,17 @@ unsafe impl<T: ExceptionClass> ExceptionType for T {
 // owns a `std::string` allocated with `new`, as `UniquePtr`'s deleter
 // expects. A `std::string` may move between threads.
 unsafe impl ExceptionType for CxxString {
-    type Taken = UniquePtr<CxxString>;
+    type Taken = UniquePtr<Self>;
 
     fn __autocxx_exception_entry(classes: &'static ExceptionClasses, index: usize) -> bool {
         classes.is_value::<Self>(index)
     }
 
-    unsafe fn __autocxx_exception_take(copy: NonNull<c_void>) -> Option<UniquePtr<CxxString>> {
+    unsafe fn __autocxx_exception_take(copy: NonNull<c_void>) -> Option<UniquePtr<Self>> {
         // SAFETY: the copy is a `std::string` allocated with `new`, which the
         // caller has removed from the holder, so this `UniquePtr` is its only
         // owner.
-        Some(unsafe { UniquePtr::from_raw(copy.as_ptr().cast::<CxxString>()) })
+        Some(unsafe { UniquePtr::from_raw(copy.as_ptr().cast::<Self>()) })
     }
 }
 

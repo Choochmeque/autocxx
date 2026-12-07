@@ -39,7 +39,7 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
     /// Move `closure` to the heap, holding the one reference C++ is given,
     /// and return the context C++ hands back.
     pub fn into_context(closure: F) -> *mut c_void {
-        Box::into_raw(Box::new(SharedClosure {
+        Box::into_raw(Box::new(Self {
             references: AtomicUsize::new(1),
             closure,
         }))
@@ -54,7 +54,7 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
     /// some reference to it is held until this returns: C++'s, which it does
     /// not release while a call is entering.
     pub unsafe fn enter(context: *const c_void) -> SharedClosureCall<F> {
-        let shared: *const SharedClosure<F> = context.cast();
+        let shared: *const Self = context.cast();
         // SAFETY: the allocation is live while a reference is held, which
         // the caller promises for the duration of this call.
         let previous = unsafe { &(*shared).references }.fetch_add(1, Ordering::Relaxed);
@@ -158,7 +158,7 @@ impl CallbackHandle {
         let closure: *mut c_void = Box::into_raw(Box::new(closure)).cast();
         (
             closure,
-            CallbackHandle {
+            Self {
                 closure,
                 free: free::<F>,
             },

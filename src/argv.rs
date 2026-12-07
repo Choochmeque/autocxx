@@ -34,11 +34,11 @@ pub enum ArgvError {
 impl fmt::Display for ArgvError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ArgvError::InteriorNul { index, position } => write!(
+            Self::InteriorNul { index, position } => write!(
                 f,
                 "argument {index} has a zero byte at offset {position}, so C would not see past it"
             ),
-            ArgvError::TooManyArguments { count } => {
+            Self::TooManyArguments { count } => {
                 write!(f, "{count} arguments is more than a C int can count")
             }
         }
@@ -129,7 +129,7 @@ impl ArgvHolder {
     pub fn new<S: AsRef<[u8]>>(args: impl IntoIterator<Item = S>) -> Result<Self, ArgvError> {
         // Built into the holder as we go, so that an early return frees
         // whatever has already been allocated.
-        let mut holder = ArgvHolder {
+        let mut holder = Self {
             argv: Vec::new(),
             owned: Vec::new(),
         };

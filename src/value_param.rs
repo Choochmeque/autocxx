@@ -137,7 +137,7 @@ where
 }
 
 unsafe impl<T> ValueParam<T> for CppPin<T> {
-    type StackStorage = CppPin<T>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.
@@ -162,7 +162,7 @@ unsafe impl<T> ValueParam<T> for CppUniquePtrPin<T>
 where
     T: UniquePtrTarget,
 {
-    type StackStorage = CppUniquePtrPin<T>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.
@@ -203,7 +203,7 @@ unsafe impl<T> ValueParam<T> for UniquePtr<T>
 where
     T: UniquePtrTarget,
 {
-    type StackStorage = UniquePtr<T>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.
@@ -224,7 +224,7 @@ where
 }
 
 unsafe impl<T> ValueParam<T> for Pin<Box<T>> {
-    type StackStorage = Pin<Box<T>>;
+    type StackStorage = Self;
 
     unsafe fn populate_stack_space(self, mut stack: Pin<&mut Option<Self::StackStorage>>) {
         // Safety: we will not move the contents of the pin.

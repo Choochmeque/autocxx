@@ -86,8 +86,8 @@ pub enum CppSubclassRustPeerHolder<T> {
 impl<T> CppSubclassRustPeerHolder<T> {
     pub fn get(&self) -> Option<Rc<RefCell<T>>> {
         match self {
-            CppSubclassRustPeerHolder::Owned(strong) => Some(strong.clone()),
-            CppSubclassRustPeerHolder::Unowned(weak) => weak.upgrade(),
+            Self::Owned(strong) => Some(strong.clone()),
+            Self::Unowned(weak) => weak.upgrade(),
         }
     }
     /// The non-owning form of this holder, leaving `self` - and so the strong
@@ -104,12 +104,8 @@ impl<T> CppSubclassRustPeerHolder<T> {
     /// `CppCodeGenerator::generate_subclass`.
     pub fn unowned(&self) -> Self {
         match self {
-            CppSubclassRustPeerHolder::Owned(strong) => {
-                CppSubclassRustPeerHolder::Unowned(Rc::downgrade(strong))
-            }
-            CppSubclassRustPeerHolder::Unowned(weak) => {
-                CppSubclassRustPeerHolder::Unowned(weak.clone())
-            }
+            Self::Owned(strong) => Self::Unowned(Rc::downgrade(strong)),
+            Self::Unowned(weak) => Self::Unowned(weak.clone()),
         }
     }
 }
@@ -128,9 +124,9 @@ pub enum CppSubclassCppPeerHolder<CppPeer: CppSubclassCppPeer> {
 impl<CppPeer: CppSubclassCppPeer> CppSubclassCppPeerHolder<CppPeer> {
     fn pin_mut(&mut self) -> Pin<&mut CppPeer> {
         match self {
-            CppSubclassCppPeerHolder::Empty => panic!("Peer not set up"),
-            CppSubclassCppPeerHolder::Owned(peer) => peer.pin_mut(),
-            CppSubclassCppPeerHolder::Unowned(peer) => unsafe {
+            Self::Empty => panic!("Peer not set up"),
+            Self::Owned(peer) => peer.pin_mut(),
+            Self::Unowned(peer) => unsafe {
                 // Safety: guaranteed safe because this is a pointer to a C++ object,
                 // and C++ never moves things in memory.
                 Pin::new_unchecked(peer.as_mut().unwrap())
@@ -139,11 +135,11 @@ impl<CppPeer: CppSubclassCppPeer> CppSubclassCppPeerHolder<CppPeer> {
     }
     fn get(&self) -> &CppPeer {
         match self {
-            CppSubclassCppPeerHolder::Empty => panic!("Peer not set up"),
-            CppSubclassCppPeerHolder::Owned(peer) => peer.as_ref(),
+            Self::Empty => panic!("Peer not set up"),
+            Self::Owned(peer) => peer.as_ref(),
             // Safety: guaranteed safe because this is a pointer to a C++ object,
             // and C++ never moves things in memory.
-            CppSubclassCppPeerHolder::Unowned(peer) => unsafe { peer.as_ref().unwrap() },
+            Self::Unowned(peer) => unsafe { peer.as_ref().unwrap() },
         }
     }
     fn set_owned(&mut self, peer: UniquePtr<CppPeer>) {
