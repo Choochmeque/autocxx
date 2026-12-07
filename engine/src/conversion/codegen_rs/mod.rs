@@ -2573,6 +2573,8 @@ impl<'a> RsCodeGenerator<'a> {
     ///   any thread at any time.
     /// * `manual`: the context is the closure, boxed, which C++ calls from
     ///   any thread until `autocxx::CallbackHandle::release` frees it.
+    /// * `once`: the context is the closure, boxed, which its single call
+    ///   takes back and consumes. A callback never called leaks it.
     fn generate_context_closure(glue: &ContextGlue) -> Vec<(String, Item)> {
         let pass = make_ident(glue.pass());
         let trampoline = make_ident(glue.trampoline());
@@ -2595,6 +2597,7 @@ impl<'a> RsCodeGenerator<'a> {
             CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
                 quote! { #callable + Send + Sync + 'static }
             }
+            CallbackScope::Once => quote! { FnOnce(#(#visible),*) #ret + Send + 'static },
         };
         let trampoline_type = quote! { unsafe extern "C" fn(#(#all_params),*) #ret };
         let mut items = Vec::new();
@@ -2666,6 +2669,32 @@ impl<'a> RsCodeGenerator<'a> {
                                 context.cast::<::core::ffi::c_void>(),
                             )
                         }
+                    }
+                });
+            }
+            CallbackScope::Once => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        (
+                            trampoline as *const (),
+                            ::std::boxed::Box::into_raw(::std::boxed::Box::new(f))
+                                .cast_const()
+                                .cast(),
+                        )
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the `Box<F>` `pass` made, which
+                        // C++ hands back unchanged, and only to this callback, at
+                        // most once: the `callback!` directive's promise for this
+                        // scope. Taking it back here is the one release, after
+                        // which the closure runs and its captures go with it.
+                        let f = unsafe { ::std::boxed::Box::from_raw(#context.cast::<F>() as *mut F) };
+                        f(#(#visible_args),*)
                     }
                 });
             }

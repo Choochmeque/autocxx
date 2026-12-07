@@ -81,7 +81,9 @@ impl WrapperLocals {
 /// nothing needs it to be `Send`, `Sync` or `'static`. `notified`, `forever`
 /// and `manual`: C++ keeps it after the call and may call it from any thread,
 /// as for a `std::function`: see [`closure_bound`]. `Fn` because C++ may call
-/// it again from inside a call.
+/// it again from inside a call. `once`: C++ calls it at most once, so it may
+/// consume what it captured and need not be `Sync`; any thread may call it
+/// at any time, so it is `Send + 'static`.
 pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
     let params = glue.visible_params();
     match glue.scope {
@@ -91,6 +93,10 @@ pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
         }
         CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
             closure_bound(&params, glue.glue.ret.as_ref())
+        }
+        CallbackScope::Once => {
+            let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
+            parse_quote! { impl FnOnce(#(#params),*) #ret + Send + 'static }
         }
     }
 }
@@ -305,7 +311,10 @@ impl TypeConversionPolicy {
                 // it whether or not the call goes on to succeed.
                 let closure = match glue.scope {
                     CallbackScope::Call => quote! { &#var },
-                    CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
+                    CallbackScope::Notified
+                    | CallbackScope::Forever
+                    | CallbackScope::Manual
+                    | CallbackScope::Once => {
                         quote! { #var }
                     }
                 };
