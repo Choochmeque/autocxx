@@ -1115,13 +1115,26 @@ impl<'a> FnAnalyzer<'a> {
                     })
                     .collect()
             } else {
+                // A function pointer by what C++ declared, not by how this
+                // entry point passes it: a `callback!` directive adapts a
+                // destroy function into no closure, and the second entry point
+                // takes it raw all the same.
                 analysis
                     .param_details
                     .iter()
-                    .map(|param| {
+                    .enumerate()
+                    .map(|(index, param)| {
                         param.conversion.closure_glue().is_some()
-                            || param.conversion.stateless_closure_glue().is_some()
-                            || param.conversion.context_closure_glue().is_some()
+                            || fun
+                                .function_type_params
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|param| {
+                                    param.passing == Passing::Value
+                                        && param.signature.pointer.as_ref().is_some_and(|pointer| {
+                                            pointer.kind == FunctionPointerKind::Pointer
+                                        })
+                                })
                     })
                     .collect()
             };
