@@ -1,0 +1,60 @@
+Subject: Report the names C++ gives a function's parameters through `ParseCallbacks`
+
+bindgen names the parameters it generates for Rust: one C++ calls `type`
+is `type_`, `fn` is `fn_`, and an unnamed one is `arg1`, `arg2` and so on,
+which a named parameter may be called too. A consumer which lets its users
+name a parameter - they write the name the C++ declaration gives it - cannot
+get that name back from the generated one.
+
+`denote_parameter_names` reports, for each function, method and
+constructor, the name each generated parameter has in C++, in order, `None`
+for one C++ leaves unnamed. A member function's first is its receiver,
+reported as `this`, as bindgen inserts it.
+
+Purely additive: no generated code changes.
+
+diff --git a/callbacks.rs b/callbacks.rs
+index 87cbd1b..c17d955 100644
+--- a/callbacks.rs
++++ b/callbacks.rs
+@@ -642,6 +642,21 @@ pub trait ParseCallbacks: fmt::Debug {
+     /// `f(1)` ambiguous. Not called for a function with none.
+     fn denote_default_arguments(&self, _id: DiscoveredItemId, _count: usize) {}
+ 
++    /// Report the name C++ declares each of a function's parameters with,
++    /// in the order of the generated parameters, `None` for one it leaves
++    /// unnamed. A member function's first is the receiver, `this`.
++    ///
++    /// The generated parameters are named for Rust: one C++ calls `type` is
++    /// `type_`, and an unnamed one is `arg1`, which a parameter may also be
++    /// called. A consumer which takes a parameter's name from its own users,
++    /// who write the C++ declaration's, needs the names it had.
++    fn denote_parameter_names(
++        &self,
++        _id: DiscoveredItemId,
++        _names: &[Option<String>],
++    ) {
++    }
++
+     /// Report that a C++ member function is declared `volatile`:
+     /// `int f() volatile`.
+     ///
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index 39a2d9a..5fb407e 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6968,6 +6968,14 @@ impl CodeGenerator for Function {
+                 cb.denote_volatile_member(discovered_id);
+             });
+         }
++        let parameter_names: Vec<Option<String>> = signature
++            .argument_types()
++            .iter()
++            .map(|(name, _)| name.clone())
++            .collect();
++        ctx.options().for_each_callback(|cb| {
++            cb.denote_parameter_names(discovered_id, &parameter_names);
++        });
+         let defaulted_parameters = self.defaulted_parameters();
+         if defaulted_parameters > 0 {
+             ctx.options().for_each_callback(|cb| {
