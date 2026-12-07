@@ -114,7 +114,7 @@ impl<'a> ParseBindgen<'a> {
         text_directives: &HashSet<String>,
         concrete_names: &ConcreteNames,
     ) -> Result<ParsedItems, ConvertError> {
-        let items = Self::find_items_in_root(items).map_err(ConvertError::Cpp)?;
+        let items = Self::find_items_in_root(items);
         if !self.config.exclude_utilities() {
             generate_utilities(&mut self.apis, self.config);
         }
@@ -281,7 +281,7 @@ impl<'a> ParseBindgen<'a> {
         self.apis.extend(replacements.into_iter().map(|(_, v)| v));
     }
 
-    fn find_items_in_root(items: &[Item]) -> Result<Option<&Vec<Item>>, ConvertErrorFromCpp> {
+    fn find_items_in_root(items: &[Item]) -> Option<&Vec<Item>> {
         for item in items {
             if let Item::Mod(root_mod) = item {
                 // With namespaces enabled, bindgen always puts everything
@@ -289,11 +289,11 @@ impl<'a> ParseBindgen<'a> {
                 // onto cxx, so jump right into it.
                 assert_eq!(root_mod.ident, "root");
                 if let Some((_, items)) = &root_mod.content {
-                    return Ok(Some(items));
+                    return Some(items);
                 }
             }
         }
-        Ok(None)
+        None
     }
 
     /// Interpret the bindgen-generated .rs for a particular

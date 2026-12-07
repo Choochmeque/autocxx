@@ -13,7 +13,6 @@ use crate::{
     conversion::{
         api::{Api, ApiName, StructDetails, TypeKind},
         apivec::ApiVec,
-        convert_error::ConvertErrorWithContext,
         error_reporter::convert_apis,
     },
     types::QualifiedName,
@@ -37,7 +36,12 @@ pub fn decorate_types_with_constructor_deps(apis: ApiVec<FnPrePhase3>) -> ApiVec
         &mut results,
         Api::fun_unchanged,
         |name, details, pod| {
-            decorate_struct(name, details, pod, &mut constructors_and_allocators_by_type)
+            Ok(decorate_struct(
+                name,
+                details,
+                pod,
+                &mut constructors_and_allocators_by_type,
+            ))
         },
         Api::enum_unchanged,
         Api::typedef_unchanged,
@@ -86,7 +90,7 @@ fn decorate_struct(
     details: Box<StructDetails>,
     fn_struct: PodAndConstructorAnalysis,
     constructors_and_allocators_by_type: &mut HashMap<QualifiedName, Vec<QualifiedName>>,
-) -> Result<Box<dyn Iterator<Item = Api<FnPhase>>>, ConvertErrorWithContext> {
+) -> Box<dyn Iterator<Item = Api<FnPhase>>> {
     let pod = fn_struct.pod;
     let is_abstract = matches!(pod.kind, TypeKind::Abstract);
     let constructor_and_allocator_deps = if is_abstract || pod.num_generics > 0 {
@@ -96,7 +100,7 @@ fn decorate_struct(
             .swap_remove(&name.name)
             .unwrap_or_default()
     };
-    Ok(Box::new(std::iter::once(Api::Struct {
+    Box::new(std::iter::once(Api::Struct {
         name,
         details,
         analysis: PodAndDepAnalysis {
@@ -104,7 +108,7 @@ fn decorate_struct(
             constructor_and_allocator_deps,
             constructors: fn_struct.constructors,
         },
-    })))
+    }))
 }
 
 fn find_important_constructors(

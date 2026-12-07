@@ -878,7 +878,7 @@ impl<'a> FnAnalyzer<'a> {
         convert_apis(
             apis,
             &mut results,
-            |name, fun, ()| me.analyze_foreign_fn_and_subclasses(name, fun),
+            |name, fun, ()| Ok(me.analyze_foreign_fn_and_subclasses(name, fun)),
             Api::struct_unchanged,
             Api::enum_unchanged,
             Api::typedef_unchanged,
@@ -2061,7 +2061,7 @@ impl<'a> FnAnalyzer<'a> {
         &mut self,
         name: ApiName,
         fun: Box<FuncToConvert>,
-    ) -> Result<Box<dyn Iterator<Item = Api<FnPrePhase1>>>, ConvertErrorWithContext> {
+    ) -> Box<dyn Iterator<Item = Api<FnPrePhase1>>> {
         let (analysis, name) =
             self.analyze_foreign_fn(name, &fun, TypeConversionSophistication::Regular, None);
         let mut results = ApiVec::new();
@@ -2320,7 +2320,7 @@ impl<'a> FnAnalyzer<'a> {
             name,
         });
 
-        Ok(Box::new(results.into_iter()))
+        Box::new(results.into_iter())
     }
 
     /// Bind, against each class which wrote a `using Base::foo;`, every member
@@ -5701,7 +5701,7 @@ impl<'a> FnAnalyzer<'a> {
         ideal_rust_name: &str,
         self_ty: Option<&QualifiedName>,
     ) -> Option<(FnKind, ErrorContext, String)> {
-        synthesis.and_then(|synthesis| match synthesis {
+        synthesis.map(|synthesis| match synthesis {
             TraitSynthesis::Cast { to_type, mutable } => {
                 let (rust_name, _) =
                     self.get_function_overload_name(ns, ideal_rust_name.to_string(), None);
@@ -5736,7 +5736,7 @@ impl<'a> FnAnalyzer<'a> {
                     ),
                 };
                 let method_name = make_ident(method_name);
-                Some((
+                (
                     FnKind::TraitMethod {
                         kind: TraitMethodKind::Cast,
                         impl_for: from_type.clone(),
@@ -5753,7 +5753,7 @@ impl<'a> FnAnalyzer<'a> {
                     },
                     ErrorContext::new_for_item(make_ident(&rust_name)),
                     rust_name,
-                ))
+                )
             }
             TraitSynthesis::AllocUninitialized(ty) => self.generate_alloc_or_deallocate(
                 ideal_rust_name,
@@ -5783,11 +5783,11 @@ impl<'a> FnAnalyzer<'a> {
         ty: &QualifiedName,
         method_name: &str,
         kind: TraitMethodKind,
-    ) -> Option<(FnKind, ErrorContext, String)> {
+    ) -> (FnKind, ErrorContext, String) {
         let (rust_name, _) =
             self.get_function_overload_name(ty.get_namespace(), ideal_rust_name.to_string(), None);
         let typ = ty.to_type_path();
-        Some((
+        (
             FnKind::TraitMethod {
                 impl_for: ty.clone(),
                 details: Box::new(TraitMethodDetails {
@@ -5804,7 +5804,7 @@ impl<'a> FnAnalyzer<'a> {
             },
             ErrorContext::new_for_item(make_ident(&rust_name)),
             rust_name,
-        ))
+        )
     }
 
     /// The Rust name for a free function, and the declaration ordinal
@@ -7549,7 +7549,7 @@ impl<'a> FnAnalyzer<'a> {
         apis.extend(
             report_any_error(&ns, &mut any_errors, || {
                 let special_member_desc = special_member_to_string(special_member);
-                self.analyze_foreign_fn_and_subclasses(
+                Ok(self.analyze_foreign_fn_and_subclasses(
                     fake_api_name,
                     Box::new(FuncToConvert {
                         self_ty: Some(self_ty.clone()),
@@ -7585,7 +7585,7 @@ impl<'a> FnAnalyzer<'a> {
                         function_type_params: Vec::new(),
                         function_type_return: None,
                     }),
-                )
+                ))
             })
             .into_iter()
             .flatten(),

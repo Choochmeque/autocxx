@@ -1773,14 +1773,14 @@ mod tests {
         api
     }
 
-    fn int_key() -> Result<LookupKey, Withheld> {
+    fn int_key() -> LookupKey {
         let ty: syn::Type = parse_quote! { autocxx::c_int };
-        Ok(LookupKey {
+        LookupKey {
             ty: Box::new(ty.into()),
             string: false,
             deps: Default::default(),
             class: None,
-        })
+        }
     }
 
     #[test]
@@ -1794,7 +1794,7 @@ mod tests {
             (StdContainer::UnorderedMultimap, true),
         ] {
             let mut apis = ApiVec::new();
-            apis.push(keyed(container, int_key()));
+            apis.push(keyed(container, Ok(int_key())));
             let api = apis.iter().next().unwrap();
             let operations =
                 automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
@@ -1813,7 +1813,7 @@ mod tests {
     #[test]
     fn a_method_of_the_same_name_withholds_that_lookup_alone() {
         let mut apis = ApiVec::new();
-        apis.push(keyed(StdContainer::Multiset, int_key()));
+        apis.push(keyed(StdContainer::Multiset, Ok(int_key())));
         apis.push(Api::IgnoredItem {
             name: name("ItemList_contains"),
             err: ConvertErrorFromCpp::UnusedTemplateParam,
@@ -1848,7 +1848,7 @@ mod tests {
         assert!(matches!(&operations.count, Some(Err(why)) if *why == unsupported));
         assert_eq!(operations.len, Ok(()));
         let mut usable = ApiVec::new();
-        usable.push(keyed(StdContainer::Multiset, int_key()));
+        usable.push(keyed(StdContainer::Multiset, Ok(int_key())));
         let usable = automatic_operations(
             usable.iter().next().unwrap(),
             &usable,
@@ -1864,7 +1864,7 @@ mod tests {
     #[test]
     fn wrapped_references_withhold_the_lookups_and_keep_the_size() {
         let mut apis = ApiVec::new();
-        apis.push(keyed(StdContainer::Multiset, int_key()));
+        apis.push(keyed(StdContainer::Multiset, Ok(int_key())));
         let api = apis.iter().next().unwrap();
         let operations =
             automatic_operations(api, &apis, &UnsafePolicy::ReferencesWrappedAllFunctionsSafe)
@@ -1894,7 +1894,7 @@ mod tests {
     #[test]
     fn get_all_needs_iteration_and_its_own_names() {
         let mut apis = ApiVec::new();
-        let mut multiset = keyed(StdContainer::Multiset, int_key());
+        let mut multiset = keyed(StdContainer::Multiset, Ok(int_key()));
         if let Api::ConcreteType {
             std_container: Some(facts),
             ..
@@ -1945,7 +1945,7 @@ mod tests {
 
     /// `keyed` over `int`, holding `int`.
     fn int_container(container: StdContainer) -> Api<FnPhase> {
-        let mut api = keyed(container, int_key());
+        let mut api = keyed(container, Ok(int_key()));
         if let Api::ConcreteType {
             std_container: Some(facts),
             ..
@@ -1963,7 +1963,7 @@ mod tests {
                 facts.key = None;
             }
             if container.is_sequence() || container.has_mapped() {
-                facts.value = Some(int_key());
+                facts.value = Some(Ok(int_key()));
             }
         }
         api
