@@ -90356,6 +90356,8 @@ const CALLBACK_REFUSED_HDR: &str = indoc! {"
     };
     inline void depends(const Left& left, void (*f)(void*), void* user) {}
     inline void unnamed(void (*)(void*), void*) {}
+    inline void destroy_int(void (*f)(void*), void* user, int32_t d) {}
+    inline void destroy_shape(void (*f)(void*), void* user, void (*d)(int32_t)) {}
     class Holder {
     public:
         void each(void (*f)(void*), void* user) const { f(user); }
@@ -90468,6 +90470,20 @@ fn test_callback_refusals() {
         ),
         (
             quote! {
+                generate!("cr::destroy_int")
+                callback!("cr::destroy_int", scope = notified, destroy = "d")
+            },
+            "names 'd' as the destroy function, and autocxx passes it as",
+        ),
+        (
+            quote! {
+                generate!("cr::destroy_shape")
+                callback!("cr::destroy_shape", scope = notified, destroy = "d")
+            },
+            "it has to take the context, a void* or const void*, alone and return nothing",
+        ),
+        (
+            quote! {
                 generate!("cr::unnamed")
                 callback!("cr::unnamed", scope = call, callback = "arg1", context = "arg2")
             },
@@ -90528,4 +90544,219 @@ fn test_callback_refusals() {
             &[expected],
         );
     }
+}
+
+/// The C++ side of the `callback!` tests whose callbacks C++ keeps.
+const CALLBACK_KEPT_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    #include <thread>
+    namespace nt {
+    struct Slot {
+        void (*cb)(int32_t, void*);
+        void* ctx;
+        void (*destroy)(void*);
+    };
+    inline Slot& slot() {
+        static Slot s = {nullptr, nullptr, nullptr};
+        return s;
+    }
+    inline void clear() {
+        Slot old = slot();
+        slot() = Slot{nullptr, nullptr, nullptr};
+        if (old.destroy) {
+            old.destroy(old.ctx);
+        }
+    }
+    inline void subscribe(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+        clear();
+        slot() = Slot{cb, user, destroy};
+    }
+    inline void fire(int32_t v) {
+        Slot s = slot();
+        if (s.cb) {
+            s.cb(v, s.ctx);
+        }
+    }
+    inline void fire_elsewhere(int32_t v) {
+        std::thread t([v] { fire(v); });
+        t.join();
+    }
+    // Destroys the context at once and never calls the callback.
+    inline void reject(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+        (void)cb;
+        destroy(user);
+    }
+    inline void save_then_throw(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+        subscribe(cb, user, destroy);
+        throw std::runtime_error(\"after saving\");
+    }
+    inline void destroy_then_throw(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
+        (void)cb;
+        destroy(user);
+        throw std::runtime_error(\"after destroying\");
+    }
+    inline void watch(void (*cb)(const void*), const void* user, void (*destroy)(const void*)) {
+        cb(user);
+        destroy(user);
+    }
+    inline void keep(void (*cb)(int32_t, void*), void* user) {
+        static void (*kept)(int32_t, void*) = nullptr;
+        static void* kept_user = nullptr;
+        kept = cb;
+        kept_user = user;
+        kept(1, kept_user);
+    }
+    }
+"};
+
+/// Directives for [`CALLBACK_KEPT_HDR`].
+fn callback_kept_directives() -> TokenStream {
+    quote! {
+        generate!("nt::subscribe")
+        generate!("nt::fire")
+        generate!("nt::fire_elsewhere")
+        generate!("nt::clear")
+        generate!("nt::reject")
+        generate!("nt::save_then_throw")
+        generate!("nt::destroy_then_throw")
+        generate!("nt::watch")
+        generate!("nt::keep")
+        throws!("nt::save_then_throw")
+        throws!("nt::destroy_then_throw")
+        callback!("nt::subscribe", scope = notified, destroy = "destroy")
+        callback!("nt::reject", scope = notified, destroy = "destroy")
+        callback!("nt::save_then_throw", scope = notified, destroy = "#2")
+        callback!("nt::destroy_then_throw", scope = notified, destroy = "destroy")
+        callback!("nt::watch", scope = notified, callback = "cb", context = "user", destroy = "destroy")
+        callback!("nt::keep", scope = forever)
+    }
+}
+
+/// A closure C++ keeps until it calls the destroy function: called from
+/// another thread, freed once by that function, kept alive while a call of
+/// it makes C++ destroy the context, freed at once where C++ destroys the
+/// context during the registering call, and never reclaimed by Rust when
+/// that call throws.
+#[test]
+fn test_callback_scope_notified() {
+    let rs = quote! {
+        use ::std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+        use ::std::sync::Arc;
+        struct Dropped(Arc<AtomicUsize>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        fn tracked() -> (Arc<AtomicUsize>, Dropped) {
+            let drops = Arc::new(AtomicUsize::new(0));
+            (drops.clone(), Dropped(drops))
+        }
+
+        let (drops, dropped) = tracked();
+        let seen = Arc::new(AtomicI32::new(0));
+        let sum = seen.clone();
+        ffi::nt::subscribe(move |v| {
+            let _ = &dropped;
+            sum.fetch_add(v, Ordering::SeqCst);
+        });
+        ffi::nt::fire(2);
+        ffi::nt::fire_elsewhere(3);
+        assert_eq!(seen.load(Ordering::SeqCst), 5);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        ffi::nt::clear();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        ffi::nt::fire(4);
+        assert_eq!(seen.load(Ordering::SeqCst), 5);
+
+        // The closure removes itself, then still uses what it captured.
+        let (drops, dropped) = tracked();
+        let after = Arc::new(AtomicUsize::new(0));
+        let seen_after = after.clone();
+        ffi::nt::subscribe(move |_| {
+            ffi::nt::clear();
+            seen_after.store(dropped.0.load(Ordering::SeqCst) + 10, Ordering::SeqCst);
+        });
+        ffi::nt::fire(1);
+        assert_eq!(after.load(Ordering::SeqCst), 10);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // Destroyed during the registering call.
+        let (drops, dropped) = tracked();
+        ffi::nt::reject(move |_| {
+            let _ = &dropped;
+        });
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // C++ kept it, then threw: still C++'s to destroy.
+        let (drops, dropped) = tracked();
+        let kept = Arc::new(AtomicI32::new(0));
+        let kept_sum = kept.clone();
+        assert!(ffi::nt::save_then_throw(move |v| {
+            let _ = &dropped;
+            kept_sum.fetch_add(v, Ordering::SeqCst);
+        })
+        .is_err());
+        ffi::nt::fire(6);
+        assert_eq!(kept.load(Ordering::SeqCst), 6);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        ffi::nt::clear();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // C++ destroyed it, then threw: freed once, by C++.
+        let (drops, dropped) = tracked();
+        assert!(ffi::nt::destroy_then_throw(move |_| {
+            let _ = &dropped;
+        })
+        .is_err());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // A `const void*` context, and a destroy function taking one.
+        let (drops, dropped) = tracked();
+        let watched = Arc::new(AtomicUsize::new(0));
+        let watched_count = watched.clone();
+        ffi::nt::watch(move || {
+            let _ = &dropped;
+            watched_count.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(watched.load(Ordering::SeqCst), 1);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // Kept for the rest of the program.
+        let forever = Arc::new(AtomicI32::new(0));
+        let forever_sum = forever.clone();
+        ffi::nt::keep(move |v| {
+            forever_sum.fetch_add(v, Ordering::SeqCst);
+        });
+        assert_eq!(forever.load(Ordering::SeqCst), 1);
+    };
+    run_test_ex(
+        "",
+        CALLBACK_KEPT_HDR,
+        rs,
+        callback_kept_directives(),
+        None,
+        None,
+        None,
+    );
+}
+
+/// A closure C++ keeps after the call has to be `Send + Sync + 'static`.
+#[test]
+fn test_callback_scope_notified_needs_static() {
+    let rs = quote! {
+        let local = 1;
+        ffi::nt::subscribe(|v| {
+            let _ = v + local;
+        });
+    };
+    run_test_expect_fail_with_errors_ex(
+        "",
+        CALLBACK_KEPT_HDR,
+        rs,
+        callback_kept_directives(),
+        None,
+        &["may outlive"],
+    );
 }
