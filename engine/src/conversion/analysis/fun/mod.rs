@@ -922,7 +922,7 @@ impl<'a> FnAnalyzer<'a> {
     /// call with the wrong types; every other field keeps the type bindgen
     /// gave it.
     fn check_pod_function_pointer_fields(
-        &mut self,
+        &self,
         apis: ApiVec<PodPhase>,
         fields: Vec<(QualifiedName, String, FunctionSignature)>,
     ) -> ApiVec<PodPhase> {
