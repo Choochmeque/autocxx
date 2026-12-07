@@ -9158,11 +9158,16 @@ fn resolve_borrow_source(
                 function: function.clone(),
                 parameter: source.to_string(),
             })?,
-        BorrowSource::Named(name) => declared()
-            .find(|(index, (pd, _))| {
-                declared_parameter_name(cpp_names, pd, *index).as_deref() == Some(name)
-            })
-            .ok_or_else(not_a_parameter)?,
+        BorrowSource::Named(name) => {
+            let index = find_named_parameter(
+                name,
+                cpp_names,
+                param_details,
+                declared().map(|(index, _)| index),
+            )
+            .ok_or_else(not_a_parameter)?;
+            (index, (&param_details[index], &params[index]))
+        }
         BorrowSource::Position(position) => {
             declared().nth(*position).ok_or_else(not_a_parameter)?
         }
@@ -9202,22 +9207,55 @@ fn resolve_borrow_source(
     Ok(index)
 }
 
-/// The name C++ declares the parameter at `index` with, which a directive
-/// names it by: not the one bindgen made fit for Rust, `type_` for `type` or
-/// `arg1` for an unnamed one, which has none. Where bindgen reported no names
-/// - a function autocxx made - the parameter's own.
-fn declared_parameter_name(
-    cpp_names: &[Option<String>],
-    pd: &ArgumentAnalysis,
-    index: usize,
-) -> Option<String> {
-    if cpp_names.is_empty() {
-        return match &pd.name.0 {
-            Pat::Ident(id) => Some(id.ident.to_string()),
-            _ => None,
-        };
+/// The name C++ declares the parameter at `index` with, where bindgen
+/// reported one: not the one it made fit for Rust, `type_` for `type` or
+/// `arg1` for an unnamed one.
+fn declared_parameter_name(cpp_names: &[Option<String>], index: usize) -> Option<&str> {
+    cpp_names.get(index).and_then(|name| name.as_deref())
+}
+
+/// The name a parameter reaches Rust under: `type_` for `type`, `arg1` for an
+/// unnamed one.
+fn rust_parameter_name(pd: &ArgumentAnalysis) -> Option<String> {
+    match &pd.name.0 {
+        Pat::Ident(id) => Some(id.ident.to_string()),
+        _ => None,
     }
-    cpp_names.get(index).cloned().flatten()
+}
+
+/// Which of `candidates`, by index, a directive naming a parameter `name`
+/// means: the one C++ declares under that name, or else the one reaching Rust
+/// under it, which directives written before the C++ names were known use.
+/// The C++ name wins where one parameter has it and another reaches Rust as
+/// it - `type` beside `type_`.
+fn find_named_parameter(
+    name: &str,
+    cpp_names: &[Option<String>],
+    param_details: &[ArgumentAnalysis],
+    candidates: impl Iterator<Item = usize> + Clone,
+) -> Option<usize> {
+    let rust_names: Vec<Option<String>> = param_details.iter().map(rust_parameter_name).collect();
+    find_named(name, cpp_names, &rust_names, candidates)
+}
+
+/// [`find_named_parameter`], over the names alone.
+fn find_named(
+    name: &str,
+    cpp_names: &[Option<String>],
+    rust_names: &[Option<String>],
+    candidates: impl Iterator<Item = usize> + Clone,
+) -> Option<usize> {
+    let named = |names: &[Option<String>], index: usize| {
+        names.get(index).and_then(|n| n.as_deref()) == Some(name)
+    };
+    candidates
+        .clone()
+        .find(|index| named(cpp_names, *index))
+        .or_else(|| {
+            candidates
+                .into_iter()
+                .find(|index| named(rust_names, *index))
+        })
 }
 
 /// The name a directive would have been written with to reach this function,
@@ -9353,5 +9391,39 @@ fn describe_arg(arg: &syn::FnArg) -> String {
             Pat::Ident(pti) => pti.ident.to_string(),
             _ => "another argument we don't know how to describe".into(),
         },
+    }
+}
+
+#[cfg(test)]
+mod parameter_name_tests {
+    use super::find_named;
+
+    fn names(names: &[Option<&str>]) -> Vec<Option<String>> {
+        names.iter().map(|n| n.map(str::to_string)).collect()
+    }
+
+    /// `f(int type, const int& type_)` reaches Rust as `(type_, type_)`:
+    /// `"type_"` is the second parameter's C++ name and the first's Rust one,
+    /// and the C++ name wins.
+    #[test]
+    fn test_the_cpp_name_wins() {
+        let cpp = names(&[Some("type"), Some("type_")]);
+        let rust = names(&[Some("type_"), Some("type_")]);
+        assert_eq!(find_named("type_", &cpp, &rust, 0..2), Some(1));
+        assert_eq!(find_named("type", &cpp, &rust, 0..2), Some(0));
+    }
+
+    /// The name bindgen gives a parameter still names it: a keyword's
+    /// mangled spelling, and an unnamed parameter's generated one.
+    #[test]
+    fn test_the_rust_name_still_names_a_parameter() {
+        let cpp = names(&[Some("fn"), None]);
+        let rust = names(&[Some("fn_"), Some("arg1")]);
+        assert_eq!(find_named("fn", &cpp, &rust, 0..2), Some(0));
+        assert_eq!(find_named("fn_", &cpp, &rust, 0..2), Some(0));
+        assert_eq!(find_named("arg1", &cpp, &rust, 0..2), Some(1));
+        assert_eq!(find_named("other", &cpp, &rust, 0..2), None);
+        // Only the candidates, the declared parameters, are asked.
+        assert_eq!(find_named("fn", &cpp, &rust, 1..2), None);
     }
 }
