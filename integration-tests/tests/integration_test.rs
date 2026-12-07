@@ -1464,12 +1464,12 @@ fn run_char_test(builder_modifier: Option<BuilderModifier>) {
 
 #[test]
 fn test_take_char_by_ptr_in_wrapped_method() {
-    run_char_test(None)
+    run_char_test(None);
 }
 
 #[test]
 fn test_take_char_by_ptr_in_wrapped_method_with_unsigned_chars() {
-    run_char_test(make_unsigned_char_adder())
+    run_char_test(make_unsigned_char_adder());
 }
 
 #[test]
@@ -4265,7 +4265,7 @@ fn run_map_test(
     typedefs: &'static [&'static str],
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_test_with_cxx("", hdr, generate, rust, typedefs, extra)
+    run_map_test_with_cxx("", hdr, generate, rust, typedefs, extra);
 }
 
 /// [`run_map_test`] with `cxx` compiled beside the header.
@@ -4277,7 +4277,7 @@ fn run_map_test_with_cxx(
     typedefs: &'static [&'static str],
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_test_with_cxx_for("std_map_", cxx, hdr, generate, rust, typedefs, extra)
+    run_map_test_with_cxx_for("std_map_", cxx, hdr, generate, rust, typedefs, extra);
 }
 
 /// [`run_map_test_with_cxx`] with [`map_checks_for`] `prefix`.
@@ -9226,7 +9226,7 @@ fn run_map_lookup_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_fixture_test(MAP_LOOKUP_FIXTURES, generate, pods, rust, extra)
+    run_map_fixture_test(MAP_LOOKUP_FIXTURES, generate, pods, rust, extra);
 }
 
 /// [`run_map_lookup_test`] over `hdr`.
@@ -9237,7 +9237,7 @@ fn run_map_fixture_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_fixture_test_for("std_map_", hdr, generate, pods, rust, extra)
+    run_map_fixture_test_for("std_map_", hdr, generate, pods, rust, extra);
 }
 
 /// [`run_map_fixture_test`] with [`map_checks_for`] `prefix`.
@@ -9249,7 +9249,7 @@ fn run_map_fixture_test_for(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_fixture_test_with(prefix, hdr, generate, pods, None, rust, extra)
+    run_map_fixture_test_with(prefix, hdr, generate, pods, None, rust, extra);
 }
 
 /// [`run_map_fixture_test_for`] with `directives` besides the lists.
@@ -11363,7 +11363,7 @@ fn test_map_iter_copying_both_sides_under_wrapped_references() {
 /// Runs `rust` against `std::map<int, int>` from `make_ints` and `fill`, and
 /// wants rustc to refuse it with `code`.
 fn assert_map_lookup_borrow_refused(rust: TokenStream, code: &str) {
-    assert_map_borrow_refused(&["make_ints", "fill"], rust, code)
+    assert_map_borrow_refused(&["make_ints", "fill"], rust, code);
 }
 
 /// Runs `rust` against [`MAP_LOOKUP_FIXTURES`] with `generate`, and wants
@@ -11678,7 +11678,7 @@ fn run_map_iter_test(
         pods,
         rust,
         extra,
-    )
+    );
 }
 
 /// Int keys in key order, before and after C++ wrote through the map;
@@ -12688,7 +12688,7 @@ fn run_map_get_str_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_fixture_test(&map_get_str_fixtures(), generate, &[], rust, extra)
+    run_map_fixture_test(&map_get_str_fixtures(), generate, &[], rust, extra);
 }
 
 /// A key found and missed by `&str`, one key longer than any small-string
@@ -13089,7 +13089,7 @@ fn run_map_string_key_test(
         &[],
         rust,
         extra,
-    )
+    );
 }
 
 /// Every key form on every method taking a key: `&str`, `&String`,
@@ -13859,7 +13859,7 @@ fn run_map_mut_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_fixture_test(&map_mut_fixtures(), generate, pods, rust, extra)
+    run_map_fixture_test(&map_mut_fixtures(), generate, pods, rust, extra);
 }
 
 /// An int value changed through `m.pin_mut().index_mut(&k)` is what C++
@@ -14304,7 +14304,7 @@ fn run_map_insert_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_fixture_test(&map_insert_fixtures(), generate, pods, rust, extra)
+    run_map_fixture_test(&map_insert_fixtures(), generate, pods, rust, extra);
 }
 
 /// An int map: `try_insert` inserts an absent key and leaves a present one
@@ -15909,7 +15909,7 @@ fn run_unordered_map_test(
     typedefs: &'static [&'static str],
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_test_with_cxx_for(UMAP, cxx, hdr, generate, rust, typedefs, extra)
+    run_map_test_with_cxx_for(UMAP, cxx, hdr, generate, rust, typedefs, extra);
 }
 
 /// A `const std::unordered_map<int, int>&` parameter and a factory.
@@ -16561,7 +16561,7 @@ fn run_unordered_map_lookup_test(
     rust: TokenStream,
     extra: impl Fn() -> Vec<autocxx_integration_tests::CodeChecker>,
 ) {
-    run_map_fixture_test_for(UMAP, UMAP_LOOKUP_FIXTURES, generate, pods, rust, extra)
+    run_map_fixture_test_for(UMAP, UMAP_LOOKUP_FIXTURES, generate, pods, rust, extra);
 }
 
 /// An int key found, missed and looked up in an empty map; `len` and
@@ -17508,7 +17508,7 @@ fn run_unordered_map_mut_test(
         pods,
         rust,
         extra,
-    )
+    );
 }
 
 /// An int value changed through `m.pin_mut().index_mut(&k)` is what C++
@@ -17877,7 +17877,7 @@ fn run_unordered_map_insert_test(
         pods,
         rust,
         extra,
-    )
+    );
 }
 
 /// An int map: `try_insert` inserts an absent key and leaves a present one
@@ -18425,7 +18425,7 @@ fn run_map_new_test(
         &[],
         rust,
         extra,
-    )
+    );
 }
 
 /// `new` makes an empty map, distinct each call, which Rust fills and reads
@@ -24067,7 +24067,7 @@ fn perform_asan_doom_test(into_raw: TokenStream, box_type: TokenStream) {
 
 #[test]
 fn test_asan_working_as_expected_for_cpp_allocations() {
-    perform_asan_doom_test(quote! { a.into_raw() }, quote! { UniquePtr })
+    perform_asan_doom_test(quote! { a.into_raw() }, quote! { UniquePtr });
 }
 
 #[test]
@@ -24075,7 +24075,7 @@ fn test_asan_working_as_expected_for_rust_allocations() {
     perform_asan_doom_test(
         quote! { Box::into_raw(core::pin::Pin::into_inner_unchecked(a)) },
         quote! { Box },
-    )
+    );
 }
 
 /// The same canary for `detect_leaks=1`, which the sanitizer job turns on and
@@ -47570,7 +47570,7 @@ fn test_subclass_no_safety() {
         }
     };
 
-    do_run_test_manual("", hdr, unexpanded_rust, None, None).unwrap()
+    do_run_test_manual("", hdr, unexpanded_rust, None, None).unwrap();
 }
 
 /// A subclass's C++ peer class is declared to cxx as a plain opaque type, so
@@ -48494,7 +48494,7 @@ fn test_cycle_nonpod_simple() {
         let nonpod = ffi::make_non_pod("hello").within_unique_ptr();
         ffi::call_n(nonpod).within_unique_ptr();
     };
-    run_test("", hdr, rs, &["NonPod", "make_non_pod", "call_n"], &[])
+    run_test("", hdr, rs, &["NonPod", "make_non_pod", "call_n"], &[]);
 }
 
 #[test]
@@ -51265,7 +51265,7 @@ fn test_generated_reexports_do_not_warn_as_unused() {
             #![deny(unused_imports)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// Generated code must satisfy RFC 2585: an unsafe operation inside an
@@ -51310,7 +51310,7 @@ fn test_generated_code_wraps_unsafe_ops_in_unsafe_fns() {
             #![deny(unused_unsafe)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 #[test]
@@ -51493,12 +51493,12 @@ fn size_and_alignment_test(pod: bool) {
 
 #[test]
 fn test_sizes_and_alignment_nonpod() {
-    size_and_alignment_test(false)
+    size_and_alignment_test(false);
 }
 
 #[test]
 fn test_sizes_and_alignment_pod() {
-    size_and_alignment_test(true)
+    size_and_alignment_test(true);
 }
 
 #[test]
@@ -55482,7 +55482,7 @@ fn test_issue_1265_sound_swap() {
                 assert_eq!(ptr1.get_string().to_str().unwrap(), "string");
             }
         }),
-    )
+    );
 }
 
 /// A non-POD C++ class, plus the size and alignment C++ gives it, for the
@@ -55687,7 +55687,7 @@ fn test_non_pod_thread_safety_markers_are_zero_sized() {
         None,
         None,
         None,
-    )
+    );
 }
 
 /// The opt-back-in, for a user who knows their C++ type really is thread safe.
@@ -55724,7 +55724,7 @@ fn test_non_pod_send_can_be_opted_back_in() {
                 assert_eq!(tag, 1);
             }
         }),
-    )
+    );
 }
 
 /// A class template's wrapper, which reaches none of the above.
@@ -55791,7 +55791,7 @@ fn test_generic_non_pod_send_can_be_opted_back_in() {
                 assert_send::<ffi::fx_Gen<u32>>();
             }
         }),
-    )
+    );
 }
 
 #[test]
@@ -57175,7 +57175,7 @@ fn test_bitfield_accessors_do_not_transmute_unnecessarily() {
             #![deny(unused_unsafe)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 #[test]
@@ -60183,7 +60183,7 @@ fn test_impl_new_returns_are_must_use() {
                         }
                     }
                     syn::Item::Fn(f) => {
-                        out.push((f.sig.ident.to_string(), f.sig.clone(), f.attrs.clone()))
+                        out.push((f.sig.ident.to_string(), f.sig.clone(), f.attrs.clone()));
                     }
                     syn::Item::Impl(i) if i.trait_.is_none() => {
                         for item in &i.items {
@@ -65317,7 +65317,7 @@ fn test_deprecated_cpp_function() {
             #![deny(deprecated)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// The message a C++ `[[deprecated]]` was written with has to reach the Rust
@@ -74496,7 +74496,7 @@ fn test_generated_code_is_warning_free() {
             #![deny(warnings)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// The block a `UniquePtr` gives up when the caller moves out of it goes back
@@ -76906,7 +76906,7 @@ fn run_test_denying_unused_unsafe(hdr: &str, rs: TokenStream, generate: &[&str])
             #![deny(unused_unsafe)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// The baseline the reference-to-pointer tests below are held to: under
@@ -78899,7 +78899,7 @@ fn test_returns_borrow_from_a_reference_to_a_pointer() {
             #![deny(unused_unsafe)]
         }),
     )
-    .unwrap()
+    .unwrap();
 }
 
 /// An rvalue reference to a pointer is refused before the directive is ever

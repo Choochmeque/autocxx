@@ -940,7 +940,7 @@ pub fn run_test(
         "unsafe_ffi",
         None,
     )
-    .unwrap()
+    .unwrap();
 }
 
 // A trait for objects which can check the output of the code creation
@@ -996,7 +996,7 @@ pub fn run_test_ex(
         "unsafe_ffi",
         None,
     )
-    .unwrap()
+    .unwrap();
 }
 
 pub fn run_generate_all_test(header_code: &str) {
@@ -1050,7 +1050,7 @@ pub fn run_test_expect_fail_with_error(
         generate,
         generate_pods,
         &[expected],
-    )
+    );
 }
 
 /// As [`run_test_expect_fail_with_error`], but insists on several things at
@@ -1096,7 +1096,7 @@ pub fn run_test_expect_fail_with_error_ex(
         directives,
         None,
         &[expected],
-    )
+    );
 }
 
 /// As [`run_test_expect_fail_with_error_ex`], but insisting on several things
