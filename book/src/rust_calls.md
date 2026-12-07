@@ -92,6 +92,13 @@ fn main() {
 
 A virtual method which returns a reference can't be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn't outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through `as_ref()` if the method has a binding of its own, which one taking several references does not. Where it's pure virtual there is no subclass to be had, and the `subclass!` directive is refused with an error naming the method. A [`returns_borrow_from!`](references_etc.md#saying-which-parameter-a-returned-reference-borrows-from) directive doesn't make such a method overridable yet: the method your subclass would implement has nowhere to carry what the directive says. Naming one in that directive also takes away the binding Rust would have called it through, and for a pure virtual method is a build error of its own. Under `safety!(unsafe_references_wrapped)` an override returns a `CppRef`, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is `this`.
 
+Your subclass overrides the virtual methods its superclass declares itself.
+A pure virtual method the superclass inherits from a base of its own and
+leaves unimplemented can't be overridden, so the `subclass!` directive is
+refused naming it, and giving the reason the base's method has where it has
+one, such as taking a `std::function`. One an intermediate base implements is
+no obstacle.
+
 ## Subclass ownership
 
 See [`subclass::CppSubclass`](https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html)
@@ -307,8 +314,12 @@ Not supported yet, and refused with a note saying which part is the problem:
 * other templates over a function type, such as `std::packaged_task` or a
   `Callback<void(int)>` of your own;
 * a member of an overload set reached through a derived class, which is
-  reached through the base instead, and a Rust subclass's override of a
-  virtual method taking a `std::function`;
+  reached through the base instead;
+* a Rust subclass's override of a virtual method taking or returning a
+  `std::function`: the method stays
+  callable from Rust, a subclass leaves it to the superclass's own
+  implementation and a `subclass!` of a class declaring one pure virtual is
+  refused;
 * the `unsafe_references_wrapped` safety policy, under which a reference
   handed to a closure would arrive as a `CppRef` the closure could keep.
 
@@ -350,16 +361,16 @@ function with no reference parameter to borrow from is not generated.
 The type is one per signature in each `include_cpp!`. Its name is the first
 of these:
 
-* the name a `concrete!` directive naming a `std::function` with the same
-  types gives it, which gets the methods below whether or not anything else
+* the name a `concrete!` directive naming a `std::function` of the same
+  function type gives it, which gets the methods below whether or not anything else
   in the block uses the signature:
 
   ```rust,ignore
   concrete!("std::function<int32_t(int32_t, int32_t)>", Adder)
   ```
 
-* the name of the first typedef of a `std::function` with the same types the
-  headers declare at namespace scope, such as `using Callback =
+* the name of the first typedef of a `std::function` of the same function
+  type the headers declare at namespace scope, such as `using Callback =
   std::function<void(int32_t)>;`. A function returning or taking a
   `Callback` then hands over or takes the same type as one spelling
   `std::function<void(int32_t)>` out. Another typedef of that signature stays
@@ -367,11 +378,12 @@ of these:
 * its C++ spelling, as other template instantiations autocxx makes are named:
   `std_function_int32_t_int32_t_int32_t_AutocxxConcrete` here.
 
-A signature is identified by its types as the header writes them, so
-`std::function<int(int)>` and `std::function<int32_t(int32_t)>` are two
-types, taking `autocxx::c_int` and `i32`, even where `int32_t` is `int`: what
-autocxx reads of a `std::function` names each type as written and carries no
-canonical spelling to tell that they are one.
+A signature is identified by the C++ type it names, so
+`std::function<int(int)>` and `std::function<int32_t(int32_t)>` are one type
+where `int32_t` is `int`. Its `call` takes and returns the types of the
+spelling which named it: a typedef's or a `concrete!` directive's, or else
+the first the headers use, here `autocxx::c_int` or `i32`. A closure passed
+in place of either keeps the types of the parameter it is passed to.
 
 It has three methods:
 
