@@ -1222,6 +1222,104 @@ macro_rules! returns_borrow_from {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
+/// Pass one Rust closure, which may capture state, for a C++ callback and the
+/// context pointer C++ hands back to it, and say how long C++ may go on
+/// calling it.
+///
+/// The syntax is:
+/// `callback!("ns::each", scope = call)`, or with the parameters named,
+/// `callback!("ns::each", scope = call, callback = "visit", context = "user")`.
+///
+/// C++ callbacks commonly come as a function pointer and a `void*` which the
+/// function hands back to it on every call:
+///
+/// ```cpp
+/// void each(const Item* items, size_t n, void (*visit)(const Item*, void*), void* user);
+/// ```
+///
+/// Without the directive autocxx binds `each` with the function pointer and
+/// the `void*` as they are: a Rust function or a closure capturing nothing,
+/// and a raw pointer. With it, the two become one closure parameter which
+/// may capture whatever it likes, and the binding takes care of the
+/// pointer:
+///
+/// ```ignore
+/// let count = std::cell::Cell::new(0);
+/// ffi::ns::each(items, n, |_item| count.set(count.get() + 1));
+/// ```
+///
+/// The closure takes the callback's parameters other than the context, as a
+/// closure passed for a function pointer takes them, and returns what the
+/// callback returns. The `each_fn` entry point is unchanged and still takes
+/// the function pointer and the `void*` raw.
+///
+/// # The scope
+///
+/// `scope` is always written: nothing in a declaration says how long C++
+/// keeps a callback, and it is what decides who frees the closure.
+///
+/// * `scope = call`: C++ calls the callback only during the call it was
+///   passed to, on the thread making that call, and never after it returns.
+///   The closure is borrowed for the call, so it may borrow in turn and need
+///   not be `Send`, `Sync` or `'static`: it is an `impl Fn(..)`. Nothing is
+///   allocated and nothing needs freeing.
+///
+/// Every scope also promises that C++ hands the context back unchanged and
+/// only to this callback, and that no C++ exception and no `longjmp` passes
+/// through the closure. A closure calling C++ which may throw calls a
+/// binding named in [`throws!`], which hands it a `Result`. A panic in the
+/// closure aborts the process: it may not unwind into C++.
+///
+/// The closure is `Fn` rather than `FnMut`, since C++ may call it again from
+/// inside a call; state it changes goes in a `Cell` or a `RefCell`.
+///
+/// The directive vouches for how long the closure lives and which threads
+/// call it, and for nothing else. The call is otherwise as safe as the
+/// block's [`safety!`] policy makes any call, with one rule shared by every
+/// closure autocxx takes: a value the closure returns is treated like an
+/// argument, so a callback returning a raw pointer makes the function
+/// `unsafe`.
+///
+/// # Naming the function and the parameters
+///
+/// The function is named as [`block_functions`] names one: a member function
+/// with the class which declares it in front, a free function by its
+/// namespaces. The name has to reach one function, with all of its
+/// overloads, and the directive applies to each of them: an overload it
+/// does not fit is a build error rather than left as it was.
+///
+/// `callback` and `context` name the function pointer parameter and the
+/// `void*` or `const void*` parameter, as C++ names them or by position as
+/// `"#0"`, `"#1"` and so on, counting the declared parameters from zero and
+/// not counting the object a method is called on. Both may be left out
+/// where the function has exactly one function pointer parameter taking
+/// exactly one `void*`, and exactly one `void*` parameter of its own; the
+/// directive then asserts that those two belong together. Where the
+/// callback takes several `void*` parameters, `context_arg = n` says which
+/// of them is the context, counting the callback's parameters from zero.
+///
+/// # What it does not cover
+///
+/// These are build errors, naming the function:
+///
+/// * a context which is not a `void*` or `const void*`, such as a typed
+///   pointer, or a context held in a struct;
+/// * several callbacks which may share one context, which is a second
+///   function pointer parameter taking a `void*`;
+/// * a name matching nothing, matching more than one function, or matching a
+///   function which autocxx did not bind or which nothing generates.
+///
+/// A Rust subclass does not override a virtual method taking a function
+/// pointer, with or without the directive; calling the method from Rust is
+/// unaffected.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! callback {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
 /// Chooses how a C++ `enum` is rendered in Rust.
 ///
 /// By default an enum is an integer newtype with an associated constant per
