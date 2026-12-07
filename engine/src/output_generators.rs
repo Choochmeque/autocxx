@@ -98,6 +98,7 @@ const GENERATED_MARKER: &str = concat!(
 /// Gets the Rust code corresponding to a single [`RsOutput`]. You can write this
 /// to a file which can simply be `include!`ed by `autocxx_macro` when you give
 /// it the `AUTOCXX_RS_FILE` environment variable.
+#[must_use]
 pub fn generate_rs_single(rs_output: RsOutput) -> RsInclude {
     // `pretty!()` costs a `prettyplease` pass over the whole mod and is worth
     // it only to someone who intends to read the file, so it stays off unless

@@ -508,6 +508,7 @@ impl IncludeCppEngine {
 
     /// Used if we find that we're asked to auto-discover `extern_rust_type` and similar
     /// but didn't have any `include_cpp` macro at all.
+    #[must_use]
     pub fn new_for_autodiscover() -> Self {
         let config = IncludeCppConfig::default();
         let config_hash = config.get_hash();
@@ -520,10 +521,12 @@ impl IncludeCppEngine {
     }
 
     /// The key this block's bindings are filed under in a JSON archive.
+    #[must_use]
     pub const fn config_hash(&self) -> ConfigHash {
         self.config_hash
     }
 
+    #[must_use]
     pub const fn get_config(&self) -> &IncludeCppConfig {
         &self.config
     }
@@ -849,6 +852,7 @@ impl IncludeCppEngine {
         builder
     }
 
+    #[must_use]
     pub fn get_rs_filename(&self) -> String {
         self.config.get_rs_filename()
     }
@@ -858,6 +862,7 @@ impl IncludeCppEngine {
     /// # Panics
     ///
     /// Panics if [`Self::generate`] has not been called.
+    #[must_use]
     pub fn get_rs_output(&self) -> RsOutput<'_> {
         RsOutput {
             config: &self.config,
@@ -872,6 +877,7 @@ impl IncludeCppEngine {
 
     /// Returns the name of the mod which this `include_cpp!` will generate.
     /// Can and should be used to ensure multiple mods in a file don't conflict.
+    #[must_use]
     pub fn get_mod_name(&self) -> String {
         self.config.get_mod_name().to_string()
     }
@@ -1159,6 +1165,7 @@ pub fn do_cxx_cpp_generation(
     })
 }
 
+#[must_use]
 pub fn get_cxx_header_bytes(suppress_system_headers: bool) -> Vec<u8> {
     strip_system_headers(cxx_gen::HEADER.as_bytes().to_vec(), suppress_system_headers)
 }
@@ -1259,6 +1266,7 @@ pub fn preprocess(
 
 /// Get the path to clang which is effective for any preprocessing
 /// operations done by autocxx.
+#[must_use]
 pub fn get_clang_path() -> String {
     // `CLANG_PATH` is the environment variable that clang-sys uses to specify
     // the path to Clang, so in most cases where someone is using a compiler

@@ -269,6 +269,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     }
 
     /// Where to generate the code.
+    #[must_use]
     pub fn custom_gendir(mut self, custom_gendir: PathBuf) -> Self {
         self.custom_gendir = Some(custom_gendir);
         self
@@ -297,6 +298,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     ///
     /// proves to be a promising or helpful direction, autocxx would be happy
     /// to accept pull requests to remove some of these limitations.
+    #[must_use]
     pub fn auto_allowlist(mut self, do_it: bool) -> Self {
         self.auto_allowlist = do_it;
         self
@@ -306,6 +308,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// Whether to force autocxx always to generate extra Rust and C++
     /// side shims. This is only used by the integration test suite to
     /// exercise more code paths - don't use it!
+    #[must_use]
     pub fn force_wrapper_generation(mut self, do_it: bool) -> Self {
         self.codegen_options.force_wrapper_gen = do_it;
         self
@@ -316,6 +319,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     /// but can occasionally be useful if you're reducing a test case and you
     /// have a preprocessed header file which already contains absolutely everything
     /// that the bindings could ever need.
+    #[must_use]
     pub fn suppress_system_headers(mut self, do_it: bool) -> Self {
         self.codegen_options
             .cpp_codegen_options
@@ -325,6 +329,7 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
 
     /// An annotation optionally to include on each C++ function.
     /// For example to export the symbol from a library.
+    #[must_use]
     pub fn cxx_impl_annotations(mut self, cxx_impl_annotations: Option<String>) -> Self {
         self.codegen_options
             .cpp_codegen_options
