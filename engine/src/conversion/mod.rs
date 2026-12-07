@@ -385,6 +385,7 @@ impl<'a> BridgeConverter<'a> {
                 // we may want to retain to avoid garbage collecting them later.
                 let analyzed_apis = decorate_types_with_constructor_deps(analyzed_apis);
                 Self::dump_apis("adding constructor deps", &analyzed_apis);
+                let mut callback_late_refusals = late_refusals(&analyzed_apis);
                 let analyzed_apis = discard_ignored_functions(analyzed_apis);
                 Self::dump_apis("ignoring ignorable fns", &analyzed_apis);
                 // Remove any APIs whose names are not compatible with cxx, and
@@ -418,6 +419,7 @@ impl<'a> BridgeConverter<'a> {
                 // iterator stands.
                 let pending_iterables =
                     iterables::settle_native(iterable_discoveries, &analyzed_apis, &unsafe_policy);
+                callback_late_refusals.extend(late_refusals(&analyzed_apis));
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
                     analyzed_apis,
@@ -435,8 +437,13 @@ impl<'a> BridgeConverter<'a> {
                 // `callback!`'s promise is about the binding it changes, which
                 // has to have been made. Before `generate!` is confirmed, whose
                 // complaint about the same function says less.
-                confirm_callback_directives_obeyed(self.config, &callback_outcomes, &analyzed_apis)
-                    .map_err(ConvertError::Cpp)?;
+                confirm_callback_directives_obeyed(
+                    self.config,
+                    &callback_outcomes,
+                    &callback_late_refusals,
+                    &analyzed_apis,
+                )
+                .map_err(ConvertError::Cpp)?;
                 // The parse phase confirmed that each explicitly requested item
                 // was present in the bindgen output, but the analysis phases above
                 // may since have discarded some of them (usually turning them into
@@ -956,6 +963,8 @@ fn confirm_name_matching_directives_matched(
 /// A function a `callback!` directive named, as function analysis left it.
 struct CallbackOutcome {
     request: usize,
+    /// The declaration's own name, which a later pass refusing it keeps.
+    declaration: QualifiedName,
     function: String,
     refusal: Option<ConvertErrorFromCpp>,
 }
@@ -965,15 +974,16 @@ fn callback_outcomes<P: api::AnalysisPhase<FunAnalysis = analysis::fun::FnAnalys
 ) -> Vec<CallbackOutcome> {
     apis.iter()
         .filter_map(|api| match api {
-            Api::Function { analysis, .. } => Some(analysis),
+            Api::Function { name, analysis, .. } => Some((name, analysis)),
             _ => None,
         })
-        .flat_map(|analysis| {
+        .flat_map(|(name, analysis)| {
             analysis
                 .callback_requests
                 .iter()
                 .map(|(request, function)| CallbackOutcome {
                     request: *request,
+                    declaration: name.name.clone(),
                     function: function.clone(),
                     refusal: analysis.ignore_reason.clone().err().map(|err| err.0),
                 })
@@ -981,38 +991,56 @@ fn callback_outcomes<P: api::AnalysisPhase<FunAnalysis = analysis::fun::FnAnalys
         .collect()
 }
 
-/// Refuse the build where a `callback!` directive did not get the binding it
-/// asks for: it named nothing, named more than one function, named one
-/// autocxx refused or one nothing generates. Asked once nothing more is
-/// discarded, so that what it promises is about a binding which exists.
+/// Why each item a pass after function analysis refused was refused, by its
+/// name: asked before refused functions are discarded and again before
+/// garbage collection, which drops the reasons too.
+fn late_refusals<P: api::AnalysisPhase<FunAnalysis = analysis::fun::FnAnalysis>>(
+    apis: &ApiVec<P>,
+) -> HashMap<QualifiedName, ConvertErrorFromCpp> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::IgnoredItem { name, err, .. } => Some((name.name.clone(), err.clone())),
+            Api::Function { name, analysis, .. } => analysis
+                .ignore_reason
+                .clone()
+                .err()
+                .map(|err| (name.name.clone(), err.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Refuse the build where a `callback!` directive did not get the bindings it
+/// asks for: it named nothing, named more than one function, or named a
+/// declaration autocxx refused, at once or in a later pass, or one nothing
+/// generates. Every declaration it named is asked about, since the directive
+/// applies to each of them. Asked once nothing more is discarded, so that
+/// what it promises is about bindings which exist.
 fn confirm_callback_directives_obeyed(
     config: &IncludeCppConfig,
     outcomes: &[CallbackOutcome],
+    late_refusals: &HashMap<QualifiedName, ConvertErrorFromCpp>,
     apis: &ApiVec<FnPhase>,
 ) -> Result<(), ConvertErrorFromCpp> {
-    let generated: HashSet<usize> = apis
+    let generated: HashSet<&QualifiedName> = apis
         .iter()
         .filter_map(|api| match api {
-            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => Some(
-                analysis
-                    .callback_requests
-                    .iter()
-                    .map(|(request, _)| *request),
-            ),
+            Api::Function { name, analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(&name.name)
+            }
             _ => None,
         })
-        .flatten()
         .collect();
     for (index, (request, _)) in config.callback_requests().iter().enumerate() {
         let reached: Vec<&CallbackOutcome> = outcomes
             .iter()
             .filter(|outcome| outcome.request == index)
             .collect();
-        let Some(first) = reached.first() else {
+        if reached.is_empty() {
             return Err(ConvertErrorFromCpp::CallbackDirectiveMatchedNothing(
                 request.to_string(),
             ));
-        };
+        }
         let functions: Vec<&str> = reached
             .iter()
             .map(|outcome| outcome.function.as_str())
@@ -1024,23 +1052,24 @@ fn confirm_callback_directives_obeyed(
                 functions: functions.join(", "),
             });
         }
-        if let Some((function, refusal)) = reached.iter().find_map(|outcome| {
-            outcome
+        for outcome in &reached {
+            let refusal = outcome
                 .refusal
                 .as_ref()
-                .map(|refusal| (&outcome.function, refusal))
-        }) {
-            return Err(ConvertErrorFromCpp::CallbackDirectiveRefused {
-                request: request.to_string(),
-                function: function.clone(),
-                reason: Box::new(refusal.clone()),
-            });
-        }
-        if !generated.contains(&index) {
-            return Err(ConvertErrorFromCpp::CallbackDirectiveNotGenerated {
-                request: request.to_string(),
-                function: first.function.clone(),
-            });
+                .or_else(|| late_refusals.get(&outcome.declaration));
+            if let Some(refusal) = refusal {
+                return Err(ConvertErrorFromCpp::CallbackDirectiveRefused {
+                    request: request.to_string(),
+                    function: outcome.function.clone(),
+                    reason: Box::new(refusal.clone()),
+                });
+            }
+            if !generated.contains(&outcome.declaration) {
+                return Err(ConvertErrorFromCpp::CallbackDirectiveNotGenerated {
+                    request: request.to_string(),
+                    function: outcome.function.clone(),
+                });
+            }
         }
     }
     Ok(())
