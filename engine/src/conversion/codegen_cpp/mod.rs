@@ -2302,7 +2302,7 @@ impl<'a> CppCodeGenerator<'a> {
                 }
                 None => format!("return {call_itself}"),
             };
-        };
+        }
         if !underlying_function_call.is_empty() {
             underlying_function_call = format!("{underlying_function_call};");
         }

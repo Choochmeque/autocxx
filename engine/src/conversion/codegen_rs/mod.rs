@@ -2224,7 +2224,7 @@ impl<'a> RsCodeGenerator<'a> {
                     }
                 }
             });
-        };
+        }
 
         // Once for each superclass, in future...
         let as_id = make_ident(generated_names::subclass_as(super_name, ""));
@@ -4524,7 +4524,7 @@ impl<'a> RsCodeGenerator<'a> {
             // We had to rename the type to keep the bridge mod's flat
             // namespace unambiguous, so tell cxx what it's really called.
             cxx_name = Some(rust_id.to_string());
-        };
+        }
         if cxx_name_override.is_some() {
             cxx_name = cxx_name_override;
         }

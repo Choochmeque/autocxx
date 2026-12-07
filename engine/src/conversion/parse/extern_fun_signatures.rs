@@ -158,7 +158,7 @@ fn add_type_to_deps(
                 file,
             ))
         }
-    };
+    }
     Ok(())
 }
 

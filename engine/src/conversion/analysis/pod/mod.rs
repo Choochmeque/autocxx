@@ -453,7 +453,7 @@ fn get_struct_field_types(
                 }
                 facts.errors.push(e);
             }
-        };
+        }
     }
     facts
 }

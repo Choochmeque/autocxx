@@ -1168,7 +1168,7 @@ impl CppBuildable for IncludeCppEngine {
                     files.push(cpp_file_pair.clone());
                 }
             }
-        };
+        }
         Ok(GeneratedCpp(files))
     }
 }

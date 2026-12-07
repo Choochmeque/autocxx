@@ -4517,7 +4517,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 _ => {}
             }
-        };
+        }
 
         // The name we use within the cxx::bridge mod may be different
         // from both the C++ name and the Rust name, because it's a flat
