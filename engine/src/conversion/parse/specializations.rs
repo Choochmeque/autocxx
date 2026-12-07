@@ -578,11 +578,11 @@ fn completable(written: &Type, arguments: &Type, names: ReportedCppName) -> bool
     let Type::Path(written) = written else {
         return false;
     };
-    if !written
+    if written
         .path
         .segments
         .first()
-        .is_some_and(|segment| segment.ident == "root")
+        .is_none_or(|segment| segment.ident != "root")
     {
         return false;
     }

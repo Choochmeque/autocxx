@@ -528,10 +528,10 @@ fn is_zero_filling_default_impl(item: &Item) -> bool {
     if imp.modifiers.polarity.is_some() {
         return false;
     }
-    if !trait_path
+    if trait_path
         .segments
         .last()
-        .is_some_and(|seg| seg.ident == "Default")
+        .is_none_or(|seg| seg.ident != "Default")
     {
         return false;
     }
