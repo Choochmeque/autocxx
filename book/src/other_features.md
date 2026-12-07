@@ -5,11 +5,72 @@ implement the Observer pattern, they're documented under [calls from C++ to Rust
 
 ## Preprocessor symbols
 
-`#define` and other preprocessor symbols will appear as constants.
-At present there is no way to do compile-time disablement of code
-(equivalent of `#ifdef`)[^ifdef].
+A `#define` whose value is a number, a character or a string appears as a Rust
+constant. Name it in a `generate!` directive like anything else:
 
-[^ifdef]: [This feature](https://github.com/google/autocxx/issues/57) should add ifdef support.
+```cpp
+#define MAX_USERS 64
+#define TIMEOUT -1
+#define MASK (1 << 3)
+#define NEXT (MAX_USERS + 1)
+#define RATIO 1.5
+#define VERSION "2.1"
+```
+
+```rust,ignore
+assert_eq!(ffi::MAX_USERS, 64);      // u32
+assert_eq!(ffi::TIMEOUT, -1);        // i32
+assert_eq!(ffi::MASK, 8);            // the expression's value
+assert_eq!(ffi::NEXT, 65);
+assert_eq!(ffi::RATIO, 1.5);         // f64
+assert_eq!(ffi::VERSION, b"2.1\0");  // &[u8; 4], with its terminating NUL
+```
+
+* An integer's type comes from its value: `u32` where it fits and is not
+  negative, `i32` where it is negative and a 64-bit integer where it needs the
+  width. A suffix such as `u` or `LL` is not looked at, and a value above the
+  largest signed 64-bit integer does not survive: `0xffffffffffffffffULL`
+  arrives as `-1`. Bind a `constexpr` variable for such a value. A character
+  is a `u8`.
+* A string is a byte array with a terminating NUL added, so it converts with
+  [`CStr::from_bytes_with_nul`](https://doc.rust-lang.org/std/ffi/struct.CStr.html#method.from_bytes_with_nul)
+  unless it holds a NUL of its own. A wide string (`L"..."`, `u"..."`) arrives
+  as UTF-8 bytes, not as C++ stores it.
+* A macro may use macros defined before it, as `NEXT` does. One whose value
+  the parser cannot work out does not appear: a macro taking arguments
+  (`#define SQUARE(x) ((x) * (x))`), one with a cast in it
+  (`#define FLAG ((unsigned char)7)`), `true` and `false`, one naming a
+  function, a variable or a type, and one with no value. Give C++ a
+  `constexpr` variable or an inline function of that value and bind that.
+
+### `#ifdef`
+
+Your headers are read with the macros you pass, so code inside `#ifdef FOO` is
+bound when `FOO` is defined and absent when it is not. `autocxx` is told about
+the build twice, once for reading the headers and once for compiling the
+generated C++: give both the same definition.
+
+There is no Rust `#[cfg]` made from a C++ macro[^ifdef]. Where Rust code must
+follow one, decide it once in `build.rs` and tell all three:
+
+```rust,ignore
+let with_foo = std::env::var_os("CARGO_FEATURE_FOO").is_some();
+let clang_args: &[&str] = if with_foo { &["-DFOO"] } else { &[] };
+let mut build = autocxx_build::Builder::new("src/main.rs", &[&include_path])
+    .extra_clang_args(clang_args)    // reading the headers
+    .build()?;
+if with_foo {
+    build.define("FOO", None);       // compiling the generated C++
+}
+build.compile("my-bindings");
+```
+
+A Cargo feature already is a `cfg`, so Rust code which uses what `FOO` enables
+is written under `#[cfg(feature = "foo")]`. For a definition which is not a
+feature, print `cargo:rustc-cfg=foo` from `build.rs`, with
+`cargo:rustc-check-cfg=cfg(foo)` beside it.
+
+[^ifdef]: [google/autocxx#57](https://github.com/google/autocxx/issues/57) proposes it.
 
 ## Variables and constants
 
