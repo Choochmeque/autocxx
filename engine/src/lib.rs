@@ -531,11 +531,12 @@ impl IncludeCppEngine {
         &self.config
     }
 
-    /// The configuration, to change before [`Self::generate`] runs.
+    /// The configuration, to change before bindings are generated.
     ///
     /// # Panics
     ///
-    /// Panics once [`Self::generate`] has been called.
+    /// Panics unless the engine is still waiting to generate: after a
+    /// successful [`Self::generate`], or for a `parse_only` configuration.
     pub fn config_mut(&mut self) -> &mut IncludeCppConfig {
         assert!(
             matches!(self.state, State::NotGenerated),
@@ -861,7 +862,9 @@ impl IncludeCppEngine {
     ///
     /// # Panics
     ///
-    /// Panics if [`Self::generate`] has not been called.
+    /// Panics while the engine is still waiting to generate: before a
+    /// successful [`Self::generate`], or after a failed one. A `parse_only`
+    /// configuration has no bindings and does not panic.
     #[must_use]
     pub fn get_rs_output(&self) -> RsOutput<'_> {
         RsOutput {
@@ -909,7 +912,8 @@ impl IncludeCppEngine {
     ///
     /// # Panics
     ///
-    /// Panics if called a second time.
+    /// Panics if an earlier call generated bindings successfully. For a
+    /// `parse_only` configuration every call does nothing and returns `Ok`.
     pub fn generate(
         &mut self,
         inc_dirs: Vec<PathBuf>,
@@ -1243,8 +1247,8 @@ pub fn make_clang_args<'a>(
 ///
 /// # Panics
 ///
-/// Panics if `listing_path` is not valid UTF-8, if clang cannot be run or if
-/// it fails to preprocess the file.
+/// Panics if `listing_path` or an include directory is not valid UTF-8, if
+/// clang cannot be run or if it fails to preprocess the file.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,

@@ -362,8 +362,9 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
     ///
     /// Returns a [`BuilderError`] when the Rust file cannot be parsed or holds
     /// no `include_cpp!` block, when generating the bindings fails, when the
-    /// generated files cannot be written or two blocks would write the same ones,
-    /// or when the linked cxx and cxx-gen name their symbols differently.
+    /// output directories or generated files cannot be written, when two
+    /// blocks would write the same files or when the linked cxx and cxx-gen
+    /// name their symbols differently.
     pub fn build(self) -> Result<BuilderBuild, BuilderError> {
         self.build_listing_files().map(|r| r.0)
     }
