@@ -529,6 +529,10 @@ impl IncludeCppEngine {
     }
 
     /// The configuration, to change before [`Self::generate`] runs.
+    ///
+    /// # Panics
+    ///
+    /// Panics once [`Self::generate`] has been called.
     pub fn config_mut(&mut self) -> &mut IncludeCppConfig {
         assert!(
             matches!(self.state, State::NotGenerated),
@@ -850,6 +854,10 @@ impl IncludeCppEngine {
     }
 
     /// Generate the Rust bindings. Call `generate` first.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`Self::generate`] has not been called.
     pub fn get_rs_output(&self) -> RsOutput<'_> {
         RsOutput {
             config: &self.config,
@@ -892,6 +900,10 @@ impl IncludeCppEngine {
     /// Returns an [`Error`](enum@Error) when bindgen cannot parse the headers or its output,
     /// when the headers or directives ask for something autocxx refuses, or when
     /// a probe compilation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called a second time.
     pub fn generate(
         &mut self,
         inc_dirs: Vec<PathBuf>,
@@ -1193,6 +1205,11 @@ impl CppBuildable for IncludeCppEngine {
 
 /// Get clang args as if we were operating clang the same way as we operate
 /// bindgen.
+///
+/// # Panics
+///
+/// The returned iterator panics on an include directory whose path is not
+/// valid UTF-8.
 pub fn make_clang_args<'a>(
     incs: &'a [PathBuf],
     extra_args: &'a [&str],
@@ -1216,6 +1233,11 @@ pub fn make_clang_args<'a>(
 /// # Errors
 ///
 /// Returns the I/O error from creating or writing `preprocess_path`.
+///
+/// # Panics
+///
+/// Panics if `listing_path` is not valid UTF-8, if clang cannot be run or if
+/// it fails to preprocess the file.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,

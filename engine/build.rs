@@ -232,6 +232,11 @@ fn vendor_bindgen(manifest: &Path, out: &Path, target: &str) {
 /// behind, so preferring it would mean that everyone who had once prepared a
 /// release silently kept building that copy, and a submodule bumped to a new
 /// tag would compile as if nothing had changed.
+///
+/// # Panics
+///
+/// Panics if neither the submodule nor the vendored copy holds bindgen's
+/// sources.
 pub fn bindgen_sources(manifest: &Path) -> PathBuf {
     let submodule = manifest.join(SUBMODULE_LIB);
     if submodule.join("lib.rs").is_file() {
@@ -341,6 +346,10 @@ fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) {
 }
 
 /// The patch files, in the order their names put them in.
+///
+/// # Panics
+///
+/// Panics if the directory or one of its entries cannot be read.
 pub fn patch_series(dir: &Path) -> Vec<PathBuf> {
     let mut patches: Vec<_> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))

@@ -1085,6 +1085,12 @@ impl IncludeCppConfig {
     }
 
     /// Everything `exception!` registers, in the order written.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a request [`ExceptionRequest::new`] refuses. Parsing the
+    /// `exception!` directive refuses those, so a parsed configuration holds
+    /// none.
     pub fn exception_requests(&self) -> impl Iterator<Item = ExceptionRequest<'_>> {
         self.exception_classes.0.iter().map(|request| {
             ExceptionRequest::new(request).expect("exception! refuses what it cannot register")

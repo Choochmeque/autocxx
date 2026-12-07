@@ -411,6 +411,10 @@ pub enum RsFindMode {
 ///
 /// Returns [`TestError::CppBuild`] or [`TestError::RsBuild`] when the C++ or
 /// the Rust fails to build.
+///
+/// # Panics
+///
+/// Panics if the target directory cannot be created inside `folder`.
 pub fn build_from_folder(
     folder: &Path,
     main_rs_file: &Path,
@@ -936,6 +940,10 @@ fn write_to_file(tdir: &TempDir, filename: &str, content: &str) -> PathBuf {
 }
 
 /// A positive test, we expect to pass.
+///
+/// # Panics
+///
+/// Panics if the test fails.
 #[track_caller]
 pub fn run_test(
     cxx_code: &str,
@@ -1000,6 +1008,10 @@ pub trait BuilderModifierFns {
 pub type BuilderModifier = Box<dyn BuilderModifierFns>;
 
 /// A positive test, we expect to pass.
+///
+/// # Panics
+///
+/// Panics if the test fails.
 #[allow(clippy::too_many_arguments)] // least typing for each test
 pub fn run_test_ex(
     cxx_code: &str,
@@ -1334,6 +1346,10 @@ impl BuilderContext for TestBuilderContext {
 ///
 /// Returns a [`TestError`] naming the step which failed: generating the
 /// bindings, building the C++ or the Rust, or a check of the generated code.
+///
+/// # Panics
+///
+/// Panics if the temporary directory or the files in it cannot be created.
 pub fn do_run_test_manual(
     cxx_code: &str,
     header_code: &str,

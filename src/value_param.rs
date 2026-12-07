@@ -384,6 +384,10 @@ impl<T, VP: ValueParam<T>> ValueParamHandler<T, VP> {
     ///
     /// Per the unsafety contract of [`populate`], [`populate`] has been called exactly once
     /// prior to this call.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`populate`] has not been called.
     pub fn get_ptr(self: Pin<&mut Self>) -> *mut T {
         // Structural pinning, as documented in [`std::pin`]. `map_unchecked_mut` doesn't play
         // nicely with `unwrap`, so we have to do it manually.

@@ -48,6 +48,11 @@ impl RsOutput<'_> {
 ///
 /// Fails where two blocks would claim one entry with different bindings; see
 /// [`MultiBindings::insert`].
+///
+/// # Panics
+///
+/// Does not panic in practice: the archive maps integers to strings, which
+/// JSON always encodes.
 pub fn generate_rs_archive<'a>(
     rs_outputs: impl Iterator<Item = RsOutput<'a>>,
 ) -> Result<String, ConflictingBindingsErr> {

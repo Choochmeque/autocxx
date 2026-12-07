@@ -27,6 +27,10 @@ impl RustPath {
     }
 
     /// The last segment of the path.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the path is empty.
     pub fn get_final_ident(&self) -> &Ident {
         self.0.last().unwrap()
     }

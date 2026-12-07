@@ -68,6 +68,13 @@ impl FileLocationStrategy {
     ///
     /// Takes the whole [`IncludeCpp`] rather than its parts so that the name
     /// and the archive key cannot come from two different blocks.
+    ///
+    /// # Panics
+    ///
+    /// Panics on a [`Self::Custom`] location, which only a build script uses;
+    /// if the path of the generated file is not valid UTF-8; and, for a JSON
+    /// archive, if none of the listed archives opens, it is not an archive or
+    /// it holds no valid bindings for this block.
     pub fn make_include(&self, include_cpp: &IncludeCpp) -> TokenStream {
         let config = include_cpp.get_config();
         match self {
@@ -164,6 +171,11 @@ impl FileLocationStrategy {
 
     /// From a build script, inform cargo how to set environment variables
     /// to make them available to the procedural macro.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the path of the generated Rust directory is not valid UTF-8,
+    /// or if it is relative and the current directory cannot be read.
     pub fn set_cargo_env_vars_for_build(&self) {
         if let Self::Custom(_) = self {
             println!(

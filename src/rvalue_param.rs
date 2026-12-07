@@ -122,6 +122,10 @@ impl<T, RVP: RValueParam<T>> RValueParamHandler<T, RVP> {
     /// Per the unsafety contract of [`populate`], the object must not have moved
     /// since it was created, and [`populate`] has been called exactly once
     /// prior to this call.
+    ///
+    /// # Panics
+    ///
+    /// Panics if [`populate`] has not been called.
     pub fn get_ptr(self: Pin<&mut Self>) -> *mut T {
         // Structural pinning, as documented in [`std::pin`]. `map_unchecked_mut` doesn't play
         // nicely with `unwrap`, so we have to do it manually.
