@@ -82578,6 +82578,7 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
             cxx::let_cxx_string!(s = "four");
             assert_eq!(ffi::kn::string_through_template(&s), 4);
             assert_eq!(ffi::kn::string_with_defaults(&s), 4);
+            assert_eq!(ffi::kn::view_through_template("three"), 5);
         },
         quote! {
             generate_ns!("kn")
@@ -82585,7 +82586,6 @@ fn test_instantiation_known_types_spelled_canonically_open_no_second_route() {
         },
         make_cpp17_adder(),
         Some(make_checks(vec![
-            make_error_finder("view_through_template"),
             make_string_finder(vec![
                 "(v : & CxxVector < c_int >)".to_string(),
                 "() -> UniquePtr < Item >".to_string(),
@@ -89241,4 +89241,747 @@ fn test_imported_instantiation_name_equal_to_a_generated_name() {
         }
     };
     do_run_test_manual("", hdr, rs, None, Some(Box::new(NoBridgeSymbolTwice))).unwrap();
+}
+
+/// A class whose destructor is private, returned or passed by value: the
+/// functions are left out with a note naming the class, and the class stays
+/// usable through a pointer.
+#[test]
+fn test_value_of_class_with_private_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        class Sealed {
+        public:
+            static Sealed make() { return Sealed(); }
+            uint32_t get() const { return v; }
+            friend Sealed make_sealed();
+            friend uint32_t take_sealed(Sealed s);
+            friend class Producer;
+            friend const Sealed* get_sealed();
+        private:
+            ~Sealed() {}
+            uint32_t v = 7;
+        };
+        inline Sealed make_sealed() { return Sealed(); }
+        inline uint32_t take_sealed(Sealed s) { return s.get(); }
+        inline const Sealed* get_sealed() { static const Sealed* s = new Sealed(Sealed::make()); return s; }
+        class Producer {
+        public:
+            virtual ~Producer() {}
+            virtual Sealed produce() const { return Sealed(); }
+            virtual uint32_t count() const { return 1; }
+        };
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: a static which is never destroyed.
+            let s = unsafe { &*ffi::get_sealed() };
+            assert_eq!(s.get(), 7);
+            let p = ffi::Producer::new().within_unique_ptr();
+            assert_eq!(p.count(), 1);
+        },
+        directives_from_lists(&["Sealed", "get_sealed", "Producer"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "This function returns Sealed by value. The destructor of Sealed is private, protected or deleted"
+                .to_string(),
+        ])])),
+        None,
+    );
+    for (function, expected) in [
+        (
+            "make_sealed",
+            "This function returns Sealed by value. The destructor of Sealed is private, protected or deleted",
+        ),
+        (
+            "take_sealed",
+            "This function takes Sealed by value. The destructor of Sealed is private, protected or deleted",
+        ),
+    ] {
+        run_test_expect_fail_with_error("", hdr, quote! {}, &[function], &[], expected);
+    }
+}
+
+/// A Rust subclass's override of a virtual taking by value a class whose
+/// destructor is private is not generated: a pure virtual one refuses the
+/// subclass with the reason, and a non-pure one is left to the superclass.
+#[test]
+fn test_subclass_of_virtual_taking_class_with_private_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Taker;
+        class Sealed {
+        public:
+            Sealed() {}
+        private:
+            // Where the callee destroys its by-value parameters, as with
+            // MSVC, Taker::consume needs the destructor to be defined at all.
+            friend struct Taker;
+            ~Sealed() {}
+        };
+        struct Consumer {
+            Consumer() {}
+            virtual ~Consumer() {}
+            virtual void consume(Sealed) = 0;
+        };
+        struct Taker {
+            Taker() {}
+            virtual ~Taker() {}
+            virtual void consume(Sealed) {}
+            virtual uint32_t plain() const { return 2; }
+            uint32_t call_plain() const { return plain(); }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! {
+            generate!("Sealed")
+            subclass!("Consumer", RustConsumer)
+        },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Consumer_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustConsumer {}
+            impl Consumer_methods for RustConsumer {}
+        }),
+        &[
+            "The 'subclass' directive for 'RustConsumer' cannot be obeyed",
+            "declares the pure virtual method consume",
+            "This function takes Sealed by value",
+        ],
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = RustTaker::new_rust_owned(RustTaker { cpp_peer: Default::default() });
+            assert_eq!(o.borrow().as_ref().call_plain(), 20);
+        },
+        quote! {
+            generate!("Sealed")
+            subclass!("Taker", RustTaker)
+        },
+        None,
+        Some(make_checks(vec![make_string_absence_finder(vec![
+            "fn consume (& mut self".to_string(),
+            "fn consume_super (& mut self".to_string(),
+        ])])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Taker_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustTaker {}
+            impl Taker_methods for RustTaker {
+                fn plain(&self) -> u32 {
+                    20
+                }
+            }
+        }),
+    );
+}
+
+/// A pair, a standard container or a map holding by value a class whose
+/// destructor is deleted cannot be returned by value: each such function is
+/// left out with a note naming what it holds. A pair of references to one
+/// and a pair taken by `const` reference still bind.
+#[test]
+fn test_value_holding_class_with_deleted_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <map>
+        #include <set>
+        #include <utility>
+        struct Gone {
+            Gone() {}
+            ~Gone() = delete;
+            bool operator<(const Gone&) const { return false; }
+            uint32_t v = 3;
+        };
+        std::pair<Gone, int> make_pair();
+        std::set<Gone> make_set();
+        std::map<int, Gone> make_map();
+        std::pair<std::pair<Gone, int>, int> make_nested();
+        inline const std::pair<Gone, int>* none() { return nullptr; }
+        inline uint32_t first_of(const std::pair<Gone&, int>& p) { return p.first.v; }
+        inline Gone& the_gone() { static Gone* g = new Gone(); return *g; }
+        inline std::pair<Gone&, int> refs() { return {the_gone(), 1}; }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert!(ffi::none().is_null());
+            assert_eq!(ffi::first_of(&ffi::refs()), 3);
+        },
+        &["Gone", "none", "first_of", "refs"],
+        &[],
+    );
+    for (function, held) in [
+        ("make_pair", "std::pair<Gone, int>"),
+        ("make_set", "std::set<Gone"),
+        ("make_map", "std::map<int, Gone"),
+        ("make_nested", "std::pair<std::pair<Gone, int>, int>"),
+    ] {
+        run_test_expect_fail_with_errors(
+            "",
+            hdr,
+            quote! {},
+            &["Gone", function],
+            &[],
+            &[
+                &format!("This function returns {held}"),
+                "It holds Gone, which C++ gives no destructor anyone may call",
+            ],
+        );
+    }
+}
+
+/// A class whose destructor is deleted, returned by value from a static
+/// member function declared only.
+#[test]
+fn test_value_return_of_class_with_deleted_destructor() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct Immortal {
+            Immortal() {}
+            ~Immortal() = delete;
+            static Immortal make();
+            uint32_t get() const { return 3; }
+        };
+        inline const Immortal* get_immortal() { static const Immortal* i = new Immortal(); return i; }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            // SAFETY: a static which is never destroyed.
+            let i = unsafe { &*ffi::get_immortal() };
+            assert_eq!(i.get(), 3);
+        },
+        directives_from_lists(&["Immortal", "get_immortal"], &[], None),
+        None,
+        Some(make_checks(vec![make_string_finder(vec![
+            "This function returns Immortal by value.".to_string(),
+        ])])),
+        None,
+    );
+}
+
+/// `std::function<int(int)>` and `std::function<int32_t(int32_t)>` are one
+/// type where `int32_t` is `int`, as on every platform tested: one function
+/// value type, which a typedef of either spelling names and a `concrete!`
+/// directive of either spelling names.
+#[test]
+fn test_function_value_one_type_for_one_canonical_signature() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace one {
+        inline std::function<int(int)> make_int() { return [](int x) { return x + 1; }; }
+        inline std::function<int32_t(int32_t)> make_i32() { return [](int32_t x) { return x + 2; }; }
+        inline int32_t apply_i32(const std::function<int32_t(int32_t)>& f, int32_t v) { return f(v); }
+        inline int apply_int(std::function<int(int)> f, int v) { return f(v); }
+        }
+    "};
+    let rs = quote! {
+        let a = ffi::one::make_int();
+        let b = ffi::one::make_i32();
+        let _: [&cxx::UniquePtr<_>; 2] = [&a, &b];
+        assert_eq!(ffi::one::apply_i32_fn(&a, 1), 2);
+        assert_eq!(ffi::one::apply_int_fn(&b, autocxx::c_int(1)).unwrap(), autocxx::c_int(3));
+        assert_eq!(ffi::one::apply_i32(|v| v * 2, 4), 8);
+        assert_eq!(ffi::one::apply_int(|v| autocxx::c_int(v.0 * 3), autocxx::c_int(4)), autocxx::c_int(12));
+    };
+    run_test(
+        "",
+        hdr,
+        rs.clone(),
+        &[
+            "one::make_int",
+            "one::make_i32",
+            "one::apply_i32",
+            "one::apply_int",
+        ],
+        &[],
+    );
+    let typedef_hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace one {
+        using Callback = std::function<int32_t(int32_t)>;
+        inline int32_t apply_callback(const Callback& f, int32_t v) { return f(v); }
+        inline std::function<int(int)> make_int() { return [](int x) { return x + 1; }; }
+        }
+    "};
+    run_test(
+        "",
+        typedef_hdr,
+        quote! {
+            let a: cxx::UniquePtr<ffi::one::Callback> = ffi::one::make_int();
+            assert_eq!(ffi::one::apply_callback(&a, 1), 2);
+        },
+        &["one::apply_callback", "one::make_int"],
+        &[],
+    );
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let a: cxx::UniquePtr<ffi::Increment> = ffi::one::make_int();
+            let b: cxx::UniquePtr<ffi::Increment> = ffi::one::make_i32();
+            let one = autocxx::c_int(1);
+            assert_eq!(a.call(one).unwrap().0 + b.call(one).unwrap().0, 5);
+        },
+        quote! {
+            concrete!("std::function<int(int)>", Increment)
+            generate!("one::make_int")
+            generate!("one::make_i32")
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// A variable of reference type is refused with a message spelling the
+/// reference as C++ does.
+#[test]
+fn test_reference_variable_refusal_names_the_cpp_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        namespace refs {
+        struct Thing { uint32_t v; };
+        extern Thing& thing_ref;
+        extern const Thing& const_thing_ref;
+        extern int& int_ref;
+        extern const std::string& name_ref;
+        }
+    "};
+    for (variable, spelling) in [
+        ("thing_ref", "refs::Thing&"),
+        ("const_thing_ref", "const refs::Thing&"),
+        ("int_ref", "int&"),
+        ("name_ref", "const std::string&"),
+    ] {
+        run_test_expect_fail_with_error(
+            "",
+            hdr,
+            quote! {},
+            &["refs::Thing", &format!("refs::{variable}")],
+            &[],
+            &format!("The C++ variable {variable} is a reference, {spelling}, and autocxx binds no variable of reference type"),
+        );
+    }
+}
+
+/// A Rust subclass is offered no override of a virtual taking or returning a
+/// `std::function`, and no `_super` helper for one: the superclass's own
+/// implementation stays, callable from Rust, and the other virtuals are
+/// overridable.
+#[test]
+fn test_subclass_beside_virtuals_taking_std_function_builds() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        class Obs {
+        public:
+            Obs() {}
+            virtual ~Obs() {}
+            virtual void on_value(std::function<void(int32_t)> cb) { cb(7); }
+            virtual void on_cref(const std::function<void(int32_t)>& cb) { cb(1); }
+            virtual std::function<int32_t(int32_t)> make() const { return [](int32_t x) { return x; }; }
+            virtual uint32_t plain() const { return 2; }
+            uint32_t call_plain() const { return plain(); }
+        };
+        class Seen {
+        public:
+            static int32_t& last() { static int32_t v = 0; return v; }
+        };
+        inline void drive(Obs& o) { o.on_value([](int32_t v) { Seen::last() = v; }); }
+        inline int32_t last_seen() { return Seen::last(); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = MySub::new_rust_owned(MySub { cpp_peer: Default::default() });
+            ffi::drive(o.borrow_mut().pin_mut());
+            assert_eq!(ffi::last_seen(), 7);
+            assert_eq!(o.borrow().as_ref().call_plain(), 20);
+            o.borrow_mut().pin_mut().on_cref(|v| assert_eq!(v, 1));
+            assert_eq!(o.borrow().as_ref().make().call(5).unwrap(), 5);
+        },
+        quote! {
+            subclass!("Obs", MySub)
+            generate!("drive")
+            generate!("last_seen")
+        },
+        None,
+        Some(make_checks(vec![
+            make_string_finder(vec!["plain_super".to_string()]),
+            make_string_absence_finder(vec![
+                "on_value_super".to_string(),
+                "on_cref_super".to_string(),
+                "make_super".to_string(),
+            ]),
+        ])),
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Obs_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl Obs_methods for MySub {
+                fn plain(&self) -> u32 {
+                    20
+                }
+            }
+        }),
+    );
+}
+
+/// A pure virtual method taking a `std::function` cannot be overridden from
+/// Rust, so the `subclass!` directive is refused with the reason.
+#[test]
+fn test_subclass_of_a_pure_virtual_taking_std_function_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        class PureObs {
+        public:
+            PureObs() {}
+            virtual ~PureObs() {}
+            virtual void on_value(std::function<void(int32_t)> cb) = 0;
+            virtual uint32_t plain() const { return 2; }
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { subclass!("PureObs", MySub) },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::PureObs_methods;
+            #[autocxx::subclass::subclass]
+            pub struct MySub {}
+            impl PureObs_methods for MySub {}
+        }),
+        &[
+            "The 'subclass' directive for 'MySub' cannot be obeyed",
+            "declares the pure virtual method on_value",
+            "a Rust subclass cannot override a method which does",
+        ],
+    );
+}
+
+/// Default arguments C++ gives only on a later redeclaration count as C++
+/// counts them: a free function declared again with one, a method and a
+/// constructor whose out-of-line definitions give one. Each overload whose
+/// call by name they make ambiguous is left out with a note, and the rest
+/// bind. A sibling whose address clang refuses to take has the free function
+/// and the method called by name.
+fn default_arguments_on_redeclarations(forced: bool) {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #if defined(__clang__)
+        #define SIZED __attribute__((pass_object_size(0)))
+        #else
+        #define SIZED
+        #endif
+        std::string pick(uint32_t a);
+        std::string pick(uint32_t a, uint32_t b);
+        std::string pick(uint32_t a, uint32_t b = 5);
+        inline std::string pick(uint32_t a) { return \"one:\" + std::to_string(a); }
+        inline std::string pick(uint32_t a, uint32_t b) { return \"two:\" + std::to_string(a + b); }
+        inline std::string pick(const char* const d SIZED) { return std::string(\"three:\") + d; }
+        class Slot {
+        public:
+            Slot(uint32_t a);
+            Slot(uint32_t a, uint32_t b);
+            std::string get(uint32_t a) const;
+            std::string get(uint32_t a, uint32_t b) const;
+            std::string get(const char* const d SIZED) const { return std::string(\"three:\") + d; }
+            uint32_t which() const { return which_; }
+        private:
+            uint32_t which_;
+        };
+        inline Slot::Slot(uint32_t a) : which_(a + 1) {}
+        inline Slot::Slot(uint32_t a, uint32_t b = 7) : which_(a + b + 100) {}
+        inline std::string Slot::get(uint32_t a) const { return \"one:\" + std::to_string(a); }
+        inline std::string Slot::get(uint32_t a, uint32_t b = 9) const { return \"two:\" + std::to_string(a + b); }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::pick1(1, 2).to_str().unwrap(), "two:3");
+            let slot = ffi::Slot::new1(1, 2).within_unique_ptr();
+            assert_eq!(slot.which(), 103);
+            assert_eq!(slot.get1(1, 2).to_str().unwrap(), "two:3");
+        },
+        directives_from_lists(&["pick", "Slot"], &[], None),
+        forced.then(|| Box::new(ForceWrapperGeneration) as BuilderModifier),
+        Some(make_string_finder(vec![
+            default_argument_tie("pick1", 1),
+            default_argument_tie("get1", 1),
+            default_argument_constructor_stub("new", "new1"),
+        ])),
+        None,
+    );
+}
+
+#[test]
+fn test_default_arguments_on_redeclarations() {
+    default_arguments_on_redeclarations(false);
+}
+
+/// The same with every call wrapped, where a call the default arguments made
+/// ambiguous would not compile.
+#[test]
+fn test_default_arguments_on_redeclarations_forced() {
+    default_arguments_on_redeclarations(true);
+}
+
+/// `std::basic_string_view<char>` spelled out, with or without its default
+/// traits, is `std::string_view`: taken by value or by `const` reference it
+/// is passed Rust bytes, and returned it is refused as a `std::string_view`
+/// is.
+#[test]
+fn test_basic_string_view_char_is_string_view() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <string>
+        #include <string_view>
+        namespace sv {
+        inline uint32_t by_value(std::basic_string_view<char> s) {
+            return static_cast<uint32_t>(s.size());
+        }
+        inline uint32_t by_reference(const std::basic_string_view<char>& s) {
+            return static_cast<uint32_t>(s.size()) + 100;
+        }
+        inline uint32_t with_traits(std::basic_string_view<char, std::char_traits<char>> s) {
+            return static_cast<uint32_t>(s.size()) + 1000;
+        }
+        inline std::basic_string_view<char> returned() { return \"x\"; }
+        }
+    "};
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::sv::by_value("abc"), 3);
+            assert_eq!(ffi::sv::by_reference(b"ab".as_slice()), 102);
+            assert_eq!(ffi::sv::with_traits(String::from("a")), 1001);
+        },
+        quote! {
+            generate!("sv::by_value")
+            generate!("sv::by_reference")
+            generate!("sv::with_traits")
+        },
+        make_cpp17_adder(),
+        None,
+        None,
+    );
+    run_test_expect_fail_with_error_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { generate!("sv::returned") },
+        "A std::string_view would have to be handed to Rust here",
+    );
+}
+
+/// A pair of references is named for its references, so that the pair of
+/// the types referred to keeps the name its spelling gives it, whichever of
+/// the two is met first.
+#[test]
+fn test_reference_pair_names_differ_from_value_pair_names() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <utility>
+        namespace pr {
+        struct A { uint32_t a; };
+        struct B { uint32_t b; };
+        struct Holder {
+            Holder() : x{1}, y{2} {}
+            A x;
+            B y;
+            std::pair<A&, B&> refs() { return {x, y}; }
+            std::pair<A, B> values() const { return {x, y}; }
+        };
+        inline uint32_t sum_refs(const std::pair<A&, B&>& p) { return p.first.a + p.second.b; }
+        inline uint32_t sum_values(const std::pair<A, B>& p) { return p.first.a + p.second.b; }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let mut holder = ffi::pr::Holder::new().within_unique_ptr();
+            let refs: cxx::UniquePtr<ffi::std_pair_pr_A_ref_pr_B_ref_AutocxxConcreteRef> =
+                holder.pin_mut().refs();
+            assert_eq!(ffi::pr::sum_refs(&refs), 3);
+            let values: cxx::UniquePtr<ffi::std_pair_pr_A_pr_B_AutocxxConcrete> = holder.values();
+            assert_eq!(ffi::pr::sum_values(&values), 3);
+        },
+        &[
+            "pr::A",
+            "pr::B",
+            "pr::Holder",
+            "pr::sum_refs",
+            "pr::sum_values",
+        ],
+        &[],
+    );
+}
+
+/// A class which inherits a pure virtual taking a `std::function`
+/// unimplemented cannot be subclassed from Rust: the `subclass!` directive is
+/// refused with the reason, as for one the superclass declares itself.
+/// Among inherited overloads the one left unimplemented is named. A class
+/// whose intermediate base implements the virtual is subclassed as usual.
+#[test]
+fn test_subclass_of_a_class_inheriting_a_pure_virtual_taking_std_function() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        struct Base {
+            virtual ~Base() {}
+            virtual void receive(std::function<void(int)>) = 0;
+        };
+        struct Derived : Base {
+            Derived() {}
+            ~Derived() override {}
+        };
+        struct Overloads {
+            virtual ~Overloads() {}
+            virtual void take(std::function<void(int)>) = 0;
+            virtual void take(int) = 0;
+        };
+        struct TakesInt : Overloads {
+            TakesInt() {}
+            void take(int) override {}
+        };
+        struct Mid : Base {
+            void receive(std::function<void(int)> f) override { f(1); }
+        };
+        struct Implemented : Mid {
+            Implemented() {}
+            virtual uint32_t plain() const { return 2; }
+            uint32_t call_plain() const { return plain(); }
+        };
+    "};
+    for (superclass, method) in [("Derived", "receive"), ("TakesInt", "take")] {
+        let subclass = quote::format_ident!("Rust{}", superclass);
+        let methods = quote::format_ident!("{}_methods", superclass);
+        run_test_expect_fail_with_errors_ex(
+            "",
+            hdr,
+            quote! {},
+            quote! { subclass!(#superclass, #subclass) },
+            Some(quote! {
+                use autocxx::subclass::CppSubclass;
+                use ffi::#methods;
+                #[autocxx::subclass::subclass]
+                pub struct #subclass {}
+                impl #methods for #subclass {}
+            }),
+            &[
+                &format!("The 'subclass' directive for 'Rust{superclass}' cannot be obeyed"),
+                &format!("the pure virtual method {method},"),
+                "This method takes or returns a std::function",
+            ],
+        );
+    }
+    run_test_ex(
+        "",
+        hdr,
+        quote! {
+            let o = RustImplemented::new_rust_owned(RustImplemented {
+                cpp_peer: Default::default(),
+            });
+            assert_eq!(o.borrow().as_ref().call_plain(), 20);
+        },
+        quote! { subclass!("Implemented", RustImplemented) },
+        None,
+        None,
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::Implemented_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustImplemented {}
+            impl Implemented_methods for RustImplemented {
+                fn plain(&self) -> u32 {
+                    20
+                }
+            }
+        }),
+    );
+}
+
+/// A class which inherits an ordinary pure virtual unimplemented cannot be
+/// subclassed from Rust either, which overrides only the virtuals the
+/// superclass declares: the directive is refused saying so.
+#[test]
+fn test_subclass_of_a_class_inheriting_a_pure_virtual_is_refused() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        struct PBase {
+            virtual ~PBase() {}
+            virtual uint32_t plain() = 0;
+        };
+        struct PDerived : PBase {
+            PDerived() {}
+            ~PDerived() override {}
+        };
+    "};
+    run_test_expect_fail_with_errors_ex(
+        "",
+        hdr,
+        quote! {},
+        quote! { subclass!("PDerived", RustP) },
+        Some(quote! {
+            use autocxx::subclass::CppSubclass;
+            use ffi::PDerived_methods;
+            #[autocxx::subclass::subclass]
+            pub struct RustP {}
+            impl PDerived_methods for RustP {}
+        }),
+        &[
+            "The 'subclass' directive for 'RustP' cannot be obeyed",
+            "the pure virtual method plain,",
+            "It is declared by PBase, a base of the superclass",
+        ],
+    );
+}
+
+/// An instantiation without a reference among its arguments keeps the name
+/// its spelling gives it, whether a pair of references whose name flattens
+/// alike is met before it or after it.
+#[test]
+fn test_value_pair_name_kept_beside_a_reference_pair_in_either_order() {
+    let refs = "inline std::pair<A&, A&> refs() { static A a; return {a, a}; }";
+    let values = "inline std::pair<A_ref, A_ref> values() { return {}; }";
+    for (first, second) in [(refs, values), (values, refs)] {
+        let hdr = format!(
+            "#include <cstdint>\n#include <utility>\nstruct A {{ uint32_t v; }};\nstruct A_ref {{ uint32_t v; }};\n{first}\n{second}\n"
+        );
+        run_test(
+            "",
+            &hdr,
+            quote! {
+                let _: cxx::UniquePtr<ffi::std_pair_A_ref_A_ref_AutocxxConcrete> = ffi::values();
+                let _: cxx::UniquePtr<ffi::std_pair_A_ref_A_ref_AutocxxConcreteRef> = ffi::refs();
+            },
+            &["A", "A_ref", "refs", "values"],
+            &[],
+        );
+    }
 }

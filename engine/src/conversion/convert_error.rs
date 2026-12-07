@@ -95,6 +95,10 @@ pub enum ConvertErrorFromCpp {
         function: String,
         class: String,
     },
+    #[error("It is declared by {0}, a base of the superclass, and autocxx generates a Rust subclass's overrides only for the virtual methods the superclass declares itself.")]
+    InheritedPureVirtual(String),
+    #[error("This method takes or returns a std::function, and a Rust subclass cannot override a method which does: a closure or a function value crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
+    OverrideWithFunctionType,
     #[error("Function {0} returns a reference, and a Rust subclass cannot override a method which does. The override is given the Rust object borrowed only for the duration of the call, so a reference into that object could not outlive the override which returned it.")]
     OverrideReturnsReference(String),
     #[error("Encountered type not yet supported by autocxx: {0}")]
@@ -131,6 +135,8 @@ pub enum ConvertErrorFromCpp {
     DataMemberOfNonAllowlistedType(String, QualifiedName),
     #[error("autocxx does not know what C++ calls the variable {}, and a variable of non-POD type is reached through a getter whose C++ has to name it. bindgen reports no C++ spelling for a variable, and the name it gave this one is not the one in the mangled symbol - which is so for a static data member of a class, whose name bindgen flattens into the enclosing namespace. A member of POD type is unaffected, being re-exported through bindgen's own declaration. Add a static member function which returns the object, and bind that.", .0.to_cpp_name())]
     StaticDataWithUnknownCppName(QualifiedName),
+    #[error("The C++ variable {0} is a reference, {1}, and autocxx binds no variable of reference type. Add a function returning the reference, and bind that.")]
+    ReferenceVariable(String, String),
     #[error("Encountered a variable of type {}, which is not one autocxx can hand back. A variable of non-POD type is reached through a getter returning an opaque holder which refers to it, and the holder's accessor has to name the type in the cxx::bridge - which only declares the types autocxx generates. bindgen records a variable's type as a bare name, so a name with template arguments arrives without them and an alias arrives as itself; neither is a type the bridge has declared. Name the type itself in a generate! directive and declare the variable with that type.", .0.to_cpp_name())]
     StaticDataOfUnholdableType(QualifiedName),
     #[error("The variable {} has non-POD type, so it is reached through a getter returning an opaque holder over a std::reference_wrapper - and this header already made autocxx generate that same specialization for something else, where it stands for a C++ type rather than for one of our holders. autocxx will not give one C++ type two meanings. Write the variable's type in a generate! directive and reach it another way.", .0.to_cpp_name())]
@@ -382,6 +388,14 @@ pub enum ConvertErrorFromCpp {
     PrivateMethod,
     #[error("This type's C++ destructor is inaccessible (private, protected or deleted), so Rust could never destroy one of these. autocxx therefore does not generate constructors, copy/move support or smart pointer support for it; you can still call its methods on a reference or pointer obtained from C++. See https://github.com/google/autocxx/issues/829.")]
     DestructorInaccessible,
+    #[error("This function {} {} by value. The destructor of {} is private, protected or deleted, and C++ destroys a value passed or returned in the code making the call, so it will not let the generated code make it. {} can still be reached through a reference or pointer obtained from C++.", if *.returned { "returns" } else { "takes" }, .ty, .ty, .ty)]
+    ValueOfUndestroyable { ty: String, returned: bool },
+    #[error("This function {} {} by value. It holds {}, which C++ gives no destructor anyone may call, and C++ destroys a value passed or returned in the code making the call, so it will not let the generated code make it. {} can still be reached through a reference or pointer obtained from C++.", if *.returned { "returns" } else { "takes" }, .ty, .part, .ty)]
+    ValueHoldingUndestroyable {
+        ty: String,
+        part: String,
+        returned: bool,
+    },
     #[error("autocxx does not know how to generate bindings to operator=")]
     AssignmentOperator,
     #[error("This function was marked =delete")]
