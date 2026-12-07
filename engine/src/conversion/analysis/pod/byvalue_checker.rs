@@ -216,6 +216,12 @@ impl ByValueChecker {
                         None => byvalue_checker.ingest_nonpod_type(name.clone()),
                     }
                 }
+                Api::Enum { name, .. } if name.name.is_in_anonymous_namespace() => {
+                    byvalue_checker.results.insert(
+                        name.name.clone(),
+                        StructDetails::new(anonymous_namespace_problem(&name.name)),
+                    );
+                }
                 Api::Enum { .. } | Api::ExternCppType { pod: true, .. } => {
                     byvalue_checker
                         .results
@@ -338,15 +344,18 @@ impl ByValueChecker {
     fn ingest_struct(&mut self, def: &ItemStruct, ns: &Namespace) {
         // For this struct, work out whether it _could_ be safe as a POD.
         let tyname = QualifiedName::new(ns, def.ident.clone().into());
+        let shown = tyname.to_cpp_name_for_diagnostics();
         // Settled before the fields are walked, because a bitfield is not among
         // them: a run of bitfields is one allocation unit, and the accessors
         // bindgen writes over it are what carry the member's own type. A POD
         // struct re-exports those accessors as they stand, and they read and
         // write the bits without any of what `volatile` asked for. The walk
         // below only ever replaces this with a problem of its own.
-        let mut field_safety_problem = if self.volatile_bitfields.contains(&tyname) {
+        let mut field_safety_problem = if tyname.is_in_anonymous_namespace() {
+            anonymous_namespace_problem(&tyname)
+        } else if self.volatile_bitfields.contains(&tyname) {
             PodState::UnsafeToBePod(format!(
-                "Type {tyname} could not be POD because it has a `volatile` bitfield. Rust \
+                "Type {shown} could not be POD because it has a `volatile` bitfield. Rust \
                  has no volatile type, only volatile reads and writes, so the accessors \
                  would read and write the bits as if the qualifier were not there. Add a \
                  C++ accessor which performs the volatile access, and bind that."
@@ -364,7 +373,7 @@ impl ByValueChecker {
             match self.results.get(ty_id) {
                 None if ty_id.get_final_item() == "__BindgenUnionField" => {
                     field_safety_problem = PodState::UnsafeToBePod(format!(
-                        "Type {tyname} could not be POD because it is a union"
+                        "Type {shown} could not be POD because it is a union"
                     ));
                     break;
                 }
@@ -398,7 +407,7 @@ impl ByValueChecker {
                         "__float128"
                     };
                     field_safety_problem = PodState::UnsafeToBePod(format!(
-                        "Type {tyname} could not be POD because it has a `{cpp}` member, \
+                        "Type {shown} could not be POD because it has a `{cpp}` member, \
                          which Rust has no type for - see the error for a `{cpp}` in a \
                          signature"
                     ));
@@ -412,7 +421,8 @@ impl ByValueChecker {
                         marker_field_reason(&tyname, dependency, &self.has_bases).unwrap_or_else(
                             || {
                                 format!(
-                                "Type {tyname} could not be POD because its dependent type {ty_id} isn't known"
+                                "Type {shown} could not be POD because its dependent type {} isn't known",
+                                ty_id.to_cpp_name_for_diagnostics()
                             )
                             },
                         ),
@@ -421,7 +431,10 @@ impl ByValueChecker {
                 }
                 Some(deets) => {
                     if let PodState::UnsafeToBePod(reason) = &deets.state {
-                        let new_reason = format!("Type {tyname} could not be POD because its dependent type {ty_id} isn't safe to be POD. Because: {reason}");
+                        let new_reason = format!(
+                            "Type {shown} could not be POD because its dependent type {} isn't safe to be POD. Because: {reason}",
+                            ty_id.to_cpp_name_for_diagnostics()
+                        );
                         field_safety_problem = PodState::UnsafeToBePod(new_reason);
                         break;
                     }
@@ -429,8 +442,7 @@ impl ByValueChecker {
             }
         }
         if Self::has_vtable(def) {
-            let reason =
-                format!("Type {tyname} could not be POD because it has virtual functions.");
+            let reason = format!("Type {shown} could not be POD because it has virtual functions.");
             field_safety_problem = PodState::UnsafeToBePod(reason);
         }
         if self.has_bases.contains(&tyname) && Self::bases_are_opaque_bytes(def) {
@@ -445,7 +457,7 @@ impl ByValueChecker {
             // member which happens to be spelled `__bindgen_bases` from being
             // read as one of those.
             let reason = format!(
-                "Type {tyname} could not be POD because the C++ compiler leaves its base \
+                "Type {shown} could not be POD because the C++ compiler leaves its base \
                  classes less room than fields of their own types would take up, so the bases \
                  have no Rust type."
             );
@@ -458,7 +470,7 @@ impl ByValueChecker {
             // something else. Nothing else here can see it - a virtual base
             // gets no field for `get_field_dependencies` to find.
             let reason = format!(
-                "Type {tyname} could not be POD because it inherits a base class virtually."
+                "Type {shown} could not be POD because it inherits a base class virtually."
             );
             field_safety_problem = PodState::UnsafeToBePod(reason);
         }
@@ -468,7 +480,10 @@ impl ByValueChecker {
     }
 
     fn ingest_nonpod_type(&mut self, tyname: QualifiedName) {
-        let new_reason = format!("Type {tyname} is a typedef to a complex type");
+        let new_reason = format!(
+            "Type {} is a typedef to a complex type",
+            tyname.to_cpp_name_for_diagnostics()
+        );
         self.results.insert(
             tyname,
             StructDetails::new(PodState::UnsafeToBePod(new_reason)),
@@ -488,7 +503,8 @@ impl ByValueChecker {
             match deets {
                 None => {
                     return Err(format!(
-                        "Unable to make {ty_id} POD because we never saw a struct definition"
+                        "Unable to make {} POD because we never saw a struct definition",
+                        ty_id.to_cpp_name_for_diagnostics()
                     ))
                 }
                 Some(deets) => match &deets.state {
@@ -513,7 +529,9 @@ impl ByValueChecker {
                     Some(state @ (PodState::IsPod | PodState::UnsafeToBePod(_))) => {
                         let state = match state {
                             PodState::UnsafeToBePod(reason) => PodState::UnsafeToBePod(format!(
-                                "Type {ty_id} could not be POD because it is a typedef to {alias}. Because: {reason}"
+                                "Type {} could not be POD because it is a typedef to {}. Because: {reason}",
+                                ty_id.to_cpp_name_for_diagnostics(),
+                                alias.to_cpp_name_for_diagnostics()
                             )),
                             state => state.clone(),
                         };
@@ -530,7 +548,8 @@ impl ByValueChecker {
                     Some(PodState::SafeToBePod | PodState::IsAlias(_)) => {
                         if !aliases_awaiting_target.insert(ty_id.clone()) {
                             return Err(format!(
-                                "Unable to make {ty_id} POD because it is part of a circular chain of typedefs"
+                                "Unable to make {} POD because it is part of a circular chain of typedefs",
+                                ty_id.to_cpp_name_for_diagnostics()
                             ));
                         }
                         requests.push(ty_id);
@@ -541,7 +560,9 @@ impl ByValueChecker {
                     // never generated - blocklisted, or ignored earlier on.
                     None => {
                         return Err(format!(
-                            "Unable to make {ty_id} POD because it is a typedef to {alias}, which we know nothing about"
+                            "Unable to make {} POD because it is a typedef to {}, which we know nothing about",
+                            ty_id.to_cpp_name_for_diagnostics(),
+                            alias.to_cpp_name_for_diagnostics()
                         ))
                     }
                 }
@@ -741,9 +762,20 @@ fn marker_field_reason(
         }
         _ => return None,
     };
+    let tyname = tyname.to_cpp_name_for_diagnostics();
     Some(format!(
         "Type {tyname} could not be POD because {subject} {detail}. `generate!` still \
          binds {tyname}; only holding it by value is out."
+    ))
+}
+
+/// Why a type in an anonymous namespace cannot be POD: the generated C++
+/// which checks that it may be would have to name it.
+fn anonymous_namespace_problem(tyname: &QualifiedName) -> PodState {
+    PodState::UnsafeToBePod(format!(
+        "Type {} could not be POD. {}",
+        tyname.to_cpp_name_for_diagnostics(),
+        ConvertErrorFromCpp::TypeInAnonymousNamespace(tyname.clone())
     ))
 }
 
