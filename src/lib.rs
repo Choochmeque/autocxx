@@ -1189,6 +1189,13 @@ macro_rules! movable {
 /// `f(const A&, int b, const C&)` the first parameter is `arg1` and the third
 /// is `arg2`. Writing `"#0"` and `"#2"` says what was meant.
 ///
+/// The name a parameter reaches Rust under names it too: `"type_"` for one
+/// C++ calls `type`, `"arg1"` for the first unnamed one. Where one parameter's
+/// C++ name is another's Rust name, the C++ name wins. The names are those
+/// of the function's first declaration in the translation unit; a later
+/// declaration or the definition naming a parameter differently is not
+/// asked.
+///
 /// The whole overload set of the name is claimed, as it is for
 /// `block_functions!`: C++ overload resolution is not something a directive
 /// naming one name could select within. The claim is monotone, though: an
@@ -1338,6 +1345,10 @@ macro_rules! returns_borrow_from {
 /// belong together. The destroy function is always named. Where the
 /// callback takes several `void*` parameters, `context_arg = n` says which
 /// of them is the context, counting the callback's parameters from zero.
+////// A parameter is named as for [`returns_borrow_from`]: by its C++ name, or
+/// the name it reaches Rust under where that differs (the C++ name winning
+/// where the two meet), taken from the function's first declaration in the
+/// translation unit.
 ///
 /// # What it does not cover
 ///
