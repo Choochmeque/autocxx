@@ -3903,8 +3903,7 @@ impl<'a> FnAnalyzer<'a> {
             .collect();
         let self_ty = param_details
             .iter()
-            .filter_map(|pd| pd.self_type.as_ref())
-            .next()
+            .find_map(|pd| pd.self_type.as_ref())
             .cloned();
 
         // End of parameter processing.

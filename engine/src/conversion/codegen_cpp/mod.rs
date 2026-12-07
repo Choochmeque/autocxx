@@ -1870,18 +1870,18 @@ impl<'a> CppCodeGenerator<'a> {
             "{ret_type} {qualification}{name}({args}){constness}{ref_qualifier}{exception_specification}"
         );
         // Whether there's a placement param in which to put the return value
-        let placement_param = details
-            .argument_conversion
-            .iter()
-            .enumerate()
-            .filter_map(|(counter, conv)| {
-                if conv.is_placement_parameter() {
-                    Some(get_arg_name(counter))
-                } else {
-                    None
-                }
-            })
-            .next();
+        let placement_param =
+            details
+                .argument_conversion
+                .iter()
+                .enumerate()
+                .find_map(|(counter, conv)| {
+                    if conv.is_placement_parameter() {
+                        Some(get_arg_name(counter))
+                    } else {
+                        None
+                    }
+                });
         // Arguments to underlying function call
         let arg_list: Result<Vec<_>, _> = details
             .argument_conversion
