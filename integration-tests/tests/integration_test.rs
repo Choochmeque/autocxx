@@ -78395,12 +78395,11 @@ fn test_returns_borrow_from_rvalue_reference_parameter_refused() {
     );
 }
 
-/// A parameter C++ names with a Rust keyword does not reach Rust under that
-/// name - `type` arrives as `type_` - so the name C++ gives it resolves to
-/// nothing and the stub says so. Its position is the same whatever it is
-/// called.
+/// A parameter C++ names with a Rust keyword reaches Rust under another
+/// name - `type` arrives as `type_` - and the directive names it as C++
+/// does, or by its position.
 #[test]
-fn test_returns_borrow_from_keyword_named_parameter_by_position() {
+fn test_returns_borrow_from_keyword_named_parameter() {
     let hdr = indoc! {"
         #include <cstdint>
         namespace rbf_ns {
@@ -78426,6 +78425,11 @@ fn test_returns_borrow_from_keyword_named_parameter_by_position() {
                 k.by_position(&wanted, &ignored)
             };
             assert_eq!(*found, 4);
+            let named = {
+                let ignored = 5u32;
+                k.by_name(&wanted, &ignored)
+            };
+            assert_eq!(*named, 4);
         },
         quote! {
             generate!("rbf_ns::Kw")
@@ -78433,17 +78437,9 @@ fn test_returns_borrow_from_keyword_named_parameter_by_position() {
             returns_borrow_from!("rbf_ns::Kw::by_position", "#0")
         },
         None,
-        Some(make_checks(vec![
-            make_rust_code_finder(vec![
-                quote! {
-                    fn by_name(_uhoh: autocxx::BindingGenerationFailure)
-                },
-                quote! {
-                    &Kw, type_: &'a u32, arg1: &u32
-                },
-            ]),
-            make_string_finder(vec!["names the parameter 'type'".into()]),
-        ])),
+        Some(make_rust_code_finder(vec![quote! {
+            &Kw, type_: &'a u32, arg1: &u32
+        }])),
         None,
     );
 }
@@ -90161,6 +90157,15 @@ const CALLBACK_HDR: &str = indoc! {"
         Built(void (*f)(int32_t, void*), void* user) : n(5) { f(n, user); }
         int32_t n;
     };
+    // Parameters named as Rust keywords, and one named as the local the
+    // wrapper keeps the callback's parts in.
+    inline int32_t keywords(void (*fn)(int32_t, void*), void* type) {
+        fn(3, type);
+        return 3;
+    }
+    inline void named_like_a_local(int32_t autocxx_callback_parts, void (*cb)(int32_t, void*), void* ctx) {
+        cb(autocxx_callback_parts, ctx);
+    }
     struct Item {
         int32_t v;
     };
@@ -90225,6 +90230,12 @@ fn test_callback_scope_call() {
         let built = ffi::cb::Built::new(|v| got.set(v)).within_unique_ptr();
         assert_eq!(got.get(), 5);
         assert_eq!(built.n(), 5);
+        let keyword_seen = ::std::cell::Cell::new(0);
+        assert_eq!(ffi::cb::keywords(|v| keyword_seen.set(v)), 3);
+        assert_eq!(keyword_seen.get(), 3);
+        let local_seen = ::std::cell::Cell::new(0);
+        ffi::cb::named_like_a_local(9, |v| local_seen.set(v));
+        assert_eq!(local_seen.get(), 9);
         let item_total = ::std::cell::Cell::new(0);
         ffi::cb::items(|item| item_total.set(item_total.get() + item.v));
         assert_eq!(item_total.get(), 3);
@@ -90252,7 +90263,14 @@ fn test_callback_scope_call() {
             generate!("cb::Built")
             generate_pod!("cb::Item")
             generate!("cb::items")
+            generate!("cb::keywords")
+            generate!("cb::named_like_a_local")
             callback!("cb::repeat", scope = call)
+            // Agreeing directives, one of them written short.
+            callback!("cb::repeat", scope = call)
+            callback!("repeat", scope = call)
+            callback!("cb::keywords", scope = call, callback = "fn", context = "type")
+            callback!("cb::named_like_a_local", scope = call)
             callback!("cb::first", scope = call)
             callback!("cb::middle", scope = call, callback = "f", context = "#1")
             callback!("cb::pick", scope = call, callback = "f", context = "user", context_arg = 1)
@@ -90337,6 +90355,20 @@ const CALLBACK_REFUSED_HDR: &str = indoc! {"
         int32_t v;
     };
     inline void depends(const Left& left, void (*f)(void*), void* user) {}
+    inline void unnamed(void (*)(void*), void*) {}
+    class Holder {
+    public:
+        void each(void (*f)(void*), void* user) const { f(user); }
+    };
+    inline void uses(const Holder& h) { (void)h; }
+    class Undestroyable {
+    public:
+        Undestroyable() {}
+    private:
+        ~Undestroyable() {}
+    };
+    inline void run(void (*cb)(void*), void* ctx) { cb(ctx); }
+    void run(Undestroyable value, void (*cb)(void*), void* ctx);
     class Locked {
     public:
         Locked(void (*f)(void*), void* user) { f(user); }
@@ -90436,10 +90468,32 @@ fn test_callback_refusals() {
         ),
         (
             quote! {
+                generate!("cr::unnamed")
+                callback!("cr::unnamed", scope = call, callback = "arg1", context = "arg2")
+            },
+            "names 'arg1', which is none of its parameters",
+        ),
+        (
+            quote! {
+                generate!("cr::run")
+                generate!("cr::Undestroyable")
+                callback!("cr::run", scope = call)
+            },
+            "reaches cr::run, which autocxx did not bind",
+        ),
+        (
+            quote! {
                 generate!("cr::Locked")
                 callback!("cr::Locked::Locked", scope = call)
             },
-            "reaches cr::Locked::Locked, which is not in the bindings",
+            "reaches cr::Locked::Locked, which autocxx did not bind: This type's C++ destructor is inaccessible",
+        ),
+        (
+            quote! {
+                generate!("cr::uses")
+                callback!("cr::Holder::each", scope = call)
+            },
+            "reaches cr::Holder::each, which autocxx did not bind",
         ),
         (
             quote! {
