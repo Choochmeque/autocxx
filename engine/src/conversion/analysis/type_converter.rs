@@ -554,10 +554,14 @@ impl<'a> TypeConverter<'a> {
                         rs_definition: Some(rs_definition),
                         cpp_definition,
                         ..
-                    } => Some((
-                        api.name().clone(),
-                        canonical_template(rs_definition, cpp_definition),
-                    )),
+                    } => match &rs_definition.0 {
+                        // Only a path specializes a template: see
+                        // `get_templated_typename`, which makes every one.
+                        Type::Path(typ) => {
+                            Some((api.name().clone(), canonical_template(typ, cpp_definition)))
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .collect(),
@@ -1915,7 +1919,7 @@ impl<'a> TypeConverter<'a> {
         {
             let mut extra_apis = ApiVec::new();
             let surface = self.const_smart_pointer_surface(&tn, &typ, ns, &mut extra_apis)?;
-            return self.lower_to_holder(typ, surface, deps, extra_apis, target.is_const);
+            return self.lower_to_holder(&typ, surface, deps, extra_apis, target.is_const);
         }
 
         // A `std::vector` of pointers has no cxx spelling either.
@@ -1945,7 +1949,7 @@ impl<'a> TypeConverter<'a> {
                     element: Box::new(element.ty.into()),
                     deps: element.types_encountered,
                 });
-                return self.lower_to_holder(typ, surface, deps, extra_apis, target.is_const);
+                return self.lower_to_holder(&typ, surface, deps, extra_apis, target.is_const);
             }
         }
 
@@ -2087,7 +2091,7 @@ impl<'a> TypeConverter<'a> {
                 if self.config.is_smart_pointer_template(&tn.to_cpp_name()) {
                     let surface = self.custom_ptr_surface(&tn, &typ, ns, &mut extra_apis)?;
                     return self.lower_to_holder(
-                        typ,
+                        &typ,
                         Some(surface),
                         deps,
                         extra_apis,
@@ -2114,7 +2118,7 @@ impl<'a> TypeConverter<'a> {
                 } else {
                     ConcreteProvenance::Written
                 };
-                let (new_tn, api) = self.get_templated_typename(&Type::Path(typ), provenance)?;
+                let (new_tn, api) = self.get_templated_typename(&typ, provenance)?;
                 extra_apis.extend(api.into_iter());
                 // Although it's tempting to remove the dep on the original type,
                 // this means we wouldn't spot cases where the original type can't
@@ -2609,7 +2613,7 @@ impl<'a> TypeConverter<'a> {
                 // mention it would take, so that the two share one holder
                 // whichever came first.
                 let shared_holder = self.manufacture_holder(
-                    sibling_shared_ptr(typ),
+                    &sibling_shared_ptr(typ),
                     Some(HolderSurface::SharedPtr { payload: ty, deps }),
                     extra_apis,
                 )?;
@@ -2716,7 +2720,7 @@ impl<'a> TypeConverter<'a> {
     /// [`sibling_shared_ptr`] is where the difference matters.
     fn lower_to_holder(
         &mut self,
-        typ: TypePath,
+        typ: &TypePath,
         surface: Option<HolderSurface>,
         mut deps: HashSet<QualifiedName>,
         mut extra_apis: ApiVec<NullPhase>,
@@ -2746,12 +2750,11 @@ impl<'a> TypeConverter<'a> {
     /// made and has nothing of its own to put them on.
     fn manufacture_holder(
         &mut self,
-        typ: TypePath,
+        typ: &TypePath,
         surface: Option<HolderSurface>,
         extra_apis: &mut ApiVec<NullPhase>,
     ) -> Result<QualifiedName, ConvertErrorFromCpp> {
-        let (new_tn, api) =
-            self.get_templated_typename(&Type::Path(typ), ConcreteProvenance::Written)?;
+        let (new_tn, api) = self.get_templated_typename(typ, ConcreteProvenance::Written)?;
         match api {
             Some(Api::ConcreteType {
                 name,
@@ -3016,9 +3019,10 @@ impl<'a> TypeConverter<'a> {
 
     fn get_templated_typename(
         &mut self,
-        rs_definition: &Type,
+        typ: &TypePath,
         provenance: ConcreteProvenance,
     ) -> Result<(QualifiedName, Option<UnanalyzedApi>), ConvertErrorFromCpp> {
+        let rs_definition = &Type::Path(typ.clone());
         // An instantiation is named in C++ by writing its arguments out again,
         // and `type_to_cpp` writes an array as `std::array<T, N>` - which is
         // what one is everywhere a signature can hold it, since
@@ -3045,12 +3049,8 @@ impl<'a> TypeConverter<'a> {
         // unsatisfied bound on a generated trait naming neither the type the
         // user wrote nor the member which needs it.
         if let Some((argument, inner_type)) = self.unsatisfiable_inner_type(rs_definition) {
-            let instantiation = match rs_definition {
-                Type::Path(typ) => QualifiedName::from_type_path(typ),
-                _ => unreachable!("only a path has template arguments to be refused over"),
-            };
             return Err(ConvertErrorFromCpp::DependentQualifiedTypeOnSubstitute {
-                instantiation,
+                instantiation: QualifiedName::from_type_path(typ),
                 argument,
                 inner_type,
             });
@@ -3111,8 +3111,7 @@ impl<'a> TypeConverter<'a> {
             let holder_surface = match provenance {
                 ConcreteProvenance::Written | ConcreteProvenance::Directive => None,
                 ConcreteProvenance::CanonicalSpecialization => 'surface: {
-                    let Some(container) = canonical_template(rs_definition, &cpp_definition).map()
-                    else {
+                    let Some(container) = canonical_template(typ, &cpp_definition).map() else {
                         break 'surface None;
                     };
                     let lookup = self.map_lookup(rs_definition, container);
@@ -3143,10 +3142,8 @@ impl<'a> TypeConverter<'a> {
                 std_container: None,
             };
             if provenance == ConcreteProvenance::CanonicalSpecialization {
-                self.canonical_specializations.insert(
-                    api.name().clone(),
-                    canonical_template(rs_definition, &cpp_definition),
-                );
+                self.canonical_specializations
+                    .insert(api.name().clone(), canonical_template(typ, &cpp_definition));
             }
             if let Some(argument) = incomplete_argument {
                 self.instantiations_on_incomplete_types
@@ -4070,12 +4067,9 @@ fn nested_bindgen_paths(typ: &TypePath) -> Vec<TypePath> {
     collect.0
 }
 
-/// The template `rs_definition`, a completed specialization C++ spells
+/// The template `typ`, a completed specialization C++ spells
 /// `cpp_definition`, specializes.
-fn canonical_template(rs_definition: &Type, cpp_definition: &str) -> CanonicalTemplate {
-    let Type::Path(typ) = rs_definition else {
-        unreachable!("a completed specialization is a path")
-    };
+fn canonical_template(typ: &TypePath, cpp_definition: &str) -> CanonicalTemplate {
     match MapContainer::of(&QualifiedName::from_type_path(typ)) {
         Some(container) => CanonicalTemplate::Map(container),
         None => CanonicalTemplate::Other(
