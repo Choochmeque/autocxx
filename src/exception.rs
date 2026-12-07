@@ -186,7 +186,7 @@ impl From<Exception> for cxx::Exception {
 
 // `?` into `Box<dyn Error + Send + Sync>` and `anyhow::Error` relies on these.
 const _: fn() = || {
-    fn assert_send_sync_static<T: Send + Sync + 'static>() {}
+    const fn assert_send_sync_static<T: Send + Sync + 'static>() {}
     assert_send_sync_static::<Exception>();
 };
 
