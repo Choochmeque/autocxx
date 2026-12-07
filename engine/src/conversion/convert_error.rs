@@ -131,6 +131,8 @@ pub enum ConvertErrorFromCpp {
         first: String,
         second: String,
     },
+    #[error("A 'callback' directive with scope = manual hands back the closure's CallbackHandle beside what the function returns, and this function builds its result in place: it is a constructor, or returns a class by value, which Rust receives as a recipe for making it. Use another scope, or a C++ function which takes the callback and returns the object through a smart pointer.")]
+    CallbackManualInPlace,
     #[error("The 'callback' directive for '{0}' matched no function autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace or class which declares the function, or names one no 'generate' directive brings in?")]
     CallbackDirectiveMatchedNothing(String),
     #[error("The 'callback' directive for '{request}' names more than one function: {functions}. It has to name one function and its overloads, so that what it promises is about one declaration; write the name out in full.")]

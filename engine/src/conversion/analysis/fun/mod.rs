@@ -4598,6 +4598,29 @@ impl<'a> FnAnalyzer<'a> {
             params.push(extra_param);
         }
 
+        // A `scope = manual` callback hands its handle back beside the result,
+        // which a function building its result in place - a constructor, or
+        // one returning a class by value - hands back as a recipe instead.
+        let builds_in_place = param_details
+            .iter()
+            .any(|pd| pd.is_placement_return_destination)
+            || matches!(
+                kind,
+                FnKind::Method {
+                    method_kind: MethodKind::Constructor { .. },
+                    ..
+                }
+            );
+        if builds_in_place
+            && param_details.iter().any(|pd| {
+                pd.conversion
+                    .context_closure_glue()
+                    .is_some_and(|glue| glue.scope == autocxx_parser::CallbackScope::Manual)
+            })
+        {
+            set_ignore_reason(ConvertErrorFromCpp::CallbackManualInPlace);
+        }
+
         let requires_unsafe = if matches!(
             fun.synthetic_cpp,
             Some((

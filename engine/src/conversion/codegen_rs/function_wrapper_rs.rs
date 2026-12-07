@@ -48,21 +48,27 @@ pub(super) struct WrapperLocals {
     /// parameter: the trampoline's address, the context and any destroy
     /// function. Named so as to be no parameter's name: a parameter it
     /// shadowed would pass the local in its place.
-    callback_parts: Ident,
+    pub(super) callback_parts: Ident,
+    /// Where a wrapper returning a `scope = manual` callback's handle keeps
+    /// what the call returned, named likewise.
+    pub(super) callback_result: Ident,
 }
 
 impl WrapperLocals {
     pub(super) fn new(parameters: &[String]) -> Self {
-        let callback_parts = (0..)
-            .map(|n| match n {
-                0 => "autocxx_callback_parts".to_string(),
-                n => format!("autocxx_callback_parts{n}"),
-            })
-            .find(|name| !parameters.contains(name))
-            .expect("some name is free");
+        let free = |stem: &str| {
+            (0..)
+                .map(|n| match n {
+                    0 => stem.to_string(),
+                    n => format!("{stem}{n}"),
+                })
+                .find(|name| !parameters.contains(name))
+                .expect("some name is free")
+        };
         Self {
             counter: 0,
-            callback_parts: make_ident(callback_parts).into(),
+            callback_parts: make_ident(free("autocxx_callback_parts")).into(),
+            callback_result: make_ident(free("autocxx_callback_result")).into(),
         }
     }
 }
@@ -72,8 +78,8 @@ impl WrapperLocals {
 ///
 /// `call`: every call happens before the function returns, on the calling
 /// thread, so the closure is borrowed for the call and may borrow in turn;
-/// nothing needs it to be `Send`, `Sync` or `'static`. `notified` and
-/// `forever`: C++ keeps it after the call and may call it from any thread,
+/// nothing needs it to be `Send`, `Sync` or `'static`. `notified`, `forever`
+/// and `manual`: C++ keeps it after the call and may call it from any thread,
 /// as for a `std::function`: see [`closure_bound`]. `Fn` because C++ may call
 /// it again from inside a call.
 pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
@@ -83,7 +89,7 @@ pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
             let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
             parse_quote! { impl Fn(#(#params),*) #ret }
         }
-        CallbackScope::Notified | CallbackScope::Forever => {
+        CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
             closure_bound(&params, glue.glue.ret.as_ref())
         }
     }
@@ -299,7 +305,9 @@ impl TypeConversionPolicy {
                 // it whether or not the call goes on to succeed.
                 let closure = match glue.scope {
                     CallbackScope::Call => quote! { &#var },
-                    CallbackScope::Notified | CallbackScope::Forever => quote! { #var },
+                    CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
+                        quote! { #var }
+                    }
                 };
                 RustParamConversion::Param {
                     ty: context_closure_bound(glue),

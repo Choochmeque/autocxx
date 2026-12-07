@@ -9,6 +9,7 @@
 use indexmap::set::IndexSet as HashSet;
 use std::borrow::Cow;
 
+use autocxx_parser::CallbackScope;
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use syn::{
@@ -568,6 +569,37 @@ impl<'a> FnGenerator<'a> {
         // `try_by_raw`'s returns `Result<(), autocxx::Exception>`, which is
         // exactly what the bridge call above produces, so the two differ only in
         // the factory named here.
+        // A `scope = manual` callback's handle goes back beside what the
+        // function returns, out of the parts its conversion made. The analysis
+        // refuses such a callback where the result is built in place.
+        let manual_callback = self.param_details.iter().any(|pd| {
+            pd.conversion
+                .context_closure_glue()
+                .is_some_and(|glue| glue.scope == CallbackScope::Manual)
+        });
+        let (call_body, ret_type) = if manual_callback && ptr_arg_name.is_none() {
+            let parts = &locals.callback_parts;
+            let result = &locals.callback_result;
+            let call = maybe_unsafes_to_tokens(vec![call_body], context_is_unsafe);
+            match ret_type.as_ref() {
+                ReturnType::Default => (
+                    MaybeUnsafeStmt::Normal(quote! {
+                        #call;
+                        #parts.2
+                    }),
+                    Cow::Owned(parse_quote! { -> autocxx::CallbackHandle }),
+                ),
+                ReturnType::Type(arrow, ty) => (
+                    MaybeUnsafeStmt::Normal(quote! {
+                        let #result = #call;
+                        (#result, #parts.2)
+                    }),
+                    Cow::Owned(parse_quote! { #arrow (#ty, autocxx::CallbackHandle) }),
+                ),
+            }
+        } else {
+            (call_body, ret_type)
+        };
         let call_stmts = if let Some(ptr_arg_name) = ptr_arg_name {
             let mut closure_stmts = local_variables;
             closure_stmts.push(MaybeUnsafeStmt::binary(

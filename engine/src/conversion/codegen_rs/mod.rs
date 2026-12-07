@@ -2571,6 +2571,8 @@ impl<'a> RsCodeGenerator<'a> {
     ///   before the destroy function, and frees it on any thread.
     /// * `forever`: the context is the closure, leaked, which C++ calls from
     ///   any thread at any time.
+    /// * `manual`: the context is the closure, boxed, which C++ calls from
+    ///   any thread until `autocxx::CallbackHandle::release` frees it.
     fn generate_context_closure(glue: &ContextGlue) -> Vec<(String, Item)> {
         let pass = make_ident(glue.pass());
         let trampoline = make_ident(glue.trampoline());
@@ -2590,7 +2592,7 @@ impl<'a> RsCodeGenerator<'a> {
         let callable = quote! { Fn(#(#visible),*) #ret };
         let bound = match glue.scope {
             CallbackScope::Call => callable,
-            CallbackScope::Notified | CallbackScope::Forever => {
+            CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
                 quote! { #callable + Send + Sync + 'static }
             }
         };
@@ -2664,6 +2666,28 @@ impl<'a> RsCodeGenerator<'a> {
                                 context.cast::<::core::ffi::c_void>(),
                             )
                         }
+                    }
+                });
+            }
+            CallbackScope::Manual => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const (), autocxx::CallbackHandle) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        let (context, handle) = autocxx::CallbackHandle::into_context(f);
+                        (trampoline as *const (), context.cast_const().cast(), handle)
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the closure `pass` boxed, which
+                        // C++ hands back unchanged, and only to this callback,
+                        // and which is freed only by `CallbackHandle::release`,
+                        // whose caller promises C++ no longer calls it. `F:
+                        // Sync` lets any thread call it.
+                        let f: &F = unsafe { &*#context.cast::<F>() };
+                        f(#(#visible_args),*)
                     }
                 });
             }
