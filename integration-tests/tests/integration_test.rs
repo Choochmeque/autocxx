@@ -66210,7 +66210,7 @@ fn test_function_pointer_returned_by_virtual_method() {
         }),
         &[
             "SubclassCannotOverridePureVirtual",
-            "because it returns a function pointer",
+            "This method takes or returns a function pointer, and a Rust subclass cannot override",
         ],
     );
 }
@@ -66278,7 +66278,7 @@ fn test_function_pointer_virtual_methods() {
         &[
             "SubclassCannotOverridePureVirtual",
             "PureObserver",
-            "because it takes a function pointer",
+            "This method takes or returns a function pointer, and a Rust subclass cannot override",
         ],
     );
 }
