@@ -2358,3 +2358,54 @@ mod default_argument_tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod non_utf8_include_dir_tests {
+    //! Only Unix can build a path which is not valid UTF-8 from bytes.
+
+    use super::{bindgen_clang_args, os_clang_args, CodegenOptions, Error, IncludeCppEngine};
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    fn non_utf8_dir() -> PathBuf {
+        PathBuf::from(OsStr::from_bytes(b"/autocxx-inc-\xff"))
+    }
+
+    #[test]
+    fn generation_refuses_the_directory() {
+        let mac: syn::Macro = syn::parse_quote! {
+            autocxx::include_cpp! { generate!("A") }
+        };
+        let mut engine =
+            IncludeCppEngine::new_from_syn(mac, Rc::new(String::new())).expect("the block parses");
+        let err = engine
+            .generate(vec![non_utf8_dir()], &[], None, &CodegenOptions::default())
+            .expect_err("bindgen cannot be given the directory");
+        assert!(matches!(err, Error::NonUtf8IncludeDir(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("/autocxx-inc-\u{fffd}"), "{message}");
+        assert!(message.contains("not valid UTF-8"), "{message}");
+    }
+
+    #[test]
+    fn bindgen_arguments_refuse_the_directory() {
+        let dir = non_utf8_dir();
+        let refused = bindgen_clang_args(&[PathBuf::from("/fine"), dir.clone()], &[]);
+        assert!(
+            matches!(&refused, Err(Error::NonUtf8IncludeDir(refused)) if *refused == dir),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn command_line_arguments_keep_the_directory() {
+        let args: Vec<OsString> = os_clang_args(&[non_utf8_dir()], &["-DX"]).collect();
+        assert!(
+            args.contains(&OsString::from(OsStr::from_bytes(b"-I/autocxx-inc-\xff"))),
+            "{args:?}"
+        );
+        assert_eq!(args.last(), Some(&OsString::from("-DX")));
+    }
+}
