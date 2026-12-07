@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c14ada77.js";
+            window.path_to_searchindex_js = "searchindex-376ee56c.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -6225,9 +6225,59 @@ overload of the function named has to fit what the directive says.</li>
 <p>You can make Rust subclasses of C++ classes - as these are mostly used to
 implement the Observer pattern, they’re documented under <a href="#callbacks-into-rust">calls from C++ to Rust</a>.</p>
 <h2 id="preprocessor-symbols"><a class="header" href="#preprocessor-symbols">Preprocessor symbols</a></h2>
-<p><code>#define</code> and other preprocessor symbols will appear as constants.
-At present there is no way to do compile-time disablement of code
-(equivalent of <code>#ifdef</code>)<sup class="footnote-reference" id="fr-ifdef-1"><a href="#footnote-ifdef">1</a></sup>.</p>
+<p>A <code>#define</code> whose value is a number, a character or a string appears as a Rust
+constant. Name it in a <code>generate!</code> directive like anything else:</p>
+<pre><code class="language-cpp">#define MAX_USERS 64
+#define TIMEOUT -1
+#define MASK (1 &lt;&lt; 3)
+#define NEXT (MAX_USERS + 1)
+#define RATIO 1.5
+#define VERSION "2.1"
+</code></pre>
+<pre><code class="language-rust ignore">assert_eq!(ffi::MAX_USERS, 64);      // u32
+assert_eq!(ffi::TIMEOUT, -1);        // i32
+assert_eq!(ffi::MASK, 8);            // the expression's value
+assert_eq!(ffi::NEXT, 65);
+assert_eq!(ffi::RATIO, 1.5);         // f64
+assert_eq!(ffi::VERSION, b"2.1\0");  // &amp;[u8; 4], with its terminating NUL</code></pre>
+<ul>
+<li>An integer’s type comes from its value: <code>u32</code> where it fits and is not
+negative, <code>i32</code> where it is negative and a 64-bit integer where it needs the
+width. A suffix such as <code>u</code> or <code>LL</code> is not looked at, and a value above the
+largest signed 64-bit integer does not survive: <code>0xffffffffffffffffULL</code>
+arrives as <code>-1</code>. Bind a <code>constexpr</code> variable for such a value. A character
+is a <code>u8</code>.</li>
+<li>A string is a byte array with a terminating NUL added, so it converts with
+<a href="https://doc.rust-lang.org/std/ffi/struct.CStr.html#method.from_bytes_with_nul"><code>CStr::from_bytes_with_nul</code></a>
+unless it holds a NUL of its own. A wide string (<code>L"..."</code>, <code>u"..."</code>) arrives
+as UTF-8 bytes, not as C++ stores it.</li>
+<li>A macro may use macros defined before it, as <code>NEXT</code> does. One whose value
+the parser cannot work out does not appear: a macro taking arguments
+(<code>#define SQUARE(x) ((x) * (x))</code>), one with a cast in it
+(<code>#define FLAG ((unsigned char)7)</code>), <code>true</code> and <code>false</code>, one naming a
+function, a variable or a type, and one with no value. Give C++ a
+<code>constexpr</code> variable or an inline function of that value and bind that.</li>
+</ul>
+<h3 id="ifdef"><a class="header" href="#ifdef"><code>#ifdef</code></a></h3>
+<p>Your headers are read with the macros you pass, so code inside <code>#ifdef FOO</code> is
+bound when <code>FOO</code> is defined and absent when it is not. <code>autocxx</code> is told about
+the build twice, once for reading the headers and once for compiling the
+generated C++: give both the same definition.</p>
+<p>There is no Rust <code>#[cfg]</code> made from a C++ macro<sup class="footnote-reference" id="fr-ifdef-1"><a href="#footnote-ifdef">1</a></sup>. Where Rust code must
+follow one, decide it once in <code>build.rs</code> and tell all three:</p>
+<pre><code class="language-rust ignore">let with_foo = std::env::var_os("CARGO_FEATURE_FOO").is_some();
+let clang_args: &amp;[&amp;str] = if with_foo { &amp;["-DFOO"] } else { &amp;[] };
+let mut build = autocxx_build::Builder::new("src/main.rs", &amp;[&amp;include_path])
+    .extra_clang_args(clang_args)    // reading the headers
+    .build()?;
+if with_foo {
+    build.define("FOO", None);       // compiling the generated C++
+}
+build.compile("my-bindings");</code></pre>
+<p>A Cargo feature already is a <code>cfg</code>, so Rust code which uses what <code>FOO</code> enables
+is written under <code>#[cfg(feature = "foo")]</code>. For a definition which is not a
+feature, print <code>cargo:rustc-cfg=foo</code> from <code>build.rs</code>, with
+<code>cargo:rustc-check-cfg=cfg(foo)</code> beside it.</p>
 <h2 id="variables-and-constants"><a class="header" href="#variables-and-constants">Variables and constants</a></h2>
 <p>A C++ variable whose value the compiler knows - <code>const int kMax = 4;</code>,
 <code>constexpr double kPi = 3.14;</code>, or a <code>static const int</code> member of a class -
@@ -6511,7 +6561,7 @@ explanation.</p>
 <hr>
 <ol class="footnote-definition">
 <li id="footnote-ifdef">
-<p><a href="https://github.com/google/autocxx/issues/57">This feature</a> should add ifdef support. <a href="#fr-ifdef-1">↩</a></p>
+<p><a href="https://github.com/google/autocxx/issues/57">google/autocxx#57</a> proposes it. <a href="#fr-ifdef-1">↩</a></p>
 </li>
 </ol>
 <div style="break-before: page; page-break-before: always;"></div>
