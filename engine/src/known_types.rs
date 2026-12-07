@@ -558,7 +558,7 @@ impl TypeDatabase {
     /// template bindgen writes without some of its arguments is otherwise
     /// refused, and naming one in C++ is all the binding there is - nothing
     /// about it has been checked beyond that.
-    pub(crate) fn is_identity_template(&self, ty: &QualifiedName) -> bool {
+    pub(crate) fn is_identity_template(ty: &QualifiedName) -> bool {
         IDENTITY_TEMPLATES.contains(&ty.to_cpp_name().as_str())
     }
 

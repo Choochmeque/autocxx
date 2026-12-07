@@ -6682,7 +6682,7 @@ impl<'a> FnAnalyzer<'a> {
     /// `const volatile T*` and cannot be spelled by putting the qualifiers in
     /// front. A register whose contents are an address is also not the idiom
     /// any of this exists for.
-    fn readable_by_rust_out_of_volatile(&self, ty: &Type) -> bool {
+    fn readable_by_rust_out_of_volatile(ty: &Type) -> bool {
         match ty {
             Type::Path(p) => {
                 known_types().copyable_from_volatile(&QualifiedName::from_type_path(p))
@@ -6728,7 +6728,7 @@ impl<'a> FnAnalyzer<'a> {
             ),
             _ => return None,
         };
-        if !self.readable_by_rust_out_of_volatile(&pointee) {
+        if !Self::readable_by_rust_out_of_volatile(&pointee) {
             return None;
         }
         let cpp = match (is_return, was_reference) {

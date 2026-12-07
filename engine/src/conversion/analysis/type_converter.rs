@@ -39,7 +39,7 @@ use crate::{
         },
         ConvertErrorFromCpp,
     },
-    known_types::{known_types, CxxGenericType},
+    known_types::{known_types, CxxGenericType, TypeDatabase},
     parse_callbacks::ParseCallbackResults,
     types::{is_va_list, make_ident, Namespace, QualifiedName},
     vendored_bindgen::callbacks::SpecialMemberKind,
@@ -1006,7 +1006,7 @@ impl<'a> TypeConverter<'a> {
             // A template already refused keeps its own reason.
             if let Type::Path(inner) = ty {
                 let qn = QualifiedName::from_type_path(inner);
-                self.refuse_ignored_template(&qn, known_types().is_identity_template(&qn))?;
+                self.refuse_ignored_template(&qn, TypeDatabase::is_identity_template(&qn))?;
             }
             Err(ConvertErrorFromCpp::WrittenArgumentsDiffer)
         } else if let Some(ty) = unwrap_float128(&typ) {
@@ -1646,7 +1646,8 @@ impl<'a> TypeConverter<'a> {
             if known.is_known_type(&qn) {
                 continue;
             }
-            let completed = known.is_identity_template(&qn) || names_a_marked_specialization(&path);
+            let completed =
+                TypeDatabase::is_identity_template(&qn) || names_a_marked_specialization(&path);
             let is_template = completed
                 || self.dropping_templates.contains_key(&qn)
                 || path.path.segments.iter().any(|s| !s.arguments.is_empty());
@@ -2024,7 +2025,7 @@ impl<'a> TypeConverter<'a> {
                     Type::Path(typ) => typ,
                     _ => unreachable!("a path's arguments are replaced, not the path"),
                 };
-                let map = known_types().is_identity_template(&qn);
+                let map = TypeDatabase::is_identity_template(&qn);
                 // Completed from bindgen's specialization marker, every
                 // argument named: see `conversion::parse::specializations`.
                 let completed = map || names_a_marked_specialization(&typ);
@@ -3170,7 +3171,7 @@ impl<'a> TypeConverter<'a> {
         let Type::Path(inner_path) = &inner else {
             return Ok(None);
         };
-        if !known_types().is_identity_template(&QualifiedName::from_type_path(inner_path)) {
+        if !TypeDatabase::is_identity_template(&QualifiedName::from_type_path(inner_path)) {
             return Ok(None);
         }
         let own = self.original_name_map.type_to_cpp(&inner)?;
@@ -4107,7 +4108,7 @@ fn identity_template_argument_within(typ: &TypePath, bare: bool) -> Option<Quali
                 return None;
             };
             let qn = QualifiedName::from_type_path(arg);
-            if known_types().is_identity_template(&qn)
+            if TypeDatabase::is_identity_template(&qn)
                 && !(bare && arg.path.segments.iter().any(|s| !s.arguments.is_empty()))
             {
                 return Some(qn);

@@ -61,7 +61,7 @@ use std::cell::RefCell;
 use super::identity::{identity_of_marker, WrittenIdentities};
 use crate::conversion::api::MapContainer;
 use crate::conversion::type_helpers::unwrap_written_arguments_differ;
-use crate::known_types::{known_types, CxxGenericType};
+use crate::known_types::{known_types, CxxGenericType, TypeDatabase};
 use crate::types::QualifiedName;
 use syn::{
     punctuated::Punctuated,
@@ -342,7 +342,7 @@ fn complete_any(written: &Type, arguments: &Type, differ: bool, cx: Cx) -> Optio
     let template = template_in_bindgen_mod(written_path)?;
     let known = known_types();
     if known.is_known_type(&template)
-        || known.is_identity_template(&template)
+        || TypeDatabase::is_identity_template(&template)
         || is_template_of_a_known_type(&template)
         || (cx.facts.directed)(&template)
     {
@@ -601,7 +601,7 @@ fn map_container(written: &TypePath) -> Option<MapContainer> {
             .segments
             .iter()
             .any(|s| !s.arguments.is_empty())
-        || !known_types().is_identity_template(&template)
+        || !TypeDatabase::is_identity_template(&template)
     {
         return None;
     }
@@ -1037,7 +1037,7 @@ fn user_specialization_spelling(
     if path.first().is_none_or(|first| first == "std")
         || RESERVED_NAMES.contains(&last.ident.to_string().as_str())
         || known_types().is_known_type(&template)
-        || known_types().is_identity_template(&template)
+        || TypeDatabase::is_identity_template(&template)
         || names(&template).is_some_and(|cpp| cpp.contains("::"))
     {
         return None;

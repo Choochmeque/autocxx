@@ -876,7 +876,7 @@ impl IncludeCppEngine {
         self.config.get_mod_name().to_string()
     }
 
-    fn parse_bindings(&self, bindings: bindgen::Bindings) -> Result<ItemMod> {
+    fn parse_bindings(bindings: bindgen::Bindings) -> Result<ItemMod> {
         // This bindings object is actually a TokenStream internally and we're wasting
         // effort converting to and from string. We could enhance the bindgen API
         // in future.
@@ -976,7 +976,7 @@ impl IncludeCppEngine {
             .or_else(|| concrete_probe_failure(&err, concrete_probe_line, &concrete_probes))
             .unwrap_or(Error::Bindgen(err))
         })?;
-        let mut bindings = self.parse_bindings(bindings)?;
+        let mut bindings = Self::parse_bindings(bindings)?;
         let parse_cplusplus = cpp_standard::take_parse_standard(&mut bindings);
         let parse_callback_results = parse_callback_results.take();
         log::info!("Parse callback results: {parse_callback_results:?}");

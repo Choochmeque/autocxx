@@ -1326,7 +1326,7 @@ impl Strip {
 
     /// Puts back, in `ty`, which is storage, what bindgen wrote for each
     /// pointer to data member, saying whether there was one.
-    fn visit_storage(&mut self, ty: &mut Type) -> bool {
+    fn visit_storage(ty: &mut Type) -> bool {
         let mut storage = DataMembersInStorage(false);
         storage.visit_type_mut(ty);
         storage.0
@@ -1539,7 +1539,7 @@ impl VisitMut for Strip {
     }
 
     fn visit_item_type_mut(&mut self, t: &mut syn::ItemType) {
-        if self.visit_storage(&mut t.ty) {
+        if Self::visit_storage(&mut t.ty) {
             let path = self
                 .mods
                 .iter()
@@ -1606,7 +1606,7 @@ impl VisitMut for Strip {
     fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
         let class = s.ident.to_string();
         for field in &mut s.fields {
-            if self.visit_storage(&mut field.ty) {
+            if Self::visit_storage(&mut field.ty) {
                 self.note_data_member_field(&class, field);
             }
             let position = match &field.ident {
@@ -1625,7 +1625,7 @@ impl VisitMut for Strip {
     fn visit_item_union_mut(&mut self, u: &mut syn::ItemUnion) {
         let class = u.ident.to_string();
         for field in &mut u.fields.named {
-            if self.visit_storage(&mut field.ty) {
+            if Self::visit_storage(&mut field.ty) {
                 self.note_data_member_field(&class, field);
             }
             self.with_position(SignaturePosition::Other, |st| {
