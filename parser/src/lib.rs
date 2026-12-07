@@ -94,12 +94,12 @@ impl IncludeCpp {
         FileLocationStrategy::new().make_include(self)
     }
 
-    pub fn get_config(&self) -> &IncludeCppConfig {
+    pub const fn get_config(&self) -> &IncludeCppConfig {
         &self.config
     }
 
     /// The key this block's bindings are filed under in a JSON archive.
-    pub fn config_hash(&self) -> ConfigHash {
+    pub const fn config_hash(&self) -> ConfigHash {
         self.config_hash
     }
 }

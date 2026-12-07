@@ -92,7 +92,7 @@ impl ToTokens for UnsafePolicy {
 impl UnsafePolicy {
     /// Whether we are treating C++ references as a different thing from Rust
     /// references and therefore have to generate lots of code for a `CppRef` type
-    pub fn requires_cpprefs(&self) -> bool {
+    pub const fn requires_cpprefs(&self) -> bool {
         matches!(self, Self::ReferencesWrappedAllFunctionsSafe)
     }
 }
@@ -354,7 +354,7 @@ impl DirectiveList {
         self.0.iter().map(|request| request.text.as_str())
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
@@ -855,7 +855,7 @@ impl IncludeCppConfig {
 
     /// Whether to avoid generating the standard helpful utility
     /// functions which we normally include in every mod.
-    pub fn exclude_utilities(&self) -> bool {
+    pub const fn exclude_utilities(&self) -> bool {
         self.exclude_utilities
     }
 
@@ -1013,7 +1013,7 @@ impl IncludeCppConfig {
     }
 
     /// The `callback!` directives, as written.
-    pub fn callback_requests(&self) -> &CallbackList {
+    pub const fn callback_requests(&self) -> &CallbackList {
         &self.callbacks
     }
 
