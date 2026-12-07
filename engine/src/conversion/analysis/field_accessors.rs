@@ -212,7 +212,10 @@ fn accessor_for(
         // mod, exactly as a method autocxx cannot generate does.
         Err(refusal) => Api::IgnoredItem {
             name: ApiName::new_from_qualified_name(api_name),
-            err: refusal.into_error(format!("{}::{cpp_name}", self_ty.to_cpp_name())),
+            err: refusal.into_error(format!(
+                "{}::{cpp_name}",
+                self_ty.to_cpp_name_for_diagnostics()
+            )),
             ctx: Some(ErrorContext::new_for_method(
                 self_ty.get_final_ident(),
                 make_ident(name),

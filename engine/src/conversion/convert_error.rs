@@ -49,11 +49,11 @@ pub enum ConvertErrorFromCpp {
     UnexpectedItemInMod,
     #[error("autocxx was unable to produce a typdef pointing to the complex type {0}.")]
     ComplexTypedefTarget(String),
-    #[error("Unexpected type for 'this' in the function {}.", .0.to_cpp_name())]
+    #[error("Unexpected type for 'this' in the function {}.", .0.to_cpp_name_for_diagnostics())]
     UnexpectedThisType(QualifiedName),
-    #[error("autocxx does not yet know how to support the built-in C++ type {} - please raise an issue on github", .0.to_cpp_name())]
+    #[error("autocxx does not yet know how to support the built-in C++ type {} - please raise an issue on github", .0.to_cpp_name_for_diagnostics())]
     UnsupportedBuiltInType(QualifiedName),
-    #[error("Type {} has templated arguments and so does the typedef to which it points", .0.to_cpp_name())]
+    #[error("Type {} has templated arguments and so does the typedef to which it points", .0.to_cpp_name_for_diagnostics())]
     ConflictingTemplatedArgsWithTypedef(QualifiedName),
     #[error("Function {0} has a parameter or return type which is either on the blocklist or a forward declaration")]
     UnacceptableParam(String),
@@ -127,19 +127,19 @@ pub enum ConvertErrorFromCpp {
     StaticDataWithInternalLinkage(String),
     #[error("The public C++ data member {0} is {1}, so autocxx generates no accessor for it. Add a C++ member function which returns something autocxx can express, and use that instead.")]
     UnrepresentableDataMember(String, UnrepresentableMember),
-    #[error("The public C++ data member {0} is of type {ty}, which is not on the allowlist, so autocxx generates no accessor for it. autocxx generates no methods for a type it was not asked for, and hands out no references to one either; name it in a generate! or generate_pod! directive if you want to read this member.", ty = .1.to_cpp_name())]
+    #[error("The public C++ data member {0} is of type {ty}, which is not on the allowlist, so autocxx generates no accessor for it. autocxx generates no methods for a type it was not asked for, and hands out no references to one either; name it in a generate! or generate_pod! directive if you want to read this member.", ty = .1.to_cpp_name_for_diagnostics())]
     DataMemberOfNonAllowlistedType(String, QualifiedName),
-    #[error("autocxx does not know what C++ calls the variable {}, and a variable of non-POD type is reached through a getter whose C++ has to name it. bindgen reports no C++ spelling for a variable, and the name it gave this one is not the one in the mangled symbol - which is so for a static data member of a class, whose name bindgen flattens into the enclosing namespace. A member of POD type is unaffected, being re-exported through bindgen's own declaration. Add a static member function which returns the object, and bind that.", .0.to_cpp_name())]
+    #[error("autocxx does not know what C++ calls the variable {}, and a variable of non-POD type is reached through a getter whose C++ has to name it. bindgen reports no C++ spelling for a variable, and the name it gave this one is not the one in the mangled symbol - which is so for a static data member of a class, whose name bindgen flattens into the enclosing namespace. A member of POD type is unaffected, being re-exported through bindgen's own declaration. Add a static member function which returns the object, and bind that.", .0.to_cpp_name_for_diagnostics())]
     StaticDataWithUnknownCppName(QualifiedName),
-    #[error("Encountered a variable of type {}, which is not one autocxx can hand back. A variable of non-POD type is reached through a getter returning an opaque holder which refers to it, and the holder's accessor has to name the type in the cxx::bridge - which only declares the types autocxx generates. bindgen records a variable's type as a bare name, so a name with template arguments arrives without them and an alias arrives as itself; neither is a type the bridge has declared. Name the type itself in a generate! directive and declare the variable with that type.", .0.to_cpp_name())]
+    #[error("Encountered a variable of type {}, which is not one autocxx can hand back. A variable of non-POD type is reached through a getter returning an opaque holder which refers to it, and the holder's accessor has to name the type in the cxx::bridge - which only declares the types autocxx generates. bindgen records a variable's type as a bare name, so a name with template arguments arrives without them and an alias arrives as itself; neither is a type the bridge has declared. Name the type itself in a generate! directive and declare the variable with that type.", .0.to_cpp_name_for_diagnostics())]
     StaticDataOfUnholdableType(QualifiedName),
-    #[error("The variable {} has non-POD type, so it is reached through a getter returning an opaque holder over a std::reference_wrapper - and this header already made autocxx generate that same specialization for something else, where it stands for a C++ type rather than for one of our holders. autocxx will not give one C++ type two meanings. Write the variable's type in a generate! directive and reach it another way.", .0.to_cpp_name())]
+    #[error("The variable {} has non-POD type, so it is reached through a getter returning an opaque holder over a std::reference_wrapper - and this header already made autocxx generate that same specialization for something else, where it stands for a C++ type rather than for one of our holders. autocxx will not give one C++ type two meanings. Write the variable's type in a generate! directive and reach it another way.", .0.to_cpp_name_for_diagnostics())]
     StaticDataHolderAlreadyTaken(QualifiedName),
     #[error("Encountered typedef to itself - this is a known bindgen bug: {0}")]
     InfinitelyRecursiveTypedef(QualifiedName),
     #[error("Unexpected 'use' statement encountered: {}", .0.as_ref().map(|s| s.as_str()).unwrap_or("<unknown>"))]
     UnexpectedUseStatement(Option<String>),
-    #[error("Type {} was parameterized over something complex which we don't yet support", .0.to_cpp_name())]
+    #[error("Type {} was parameterized over something complex which we don't yet support", .0.to_cpp_name_for_diagnostics())]
     TemplatedTypeContainingNonPathArg(QualifiedName),
     #[error("Pointer pointed to an array, which is not yet supported")]
     InvalidArrayPointee,
@@ -211,14 +211,14 @@ pub enum ConvertErrorFromCpp {
     IterableIteratorNameClash(String, String),
     #[error("iterable!(\"{0}\") is not supported under the unsafe_references_wrapped safety policy, which passes C++ references between Rust and C++ as CppRef, where iteration hands out plain Rust references.")]
     IterableWrappedReferences(String),
-    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the pure virtual method {method}, which C++ requires a subclass to override before an object of it can be created, and autocxx cannot generate that override: {err}", .superclass.to_cpp_name())]
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the pure virtual method {method}, which C++ requires a subclass to override before an object of it can be created, and autocxx cannot generate that override: {err}", .superclass.to_cpp_name_for_diagnostics())]
     SubclassCannotOverridePureVirtual {
         subclass: String,
         superclass: QualifiedName,
         method: String,
         err: Box<ConvertErrorFromCpp>,
     },
-    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the virtual method {method}, and the subclass's default implementation of it calls the superclass's own by name, which C++ cannot resolve: {err}", .superclass.to_cpp_name())]
+    #[error("The 'subclass' directive for '{subclass}' cannot be obeyed. Its superclass {} declares the virtual method {method}, and the subclass's default implementation of it calls the superclass's own by name, which C++ cannot resolve: {err}", .superclass.to_cpp_name_for_diagnostics())]
     SubclassSuperCallAmbiguous {
         subclass: String,
         superclass: QualifiedName,
@@ -240,15 +240,15 @@ pub enum ConvertErrorFromCpp {
         /// The name it asked about.
         request: String,
     },
-    #[error("The 'smart_pointer' directive names {}, and this instantiation of it has no type as its first template argument, so there is nothing for 'get' to point at.", .0.to_cpp_name())]
+    #[error("The 'smart_pointer' directive names {}, and this instantiation of it has no type as its first template argument, so there is nothing for 'get' to point at.", .0.to_cpp_name_for_diagnostics())]
     SmartPointerWithoutTypeArgument(QualifiedName),
-    #[error("The 'smart_pointer' directive names {}, and the first template argument of this instantiation ({}) is not a named type. autocxx writes the accessor's return type as a pointer to that argument, and it has no C++ name to write.", .0.to_cpp_name(), .1)]
+    #[error("The 'smart_pointer' directive names {}, and the first template argument of this instantiation ({}) is not a named type. autocxx writes the accessor's return type as a pointer to that argument, and it has no C++ name to write.", .0.to_cpp_name_for_diagnostics(), .1)]
     SmartPointerPayloadNotANamedType(QualifiedName, String),
     #[error("The 'derive' directive for '{0}' names a type autocxx does not hold by value, so there is no Rust definition of it for the traits to go on. autocxx emits an opaque type with no fields for such a type; use 'generate_pod' if it is safe to hold by value.")]
     DeriveOnTypeWithNoRustDefinition(String),
     #[error("The 'derive' directive asks '{0}' to derive Default, and it is an enum. Nothing makes one enumerator of a C++ enum the default, so Rust would refuse to derive it.")]
     DeriveDefaultOnEnum(String),
-    #[error("Found an attempt at using a forward declaration ({}) inside a templated cxx type such as UniquePtr or CxxVector. If the forward declaration is a typedef, perhaps autocxx wasn't sure whether or not it involved a forward declaration. If you're sure it didn't, then you may be able to solve this by using instantiable!.", .0.to_cpp_name())]
+    #[error("Found an attempt at using a forward declaration ({}) inside a templated cxx type such as UniquePtr or CxxVector. If the forward declaration is a typedef, perhaps autocxx wasn't sure whether or not it involved a forward declaration. If you're sure it didn't, then you may be able to solve this by using instantiable!.", .0.to_cpp_name_for_diagnostics())]
     TypeContainingForwardDeclaration(QualifiedName),
     /// Reported in place of [`Self::TypeContainingForwardDeclaration`] where we
     /// know why the stand-in type is standing in. That message suggests
@@ -256,7 +256,7 @@ pub enum ConvertErrorFromCpp {
     /// whether a typedef reached a forward declaration - and is no help at all
     /// when the target was, say, a nested type which isn't public. Where
     /// there's a real reason on file, give that.
-    #[error("Found an attempt at using {}, which autocxx replaced with an opaque type{}: {}", .name.to_cpp_name(), culprit_clause(.name, .culprit), .reason)]
+    #[error("Found an attempt at using {}, which autocxx replaced with an opaque type{}: {}", .name.to_cpp_name_for_diagnostics(), culprit_clause(.name, .culprit), .reason)]
     TypeContainingUngeneratableTypedef {
         name: QualifiedName,
         culprit: QualifiedName,
@@ -269,7 +269,7 @@ pub enum ConvertErrorFromCpp {
     /// `std::unique_ptr<bb>` is the shape google/autocxx#1065 reported - and
     /// nothing autocxx sees says whether it does. Every position which would
     /// make a C++ compiler instantiate that destructor is turned down here.
-    #[error("Found an attempt at using {}, a template instantiation whose argument {} is a type this header only declares. Naming one of these is fine, and so is holding a reference or a pointer to one - but a cxx container of it, or a by-value use, makes C++ destroy one, and destroying a template instantiation can need its argument to be complete. Define {} where autocxx can see it if you need this position.", .instantiation.to_cpp_name(), .argument.to_cpp_name(), .argument.to_cpp_name())]
+    #[error("Found an attempt at using {}, a template instantiation whose argument {} is a type this header only declares. Naming one of these is fine, and so is holding a reference or a pointer to one - but a cxx container of it, or a by-value use, makes C++ destroy one, and destroying a template instantiation can need its argument to be complete. Define {} where autocxx can see it if you need this position.", .instantiation.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics())]
     InstantiationOnIncompleteType {
         instantiation: QualifiedName,
         argument: QualifiedName,
@@ -280,7 +280,7 @@ pub enum ConvertErrorFromCpp {
     /// header did, and accepted it, or writes it in another translation unit
     /// and destroying one here is a call. `= default` is, because C++ defers
     /// writing that to the first use, which is here.
-    #[error("Found an attempt at using {}. C++ writes {}'s destructor in this translation unit, because {} provides none of its own - writing no destructor and defaulting one come to the same thing here - and writing it destroys {}, which needs {} to be complete. {} is a type this header only declares. Naming this class is fine, and so is holding a reference or a pointer to one. Define {} where autocxx can see it, or give {} a destructor of its own with a body, if you need this position.", .class.to_cpp_name(), .class.to_cpp_name(), .class.to_cpp_name(), .held, .argument.to_cpp_name(), .argument.to_cpp_name(), .argument.to_cpp_name(), .class.to_cpp_name())]
+    #[error("Found an attempt at using {}. C++ writes {}'s destructor in this translation unit, because {} provides none of its own - writing no destructor and defaulting one come to the same thing here - and writing it destroys {}, which needs {} to be complete. {} is a type this header only declares. Naming this class is fine, and so is holding a reference or a pointer to one. Define {} where autocxx can see it, or give {} a destructor of its own with a body, if you need this position.", .class.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics(), .held, .argument.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics())]
     MemberOfInstantiationOnIncompleteType {
         class: QualifiedName,
         /// What it holds that cannot be destroyed, as a phrase: `its member
@@ -288,13 +288,13 @@ pub enum ConvertErrorFromCpp {
         held: String,
         argument: QualifiedName,
     },
-    #[error("Found an attempt at using {}, which names `typename {}::{}` through its template parameter. autocxx does not hand bindgen the real {} - bindgen cannot describe it - but a stand-in of its own, and that stand-in does not declare {}, so the member has no type. Only some of a substituted type's inner types can be declared on its stand-in, and this is not one of them. Instantiating {} over a type this header declares, which bindgen describes in full, is the position which is supported.", .instantiation.to_cpp_name(), .argument.to_cpp_name(), .inner_type, .argument.to_cpp_name(), .inner_type, .instantiation.to_cpp_name())]
+    #[error("Found an attempt at using {}, which names `typename {}::{}` through its template parameter. autocxx does not hand bindgen the real {} - bindgen cannot describe it - but a stand-in of its own, and that stand-in does not declare {}, so the member has no type. Only some of a substituted type's inner types can be declared on its stand-in, and this is not one of them. Instantiating {} over a type this header declares, which bindgen describes in full, is the position which is supported.", .instantiation.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .inner_type, .argument.to_cpp_name_for_diagnostics(), .inner_type, .instantiation.to_cpp_name_for_diagnostics())]
     DependentQualifiedTypeOnSubstitute {
         instantiation: QualifiedName,
         argument: QualifiedName,
         inner_type: String,
     },
-    #[error("Found an attempt at using a type marked as blocked! ({})", .0.to_cpp_name())]
+    #[error("Found an attempt at using a type marked as blocked! ({})", .0.to_cpp_name_for_diagnostics())]
     Blocked(QualifiedName),
     #[error("A 'block_functions!' directive names this function, so autocxx generated no binding for it. Every overload of the name the directive gives is withheld, and so is every import of the function into a class which derives from this one.")]
     FunctionBlocked,
@@ -329,9 +329,9 @@ pub enum ConvertErrorFromCpp {
     UnsupportedFunctionValueSignature(String),
     #[error("bindgen could not name this C++ type, and replaced it with an opaque blob of bytes ({0}) of the same size and alignment. autocxx will not put that blob into the bindings in place of the type, because the result would compile and be the wrong signature. The usual two causes are a type C++ only reaches through a `using` declaration bindgen could not follow - it follows one written at namespace scope for a type C++ declared, so what is left is one written in a class, one whose target is not a declared type such as an alias for a pointer, or a name several of them answer to - for which the way out is for the header to spell the type through the namespace which declares it, and std::function; any other type bindgen could not name arrives the same way. {advice}", advice = STD_FUNCTION_ADVICE)]
     BindgenOpaqueBlob(String),
-    #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name())]
+    #[error("This item relies on a type not known to autocxx ({})", .0.to_cpp_name_for_diagnostics())]
     UnknownDependentType(QualifiedName),
-    #[error("This item depends on some other type(s) which autocxx could not generate, some of them are: {}. {} could not be generated because: {}", .deps.iter().join(", "), .culprit, .reason)]
+    #[error("This item depends on some other type(s) which autocxx could not generate, some of them are: {}. {} could not be generated because: {}", .deps.iter().map(QualifiedName::to_cpp_name_for_diagnostics).join(", "), .culprit.to_cpp_name_for_diagnostics(), .reason)]
     IgnoredDependent {
         deps: HashSet<QualifiedName>,
         /// The one of `deps` whose own failure `reason` explains. Naming it
@@ -350,9 +350,9 @@ pub enum ConvertErrorFromCpp {
     DuplicateCxxBridgeName(Vec<String>),
     #[error("This is a method on a type which can't be used as the receiver in Rust (i.e. self/this). This is probably because some type involves template specialization.")]
     UnsupportedReceiver,
-    #[error("A rust::Box<T> was encountered where T was not known to be a Rust type. Use rust_type!(T): {}", .0.to_cpp_name())]
+    #[error("A rust::Box<T> was encountered where T was not known to be a Rust type. Use rust_type!(T): {}", .0.to_cpp_name_for_diagnostics())]
     BoxContainingNonRustType(QualifiedName),
-    #[error("A qualified Rust type was found (i.e. one containing ::): {}. Rust types must always be a simple identifier.", .0.to_cpp_name())]
+    #[error("A qualified Rust type was found (i.e. one containing ::): {}. Rust types must always be a simple identifier.", .0.to_cpp_name_for_diagnostics())]
     RustTypeWithAPath(QualifiedName),
     #[error("This type is nested within another struct/class, yet is abstract (or is not on the allowlist so we can't be sure). This is not yet supported by autocxx. If you don't believe this type is abstract, add it to the allowlist.")]
     AbstractNestedType,
@@ -476,11 +476,11 @@ pub enum ConvertErrorFromCpp {
     ConstructorWithOnlyOneParam,
     #[error("A copy or move constructor was found to take extra parameters. These are likely to be parameters with defaults, which are not yet supported by autocxx, so this constructor has been ignored.")]
     ConstructorWithMultipleParams,
-    #[error("A C++ unique_ptr, shared_ptr or weak_ptr was found containing a type which cannot go in that position ({}): either cxx does not accept it there - the three differ, so a shared_ptr may take what a unique_ptr will not - or it is one of the three autocxx wrappers for which this crate ships no cxx container glue: `autocxx::c_i128` and `autocxx::c_u128`, because MSVC has no `__int128`, and `autocxx::c_char8_t`, because `char8_t` is a C++20 keyword and the glue compiles at C++14.", .0.to_cpp_name())]
+    #[error("A C++ unique_ptr, shared_ptr or weak_ptr was found containing a type which cannot go in that position ({}): either cxx does not accept it there - the three differ, so a shared_ptr may take what a unique_ptr will not - or it is one of the three autocxx wrappers for which this crate ships no cxx container glue: `autocxx::c_i128` and `autocxx::c_u128`, because MSVC has no `__int128`, and `autocxx::c_char8_t`, because `char8_t` is a C++20 keyword and the glue compiles at C++14.", .0.to_cpp_name_for_diagnostics())]
     InvalidTypeForCppPtr(QualifiedName),
-    #[error("A C++ std::vector was found containing a type which cannot be a vector element ({}): either cxx does not accept it there, or it is one of the three autocxx wrappers for which this crate ships no cxx container glue: `autocxx::c_i128` and `autocxx::c_u128`, because MSVC has no `__int128`, and `autocxx::c_char8_t`, because `char8_t` is a C++20 keyword and the glue compiles at C++14.", .0.to_cpp_name())]
+    #[error("A C++ std::vector was found containing a type which cannot be a vector element ({}): either cxx does not accept it there, or it is one of the three autocxx wrappers for which this crate ships no cxx container glue: `autocxx::c_i128` and `autocxx::c_u128`, because MSVC has no `__int128`, and `autocxx::c_char8_t`, because `char8_t` is a C++20 keyword and the glue compiles at C++14.", .0.to_cpp_name_for_diagnostics())]
     InvalidTypeForCppVector(QualifiedName),
-    #[error("A C++ {} was found whose payload C++ qualified `const`. cxx names a container's payload as a plain type, with nowhere to put the qualifier, so the only thing autocxx could declare is a container of a mutable payload - a different C++ type. std::shared_ptr, std::unique_ptr and std::weak_ptr are lowered to an opaque C++ holder instead; this container is not.", .0.to_cpp_name())]
+    #[error("A C++ {} was found whose payload C++ qualified `const`. cxx names a container's payload as a plain type, with nowhere to put the qualifier, so the only thing autocxx could declare is a container of a mutable payload - a different C++ type. std::shared_ptr, std::unique_ptr and std::weak_ptr are lowered to an opaque C++ holder instead; this container is not.", .0.to_cpp_name_for_diagnostics())]
     ConstCxxContainerPayload(QualifiedName),
     #[error("Variadic functions are not supported by cxx or autocxx.")]
     Variadic,
@@ -497,7 +497,7 @@ pub enum ConvertErrorFromCpp {
     /// which says what the user would have to change. Without it the message
     /// named neither the template nor what was wrong with it, which is what
     /// google/autocxx#687 saw on a `base::flat_set<url::Origin>` parameter.
-    #[error("Found an attempt at using a specialization of {}, a template autocxx could not generate: {}", .name.to_cpp_name(), .reason)]
+    #[error("Found an attempt at using a specialization of {}, a template autocxx could not generate: {}", .name.to_cpp_name_for_diagnostics(), .reason)]
     ConcreteVersionOfIgnoredTemplate {
         name: QualifiedName,
         reason: Box<ConvertErrorFromCpp>,
@@ -573,7 +573,7 @@ pub enum ConvertErrorFromCpp {
     ReferringToGenericTypeParam,
     #[error("This forward declaration was nested within another struct/class. autocxx is unable to represent inner types if they are forward declarations.")]
     ForwardDeclaredNestedType,
-    #[error("The enum {} is not bound: {}. Rust would read and write its values at a width C++ does not use.", .0.to_cpp_name(), .1)]
+    #[error("The enum {} is not bound: {}. Rust would read and write its values at a width C++ does not use.", .0.to_cpp_name_for_diagnostics(), .1)]
     UnsupportedEnumRepresentation(QualifiedName, String),
     #[error("Problem handling function argument {arg}: {err}")]
     Argument {
@@ -656,7 +656,10 @@ fn culprit_clause(name: &QualifiedName, culprit: &QualifiedName) -> String {
     if name == culprit {
         String::new()
     } else {
-        format!(" because it could not generate {}", culprit.to_cpp_name())
+        format!(
+            " because it could not generate {}",
+            culprit.to_cpp_name_for_diagnostics()
+        )
     }
 }
 

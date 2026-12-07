@@ -271,6 +271,9 @@ impl QualifiedName {
     /// The C++ name for a message, with each anonymous namespace written the
     /// way clang writes it: `foo::(anonymous namespace)::A`.
     pub(crate) fn to_cpp_name_for_diagnostics(&self) -> String {
+        if !self.is_in_anonymous_namespace() {
+            return self.to_cpp_name();
+        }
         self.0
             .iter()
             .map(|segment| {
