@@ -90288,6 +90288,36 @@ fn test_callback_scope_call() {
     );
 }
 
+/// Under `safety!(unsafe_references_wrapped)` a callback and its context
+/// bind as under any other policy.
+#[test]
+fn test_callback_under_wrapped_references() {
+    if !rustversion::cfg!(nightly) {
+        return;
+    }
+    do_run_test(
+        "",
+        CALLBACK_HDR,
+        quote! {
+            let total = ::std::cell::Cell::new(0);
+            ffi::cb::repeat(4, |i| total.set(total.get() + i));
+            assert_eq!(total.get(), 6);
+        },
+        quote! {
+            generate!("cb::repeat")
+            callback!("cb::repeat", scope = call)
+        },
+        None,
+        None,
+        None,
+        "unsafe_references_wrapped",
+        Some(quote! {
+            #![feature(arbitrary_self_types_pointers)]
+        }),
+    )
+    .unwrap();
+}
+
 /// A closure returning a raw pointer makes the call `unsafe`, as passing C++
 /// a raw pointer does; one returning a plain value leaves it safe.
 #[test]
