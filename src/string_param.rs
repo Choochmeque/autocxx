@@ -62,7 +62,7 @@ impl<T: ?Sized + private::StringSource> StringParam for &mut T {
 }
 
 mod private {
-    use super::*;
+    use super::{CxxString, Pin, SharedPtr, StringForm, UniquePtr};
 
     pub trait Sealed {}
 
