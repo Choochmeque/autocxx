@@ -90244,3 +90244,87 @@ fn test_value_pair_name_kept_beside_a_reference_pair_in_either_order() {
         );
     }
 }
+
+/// The C++ side of the tests of anonymous-namespace types in function
+/// pointer and callback signatures.
+const ANON_FNPTR_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <functional>
+    namespace an {
+    namespace {
+    struct Hidden {
+        int32_t v;
+    };
+    }
+    inline void fp_param(void (*f)(Hidden*)) { (void)f; }
+    inline void fp_ref_arg(void (*f)(const Hidden&)) { (void)f; }
+    inline void (*fp_return())(Hidden*) { return nullptr; }
+    inline void each(void (*f)(Hidden*, void*), void* user) { (void)f; (void)user; }
+    inline void kept(void (*f)(Hidden*, void*), void* user, void (*destroy)(void*)) {
+        (void)f;
+        (void)user;
+        (void)destroy;
+    }
+    inline void value(std::function<void(Hidden*)> f) { (void)f; }
+    extern void (*current)(Hidden*);
+    struct Holder {
+        void (*f)(Hidden*);
+        int32_t after;
+    };
+    struct Opaque {
+        void (*f)(Hidden*) = nullptr;
+        Opaque() {}
+    };
+    inline int32_t plain() { return 4; }
+    }
+"};
+
+/// A function pointer or callback whose signature names a type in an
+/// anonymous namespace is refused with the anonymous-namespace refusal,
+/// wherever it is: a parameter by either entry point, a function value, a
+/// return, a variable or an opaque class's field accessor. A POD struct's field of one is data, as one pointing at such a
+/// type is, and binds as bindgen wrote it.
+#[test]
+fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
+    let refusal = anonymous_namespace_refusal("an::(anonymous namespace)::Hidden");
+    for directives in [
+        quote! { generate!("an::fp_param") },
+        quote! { generate!("an::fp_ref_arg") },
+        quote! { generate!("an::fp_return") },
+        quote! { generate!("an::each") },
+        quote! { generate!("an::value") },
+        quote! { generate!("an::current") },
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            ANON_FNPTR_HDR,
+            quote! {},
+            directives,
+            None,
+            &[&refusal],
+        );
+    }
+    run_test_ex(
+        "",
+        ANON_FNPTR_HDR,
+        quote! {
+            let _ = ffi::an::Opaque::new().within_unique_ptr();
+            let holder = ffi::an::Holder { f: None, after: 2 };
+            assert_eq!(holder.after, 2);
+            assert_eq!(ffi::an::plain(), 4);
+        },
+        quote! {
+            generate!("an::Opaque")
+            generate_pod!("an::Holder")
+            generate!("an::plain")
+        },
+        None,
+        Some(make_checks(vec![
+            make_rust_code_finder(vec![quote! {
+                fn f(_uhoh: autocxx::BindingGenerationFailure)
+            }]),
+            make_string_finder(vec![refusal]),
+        ])),
+        None,
+    );
+}
