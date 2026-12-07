@@ -718,7 +718,7 @@ fn test_const_alias_within_shared_ptr_is_refused() {
 }
 
 /// The other half of the same split. cxx turns down a `shared_ptr` of a
-/// `vector` - "std::shared_ptr<std::vector> is not supported yet",
+/// `vector` - `std::shared_ptr<std::vector> is not supported yet`,
 /// `check_type_shared_ptr` again - where it takes a `unique_ptr` of one. Ask
 /// the `unique_ptr` question and the bridge is emitted and then rejected
 /// whole, which costs every other binding in the same `include_cpp!`;
@@ -4118,7 +4118,7 @@ fn test_specialization_of_refused_template_says_which_and_why() {
 // Any other map is refused as it always was. A map is bound by reference or
 // through std::unique_ptr; one returned by value comes back as a UniquePtr.
 
-/// Factories handing Rust the two std::maps the fixtures below are called
+/// Factories handing Rust the two `std::map`s the fixtures below are called
 /// with, each holding one entry.
 const MAP_FACTORIES: &str = indoc! {"
     #include <functional>
@@ -10493,7 +10493,7 @@ fn test_unordered_map_lookup_enum_key_with_hidden_hash_fails_the_build() {
     );
 }
 
-/// std::unordered_maps keyed by enums with a non-template `operator==` of
+/// `std::unordered_map`s keyed by enums with a non-template `operator==` of
 /// their own: at namespace scope and declared only, taking `const`
 /// references, a friend of the enclosing class of a member enum, and declared
 /// after the functions using the map; and by enums with `std::hash`
@@ -11874,7 +11874,7 @@ fn test_map_iter_values() {
     );
 }
 
-/// `get` is withheld for a user comparator and for std::less<void>; both
+/// `get` is withheld for a user comparator and for `std::less<void>`; both
 /// maps still iterate, in their comparator's order.
 #[test]
 fn test_map_iter_comparators_get_withholds() {
@@ -53247,8 +53247,8 @@ fn test_issue_1094() {
 /// an ordinary alias template with nothing else wrong with it, so nothing but
 /// the dropped non-type parameter says the emitted typedef is unusable. Before
 /// bindgen reported the parameter counts this generated C++ naming `b::g` bare,
-/// which C++ rejects with "use of alias template 'b::g' requires template
-/// arguments".
+/// which C++ rejects with `use of alias template 'b::g' requires template
+/// arguments`.
 #[test]
 fn test_issue_1094b() {
     let hdr = indoc! {"
@@ -53541,9 +53541,11 @@ fn test_issue_1098a() {
 }
 
 /// Need to spot structs like this:
+/// ```text
 /// pub struct d<_CharT> {
 ///  _base: root::a<_CharT>,
 /// }
+/// ```
 /// and not create concrete types where the inner type is something from
 /// the outer context.
 #[test]
@@ -62079,7 +62081,7 @@ fn test_std_function_method_costs_only_that_method() {
 /// A class-scoped `using` alias of a type autocxx has a precise complaint
 /// about. autocxx can't generate the method taking that alias, and what it
 /// tells the user has to be the complaint about the target - not the generic
-/// "you used a forward declaration inside a UniquePtr" left behind by the hop
+/// `you used a forward declaration inside a UniquePtr` left behind by the hop
 /// through the alias, whose advice (try `instantiable!`) cannot help here.
 ///
 /// This is the shape MSVC produces for `using F = std::function<...>` inside a
@@ -70806,7 +70808,7 @@ fn test_class_whose_bases_hold_its_members_is_refused_as_pod() {
 /// bindgen generates nothing for such a declaration - there is nothing to
 /// generate, the member already exists on the base - so before it reported
 /// them the method was reachable in C++ and absent from the Rust bindings,
-/// with `no method named `inherited`` the only sign of it.
+/// with ``no method named `inherited` `` the only sign of it.
 #[test]
 fn test_using_declaration_reexports_a_private_base_method() {
     let hdr = indoc! {"

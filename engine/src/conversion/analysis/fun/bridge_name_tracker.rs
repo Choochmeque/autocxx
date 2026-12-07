@@ -25,7 +25,7 @@ use std::collections::HashMap;
 ///    and it's the responsibility of this type to generate a
 ///    suitable name here.
 ///    If this is different from the C++ name in (1), we'll
-///    add a #[cxx_name] attribute to the cxx::bridge declaration.
+///    add a `#[cxx_name]` attribute to the `cxx::bridge` declaration.
 /// 4. The name we wish to present to Rust users. Again, we have
 ///    to take stock of the fact Rust doesn't support overloading
 ///    so two different functions called 'get' may end up being
@@ -38,12 +38,12 @@ use std::collections::HashMap;
 /// 1. For methods, we generate an 'impl' block where the
 ///    method name is the intended name, but it calls the
 ///    cxxbridge name.
-/// 2. For simple functions, we use the #[rust_name] attribute.
+/// 2. For simple functions, we use the `#[rust_name]` attribute.
 /// 3. Occasionally, there can be conflicts in the `rust_name`
 ///    namespace (if there are two identically named functions
 ///    in different C++ namespaces). That's detected by
 ///    `rust_name_tracker.rs`. In such a case, we'll omit the
-///    #[rust_name] attribute and instead generate a 'use A = B;'
+///    `#[rust_name]` attribute and instead generate a 'use A = B;'
 ///    declaration in the mod which we generate for the output
 ///    namespace.
 #[derive(Default)]

@@ -428,7 +428,7 @@ impl TypeDatabase {
     /// step is still necessary because bindgen can't otherwise
     /// give us the templated types (e.g. when faced with the STL
     /// `unique_ptr`, bindgen would normally give us `std_unique_ptr`
-    /// as opposed to std_unique_ptr<T>.)
+    /// as opposed to `std_unique_ptr<T>`.)
     pub(crate) fn get_prelude(&self) -> String {
         itertools::join(
             self.by_rs_name

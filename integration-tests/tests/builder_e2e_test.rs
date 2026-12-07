@@ -112,7 +112,7 @@ fn main() {
 }
 
 /// <https://github.com/google/autocxx/issues/1499>: a *relative*
-/// custom_gendir generated code correctly but include_cpp! then
+/// `custom_gendir` generated code correctly but `include_cpp!` then
 /// tried to include it relative to the source file, producing a
 /// doubled path (src/src/...) and failing the build.
 #[test]

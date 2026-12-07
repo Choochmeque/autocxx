@@ -157,7 +157,7 @@ impl<'a> IntoIterator for &'a Namespace {
 
 /// Any time we store a qualified name, we should use this. Stores the type
 /// and its namespace. Namespaces should be stored without any
-/// 'bindgen::root' prefix; that means a type not in any C++
+/// `bindgen::root` prefix; that means a type not in any C++
 /// namespace should have an empty namespace segment list.
 /// Some types have names that change as they flow through the
 /// autocxx pipeline. e.g. you start with `std::string`

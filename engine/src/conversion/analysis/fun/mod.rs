@@ -178,7 +178,7 @@ pub enum FnKind {
 pub enum RustRenameStrategy {
     /// `cxx::bridge` name matches user expectations
     None,
-    /// Even the #[rust_name] attribute would cause conflicts, and we need
+    /// Even the `#[rust_name]` attribute would cause conflicts, and we need
     /// to use a 'use XYZ as ABC'
     RenameInOutputMod(crate::minisyn::Ident),
     /// This function requires us to generate a Rust function to do
@@ -9088,10 +9088,10 @@ fn return_type_is_reference(output: &crate::minisyn::ReturnType) -> bool {
 /// always resolved it.
 ///
 /// The mutable case is a bit more subtle. We can't have:
-///    fn foo(thing: &Thing) -> &mut OtherThing
+///    `fn foo(thing: &Thing) -> &mut OtherThing`
 /// because Rust doesn't allow it.
 /// We could probably allow:
-///    fn foo(thing: &mut Thing, thing2: &mut OtherThing) -> &mut OtherThing
+///    `fn foo(thing: &mut Thing, thing2: &mut OtherThing) -> &mut OtherThing`
 /// but probably cxx doesn't allow that. (I haven't checked). Even if it did,
 /// there's ambiguity here so won't allow it.
 fn undirected_reference_refusal(

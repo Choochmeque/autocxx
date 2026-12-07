@@ -337,8 +337,8 @@ pub enum ConvertErrorFromCpp {
     #[error("Found an attempt at using {}. C++ writes {}'s destructor in this translation unit, because {} provides none of its own - writing no destructor and defaulting one come to the same thing here - and writing it destroys {}, which needs {} to be complete. {} is a type this header only declares. Naming this class is fine, and so is holding a reference or a pointer to one. Define {} where autocxx can see it, or give {} a destructor of its own with a body, if you need this position.", .class.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics(), .held, .argument.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .argument.to_cpp_name_for_diagnostics(), .class.to_cpp_name_for_diagnostics())]
     MemberOfInstantiationOnIncompleteType {
         class: QualifiedName,
-        /// What it holds that cannot be destroyed, as a phrase: `its member
-        /// \`value\`` or `its base class \`Owner\``.
+        /// What it holds that cannot be destroyed, as a phrase:
+        /// ``its member `value` `` or ``its base class `Owner` ``.
         held: String,
         argument: QualifiedName,
     },

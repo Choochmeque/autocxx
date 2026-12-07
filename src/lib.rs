@@ -1756,48 +1756,54 @@ ctype_newtype!(
 // These are not substituted anywhere else: a `uint32_t` by value, in a
 // `std::vector` or in a `std::shared_ptr` is a plain `u32`, which is what cxx
 // wants there and what callers have always seen.
-ctype_integer!(c_u8, "c_u8", u8, "Newtype wrapper for a uint8_t", unsigned);
-ctype_integer!(c_i8, "c_i8", i8, "Newtype wrapper for an int8_t", signed);
+ctype_integer!(
+    c_u8,
+    "c_u8",
+    u8,
+    "Newtype wrapper for a `uint8_t`",
+    unsigned
+);
+ctype_integer!(c_i8, "c_i8", i8, "Newtype wrapper for an `int8_t`", signed);
 ctype_integer!(
     c_u16,
     "c_u16",
     u16,
-    "Newtype wrapper for a uint16_t",
+    "Newtype wrapper for a `uint16_t`",
     unsigned
 );
 ctype_integer!(
     c_i16,
     "c_i16",
     i16,
-    "Newtype wrapper for an int16_t",
+    "Newtype wrapper for an `int16_t`",
     signed
 );
 ctype_integer!(
     c_u32,
     "c_u32",
     u32,
-    "Newtype wrapper for a uint32_t",
+    "Newtype wrapper for a `uint32_t`",
     unsigned
 );
 ctype_integer!(
     c_i32,
     "c_i32",
     i32,
-    "Newtype wrapper for an int32_t",
+    "Newtype wrapper for an `int32_t`",
     signed
 );
 ctype_integer!(
     c_u64,
     "c_u64",
     u64,
-    "Newtype wrapper for a uint64_t",
+    "Newtype wrapper for a `uint64_t`",
     unsigned
 );
 ctype_integer!(
     c_i64,
     "c_i64",
     i64,
-    "Newtype wrapper for an int64_t",
+    "Newtype wrapper for an `int64_t`",
     signed
 );
 

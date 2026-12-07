@@ -31,8 +31,8 @@ struct ScopeNames {
 /// bindgen to disambiguate overloads it discovers. Its suffix is
 /// global across all functions, whereas ours is local within a given
 /// type.
-/// If bindgen adds a suffix it will be included in 'found_name'
-/// but not 'original_name', which the patch series adds to the
+/// If bindgen adds a suffix it will be included in `found_name`
+/// but not `original_name`, which the patch series adds to the
 /// vendored bindgen.
 ///
 /// A generated suffix must not collide with the name of a real
@@ -78,7 +78,7 @@ impl OverloadTracker {
     /// cannot perturb overload numbering on an unrelated type.
     ///
     /// Limitation: functions synthesized later in analysis (e.g.
-    /// subclass 'foo_super' wrappers) are not reserved here, and a
+    /// subclass `foo_super` wrappers) are not reserved here, and a
     /// first occurrence always keeps its requested name, so such
     /// synthetic names can still collide with real ones. That is
     /// pre-existing behavior unrelated to overload suffixes.

@@ -32,8 +32,8 @@ use syn::{
 ///    input parameter is a non-POD type but the output reference is a POD or
 ///    built-in type
 /// 3) Any parameter is any form of reference, and we're returning an `impl New`
-///    3a) an 'impl ValueParam' counts as a reference.
-/// 4) If we're using CppRef<'a, T> as a param or return type
+///    3a) an `impl ValueParam` counts as a reference.
+/// 4) If we're using `CppRef<'a, T>` as a param or return type
 /// 5) a `returns_borrow_from!` directive named the parameter the return
 ///    borrows from, which has to be written down: elision would otherwise pick
 ///    the receiver, and pick it silently.

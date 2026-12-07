@@ -2322,7 +2322,7 @@ pub enum Api<T: AnalysisPhase> {
         /// If we found a problem parsing this forward declaration, we'll
         /// ephemerally store the error here, as opposed to immediately
         /// converting it to an `IgnoredItem`. That's because the
-        /// 'replace_hopeless_typedef_targets' analysis phase needs to spot
+        /// `replace_hopeless_typedef_targets` analysis phase needs to spot
         /// cases where there was an error which was _also_ a forward declaration.
         /// That phase will then discard such `Api::ForwardDeclarations`
         /// and replace them with normal `Api::IgnoredItems`.
@@ -2569,7 +2569,7 @@ impl<T: AnalysisPhase> Api<T> {
     /// functions or other types may refer to this.
     /// Yet for functions, this may not actually be the name
     /// used in the [`cxx::bridge`] mod -  see
-    /// [Api<FnAnalysis>::cxxbridge_name]
+    /// [`Api<FnAnalysis>::cxxbridge_name`]
     pub(crate) const fn name(&self) -> &QualifiedName {
         &self.name_info().name
     }
