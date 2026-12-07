@@ -332,7 +332,7 @@ impl Default for ReturnTypeAnalysis {
             was_rvalue_reference: false,
             was_const: false,
             was_volatile: false,
-            deps: Default::default(),
+            deps: HashSet::default(),
             placement_param_needed: None,
             declared: None,
             returned_instantiation: None,

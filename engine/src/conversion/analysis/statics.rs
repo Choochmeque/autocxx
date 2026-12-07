@@ -267,7 +267,7 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             provenance: Provenance::SynthesizedOther,
             ident: variable.get_final_ident(),
             doc_attrs: vec![doc],
-            inputs: Default::default(),
+            inputs: syn::punctuated::Punctuated::default(),
             variadic: false,
             output: parse_quote! { -> #holder_path },
             vis: parse_quote! { pub },

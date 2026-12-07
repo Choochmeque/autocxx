@@ -441,7 +441,7 @@ fn reference_type(
 ) -> Result<String, ConvertErrorFromCpp> {
     let ty = Type::Reference(TypeReference {
         attrs: Vec::new(),
-        and_token: Default::default(),
+        and_token: syn::token::And::default(),
         lifetime: None,
         mutability: pointer.is_mut().then(Default::default),
         elem: Box::new(pointer.pointee().clone()),

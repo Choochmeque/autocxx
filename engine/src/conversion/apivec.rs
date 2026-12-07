@@ -295,8 +295,8 @@ impl<P: AnalysisPhase> ApiVec<P> {
 impl<P: AnalysisPhase> Default for ApiVec<P> {
     fn default() -> Self {
         Self {
-            apis: Default::default(),
-            names: Default::default(),
+            apis: Vec::default(),
+            names: HashSet::default(),
         }
     }
 }
@@ -358,7 +358,7 @@ mod tests {
                 provenance: Provenance::Bindgen,
                 ident: ident.into(),
                 doc_attrs: Vec::new(),
-                inputs: Default::default(),
+                inputs: syn::punctuated::Punctuated::default(),
                 variadic: false,
                 output: parse_quote! {},
                 vis: parse_quote! { pub },

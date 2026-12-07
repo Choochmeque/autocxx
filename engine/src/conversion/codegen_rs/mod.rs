@@ -1496,11 +1496,12 @@ impl<'a> RsCodeGenerator<'a> {
         apis: &ApiVec<FnPhase>,
     ) -> HashMap<QualifiedName, SuperclassTraitContents> {
         let mut results: HashMap<QualifiedName, SuperclassTraitContents> = HashMap::new();
-        results.extend(
-            self.config
-                .superclasses()
-                .map(|sc| (QualifiedName::new_from_cpp_name(sc), Default::default())),
-        );
+        results.extend(self.config.superclasses().map(|sc| {
+            (
+                QualifiedName::new_from_cpp_name(sc),
+                SuperclassTraitContents::default(),
+            )
+        }));
         for api in apis.iter() {
             if let Api::SubclassTraitItem { details, .. } = api {
                 if let Some(contents) = results.get_mut(&details.receiver) {
@@ -5870,7 +5871,7 @@ mod map_surface_tests {
             value_class: None,
             value_is_map: false,
             value_cpp: "int".to_string(),
-            deps: Default::default(),
+            deps: HashSet::default(),
             get_withheld: None,
             string_key: false,
             value_mut: MutableValue::Plain,

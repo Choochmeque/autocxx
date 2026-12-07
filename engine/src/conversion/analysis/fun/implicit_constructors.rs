@@ -595,7 +595,7 @@ pub(super) fn find_constructors_present(
                         // An enum is an integer with a name on it.
                         destructor_is_trivial: true,
                         name: Some(name.clone()),
-                        why_no_constructors: Default::default(),
+                        why_no_constructors: WhyNoConstructors::default(),
                     })
                 } else if let Some(constructor_details) = known_types().get_constructor_details(qn)
                 {
@@ -700,7 +700,7 @@ pub(super) fn find_constructors_present(
                             // pointee; C++ leaves that to whoever owns it.
                             destructor_is_trivial: true,
                             name: Some(name.clone()),
-                            why_no_constructors: Default::default(),
+                            why_no_constructors: WhyNoConstructors::default(),
                         }),
                         // A reference field, by contrast, does delete the implicit default
                         // constructor unless it has a default member initializer.
@@ -717,7 +717,7 @@ pub(super) fn find_constructors_present(
                             // something it does not own.
                             destructor_is_trivial: true,
                             name: Some(name.clone()),
-                            why_no_constructors: Default::default(),
+                            why_no_constructors: WhyNoConstructors::default(),
                         }),
                     }?;
                     // A member with a default member initializer is built by
@@ -1435,7 +1435,7 @@ pub(super) fn find_constructors_present(
                     // destroying one does nothing.
                     destructor_is_trivial: false,
                     name: Some(name.clone()),
-                    why_no_constructors: Default::default(),
+                    why_no_constructors: WhyNoConstructors::default(),
                 },
             );
         }
@@ -1809,7 +1809,7 @@ fn known_type_items_found(constructor_details: &KnownTypeConstructorDetails) -> 
         const_move_constructor: None,
         destructor_is_trivial: constructor_details.destructor_is_trivial,
         name: None,
-        why_no_constructors: Default::default(),
+        why_no_constructors: WhyNoConstructors::default(),
     }
 }
 

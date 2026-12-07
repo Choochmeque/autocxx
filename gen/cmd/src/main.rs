@@ -238,7 +238,7 @@ fn main() -> miette::Result<()> {
             r
         }))
     } else {
-        Default::default()
+        AutocxxgenHeaderNamer::default()
     };
     let cxxgen_header_counter = Cell::new(0);
     let cxxgen_header_namer = if desired_number.is_some() {
@@ -248,7 +248,7 @@ fn main() -> miette::Result<()> {
             r
         }))
     } else {
-        Default::default()
+        CxxgenHeaderNamer::default()
     };
     let cpp_codegen_options = autocxx_engine::CppCodegenOptions {
         suppress_system_headers,

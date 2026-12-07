@@ -1672,7 +1672,7 @@ mod tests {
             Ok(ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: cpp.into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             })
         };
         Api::ConcreteType {
@@ -1778,7 +1778,7 @@ mod tests {
         LookupKey {
             ty: Box::new(ty.into()),
             string: false,
-            deps: Default::default(),
+            deps: indexmap::IndexSet::default(),
             class: None,
         }
     }
@@ -1904,7 +1904,7 @@ mod tests {
             facts.element = Ok(ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: "int".into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             });
         }
         apis.push(multiset);
@@ -1955,7 +1955,7 @@ mod tests {
             let element = ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: "int".into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             };
             facts.parts = vec![Ok(element.clone())];
             facts.element = Ok(element);
@@ -2115,7 +2115,7 @@ mod tests {
             facts.parts.push(Ok(ContainerElement {
                 ty: Box::new(ty.into()),
                 cpp: "Item".into(),
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
             }));
             facts.value = Some(Err(Withheld::UnsupportedMapped("Item".into())));
         }
@@ -2256,7 +2256,7 @@ mod tests {
             facts.value = Some(Ok(LookupKey {
                 ty: Box::new(ty.into()),
                 string: false,
-                deps: Default::default(),
+                deps: indexmap::IndexSet::default(),
                 class: Some(Box::new(ClassValue {
                     name: QualifiedName::new_from_cpp_name("Item"),
                     cpp: "Item".into(),
@@ -2304,7 +2304,7 @@ mod tests {
         apis: ApiVec<FnPhase>,
         config: &autocxx_parser::IncludeCppConfig,
     ) -> Vec<(&'static str, Result<(), Withheld>)> {
-        let apis = super::settle_class_values(apis, config, &Default::default());
+        let apis = super::settle_class_values(apis, config, &indexmap::IndexSet::default());
         mutators(&apis, &UnsafePolicy::AllFunctionsUnsafe)
             .into_iter()
             .filter(|(method, _)| ["push_back", "push_front", "insert"].contains(method))

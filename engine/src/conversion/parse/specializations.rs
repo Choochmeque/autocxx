@@ -392,9 +392,9 @@ fn written_directly(written: &TypePath, rendered: &[&Type]) -> Option<Type> {
     rewritten.path.segments.last_mut()?.arguments =
         PathArguments::AngleBracketed(AngleBracketedGenericArguments {
             colon2_token: None,
-            lt_token: Default::default(),
+            lt_token: syn::token::Lt::default(),
             args,
-            gt_token: Default::default(),
+            gt_token: syn::token::Gt::default(),
         });
     Some(Type::Path(rewritten))
 }
@@ -1091,9 +1091,9 @@ fn complete(written: &Type, arguments: &Type) -> Type {
     if let Some(last) = completed.path.segments.last_mut() {
         last.arguments = PathArguments::AngleBracketed(AngleBracketedGenericArguments {
             colon2_token: None,
-            lt_token: Default::default(),
+            lt_token: syn::token::Lt::default(),
             args,
-            gt_token: Default::default(),
+            gt_token: syn::token::Gt::default(),
         });
     }
     Type::Path(completed)
