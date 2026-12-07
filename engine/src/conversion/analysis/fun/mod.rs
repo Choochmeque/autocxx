@@ -9267,10 +9267,10 @@ fn directive_name_for(kind: &FnKind, diagnostic_name: &QualifiedName) -> String 
     match kind {
         FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => format!(
             "{}::{}",
-            impl_for.to_cpp_name(),
+            impl_for.to_cpp_name_for_diagnostics(),
             diagnostic_name.get_final_item()
         ),
-        FnKind::Function => diagnostic_name.to_cpp_name(),
+        FnKind::Function => diagnostic_name.to_cpp_name_for_diagnostics(),
     }
 }
 
