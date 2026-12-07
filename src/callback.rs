@@ -243,13 +243,14 @@ mod tests {
 
     #[test]
     fn test_handle_frees_on_release_only() {
+        // The context stays where the C++ which kept the closure would hold
+        // it, so the closure left alive stays reachable.
+        static KEPT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
+
         let (drops, closure) = counted();
         let (_context, handle) = super::CallbackHandle::into_context(closure);
         unsafe { handle.release() };
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        // The context stays where the C++ which kept the closure would hold
-        // it, so the closure left alive stays reachable.
-        static KEPT: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(core::ptr::null_mut());
         let (drops, closure) = counted();
         let (context, handle) = super::CallbackHandle::into_context(closure);
         KEPT.store(context, Ordering::SeqCst);
