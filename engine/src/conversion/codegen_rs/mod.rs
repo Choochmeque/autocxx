@@ -2025,12 +2025,12 @@ impl<'a> RsCodeGenerator<'a> {
                 sig.inputs = unqualify_params(sig.inputs, self.bridge_type_names);
                 sig.output = unqualify_ret_type(sig.output, self.bridge_type_names);
                 RsCodegenResult {
-                    global_items: if !has_receiver {
+                    global_items: if has_receiver {
+                        Vec::new()
+                    } else {
                         vec![parse_quote! {
                             use super::#path;
                         }]
-                    } else {
-                        Vec::new()
                     },
                     extern_rust_mod_items: vec![parse_quote! {
                         #sig;
@@ -4058,17 +4058,7 @@ impl<'a> RsCodeGenerator<'a> {
                     let (params, param_names, ret_type) =
                         Self::superclass_trait_method_signature(method);
                     let unsafe_token = method.requires_unsafe.wrapper_token();
-                    if !method.has_super_helper {
-                        // No superclass implementation this subclass could
-                        // call, so no default body: every Rust subclass has
-                        // to provide one.
-                        (
-                            None,
-                            parse_quote!(
-                                #unsafe_token fn #id(#params) #ret_type;
-                            ),
-                        )
-                    } else {
+                    if method.has_super_helper {
                         let a: Option<TraitItem> = Some(parse_quote!(
                             #unsafe_token fn #super_id(#params) #ret_type;
                         ));
@@ -4082,12 +4072,29 @@ impl<'a> RsCodeGenerator<'a> {
                             }
                         );
                         (a, b)
+                    } else {
+                        // No superclass implementation this subclass could
+                        // call, so no default body: every Rust subclass has
+                        // to provide one.
+                        (
+                            None,
+                            parse_quote!(
+                                #unsafe_token fn #id(#params) #ret_type;
+                            ),
+                        )
                     }
                 })
                 .unzip();
             let supers: Vec<_> = supers.into_iter().flatten().collect();
             let methods_name = SubclassName::get_methods_trait_name(name).get_final_ident();
-            if !supers.is_empty() {
+            if supers.is_empty() {
+                output_mod_items.push(parse_quote! {
+                    #[allow(non_snake_case)]
+                    pub trait #methods_name {
+                        #(#mains)*
+                    }
+                });
+            } else {
                 output_mod_items.push(parse_quote! {
                     #[allow(non_snake_case)]
                     pub trait #supers_name {
@@ -4097,13 +4104,6 @@ impl<'a> RsCodeGenerator<'a> {
                 output_mod_items.push(parse_quote! {
                     #[allow(non_snake_case)]
                     pub trait #methods_name : #supers_name {
-                        #(#mains)*
-                    }
-                });
-            } else {
-                output_mod_items.push(parse_quote! {
-                    #[allow(non_snake_case)]
-                    pub trait #methods_name {
                         #(#mains)*
                     }
                 });
@@ -4274,7 +4274,12 @@ impl<'a> RsCodeGenerator<'a> {
                 } else {
                     Self::binding_call_as_trait_return(method, call)
                 };
-                if !method.has_super_helper {
+                if method.has_super_helper {
+                    let item: ImplItem = parse_quote!(
+                        #unsafe_token fn #super_id(#params) #ret_type { #body }
+                    );
+                    (Some(item), None)
+                } else {
                     // There's no `_super` item for a pure virtual method, so
                     // this has to implement the `_methods` item itself; for
                     // the others the trait's own default body forwards to
@@ -4287,11 +4292,6 @@ impl<'a> RsCodeGenerator<'a> {
                         #unsafe_token fn #id(#params) #ret_type { #body }
                     );
                     (None, Some(item))
-                } else {
-                    let item: ImplItem = parse_quote!(
-                        #unsafe_token fn #super_id(#params) #ret_type { #body }
-                    );
-                    (Some(item), None)
                 }
             })
             .unzip();
@@ -4529,13 +4529,13 @@ impl<'a> RsCodeGenerator<'a> {
             cxx_name = cxx_name_override;
         }
 
-        let mut for_extern_c_ts = if !ns_components.is_empty() {
+        let mut for_extern_c_ts = if ns_components.is_empty() {
+            TokenStream::new()
+        } else {
             let ns_string = ns_components.join("::");
             quote! {
                 #[namespace = #ns_string]
             }
-        } else {
-            TokenStream::new()
         };
 
         if let Some(n) = cxx_name {

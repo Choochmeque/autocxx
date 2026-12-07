@@ -79,9 +79,7 @@ impl FnAnalyzer<'_> {
                 | (_, conflict @ CallbackMatch::Conflict(..)) => conflict,
                 (CallbackMatch::None, answer) => answer,
                 (CallbackMatch::One(first, request), CallbackMatch::One(second, other)) => {
-                    if request != other {
-                        CallbackMatch::Conflict(first[0], second[0])
-                    } else {
+                    if request == other {
                         // Every directive which reached it through any
                         // spelling, each to be accounted for.
                         let mut both = first;
@@ -91,6 +89,8 @@ impl FnAnalyzer<'_> {
                             }
                         }
                         CallbackMatch::One(both, request)
+                    } else {
+                        CallbackMatch::Conflict(first[0], second[0])
                     }
                 }
                 (found, CallbackMatch::None) => found,

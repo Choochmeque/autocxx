@@ -1983,70 +1983,7 @@ impl<'a> TypeConverter<'a> {
         // Finally let's see if it's generic.
         if let Some(last_seg) = Self::get_generic_args(&mut typ) {
             let forward_declarations_ok = generic_behavior == CxxGenericType::Rust;
-            if generic_behavior != CxxGenericType::Not {
-                // this is a type of generic understood by cxx (e.g. CxxVector)
-                // so let's convert any generic type arguments. This recurses.
-                if let PathArguments::AngleBracketed(ref mut ab) = last_seg.arguments {
-                    // The smart pointers were lowered above. The rest of what
-                    // cxx spells generically - `CxxVector<T>`, `rust::Box<T>` -
-                    // names its payload as a plain type with no room for a
-                    // qualifier, and is not lowered. For `std::vector` it
-                    // cannot be: an opaque holder has to be a complete type
-                    // for cxx, and completing a `std::vector<const T>` is
-                    // ill-formed. `rust::Box<const T>` would complete, but
-                    // nothing else about it is worked out - cxx's Rust-side
-                    // `Box<T>` has no room for the qualifier either - so it is
-                    // turned down alongside. Either way, say what is wrong
-                    // rather than declare a container of a mutable payload and
-                    // leave the C++ compiler to complain about a
-                    // specialization nobody wrote.
-                    if payload_is_const {
-                        return Err(ConvertErrorFromCpp::ConstCxxContainerPayload(tn.clone()));
-                    }
-                    // The payload names as bindgen wrote them, read before
-                    // conversion because that is the only moment an alias can
-                    // be told from what it resolves to.
-                    let payloads_as_written = payload_names_as_written(&ab.args);
-                    let mut innerty = self.convert_punctuated(
-                        ab.args.clone(),
-                        ns,
-                        &TypeConversionContext::WithinContainer,
-                    )?;
-                    ab.args = innerty.ty;
-                    match generic_behavior {
-                        CxxGenericType::CppUniquePtr => {
-                            rename_unique_ptr_payloads(
-                                &mut ab.args,
-                                &payloads_as_written,
-                                &mut deps,
-                            );
-                        }
-                        CxxGenericType::CppSharedPtr => {
-                            refuse_aliased_atom_payload(&ab.args, &payloads_as_written)?;
-                        }
-                        _ => {}
-                    }
-                    // Converting the payload may have manufactured a type -
-                    // the opaque holder of a `std::shared_ptr<const T>`, or
-                    // any other concrete instantiation - and the bridge names
-                    // it in this container's own declaration, so its `Api` has
-                    // to travel out with the type. Dropping it left the
-                    // enclosing function refused for depending on a type
-                    // nothing declared. See google/autocxx#799.
-                    extra_apis.append(&mut innerty.extra_apis);
-                    kind = self.confirm_inner_type_is_acceptable_generic_payload(
-                        &ab.args,
-                        &tn,
-                        generic_behavior,
-                        forward_declarations_ok,
-                    )?;
-                    deps.extend(innerty.types_encountered.drain(..));
-                } else {
-                    return Err(ConvertErrorFromCpp::TemplatedTypeContainingNonPathArg(
-                        tn.clone(),
-                    ));
-                }
-            } else {
+            if generic_behavior == CxxGenericType::Not {
                 // Oh poop. It's a generic type which cxx won't be able to handle.
                 // We'll have to come up with a concrete type in both the cxx::bridge (in Rust)
                 // and a corresponding typedef in C++.
@@ -2194,6 +2131,69 @@ impl<'a> TypeConverter<'a> {
                 }
                 typ = new_tn.to_type_path();
                 deps.insert(new_tn);
+            } else {
+                // this is a type of generic understood by cxx (e.g. CxxVector)
+                // so let's convert any generic type arguments. This recurses.
+                if let PathArguments::AngleBracketed(ref mut ab) = last_seg.arguments {
+                    // The smart pointers were lowered above. The rest of what
+                    // cxx spells generically - `CxxVector<T>`, `rust::Box<T>` -
+                    // names its payload as a plain type with no room for a
+                    // qualifier, and is not lowered. For `std::vector` it
+                    // cannot be: an opaque holder has to be a complete type
+                    // for cxx, and completing a `std::vector<const T>` is
+                    // ill-formed. `rust::Box<const T>` would complete, but
+                    // nothing else about it is worked out - cxx's Rust-side
+                    // `Box<T>` has no room for the qualifier either - so it is
+                    // turned down alongside. Either way, say what is wrong
+                    // rather than declare a container of a mutable payload and
+                    // leave the C++ compiler to complain about a
+                    // specialization nobody wrote.
+                    if payload_is_const {
+                        return Err(ConvertErrorFromCpp::ConstCxxContainerPayload(tn.clone()));
+                    }
+                    // The payload names as bindgen wrote them, read before
+                    // conversion because that is the only moment an alias can
+                    // be told from what it resolves to.
+                    let payloads_as_written = payload_names_as_written(&ab.args);
+                    let mut innerty = self.convert_punctuated(
+                        ab.args.clone(),
+                        ns,
+                        &TypeConversionContext::WithinContainer,
+                    )?;
+                    ab.args = innerty.ty;
+                    match generic_behavior {
+                        CxxGenericType::CppUniquePtr => {
+                            rename_unique_ptr_payloads(
+                                &mut ab.args,
+                                &payloads_as_written,
+                                &mut deps,
+                            );
+                        }
+                        CxxGenericType::CppSharedPtr => {
+                            refuse_aliased_atom_payload(&ab.args, &payloads_as_written)?;
+                        }
+                        _ => {}
+                    }
+                    // Converting the payload may have manufactured a type -
+                    // the opaque holder of a `std::shared_ptr<const T>`, or
+                    // any other concrete instantiation - and the bridge names
+                    // it in this container's own declaration, so its `Api` has
+                    // to travel out with the type. Dropping it left the
+                    // enclosing function refused for depending on a type
+                    // nothing declared. See google/autocxx#799.
+                    extra_apis.append(&mut innerty.extra_apis);
+                    kind = self.confirm_inner_type_is_acceptable_generic_payload(
+                        &ab.args,
+                        &tn,
+                        generic_behavior,
+                        forward_declarations_ok,
+                    )?;
+                    deps.extend(innerty.types_encountered.drain(..));
+                } else {
+                    return Err(ConvertErrorFromCpp::TemplatedTypeContainingNonPathArg(
+                        tn.clone(),
+                    ));
+                }
             }
         }
         Ok(Annotated::new(Type::Path(typ), deps, extra_apis, kind).marked_from(target))

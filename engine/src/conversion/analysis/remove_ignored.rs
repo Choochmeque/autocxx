@@ -59,29 +59,7 @@ pub fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> ApiVec<Fn
                     .filter(|dep| ignored_items.contains_key(*dep))
                     .cloned()
                     .collect();
-                if !ignored_dependents.is_empty() {
-                    iterate_again = true;
-                    let culprit = ignored_dependents
-                        .get_index(0)
-                        .expect("just checked it is not empty")
-                        .clone();
-                    let reason = ignored_items
-                        .get(&culprit)
-                        .expect("culprit came from the ignored items")
-                        .clone();
-                    // The reason this item inherits is the culprit's own, so
-                    // that a chain of items which merely depended on each other
-                    // does not bury the original problem.
-                    ignored_items.insert(api.name().clone(), reason.clone());
-                    create_ignore_item(
-                        api,
-                        ConvertErrorFromCpp::IgnoredDependent {
-                            deps: ignored_dependents,
-                            culprit,
-                            reason: Box::new(reason),
-                        },
-                    )
-                } else {
+                if ignored_dependents.is_empty() {
                     let mut missing_deps = api.deps().filter(|dep| {
                         !valid_types.contains(*dep) && !known_types().is_known_type(dep)
                     });
@@ -112,6 +90,28 @@ pub fn filter_apis_by_ignored_dependents(mut apis: ApiVec<FnPhase>) -> ApiVec<Fn
                     } else {
                         api
                     }
+                } else {
+                    iterate_again = true;
+                    let culprit = ignored_dependents
+                        .get_index(0)
+                        .expect("just checked it is not empty")
+                        .clone();
+                    let reason = ignored_items
+                        .get(&culprit)
+                        .expect("culprit came from the ignored items")
+                        .clone();
+                    // The reason this item inherits is the culprit's own, so
+                    // that a chain of items which merely depended on each other
+                    // does not bury the original problem.
+                    ignored_items.insert(api.name().clone(), reason.clone());
+                    create_ignore_item(
+                        api,
+                        ConvertErrorFromCpp::IgnoredDependent {
+                            deps: ignored_dependents,
+                            culprit,
+                            reason: Box::new(reason),
+                        },
+                    )
                 }
             })
             .collect();
