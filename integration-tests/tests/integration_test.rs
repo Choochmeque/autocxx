@@ -66101,6 +66101,41 @@ fn test_function_pointer_into_function_value_may_throw() {
     }
 }
 
+/// A function pointer and a `std::function` of one canonical signature share
+/// one function value type, however each spells its types: here
+/// `int32_t(int32_t)` and `int(int)`.
+#[test]
+fn test_function_pointer_and_std_function_share_a_function_value_type() {
+    let hdr = indoc! {"
+        #include <cstdint>
+        #include <functional>
+        namespace sv {
+        typedef int32_t (*Transform)(int32_t);
+        using Callback = std::function<int(int)>;
+        inline int cpp_double(int v) { return v * 2; }
+        inline Transform pick() { return &cpp_double; }
+        inline Callback make() { return &cpp_double; }
+        inline int apply(Callback f, int v) { return f(v); }
+        }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            let made: cxx::UniquePtr<ffi::sv::Callback> = ffi::sv::make();
+            assert_eq!(made.call(autocxx::c_int(2)).unwrap(), autocxx::c_int(4));
+            let adapted: cxx::UniquePtr<ffi::sv::Callback> =
+                unsafe { ffi::sv::Callback::from_function_pointer(ffi::sv::pick().unwrap()) };
+            assert_eq!(
+                ffi::sv::apply_fn(&adapted, autocxx::c_int(5)).unwrap(),
+                autocxx::c_int(10)
+            );
+        },
+        &["sv::pick", "sv::make", "sv::apply"],
+        &[],
+    );
+}
+
 /// The C++ side of the function pointer return tests.
 const FNPTR_RETURN_HDR: &str = indoc! {"
     #include <cstdint>
@@ -66394,7 +66429,7 @@ fn test_function_pointer_returned_by_virtual_method() {
         }),
         &[
             "SubclassCannotOverridePureVirtual",
-            "because it returns a function pointer",
+            "This method takes or returns a function pointer, and a Rust subclass cannot override",
         ],
     );
 }
@@ -66462,7 +66497,7 @@ fn test_function_pointer_virtual_methods() {
         &[
             "SubclassCannotOverridePureVirtual",
             "PureObserver",
-            "because it takes a function pointer",
+            "This method takes or returns a function pointer, and a Rust subclass cannot override",
         ],
     );
 }

@@ -186,12 +186,14 @@ impl FunctionSignature {
             .is_some_and(|p| p.kind == FunctionPointerKind::Pointer)
     }
 
-    /// The same for two `std::function`s of one canonical function type;
-    /// `None` for any other.
+    /// The same for two `std::function`s, or function pointers, of one
+    /// canonical function type, whose function value type they share; `None`
+    /// for any other.
     pub(crate) fn identity(&self) -> Option<String> {
         match &self.shape {
             SignatureShape::Supported { .. }
-                if self.is_closure_target() && !self.canonical.is_empty() =>
+                if (self.is_closure_target() || self.is_function_pointer())
+                    && !self.canonical.is_empty() =>
             {
                 Some(self.canonical.clone())
             }
