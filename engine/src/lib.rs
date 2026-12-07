@@ -62,6 +62,7 @@ use parse_file::CppBuildable;
 use proc_macro2::TokenStream as TokenStream2;
 use regex::Regex;
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::{
@@ -1238,6 +1239,25 @@ pub fn make_clang_args<'a>(
         .chain(extra_args.iter().map(std::string::ToString::to_string))
 }
 
+/// [`make_clang_args`] as a command line takes them, where an include
+/// directory need not be valid UTF-8. In the same order.
+fn os_clang_args<'a>(
+    incs: &'a [PathBuf],
+    extra_args: &'a [&str],
+) -> impl Iterator<Item = OsString> + 'a {
+    let target_arg = clang_target::extra_clang_target_arg(extra_args);
+    AUTOCXX_CLANG_ARGS
+        .iter()
+        .map(OsString::from)
+        .chain(target_arg.map(OsString::from))
+        .chain(incs.iter().map(|dir| {
+            let mut arg = OsString::from("-I");
+            arg.push(dir);
+            arg
+        }))
+        .chain(extra_args.iter().map(OsString::from))
+}
+
 /// Preprocess a file using the same options
 /// as is used by autocxx. Input: `listing_path`, output: `preprocess_path`.
 ///
@@ -1247,8 +1267,7 @@ pub fn make_clang_args<'a>(
 ///
 /// # Panics
 ///
-/// Panics if `listing_path` or an include directory is not valid UTF-8, if
-/// clang cannot be run or if it fails to preprocess the file.
+/// Panics if clang cannot be run or if it fails to preprocess the file.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,
@@ -1258,8 +1277,8 @@ pub fn preprocess(
     let mut cmd = Command::new(get_clang_path());
     cmd.arg("-E");
     cmd.arg("-C");
-    cmd.args(make_clang_args(incs, extra_clang_args));
-    cmd.arg(listing_path.to_str().unwrap());
+    cmd.args(os_clang_args(incs, extra_clang_args));
+    cmd.arg(listing_path);
     cmd.stderr(Stdio::inherit());
     let result = cmd.output().expect("failed to execute clang++");
     assert!(result.status.success(), "failed to preprocess");
