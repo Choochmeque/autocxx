@@ -65950,6 +65950,11 @@ const DATA_MEMBER_POINTER_HDR: &str = indoc! {"
         int32_t after;
     };
     inline Plain make_plain() { return Plain{1, &S::v, 2}; }
+    struct Several {
+        int32_t S::*members[2];
+        int32_t after;
+    };
+    inline Several make_several() { return Several{{&S::v, nullptr}, 3}; }
     struct Opaque {
         Offset m = &S::v;
         std::string name;
@@ -65958,12 +65963,19 @@ const DATA_MEMBER_POINTER_HDR: &str = indoc! {"
 "};
 
 /// A pointer to data member is an offset, not the object pointer bindgen
-/// would have written: it is refused in a signature and a variable, and a
-/// field of one keeps its place in a struct as bytes Rust does not read.
+/// writes: it is refused in a signature, a variable and a typedef of its own,
+/// and a field of one - an array of them too - is stored exactly as bindgen
+/// writes it, so a POD struct holding one still builds.
 #[test]
 fn test_data_member_pointers() {
     let cpp = "dm::Offset dm::chosen = &dm::S::v;";
-    for function in ["dm::read", "dm::read_alias", "dm::which", "dm::chosen"] {
+    for function in [
+        "dm::read",
+        "dm::read_alias",
+        "dm::which",
+        "dm::chosen",
+        "dm::Offset",
+    ] {
         run_test_expect_fail_with_errors_ex(
             cpp,
             DATA_MEMBER_POINTER_HDR,
@@ -65980,10 +65992,12 @@ fn test_data_member_pointers() {
             let p = ffi::dm::make_plain();
             assert_eq!(p.before, 1);
             assert_eq!(p.after, 2);
+            let several = ffi::dm::make_several();
+            assert_eq!(several.after, 3);
             let _ = ffi::dm::Opaque::new().within_unique_ptr();
         },
-        &["dm::make_plain", "dm::Opaque"],
-        &["dm::Plain"],
+        &["dm::make_plain", "dm::make_several", "dm::Opaque"],
+        &["dm::Plain", "dm::Several"],
     );
 }
 

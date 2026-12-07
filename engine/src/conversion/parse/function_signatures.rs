@@ -2085,6 +2085,65 @@ mod tests {
         );
     }
 
+    /// Storage - every field, of a struct or a union, in an array or not, and
+    /// every typedef - is exactly what bindgen wrote without the marker once
+    /// the marker is read, on Itanium and on MSVC, where a pointer to member
+    /// of an incomplete or virtually inheriting class is wider than one of
+    /// any other class; a field naming a typedef of one names its target.
+    #[test]
+    fn data_member_pointer_storage_is_unchanged() {
+        const STORAGE: &str = "
+            struct S { int v; };
+            class Incomplete;
+            struct VB { int x; };
+            struct VI : virtual VB { int y; };
+            using M = int S::*;
+            struct H1 { int S::*m; int after; };
+            struct H2 { int S::*members[2]; };
+            struct H3 { int S::*grid[2][3]; };
+            union U { int S::*m; long long other; };
+            struct H4 { int Incomplete::*m; int after; };
+            struct H5 { int VI::*m; int after; };
+            struct H6 { M m; };
+        ";
+        for target in [None, Some("x86_64-pc-windows-msvc")] {
+            let generate = |marker: bool| {
+                let mut args = vec!["-x", "c++", "-std=c++17"];
+                if let Some(target) = target {
+                    args.extend(["-target", target]);
+                }
+                let rs = crate::vendored_bindgen::builder()
+                    .header_contents("test.hpp", STORAGE)
+                    .clang_args(args)
+                    .enable_cxx_namespaces()
+                    .formatter(crate::vendored_bindgen::Formatter::None)
+                    .use_function_pointer_marker(marker)
+                    .generate()
+                    .expect("bindgen cannot parse the test header")
+                    .to_string();
+                let mut module: syn::ItemMod =
+                    syn::parse_str(&format!("mod bindgen {{ {rs} }}")).unwrap();
+                read_and_strip_function_signatures(&mut module, true);
+                // The note the engine adds is the one difference.
+                let mut text = quote::ToTokens::to_token_stream(&module).to_string();
+                let note = "# [doc = \"A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret.\"]";
+                text = text.replace(note, "");
+                text.split_whitespace().join(" ")
+            };
+            // A field naming the typedef names what the typedef is: the same
+            // type, which the typedef is not bound as.
+            let without = generate(false);
+            let alias = without
+                .split("pub type M = ")
+                .nth(1)
+                .and_then(|rest| rest.split(" ;").next())
+                .unwrap()
+                .to_string();
+            let without = without.replace("pub m : root :: M ,", &format!("pub m : {alias} ,"));
+            assert_eq!(without, generate(true), "{target:?}");
+        }
+    }
+
     #[test]
     fn const_reference_to_a_named_instantiation() {
         let (_, found) = read(parse_quote! {
