@@ -330,7 +330,7 @@ fn getter(
         provenance: Provenance::SynthesizedOther,
         ident: api_name.get_final_ident(),
         doc_attrs: accessor_doc(cpp_name),
-        inputs: [this].into_iter().collect(),
+        inputs: std::iter::once(this).collect(),
         variadic: false,
         output,
         vis: parse_quote! { pub },

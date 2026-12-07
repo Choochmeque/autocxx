@@ -887,8 +887,7 @@ mod tests {
         // The overloads of a C++ foo1 are called foo11, foo12... There is
         // no function called foo, so the stem can't be found by trimming
         // digits off the directive.
-        let stems: HashSet<String> = ["foo1"]
-            .iter()
+        let stems: HashSet<String> = std::iter::once(&"foo1")
             .map(std::string::ToString::to_string)
             .collect();
         assert!(names_an_overload("foo11", &stems));

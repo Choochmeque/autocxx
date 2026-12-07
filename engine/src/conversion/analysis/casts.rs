@@ -98,7 +98,7 @@ fn create_cast(from: &QualifiedName, to: &QualifiedName, mutable: CastMutability
         fun: Box::new(crate::conversion::api::FuncToConvert {
             ident,
             doc_attrs: Vec::new(),
-            inputs: [fnarg].into_iter().collect(),
+            inputs: std::iter::once(fnarg).collect(),
             output: parse_quote! {
                 -> __bindgen_marker_Reference < * #return_mutability #to_typ >
             },
