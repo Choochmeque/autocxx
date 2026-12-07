@@ -860,10 +860,12 @@ policy makes any call, and a closure returning a raw pointer makes it
 `unsafe`, as it does for every kind of callback.
 
 `callback` and `context` name the two parameters where the short form above
-cannot tell them apart: by the names C++ gives them, or by position as
-`"#0"`, counting the declared parameters from zero without the object a
-method is called on. `context_arg = n` says which of the callback's own
-parameters is the context, where it takes several `void*`:
+cannot tell them apart: by the names the function's first declaration gives
+them, by the names they reach Rust under (`type_` for `type`, `arg1` for an
+unnamed one), or by position as `"#0"`, counting the declared parameters
+from zero without the object a method is called on. `context_arg = n` says
+which of the callback's own parameters is the context, where it takes
+several `void*`:
 
 ```rust,ignore
 callback!("ns::pick", scope = call, callback = "f", context = "user", context_arg = 1)
