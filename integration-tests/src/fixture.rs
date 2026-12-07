@@ -27,10 +27,10 @@ const FIXTURE_NAME: &str = "autocxx-fixture";
 
 /// Opens the report of a fixture that built and then failed when run. Tests
 /// match on it to tell a runtime failure from a build failure.
-pub(crate) const RUN_FAILED: &str = "Test case failed at runtime";
+pub const RUN_FAILED: &str = "Test case failed at runtime";
 
 /// One fixture build: what to build, and where.
-pub(crate) struct FixtureBuild<'a> {
+pub struct FixtureBuild<'a> {
     pub(crate) rs_path: &'a Path,
     pub(crate) rustflags: &'a [OsString],
     /// Directory holding the staged library, for the fixture's link search.

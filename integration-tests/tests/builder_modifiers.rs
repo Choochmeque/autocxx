@@ -19,17 +19,17 @@ use autocxx_integration_tests::{BuilderModifier, BuilderModifierFns, TestBuilder
 /// the C++ compiler is told through `cc`'s `std`, which picks the spelling
 /// for the tool family - and, being set after `configure_builder`'s `c++14`,
 /// replaces it.
-pub(crate) fn make_cpp17_adder() -> Option<BuilderModifier> {
+pub fn make_cpp17_adder() -> Option<BuilderModifier> {
     Some(Box::new(StdAdder("c++17")))
 }
 
 /// See [`make_cpp17_adder`].
-pub(crate) fn make_cpp14_adder() -> Option<BuilderModifier> {
+pub fn make_cpp14_adder() -> Option<BuilderModifier> {
     Some(Box::new(StdAdder("c++14")))
 }
 
 /// See [`make_cpp17_adder`].
-pub(crate) fn make_cpp20_adder() -> Option<BuilderModifier> {
+pub fn make_cpp20_adder() -> Option<BuilderModifier> {
     Some(Box::new(StdAdder("c++20")))
 }
 
@@ -52,7 +52,7 @@ impl BuilderModifierFns for StdAdder {
 /// take `-funsigned-char`; cl.exe calls it `/J` and ignored the gcc spelling
 /// with warning D9002, so on MSVC the test formerly ran with `char` signed -
 /// which is that test's whole subject.
-pub(crate) fn make_unsigned_char_adder() -> Option<BuilderModifier> {
+pub fn make_unsigned_char_adder() -> Option<BuilderModifier> {
     Some(Box::new(UnsignedCharAdder))
 }
 
@@ -82,7 +82,7 @@ impl BuilderModifierFns for UnsignedCharAdder {
 /// `Builder::extra_clang_args` appends, in the order this applies them. What a
 /// repeated option then means is clang's to decide; of two `-std=` it takes the
 /// second modifier's.
-pub(crate) fn combine_modifiers(
+pub fn combine_modifiers(
     a: Option<BuilderModifier>,
     b: Option<BuilderModifier>,
 ) -> Option<BuilderModifier> {
@@ -110,7 +110,7 @@ impl BuilderModifierFns for CombinedModifier {
 
 struct ClangArgAdder(Vec<String>);
 
-pub(crate) fn make_clang_arg_adder(args: &[&str]) -> Option<BuilderModifier> {
+pub fn make_clang_arg_adder(args: &[&str]) -> Option<BuilderModifier> {
     Some(Box::new(ClangArgAdder(
         args.iter().map(|a| a.to_string()).collect(),
     )))
@@ -140,7 +140,7 @@ impl BuilderModifierFns for ClangArgAdder {
 /// one of those: a test about a type only some targets have needs bindgen to
 /// parse as one of them, and the host's C++ compiler cannot be asked to become
 /// it. Such a test skips the build; see `make_checks_without_building`.
-pub(crate) fn make_bindgen_only_clang_arg_adder(args: &[&str]) -> Option<BuilderModifier> {
+pub fn make_bindgen_only_clang_arg_adder(args: &[&str]) -> Option<BuilderModifier> {
     Some(Box::new(BindgenOnlyClangArgAdder(
         args.iter().map(|a| a.to_string()).collect(),
     )))
@@ -158,7 +158,7 @@ impl BuilderModifierFns for BindgenOnlyClangArgAdder {
     }
 }
 
-pub(crate) struct SetSuppressSystemHeaders;
+pub struct SetSuppressSystemHeaders;
 
 impl BuilderModifierFns for SetSuppressSystemHeaders {
     fn modify_autocxx_builder<'a>(
@@ -173,7 +173,7 @@ impl BuilderModifierFns for SetSuppressSystemHeaders {
 /// `AUTOCXX_FORCE_WRAPPER_GENERATION` CI job does for the whole suite. A test
 /// which is *about* what a wrapper contains wants this whatever the
 /// environment says.
-pub(crate) struct ForceWrapperGeneration;
+pub struct ForceWrapperGeneration;
 
 impl BuilderModifierFns for ForceWrapperGeneration {
     fn modify_autocxx_builder<'a>(
@@ -184,7 +184,7 @@ impl BuilderModifierFns for ForceWrapperGeneration {
     }
 }
 
-pub(crate) struct EnableAutodiscover;
+pub struct EnableAutodiscover;
 
 impl BuilderModifierFns for EnableAutodiscover {
     fn modify_autocxx_builder<'a>(
@@ -198,7 +198,7 @@ impl BuilderModifierFns for EnableAutodiscover {
 /// Lets a GNU-style compiler's warnings through, for a fixture whose point is
 /// what happens after one: the suite otherwise builds with them fatal.
 #[cfg(not(target_env = "msvc"))]
-pub(crate) struct WarningsAreNotErrors;
+pub struct WarningsAreNotErrors;
 
 #[cfg(not(target_env = "msvc"))]
 impl BuilderModifierFns for WarningsAreNotErrors {

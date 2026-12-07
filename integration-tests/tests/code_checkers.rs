@@ -22,7 +22,7 @@ use autocxx_integration_tests::{CodeChecker, CodeCheckerFns, TestError};
 /// Generates a closure which can be used to ensure that the given symbol
 /// is mentioned in the output and has documentation attached.
 /// The idea is that this is what we do in cases where we can't generate code properly.
-pub(crate) fn make_error_finder(error_symbol: &'static str) -> CodeChecker {
+pub fn make_error_finder(error_symbol: &'static str) -> CodeChecker {
     Box::new(ErrorFinder(error_symbol))
 }
 struct ErrorFinder(&'static str);
@@ -96,7 +96,7 @@ impl CodeCheckerFns for StringFinder {
 }
 
 /// Returns a code checker which simply hunts for a given string in the results
-pub(crate) fn make_string_finder(error_texts: Vec<String>) -> CodeChecker {
+pub fn make_string_finder(error_texts: Vec<String>) -> CodeChecker {
     Box::new(StringFinder(error_texts))
 }
 
@@ -118,7 +118,7 @@ impl CodeCheckerFns for StringAbsenceFinder {
 
 /// Returns a code checker which insists the given strings are _not_ in the
 /// generated Rust - for pinning down what we deliberately don't say.
-pub(crate) fn make_string_absence_finder(texts: Vec<String>) -> CodeChecker {
+pub fn make_string_absence_finder(texts: Vec<String>) -> CodeChecker {
     Box::new(StringAbsenceFinder(texts))
 }
 
@@ -140,13 +140,13 @@ impl CodeCheckerFns for RustCodeFinder {
 }
 
 /// Returns a code checker which hunts for the given Rust tokens in the output
-pub(crate) fn make_rust_code_finder(code: Vec<TokenStream>) -> CodeChecker {
+pub fn make_rust_code_finder(code: Vec<TokenStream>) -> CodeChecker {
     Box::new(RustCodeFinder(code))
 }
 
 /// Searches generated C++ for strings we want to find, or want _not_ to find,
 /// or both.
-pub(crate) struct CppMatcher<'a> {
+pub struct CppMatcher<'a> {
     positive_matches: &'a [&'a str],
     negative_matches: &'a [&'a str],
 }
@@ -213,7 +213,7 @@ impl CodeCheckerFns for WithoutBuilding {
 
 /// Returns a code checker which applies all of `checkers` to the generated
 /// code and then skips the build. See [`WithoutBuilding`].
-pub(crate) fn make_checks_without_building(checkers: Vec<CodeChecker>) -> CodeChecker {
+pub fn make_checks_without_building(checkers: Vec<CodeChecker>) -> CodeChecker {
     Box::new(WithoutBuilding(checkers))
 }
 
@@ -240,11 +240,11 @@ impl CodeCheckerFns for AllOf {
 
 /// Returns a code checker which applies all of `checkers` and then builds. See
 /// [`AllOf`].
-pub(crate) fn make_checks(checkers: Vec<CodeChecker>) -> CodeChecker {
+pub fn make_checks(checkers: Vec<CodeChecker>) -> CodeChecker {
     Box::new(AllOf(checkers))
 }
 
-pub(crate) struct NoSystemHeadersChecker;
+pub struct NoSystemHeadersChecker;
 
 impl CodeCheckerFns for NoSystemHeadersChecker {
     fn check_cpp(&self, cpp: &[PathBuf]) -> Result<(), TestError> {
