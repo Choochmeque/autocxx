@@ -265,19 +265,19 @@ impl Header {
                     .unwrap_or(&blank);
                 format!("#include \"{prefix}{cxxgen_header_name}\"")
             }
-            Header::NewDeletePrelude => new_and_delete_prelude::NEW_AND_DELETE_PRELUDE.to_string(),
-            Header::MoveOrCopyPrelude => move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string(),
-            Header::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
-            Header::DestroyPrelude => destroy_prelude::destroy_prelude(),
-            Header::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
-            Header::FunctionPointerPrelude => {
+            Self::NewDeletePrelude => new_and_delete_prelude::NEW_AND_DELETE_PRELUDE.to_string(),
+            Self::MoveOrCopyPrelude => move_or_copy_prelude::MOVE_OR_COPY_PRELUDE.to_string(),
+            Self::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
+            Self::DestroyPrelude => destroy_prelude::destroy_prelude(),
+            Self::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
+            Self::FunctionPointerPrelude => {
                 function_pointer_prelude::FUNCTION_POINTER_PRELUDE.to_string()
             }
         }
     }
 
     fn is_system(&self) -> bool {
-        matches!(self, Header::System(_) | Header::CxxH)
+        matches!(self, Self::System(_) | Self::CxxH)
     }
 }
 

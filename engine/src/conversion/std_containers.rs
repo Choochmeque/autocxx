@@ -224,7 +224,7 @@ pub(crate) enum Withheld {
     VolatileMember,
     /// This, about the pair's member of this name rather than a container's
     /// element.
-    PairMember(&'static str, Box<Withheld>),
+    PairMember(&'static str, Box<Self>),
     /// The key is not a type the methods taking a key take.
     UnsupportedKey(String),
     /// autocxx turned the key down, for this reason.
@@ -245,7 +245,7 @@ pub(crate) enum Withheld {
     },
     /// `iter`, which this walks the container through, is withheld, for this
     /// reason.
-    NeedsIter(Box<Withheld>),
+    NeedsIter(Box<Self>),
     /// The comparator or key equality, by its role, is the transparent
     /// `std::<default><void>`.
     TransparentFunctor {
@@ -302,7 +302,7 @@ pub(crate) enum Withheld {
 impl Withheld {
     /// `why`, about a pair's member `member`: what is wrong with one member
     /// is said of that member, anything else as it is.
-    pub(crate) fn of_pair_member(member: &'static str, why: Withheld) -> Withheld {
+    pub(crate) fn of_pair_member(member: &'static str, why: Self) -> Self {
         match why {
             Self::PairMember(..)
             | Self::IncompleteArgument(_)

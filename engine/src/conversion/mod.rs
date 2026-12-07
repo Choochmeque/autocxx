@@ -673,7 +673,7 @@ impl CppEffectiveName {
     /// calls to reach the Rust implementation of an overridden method. The
     /// other hands a generated C++ wrapper its own bridge name, for want of an
     /// original C++ name that bindgen never reported.
-    fn from_cxxbridge_name(cxxbridge_name: &str) -> CppEffectiveName {
+    fn from_cxxbridge_name(cxxbridge_name: &str) -> Self {
         Self(cxxbridge_name.to_string())
     }
 
@@ -682,7 +682,7 @@ impl CppEffectiveName {
     /// [`CppOriginalName::from_function_without_a_reported_cpp_name`], which
     /// this mirrors, for why such a function has no C++ original and what the
     /// assertion is for.
-    fn from_function_without_a_reported_cpp_name(name: &str) -> CppEffectiveName {
+    fn from_function_without_a_reported_cpp_name(name: &str) -> Self {
         debug_assert!(
             !name.contains("::"),
             "`{name}` is qualified, so it is a C++ spelling from somewhere and not a name autocxx gave a function of its own"
@@ -694,18 +694,18 @@ impl CppEffectiveName {
     /// `receiver.operator()(args)` or `Class::operator()(args)`: a call
     /// written `receiver(args)` would let a conversion to a pointer to
     /// function take part as a surrogate call function.
-    pub(crate) fn of_call_operator() -> CppEffectiveName {
+    pub(crate) fn of_call_operator() -> Self {
         Self(crate::parse_callbacks::CALL_OPERATOR.to_string())
     }
 
     /// `operator` and a conversion function's target type qualified from the
     /// global namespace, which names exactly the conversion functions to that
     /// type in a call written `receiver.operator T()`.
-    fn of_conversion_function(globally_qualified_target: &str) -> CppEffectiveName {
+    fn of_conversion_function(globally_qualified_target: &str) -> Self {
         Self(format!("operator {globally_qualified_target}"))
     }
 
-    fn from_fully_qualified_name_for_subclass(to_cpp_name: &str) -> CppEffectiveName {
+    fn from_fully_qualified_name_for_subclass(to_cpp_name: &str) -> Self {
         Self(to_cpp_name.to_string())
     }
 

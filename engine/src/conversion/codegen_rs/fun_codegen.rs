@@ -49,41 +49,38 @@ use crate::{
 impl UnsafetyNeeded {
     pub(crate) fn bridge_token(&self) -> Option<Unsafe> {
         match self {
-            UnsafetyNeeded::None => None,
+            Self::None => None,
             _ => Some(parse_quote! { unsafe }),
         }
     }
 
     pub(crate) fn wrapper_token(&self) -> Option<Unsafe> {
         match self {
-            UnsafetyNeeded::Always => Some(parse_quote! { unsafe }),
+            Self::Always => Some(parse_quote! { unsafe }),
             _ => None,
         }
     }
 
     pub(crate) fn from_param_details(params: &[ArgumentAnalysis], ignore_placements: bool) -> Self {
-        params.iter().fold(UnsafetyNeeded::None, |accumulator, pd| {
-            if matches!(accumulator, UnsafetyNeeded::Always) {
-                UnsafetyNeeded::Always
+        params.iter().fold(Self::None, |accumulator, pd| {
+            if matches!(accumulator, Self::Always) {
+                Self::Always
             } else if (pd.self_type.is_some() || pd.is_placement_return_destination)
                 && ignore_placements
             {
-                if matches!(
-                    pd.requires_unsafe,
-                    UnsafetyNeeded::Always | UnsafetyNeeded::JustBridge
-                ) {
-                    UnsafetyNeeded::JustBridge
+                if matches!(pd.requires_unsafe, Self::Always | Self::JustBridge) {
+                    Self::JustBridge
                 } else {
                     accumulator
                 }
-            } else if matches!(pd.requires_unsafe, UnsafetyNeeded::Always) {
-                UnsafetyNeeded::Always
-            } else if matches!(accumulator, UnsafetyNeeded::JustBridge)
-                || matches!(pd.requires_unsafe, UnsafetyNeeded::JustBridge)
+            } else if matches!(pd.requires_unsafe, Self::Always) {
+                Self::Always
+            } else if matches!(accumulator, Self::JustBridge)
+                || matches!(pd.requires_unsafe, Self::JustBridge)
             {
-                UnsafetyNeeded::JustBridge
+                Self::JustBridge
             } else {
-                UnsafetyNeeded::None
+                Self::None
             }
         })
     }

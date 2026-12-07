@@ -55,7 +55,7 @@ impl Signature {
         params: &Punctuated<FnArg, Comma>,
         constness: ReceiverMutability,
     ) -> Self {
-        Signature {
+        Self {
             conversion_to: fun
                 .conversion_target
                 .as_ref()

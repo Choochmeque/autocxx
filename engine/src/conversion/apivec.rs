@@ -262,7 +262,7 @@ impl<P: AnalysisPhase> ApiVec<P> {
         Self::default()
     }
 
-    pub(crate) fn append(&mut self, more: &mut ApiVec<P>) {
+    pub(crate) fn append(&mut self, more: &mut Self) {
         self.extend(more.apis.drain(..));
     }
 
@@ -307,7 +307,7 @@ impl<P: AnalysisPhase> Default for ApiVec<P> {
 
 impl<P: AnalysisPhase> FromIterator<Api<P>> for ApiVec<P> {
     fn from_iter<I: IntoIterator<Item = Api<P>>>(iter: I) -> Self {
-        let mut this = ApiVec::new();
+        let mut this = Self::new();
         for i in iter {
             // Could be optimized in future
             this.push(i);

@@ -125,7 +125,7 @@ fn parse_file_contents(
                 }
                 Item::Mod(itm) => {
                     if let Some((_, items)) = itm.content {
-                        let mut mod_state = State {
+                        let mut mod_state = Self {
                             auto_allowlist: self.auto_allowlist,
                             ..Default::default()
                         };
@@ -291,7 +291,7 @@ enum Segment {
     Cxx(CxxBridge),
     /// An inline `mod`, keeping its name so a diagnostic can say which one an
     /// `include_cpp!` was written in.
-    Mod(Ident, Vec<Segment>),
+    Mod(Ident, Vec<Self>),
     Other,
 }
 
@@ -501,7 +501,7 @@ struct CompositeDepRecorder(Rc<dyn RebuildDependencyRecorder>);
 
 impl CompositeDepRecorder {
     fn new(inner: Rc<dyn RebuildDependencyRecorder>) -> Self {
-        CompositeDepRecorder(inner)
+        Self(inner)
     }
 }
 

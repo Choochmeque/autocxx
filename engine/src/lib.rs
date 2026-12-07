@@ -493,7 +493,7 @@ impl Parse for IncludeCppEngine {
 impl IncludeCppEngine {
     pub fn new_from_syn(mac: Macro, file_contents: Rc<String>) -> Result<Self> {
         let mut this = mac
-            .parse_body::<IncludeCppEngine>()
+            .parse_body::<Self>()
             .map_err(|e| Error::MacroParsing(LocatedSynError::new(e, &file_contents)))?;
         this.source_code = Some(file_contents);
         Ok(this)

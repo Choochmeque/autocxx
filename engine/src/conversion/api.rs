@@ -407,7 +407,7 @@ pub(crate) enum MapLookup {
         key: QualifiedName,
         key_cpp: String,
         container: MapContainer,
-        lookup: Box<MapLookup>,
+        lookup: Box<Self>,
     },
 }
 
@@ -2548,24 +2548,24 @@ pub(crate) enum UnsafetyNeeded {
 impl<T: AnalysisPhase> Api<T> {
     pub(crate) fn name_info(&self) -> &ApiName {
         match self {
-            Api::ForwardDeclaration { name, .. } => name,
-            Api::OpaqueTypedef { name, .. } => name,
-            Api::ConcreteType { name, .. } => name,
-            Api::StringConstructor { name } => name,
-            Api::Function { name, .. } => name,
-            Api::Const { name, .. } => name,
-            Api::Static { name, .. } => name,
-            Api::Typedef { name, .. } => name,
-            Api::Enum { name, .. } => name,
-            Api::Struct { name, .. } => name,
-            Api::CType { name, .. } => name,
-            Api::IgnoredItem { name, .. } => name,
-            Api::RustType { name, .. } => name,
-            Api::RustFn { name, .. } => name,
-            Api::RustSubclassFn { name, .. } => name,
-            Api::Subclass { name, .. } => &name.0,
-            Api::SubclassTraitItem { name, .. } => name,
-            Api::ExternCppType { name, .. } => name,
+            Self::ForwardDeclaration { name, .. } => name,
+            Self::OpaqueTypedef { name, .. } => name,
+            Self::ConcreteType { name, .. } => name,
+            Self::StringConstructor { name } => name,
+            Self::Function { name, .. } => name,
+            Self::Const { name, .. } => name,
+            Self::Static { name, .. } => name,
+            Self::Typedef { name, .. } => name,
+            Self::Enum { name, .. } => name,
+            Self::Struct { name, .. } => name,
+            Self::CType { name, .. } => name,
+            Self::IgnoredItem { name, .. } => name,
+            Self::RustType { name, .. } => name,
+            Self::RustFn { name, .. } => name,
+            Self::RustSubclassFn { name, .. } => name,
+            Self::Subclass { name, .. } => &name.0,
+            Self::SubclassTraitItem { name, .. } => name,
+            Self::ExternCppType { name, .. } => name,
         }
     }
 
@@ -2614,12 +2614,12 @@ impl<T: AnalysisPhase> Api<T> {
     ///
     /// [`ApiVec::push`]: crate::conversion::apivec::ApiVec::push
     pub(crate) fn discard_duplicates(&self) -> bool {
-        matches!(self, Api::IgnoredItem { .. } | Api::Static { .. })
+        matches!(self, Self::IgnoredItem { .. } | Self::Static { .. })
     }
 
     pub(crate) fn valid_types(&self) -> Box<dyn Iterator<Item = QualifiedName>> {
         match self {
-            Api::Subclass { name, .. } => Box::new(
+            Self::Subclass { name, .. } => Box::new(
                 vec![
                     self.name().clone(),
                     QualifiedName::new(&Namespace::new(), name.holder()),
@@ -2640,11 +2640,11 @@ impl<T: AnalysisPhase> Api<T> {
         item: TypedefKind,
         old_tyname: Option<QualifiedName>,
         analysis: T::TypedefAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Typedef {
+        Ok(Box::new(std::iter::once(Self::Typedef {
             name,
             item,
             old_tyname,
@@ -2656,11 +2656,11 @@ impl<T: AnalysisPhase> Api<T> {
         name: ApiName,
         details: Box<StructDetails>,
         analysis: T::StructAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Struct {
+        Ok(Box::new(std::iter::once(Self::Struct {
             name,
             details,
             analysis,
@@ -2671,11 +2671,11 @@ impl<T: AnalysisPhase> Api<T> {
         name: ApiName,
         fun: Box<FuncToConvert>,
         analysis: T::FunAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Function {
+        Ok(Box::new(std::iter::once(Self::Function {
             name,
             fun,
             analysis,
@@ -2685,22 +2685,22 @@ impl<T: AnalysisPhase> Api<T> {
     pub(crate) fn enum_unchanged(
         name: ApiName,
         item: EnumDefinition,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Enum { name, item })))
+        Ok(Box::new(std::iter::once(Self::Enum { name, item })))
     }
 
     pub(crate) fn subclass_unchanged(
         name: SubclassName,
         superclass: QualifiedName,
         analysis: T::SubclassAnalysis,
-    ) -> Result<Box<dyn Iterator<Item = Api<T>>>, ConvertErrorWithContext>
+    ) -> Result<Box<dyn Iterator<Item = Self>>, ConvertErrorWithContext>
     where
         T: 'static,
     {
-        Ok(Box::new(std::iter::once(Api::Subclass {
+        Ok(Box::new(std::iter::once(Self::Subclass {
             name,
             superclass,
             analysis,

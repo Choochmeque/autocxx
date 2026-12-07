@@ -53,7 +53,7 @@ struct FieldDependency {
 
 impl StructDetails {
     fn new(state: PodState) -> Self {
-        StructDetails {
+        Self {
             state,
             dependent_structs: Vec::new(),
         }
@@ -110,7 +110,7 @@ impl ByValueChecker {
             };
             results.insert(tn.clone(), StructDetails::new(safety));
         }
-        ByValueChecker {
+        Self {
             results,
             virtually_inherited: HashSet::new(),
             has_bases: HashSet::new(),
@@ -125,8 +125,8 @@ impl ByValueChecker {
         apis: &ApiVec<TypedefPhase>,
         config: &IncludeCppConfig,
         parse_callback_results: &ParseCallbackResults,
-    ) -> Result<ByValueChecker, ConvertErrorFromCpp> {
-        let mut byvalue_checker = ByValueChecker::new();
+    ) -> Result<Self, ConvertErrorFromCpp> {
+        let mut byvalue_checker = Self::new();
         byvalue_checker.virtually_inherited = parse_callback_results
             .types_inheriting_virtually()
             .cloned()

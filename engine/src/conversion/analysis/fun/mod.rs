@@ -8275,7 +8275,7 @@ impl HidingKey {
             Some(CppMethodKind::Static) => HidingReceiver::None,
             _ => this.unwrap_or(HidingReceiver::None),
         };
-        HidingKey {
+        Self {
             params: fun.inputs.len() - usize::from(this.is_some()),
             variadic: fun.variadic,
             receiver,
@@ -8287,7 +8287,7 @@ impl HidingKey {
     /// Whether this member provably cannot hide `other`. A static member's
     /// object parameter corresponds to any. A missing ref-qualifier may be one
     /// the mangled name did not reveal. Neither proves anything.
-    fn cannot_hide(&self, other: &HidingKey) -> bool {
+    fn cannot_hide(&self, other: &Self) -> bool {
         !self.explicit_object
             && (self.params != other.params
                 || self.variadic != other.variadic
@@ -8881,15 +8881,15 @@ fn constructor_with_suffix<'a>(
 impl Api<FnPhase> {
     pub(crate) fn name_for_allowlist(&self) -> QualifiedName {
         match &self {
-            Api::Function { fun, analysis, .. } => match analysis.kind {
+            Self::Function { fun, analysis, .. } => match analysis.kind {
                 FnKind::Method { ref impl_for, .. } => impl_for.clone(),
                 FnKind::TraitMethod { ref impl_for, .. } => impl_for.clone(),
                 FnKind::Function => {
                     QualifiedName::new(self.name().get_namespace(), fun.ident.clone())
                 }
             },
-            Api::RustSubclassFn { subclass, .. } => subclass.0.name.clone(),
-            Api::IgnoredItem {
+            Self::RustSubclassFn { subclass, .. } => subclass.0.name.clone(),
+            Self::IgnoredItem {
                 name,
                 ctx: Some(ctx),
                 ..
@@ -8940,7 +8940,7 @@ impl Api<FnPhase> {
         // Such a name simply never matches a directive, which is fine.
         let qualify = |name: &str| ns.iter().chain(std::iter::once(name)).join("::");
         match self {
-            Api::Function {
+            Self::Function {
                 fun,
                 analysis:
                     FnAnalysis {
@@ -8959,7 +8959,7 @@ impl Api<FnPhase> {
             // rewrites anything sharing a name with a built-in type back to
             // its C++ spelling - the overload named `i8` would only answer
             // to `int8_t`. The user wrote the Rust name, so offer that too.
-            Api::IgnoredItem {
+            Self::IgnoredItem {
                 name,
                 ctx: Some(ctx),
                 ..
@@ -8988,7 +8988,7 @@ impl Api<FnPhase> {
     pub(crate) fn needs_cpp_codegen(&self) -> bool {
         matches!(
             &self,
-            Api::Function {
+            Self::Function {
                 analysis: FnAnalysis {
                     cpp_wrapper: Some(..),
                     ignore_reason: Ok(_),
@@ -8996,16 +8996,16 @@ impl Api<FnPhase> {
                     ..
                 },
                 ..
-            } | Api::StringConstructor { .. }
-                | Api::ConcreteType { .. }
-                | Api::ExternCppType {
+            } | Self::StringConstructor { .. }
+                | Self::ConcreteType { .. }
+                | Self::ExternCppType {
                     instantiation_typedef: Some(_),
                     ..
                 }
-                | Api::CType { .. }
-                | Api::RustSubclassFn { .. }
-                | Api::Subclass { .. }
-                | Api::Struct {
+                | Self::CType { .. }
+                | Self::RustSubclassFn { .. }
+                | Self::Subclass { .. }
+                | Self::Struct {
                     analysis: PodAndDepAnalysis {
                         pod: PodAnalysis {
                             kind: TypeKind::Pod,
@@ -9326,7 +9326,7 @@ impl HasFieldsAndBases for Api<FnPrePhase1> {
 
     fn field_and_base_deps(&self) -> Box<dyn Iterator<Item = &QualifiedName> + '_> {
         match self {
-            Api::Struct {
+            Self::Struct {
                 analysis:
                     PodAnalysis {
                         field_definition_deps,
@@ -9347,7 +9347,7 @@ impl HasFieldsAndBases for Api<FnPrePhase3> {
 
     fn field_and_base_deps(&self) -> Box<dyn Iterator<Item = &QualifiedName> + '_> {
         match self {
-            Api::Struct {
+            Self::Struct {
                 analysis:
                     PodAndConstructorAnalysis {
                         pod:

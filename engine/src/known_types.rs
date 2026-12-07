@@ -91,25 +91,25 @@ impl Behavior {
     fn destructor_is_trivial(&self) -> bool {
         match self {
             // Primitives, and `Pin<&T>`, which is a reference.
-            Behavior::CByValue
-            | Behavior::CChar
-            | Behavior::CByValueVecSafe
-            | Behavior::CIntegerWrapper
-            | Behavior::CCharacter
-            | Behavior::CVoid
-            | Behavior::RustByValue
+            Self::CByValue
+            | Self::CChar
+            | Self::CByValueVecSafe
+            | Self::CIntegerWrapper
+            | Self::CCharacter
+            | Self::CVoid
+            | Self::RustByValue
             // `rust::Str` is a borrowed (pointer, length) pair.
-            | Behavior::RustStr
+            | Self::RustStr
             // So is `std::string_view`.
-            | Behavior::CxxStringView => true,
+            | Self::CxxStringView => true,
             // Each of these owns something it has to give back: a heap
             // allocation, a refcount, or a Rust `Box`.
-            Behavior::CxxString
-            | Behavior::CxxContainerUniquePtr
-            | Behavior::CxxContainerSharedPtr
-            | Behavior::CxxContainerVector
-            | Behavior::RustString
-            | Behavior::RustContainerByValueSafe => false,
+            Self::CxxString
+            | Self::CxxContainerUniquePtr
+            | Self::CxxContainerSharedPtr
+            | Self::CxxContainerVector
+            | Self::RustString
+            | Self::RustContainerByValueSafe => false,
         }
     }
 
@@ -153,28 +153,28 @@ impl Behavior {
         match self {
             // `std::string` fixes its own allocator and `std::string_view`
             // has none, so all three are the same types for both.
-            Behavior::CxxString | Behavior::CxxStringView => &[
+            Self::CxxString | Self::CxxStringView => &[
                 ("value_type", "char"),
                 ("size_type", "__SIZE_TYPE__"),
                 ("difference_type", "__PTRDIFF_TYPE__"),
             ],
             // `size_type` and `difference_type` follow the allocator, and
             // `value_type` is the parameter.
-            Behavior::CxxContainerVector => &[],
+            Self::CxxContainerVector => &[],
             // `element_type` apiece, each of them the parameter.
-            Behavior::CxxContainerUniquePtr
-            | Behavior::CxxContainerSharedPtr
-            | Behavior::RustContainerByValueSafe => &[],
+            Self::CxxContainerUniquePtr
+            | Self::CxxContainerSharedPtr
+            | Self::RustContainerByValueSafe => &[],
             // `rust::Str` and `rust::String` declare iterators and nothing else.
-            Behavior::RustStr | Behavior::RustString => &[],
+            Self::RustStr | Self::RustString => &[],
             // No prelude class, so nowhere to put one.
-            Behavior::RustByValue
-            | Behavior::CByValue
-            | Behavior::CChar
-            | Behavior::CByValueVecSafe
-            | Behavior::CIntegerWrapper
-            | Behavior::CVoid
-            | Behavior::CCharacter => &[],
+            Self::RustByValue
+            | Self::CByValue
+            | Self::CChar
+            | Self::CByValueVecSafe
+            | Self::CIntegerWrapper
+            | Self::CVoid
+            | Self::CCharacter => &[],
         }
     }
 
@@ -187,21 +187,21 @@ impl Behavior {
     /// autocxx merely recognises the name of.
     fn has_prelude_entry(&self) -> bool {
         match self {
-            Behavior::RustString
-            | Behavior::RustStr
-            | Behavior::CxxString
-            | Behavior::CxxStringView
-            | Behavior::CxxContainerUniquePtr
-            | Behavior::CxxContainerSharedPtr
-            | Behavior::CxxContainerVector
-            | Behavior::RustContainerByValueSafe => true,
-            Behavior::CByValue
-            | Behavior::CChar
-            | Behavior::CByValueVecSafe
-            | Behavior::CIntegerWrapper
-            | Behavior::CCharacter
-            | Behavior::CVoid
-            | Behavior::RustByValue => false,
+            Self::RustString
+            | Self::RustStr
+            | Self::CxxString
+            | Self::CxxStringView
+            | Self::CxxContainerUniquePtr
+            | Self::CxxContainerSharedPtr
+            | Self::CxxContainerVector
+            | Self::RustContainerByValueSafe => true,
+            Self::CByValue
+            | Self::CChar
+            | Self::CByValueVecSafe
+            | Self::CIntegerWrapper
+            | Self::CCharacter
+            | Self::CVoid
+            | Self::RustByValue => false,
         }
     }
 }
@@ -252,7 +252,7 @@ impl TypeDetails {
         has_const_copy_constructor: bool,
         has_move_constructor: bool,
     ) -> Self {
-        TypeDetails {
+        Self {
             rs_name: rs_name.into(),
             cpp_name: cpp_name.into(),
             behavior,

@@ -36,7 +36,7 @@ impl Namespace {
     pub(crate) fn push(&self, segment: String) -> Self {
         let mut bigger = (*self.0).clone();
         bigger.push(segment);
-        Namespace(Arc::new(bigger))
+        Self(Arc::new(bigger))
     }
 
     pub(crate) fn is_empty(&self) -> bool {

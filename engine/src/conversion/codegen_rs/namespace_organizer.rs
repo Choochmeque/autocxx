@@ -15,7 +15,7 @@ pub trait HasNs {
 
 pub struct NamespaceEntries<'a, T: HasNs> {
     entries: Vec<&'a T>,
-    children: BTreeMap<&'a str, NamespaceEntries<'a, T>>,
+    children: BTreeMap<&'a str, Self>,
 }
 
 impl<'a, T: HasNs> NamespaceEntries<'a, T> {
