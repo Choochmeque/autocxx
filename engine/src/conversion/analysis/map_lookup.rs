@@ -92,10 +92,7 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
         ["root", "std", .., "basic_string"] if is_std_string(ty, spelling) => Kind::String,
         ["root", "std", .., "vector"] => Kind::Container,
         ["root", "std", ..] if !template_arguments(ty).is_empty() => {
-            match MapContainer::of(&QualifiedName::from_type_path(typ)) {
-                Some(container) => Kind::Map(container),
-                None => Kind::Other,
-            }
+            MapContainer::of(&QualifiedName::from_type_path(typ)).map_or(Kind::Other, Kind::Map)
         }
         ["root", "std", ..] => Kind::Other,
         ["root", _, ..] if typ.path.segments.iter().all(|s| s.arguments.is_empty()) => {
@@ -687,10 +684,7 @@ pub fn settle_construction(
             });
         }
     }
-    match settle_held_maps(checks, facts) {
-        Some(refusal) => MapConstruction::Refused(refusal),
-        None => MapConstruction::Generated,
-    }
+    settle_held_maps(checks, facts).map_or(MapConstruction::Generated, MapConstruction::Refused)
 }
 
 /// Why `facts` leave C++ unable to destroy the maps `checks` were made for

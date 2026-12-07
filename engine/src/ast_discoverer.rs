@@ -76,10 +76,10 @@ struct PerModDiscoveries<'a> {
 
 impl PerModDiscoveries<'_> {
     fn deeper_path(&self, id: &Ident) -> RustPath {
-        match &self.mod_path {
-            None => RustPath::new_from_ident(id.clone()),
-            Some(mod_path) => mod_path.append(id.clone()),
-        }
+        self.mod_path.as_ref().map_or_else(
+            || RustPath::new_from_ident(id.clone()),
+            |mod_path| mod_path.append(id.clone()),
+        )
     }
 
     fn search_item(&mut self, item: &Item) -> Result<(), DiscoveryErr> {

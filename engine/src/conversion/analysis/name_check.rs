@@ -160,10 +160,10 @@ fn bridge_name(api: &Api<FnPhase>, bridge_type_names: &BridgeTypeNames) -> Optio
 /// Refuses an item from C++ named where autocxx names the companions it
 /// generates beside a holder, so the two can never meet.
 fn refuse_names_reserved_for_generated_ones(name: &ApiName) -> Result<(), ConvertErrorFromCpp> {
-    let spelled = match name.cpp_name_if_present() {
-        Some(cpp_name) => cpp_name.for_validation(),
-        None => name.name.get_final_item(),
-    };
+    let spelled = name.cpp_name_if_present().map_or_else(
+        || name.name.get_final_item(),
+        |cpp_name| cpp_name.for_validation(),
+    );
     let last = spelled.rsplit("::").next().unwrap_or(spelled);
     if generated_names::is_reserved_for_holder_companions(last) {
         return Err(ConvertErrorFromCpp::InvalidIdent(

@@ -48,10 +48,10 @@ impl FileLocationStrategy {
             None => match std::env::var_os(AUTOCXX_RS_FILE) {
                 Some(of) => Self::FromAutocxxRsFile(PathBuf::from(of)),
                 None => match std::env::var_os(AUTOCXX_RS) {
-                    None => match std::env::var_os("OUT_DIR") {
-                        None => Self::UnknownMaybeFromOutdir,
-                        Some(od) => Self::FromOutDir(PathBuf::from(od)),
-                    },
+                    None => std::env::var_os("OUT_DIR")
+                        .map_or(Self::UnknownMaybeFromOutdir, |od| {
+                            Self::FromOutDir(PathBuf::from(od))
+                        }),
                     Some(acrs) => Self::FromAutocxxRs(PathBuf::from(acrs)),
                 },
             },

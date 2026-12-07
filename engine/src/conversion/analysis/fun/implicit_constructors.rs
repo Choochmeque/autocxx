@@ -1113,10 +1113,10 @@ pub(super) fn find_constructors_present(
                                 })
                             })
                         };
-                        match blocker {
-                            None => (found_as_declared(explicit), None),
-                            Some(blocker) => (SpecialMemberFound::NotPresent, Some(blocker)),
-                        }
+                        blocker.map_or_else(
+                            || (found_as_declared(explicit), None),
+                            |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
+                        )
                     } else {
                         (found_if_user_defined(explicit), None)
                     }
@@ -1324,10 +1324,10 @@ pub(super) fn find_constructors_present(
                                 )]
                             })
                         });
-                        match blocker {
-                            None => (found_as_declared(explicit), None),
-                            Some(blocker) => (SpecialMemberFound::NotPresent, Some(blocker)),
-                        }
+                        blocker.map_or_else(
+                            || (found_as_declared(explicit), None),
+                            |blocker| (SpecialMemberFound::NotPresent, Some(blocker)),
+                        )
                     } else {
                         (found_if_user_defined(explicit), None)
                     }

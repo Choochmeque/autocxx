@@ -5819,10 +5819,9 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     fn subclasses_by_superclass(&self, sup: &QualifiedName) -> impl Iterator<Item = SubclassName> {
-        match self.subclasses_by_superclass.get(sup) {
-            Some(subs) => subs.clone().into_iter(),
-            None => Vec::new().into_iter(),
-        }
+        self.subclasses_by_superclass
+            .get(sup)
+            .map_or_else(|| Vec::new().into_iter(), |subs| subs.clone().into_iter())
     }
 
     #[allow(clippy::too_many_arguments)] // currently reasonably clear
@@ -7946,10 +7945,10 @@ fn function_value_member(
                 let arg = make_ident(format!("arg{index}"));
                 inputs.push(parse_quote! { #arg: #ty });
             }
-            let output: ReturnType = match &signature.ret {
-                Some(ty) => parse_quote! { -> #ty },
-                None => ReturnType::Default,
-            };
+            let output: ReturnType = signature
+                .ret
+                .as_ref()
+                .map_or_else(|| ReturnType::Default, |ty| parse_quote! { -> #ty });
             (CppFunctionBody::FunctionValueCall, output)
         }
         FunctionValueMember::IsEmpty => (
@@ -9047,10 +9046,10 @@ fn string_view_parameter(ty: &Type) -> Option<StringViewParameter<'_>> {
         Type::Path(p) => {
             // `Pin<&mut std::string_view>` is what a mutable reference has
             // become by now; anything else which is a path is the view itself.
-            match extract_pinned_mutable_reference_type(p) {
-                Some(inner) => is_string_view(inner).then_some(StringViewParameter::Mutable),
-                None => is_string_view(ty).then_some(StringViewParameter::Buildable(ty)),
-            }
+            extract_pinned_mutable_reference_type(p).map_or_else(
+                || is_string_view(ty).then_some(StringViewParameter::Buildable(ty)),
+                |inner| is_string_view(inner).then_some(StringViewParameter::Mutable),
+            )
         }
         Type::Reference(r) if is_string_view(&r.elem) => Some(match r.mutability {
             Some(_) => StringViewParameter::Mutable,

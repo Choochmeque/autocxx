@@ -135,13 +135,12 @@ pub(super) fn gen_function(
     // give this - which only exists where the two names differ.
     let mut doc_attrs = minisynize_vec(fun.doc_attrs);
     doc_attrs.extend(minisynize_vec(analysis.rename_doc));
-    let deprecation = fun
-        .deprecation
-        .as_ref()
-        .map(|deprecation| match deprecation.message() {
-            Some(note) => parse_quote! { #[deprecated(note = #note)] },
-            None => parse_quote! { #[deprecated] },
-        });
+    let deprecation = fun.deprecation.as_ref().map(|deprecation| {
+        deprecation.message().map_or_else(
+            || parse_quote! { #[deprecated] },
+            |note| parse_quote! { #[deprecated(note = #note)] },
+        )
+    });
 
     let mut cpp_name_attr = Vec::new();
     let mut impl_entry = None;
@@ -482,11 +481,10 @@ impl<'a> FnGenerator<'a> {
         // error `?` converts to `autocxx::Exception` - except for a placement
         // return, where the closure below is itself required to return
         // `Result<(), autocxx::Exception>`, so the error is converted in place.
-        let to_exception = if let Some(slot) = slot {
-            quote! { |e| #slot.into_exception(e) }
-        } else {
-            quote! { autocxx::Exception::from }
-        };
+        let to_exception = slot.map_or_else(
+            || quote! { autocxx::Exception::from },
+            |slot| quote! { |e| #slot.into_exception(e) },
+        );
         let bridge_call = if self.may_throw && !is_placement_return && slot.is_none() {
             quote! {
                 cxxbridge::#cxxbridge_name ( #(#arg_list),* )?

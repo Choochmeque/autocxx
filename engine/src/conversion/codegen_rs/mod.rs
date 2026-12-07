@@ -1695,10 +1695,10 @@ impl<'a> RsCodeGenerator<'a> {
                 ..Default::default()
             },
             Api::Typedef { .. } => RsCodegenResult {
-                output_mod_items: vec![match concrete_typedefs.get(&name) {
-                    Some(target) => Self::generate_concrete_typedef(&name, target),
-                    None => Self::generate_bindgen_use_stmt(&name),
-                }],
+                output_mod_items: vec![concrete_typedefs.get(&name).map_or_else(
+                    || Self::generate_bindgen_use_stmt(&name),
+                    |target| Self::generate_concrete_typedef(&name, target),
+                )],
                 ..Default::default()
             },
             Api::Static { .. } => RsCodegenResult {

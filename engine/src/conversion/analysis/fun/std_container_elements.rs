@@ -113,13 +113,19 @@ impl FnAnalyzer<'_> {
                                     self.convert_argument(&rs_definition, 0, &mut manufactured)
                                 }
                             };
-                            let key = container.is_keyed().then(|| match &incomplete_argument {
-                                Some(argument) => {
-                                    Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
-                                }
-                                None => {
-                                    self.convert_key(&rs_definition, container, &mut manufactured)
-                                }
+                            let key = container.is_keyed().then(|| {
+                                incomplete_argument.as_ref().map_or_else(
+                                    || {
+                                        self.convert_key(
+                                            &rs_definition,
+                                            container,
+                                            &mut manufactured,
+                                        )
+                                    },
+                                    |argument| {
+                                        Err(Withheld::IncompleteArgument(argument.to_cpp_name()))
+                                    },
+                                )
                             });
                             let value =
                                 (container.is_sequence() || container.has_mapped()).then(|| {
@@ -200,9 +206,11 @@ impl FnAnalyzer<'_> {
         incomplete_argument: Option<&QualifiedName>,
         manufactured: &mut ApiVec<crate::conversion::api::NullPhase>,
     ) -> StdContainerFacts {
-        let mut member = |index| match incomplete_argument {
-            Some(argument) => Err(Withheld::IncompleteArgument(argument.to_cpp_name())),
-            None => self.convert_pair_member(rs_definition, index, manufactured),
+        let mut member = |index| {
+            incomplete_argument.map_or_else(
+                || self.convert_pair_member(rs_definition, index, manufactured),
+                |argument| Err(Withheld::IncompleteArgument(argument.to_cpp_name())),
+            )
         };
         let element = member(0);
         let second = member(1);

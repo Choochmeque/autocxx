@@ -1753,10 +1753,10 @@ impl<'a> CppCodeGenerator<'a> {
                     | CppFunctionKind::ConstMethod
                     | CppFunctionKind::Constructor
             );
-        let name = match force_name {
-            Some(n) => n.to_string_for_cpp_generation().to_string(),
-            None => details.wrapper_function_name.to_string(),
-        };
+        let name = force_name.map_or_else(
+            || details.wrapper_function_name.to_string(),
+            |n| n.to_string_for_cpp_generation().to_string(),
+        );
         let get_arg_name = |counter: usize| -> String {
             if is_a_method && counter == 0 {
                 // The receiver, under the name the `cxx::bridge` declaration

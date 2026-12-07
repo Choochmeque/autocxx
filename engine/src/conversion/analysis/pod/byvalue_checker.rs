@@ -182,10 +182,9 @@ impl ByValueChecker {
                         },
                     }
                     .map(|target_tn| {
-                        match known_types().consider_substitution(&target_tn) {
-                            Some(typ) => QualifiedName::from_type_path(&typ),
-                            None => target_tn,
-                        }
+                        known_types()
+                            .consider_substitution(&target_tn)
+                            .map_or(target_tn, |typ| QualifiedName::from_type_path(&typ))
                     });
                     // A typedef to a raw pointer is trivially
                     // copyable regardless of pointee, exactly like a

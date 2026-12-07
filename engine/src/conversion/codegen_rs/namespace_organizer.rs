@@ -127,10 +127,7 @@ mod tests {
     }
 
     fn make_api(ns: Option<&str>, id: &'static str) -> TestApi {
-        let ns = match ns {
-            Some(st) => Namespace::from_user_input(st),
-            None => Namespace::new(),
-        };
+        let ns = ns.map_or_else(Namespace::new, Namespace::from_user_input);
         TestApi(id, ns)
     }
 }

@@ -104,10 +104,10 @@ fn clang_target_arg_for(rust_target: &str) -> Option<String> {
     // clang predefines exactly the same macros for `i686-win7-windows-gnu` as
     // for `i686-pc-windows-gnu`, and for `x86_64-uwp-windows-msvc` as for
     // `x86_64-pc-windows-msvc`.
-    let clang_target = match rust_target.strip_suffix(RUST_GNULLVM_TAIL) {
-        Some(arch_and_vendor) => format!("{arch_and_vendor}{CLANG_GNULLVM_TAIL}"),
-        None => rust_target.to_owned(),
-    };
+    let clang_target = rust_target.strip_suffix(RUST_GNULLVM_TAIL).map_or_else(
+        || rust_target.to_owned(),
+        |arch_and_vendor| format!("{arch_and_vendor}{CLANG_GNULLVM_TAIL}"),
+    );
     Some(format!("--target={clang_target}"))
 }
 
@@ -170,12 +170,9 @@ fn bindgen_extra_clang_args(env_target: Option<&str>) -> Vec<String> {
                 .ok()
         })
         .or_else(|| std::env::var(BINDGEN_EXTRA_CLANG_ARGS).ok());
-    match value {
-        None => Vec::new(),
-        // As bindgen does: if it will not parse as a shell word list, it is
-        // one big argument.
-        Some(value) => shlex::split(&value).unwrap_or_else(|| vec![value]),
-    }
+    value.map_or_else(Vec::new, |value| {
+        shlex::split(&value).unwrap_or_else(|| vec![value])
+    })
 }
 
 /// The `--target=` argument to add to a clang invocation, given the extra

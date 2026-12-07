@@ -376,10 +376,9 @@ impl<CTX: BuilderContext> Builder<'_, CTX> {
             .collect::<Vec<_>>();
         rust_version_check();
         cxx_version_check()?;
-        let gen_location_strategy = match self.custom_gendir {
-            None => FileLocationStrategy::new(),
-            Some(custom_dir) => FileLocationStrategy::Custom(custom_dir),
-        };
+        let gen_location_strategy = self
+            .custom_gendir
+            .map_or_else(FileLocationStrategy::new, FileLocationStrategy::Custom);
         let incdir = gen_location_strategy.get_include_dir();
         ensure_created(&incdir)?;
         let cxxdir = gen_location_strategy.get_cxx_dir();

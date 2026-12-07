@@ -514,10 +514,14 @@ impl ConcreteProbes {
                 }) else {
                     continue;
                 };
-                let by = match self.0.iter().find(|other| other.name == companion) {
-                    Some(other) => other.directive().describe(),
-                    None => format!("the {} the headers declare", api_noun(holder)),
-                };
+                let by = self
+                    .0
+                    .iter()
+                    .find(|other| other.name == companion)
+                    .map_or_else(
+                        || format!("the {} the headers declare", api_noun(holder)),
+                        |other| other.directive().describe(),
+                    );
                 return Err(ConvertErrorFromCpp::ConcreteCompanionTaken {
                     directive: probe.directive().describe(),
                     name: probe.name.clone(),

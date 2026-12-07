@@ -730,10 +730,10 @@ impl<'a> TypeConverter<'a> {
                             true,
                         )?;
                         Some(UndestroyableMember {
-                            held: match &field.ident {
-                                Some(id) => format!("its member `{id}`"),
-                                None => "an unnamed member of it".to_string(),
-                            },
+                            held: field.ident.as_ref().map_or_else(
+                                || "an unnamed member of it".to_string(),
+                                |id| format!("its member `{id}`"),
+                            ),
                             argument,
                         })
                     })
@@ -2306,10 +2306,10 @@ impl<'a> TypeConverter<'a> {
         let mut tn = tn.clone();
         while seen.insert(tn.clone()) {
             let Some(target) = self.alias_targets.get(&tn) else {
-                return match self.ignored_types.get(&tn) {
-                    Some(reason) => Err(reason.clone()),
-                    None => Ok(None),
-                };
+                return self
+                    .ignored_types
+                    .get(&tn)
+                    .map_or_else(|| Ok(None), |reason| Err(reason.clone()));
             };
             match target {
                 Type::Path(target_tp) => {
@@ -2683,10 +2683,8 @@ impl<'a> TypeConverter<'a> {
             ));
         };
         let payload_is_const = self.arg_is_const_qualified(argument)?;
-        let stripped = match unwrap_const(argument) {
-            Some(inner) => inner.clone(),
-            None => Type::Path(argument.clone()),
-        };
+        let stripped = unwrap_const(argument)
+            .map_or_else(|| Type::Path(argument.clone()), std::clone::Clone::clone);
         // Asked again of what the marker wrapped: `MyPtr<int* const>` arrives
         // as a path, bindgen's `const` marker being one, and what it qualifies
         // is the pointer the check above turns down.

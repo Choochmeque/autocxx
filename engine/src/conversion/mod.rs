@@ -654,10 +654,10 @@ impl CppEffectiveName {
     /// results at all, so every item there falls back on its identifier, which
     /// is the name such a mod stands for C++ using.
     fn from_api_details(original_name: Option<&CppOriginalName>, api_name: &QualifiedName) -> Self {
-        match original_name {
-            Some(original_name) => original_name.to_effective_name(),
-            None => Self(api_name.get_final_item().to_string()),
-        }
+        original_name.map_or_else(
+            || Self(api_name.get_final_item().to_string()),
+            super::parse_callbacks::CppOriginalName::to_effective_name,
+        )
     }
 
     fn to_string_for_cpp_generation(&self) -> &str {

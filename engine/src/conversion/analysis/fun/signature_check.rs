@@ -179,10 +179,10 @@ pub(super) fn member_key(name: &ApiName, fun: &FuncToConvert) -> String {
 
 /// Where `fun` is declared, as [`bindgen_declaration_counts`] keys it.
 pub(super) fn declaration_scope(name: &ApiName, fun: &FuncToConvert) -> DeclarationScope {
-    match receiver_class(fun) {
-        Some(class) => DeclarationScope::Class(class),
-        None => DeclarationScope::Namespace(name.name.get_namespace().clone()),
-    }
+    receiver_class(fun).map_or_else(
+        || DeclarationScope::Namespace(name.name.get_namespace().clone()),
+        DeclarationScope::Class,
+    )
 }
 
 /// The class a method is declared in: its `this`, or for a static method the

@@ -530,10 +530,9 @@ impl BorrowSourceList {
                 Some(_) => {}
             }
         }
-        match found {
-            None => BorrowSourceMatch::None,
-            Some(source) => BorrowSourceMatch::One(source.clone()),
-        }
+        found.map_or(BorrowSourceMatch::None, |source| {
+            BorrowSourceMatch::One(source.clone())
+        })
     }
 
     /// Every request, as written. For a caller which hands the whole list

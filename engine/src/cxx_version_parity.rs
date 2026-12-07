@@ -185,10 +185,9 @@ fn cxx_gen_mangling() -> Option<&'static Mangling> {
 fn mangling_of_probe_symbol(generated_cc: &str) -> Option<Mangling> {
     let symbol = regex_static::static_regex!(r"cxxbridge1\$(\d+\$)?autocxx_cxx_version_probe\b");
     let captures = symbol.captures(generated_cc)?;
-    Some(match captures.get(1) {
-        Some(patch) => Mangling::Versioned(patch.as_str().trim_end_matches('$').to_string()),
-        None => Mangling::Unversioned,
-    })
+    Some(captures.get(1).map_or(Mangling::Unversioned, |patch| {
+        Mangling::Versioned(patch.as_str().trim_end_matches('$').to_string())
+    }))
 }
 
 #[cfg(test)]

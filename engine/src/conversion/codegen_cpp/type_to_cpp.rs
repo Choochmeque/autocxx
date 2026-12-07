@@ -447,11 +447,13 @@ fn unaliased_cpp_name(
     namespace_spellings: &NamespaceSpellings,
     qual_name: &QualifiedName,
 ) -> String {
-    if let Some(cpp_name) = original_names.get(qual_name) {
-        namespace_spellings.cpp_name_with_final_item(qual_name, cpp_name.for_original_name_map())
-    } else {
-        respell_namespace(namespace_spellings, qual_name)
-    }
+    original_names.get(qual_name).map_or_else(
+        || respell_namespace(namespace_spellings, qual_name),
+        |cpp_name| {
+            namespace_spellings
+                .cpp_name_with_final_item(qual_name, cpp_name.for_original_name_map())
+        },
+    )
 }
 
 fn respell_namespace(
