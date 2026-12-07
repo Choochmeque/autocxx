@@ -1148,7 +1148,7 @@ macro_rules! movable {
 /// # This is an unchecked promise
 ///
 /// autocxx cannot read the C++ body, so this is your word about what it does,
-/// exactly as [`safety`]`!(unsafe_ffi)` is your word about the API as a whole -
+/// exactly as <code>[safety]!(unsafe_ffi)</code> is your word about the API as a whole -
 /// and it costs the same if it is wrong. Name the parameter the reference does
 /// *not* come out of and safe Rust is handed a reference which may dangle, with
 /// no `unsafe` block anywhere near the call. Where the reference is mutable -
@@ -1214,7 +1214,7 @@ macro_rules! movable {
 /// matched returns a reference: either way it promised nothing about anything.
 /// A function named by [`block_functions`] is gone whatever this says about it.
 ///
-/// Under [`safety`]`!(unsafe_references_wrapped)` the directive does nothing.
+/// Under <code>[safety]!(unsafe_references_wrapped)</code> the directive does nothing.
 /// That mode hands a returned reference back as a `CppLtRef` with a lifetime of
 /// its own and passes reference parameters as the lifetime-free `CppRef`, so
 /// there is no parameter lifetime for a promise to name, and the functions that
