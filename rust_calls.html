@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
+            window.path_to_searchindex_js = "searchindex-1bf869d4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -259,6 +259,12 @@ fn main() {
 }
 </code></pre>
 <p>A virtual method which returns a reference can’t be overridden from Rust. Your Rust object is borrowed for each call and no longer, so a reference into it couldn’t outlive the override which returned it; and where the method takes other references too, nothing says which of them the result borrows from. Where the superclass implements the method, your subclass inherits that implementation, and Rust can still call it through <code>as_ref()</code> if the method has a binding of its own, which one taking several references does not. Where it’s pure virtual there is no subclass to be had, and the <code>subclass!</code> directive is refused with an error naming the method. A <a href="references_etc.html#saying-which-parameter-a-returned-reference-borrows-from"><code>returns_borrow_from!</code></a> directive doesn’t make such a method overridable yet: the method your subclass would implement has nowhere to carry what the directive says. Naming one in that directive also takes away the binding Rust would have called it through, and for a pure virtual method is a build error of its own. Under <code>safety!(unsafe_references_wrapped)</code> an override returns a <code>CppRef</code>, which borrows from nothing, so a pure virtual method of either kind can be overridden, and so can any method whose only reference is <code>this</code>.</p>
+<p>Your subclass overrides the virtual methods its superclass declares itself.
+A pure virtual method the superclass inherits from a base of its own and
+leaves unimplemented can’t be overridden, so the <code>subclass!</code> directive is
+refused naming it, and giving the reason the base’s method has where it has
+one, such as taking a <code>std::function</code>. One an intermediate base implements is
+no obstacle.</p>
 <h2 id="subclass-ownership"><a class="header" href="#subclass-ownership">Subclass ownership</a></h2>
 <p>See <a href="https://docs.rs/autocxx/latest/autocxx/subclass/trait.CppSubclass.html"><code>subclass::CppSubclass</code></a>
 for full details, but you must decide who owns your subclass:</p>
@@ -441,8 +447,12 @@ through a pointer, returned by non-<code>const</code> reference or read as a fie
 <li>other templates over a function type, such as <code>std::packaged_task</code> or a
 <code>Callback&lt;void(int)&gt;</code> of your own;</li>
 <li>a member of an overload set reached through a derived class, which is
-reached through the base instead, and a Rust subclass’s override of a
-virtual method taking a <code>std::function</code>;</li>
+reached through the base instead;</li>
+<li>a Rust subclass’s override of a virtual method taking or returning a
+<code>std::function</code>: the method stays
+callable from Rust, a subclass leaves it to the superclass’s own
+implementation and a <code>subclass!</code> of a class declaring one pure virtual is
+refused;</li>
 <li>the <code>unsafe_references_wrapped</code> safety policy, under which a reference
 handed to a closure would arrive as a <code>CppRef</code> the closure could keep.</li>
 </ul>
@@ -476,14 +486,14 @@ function with no reference parameter to borrow from is not generated.</p>
 of these:</p>
 <ul>
 <li>
-<p>the name a <code>concrete!</code> directive naming a <code>std::function</code> with the same
-types gives it, which gets the methods below whether or not anything else
+<p>the name a <code>concrete!</code> directive naming a <code>std::function</code> of the same
+function type gives it, which gets the methods below whether or not anything else
 in the block uses the signature:</p>
 <pre><code class="language-rust ignore">concrete!("std::function&lt;int32_t(int32_t, int32_t)&gt;", Adder)</code></pre>
 </li>
 <li>
-<p>the name of the first typedef of a <code>std::function</code> with the same types the
-headers declare at namespace scope, such as <code>using Callback = std::function&lt;void(int32_t)&gt;;</code>. A function returning or taking a
+<p>the name of the first typedef of a <code>std::function</code> of the same function
+type the headers declare at namespace scope, such as <code>using Callback = std::function&lt;void(int32_t)&gt;;</code>. A function returning or taking a
 <code>Callback</code> then hands over or takes the same type as one spelling
 <code>std::function&lt;void(int32_t)&gt;</code> out. Another typedef of that signature stays
 an opaque type which is only referred to, as before;</p>
@@ -493,11 +503,12 @@ an opaque type which is only referred to, as before;</p>
 <code>std_function_int32_t_int32_t_int32_t_AutocxxConcrete</code> here.</p>
 </li>
 </ul>
-<p>A signature is identified by its types as the header writes them, so
-<code>std::function&lt;int(int)&gt;</code> and <code>std::function&lt;int32_t(int32_t)&gt;</code> are two
-types, taking <code>autocxx::c_int</code> and <code>i32</code>, even where <code>int32_t</code> is <code>int</code>: what
-autocxx reads of a <code>std::function</code> names each type as written and carries no
-canonical spelling to tell that they are one.</p>
+<p>A signature is identified by the C++ type it names, so
+<code>std::function&lt;int(int)&gt;</code> and <code>std::function&lt;int32_t(int32_t)&gt;</code> are one type
+where <code>int32_t</code> is <code>int</code>. Its <code>call</code> takes and returns the types of the
+spelling which named it: a typedef’s or a <code>concrete!</code> directive’s, or else
+the first the headers use, here <code>autocxx::c_int</code> or <code>i32</code>. A closure passed
+in place of either keeps the types of the parameter it is passed to.</p>
 <p>It has three methods:</p>
 <ul>
 <li><code>call(&amp;self, args...) -&gt; Result&lt;R, autocxx::Exception&gt;</code> calls it. The

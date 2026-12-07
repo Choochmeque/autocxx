@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-4208c1c0.js";
+            window.path_to_searchindex_js = "searchindex-1bf869d4.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -690,7 +690,10 @@ extract data or otherwise deal with them.</p>
 <a href="iteration.html">Iterating C++ ranges</a>.</p>
 <h3 id="naming-an-instantiation-concrete"><a class="header" href="#naming-an-instantiation-concrete">Naming an instantiation: <code>concrete!</code></a></h3>
 <p>autocxx names each instantiation it binds after its C++ spelling:
-<code>Tea&lt;Tapioca&gt;</code> is <code>ffi::Tea_Tapioca_AutocxxConcrete</code>. A
+<code>Tea&lt;Tapioca&gt;</code> is <code>ffi::Tea_Tapioca_AutocxxConcrete</code>. A reference among the
+arguments is written out and the name ends differently, so <code>std::pair&lt;A&amp;, B&amp;&gt;</code>
+is <code>ffi::std_pair_A_ref_B_ref_AutocxxConcreteRef</code> and no name an
+instantiation without one gets is taken. A
 <a href="https://docs.rs/autocxx/latest/autocxx/macro.concrete.html"><code>concrete!</code></a>
 directive gives one instantiation a name of your choosing:</p>
 <p><em>C++ header:</em></p>
@@ -983,8 +986,11 @@ aliases of the one type. See <a href="maps.html">Maps</a>.)</p>
 <p>A type autocxx binds its own way keeps that route however it is spelled:
 <code>std::vector&lt;int, std::allocator&lt;int&gt;&gt;</code> is a <code>CxxVector</code>. In a function’s
 parameters and return type <code>std::basic_string&lt;char&gt;</code> is <code>std::string</code>, a
-<code>CxxString</code>, with or without its default arguments written out.
-<code>std::basic_string_view&lt;char&gt;</code> is refused rather than named a second way.</p>
+<code>CxxString</code>, with or without its default arguments written out, and
+<code>std::basic_string_view&lt;char&gt;</code> is <code>std::string_view</code>. A field spelled
+<code>std::basic_string&lt;char&gt;</code> gets no accessor, and one spelled
+<code>std::basic_string_view&lt;char&gt;</code> also costs its class the constructors autocxx
+would otherwise generate.</p>
 <p>These are refused, with an error saying why:</p>
 <ul>
 <li>taking one by value or returning one by <code>const</code> value, which could only be
@@ -1140,7 +1146,15 @@ Rust to own one<sup class="footnote-reference" id="fr-inaccessible-destructor-1"
 <code>CopyNew</code> or <code>MoveNew</code>. Its methods are still generated, so you can call them
 through a reference or pointer that C++ hands you, which is how such types are
 normally meant to be used. Asking for the constructor anyway gives a compile
-error naming the reason.</p>
+error naming the reason. A function returning one by value, or taking one by
+value, is left out with a note saying so: C++ destroys such a value where the
+call is made, and the generated code may not. So is a Rust subclass’s override
+of such a virtual method, which leaves a non-pure one to the superclass and
+refuses a <code>subclass!</code> whose superclass declares one pure virtual. A pair,
+standard container or map holding by value a class whose destructor is
+deleted is left out the same way where it is passed or returned by value; one
+whose destructor is only private may be destroyed by a container it befriends,
+so that is left to the C++ build.</p>
 <p>Many of the special members may be overloaded in C++. This generally means
 adding <code>const</code> or <code>volatile</code> qualifiers or extra arguments with defaults.
 <code>autocxx</code> avoids using any overloaded special members because choosing which
