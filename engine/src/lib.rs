@@ -176,9 +176,22 @@ pub enum Error {
     },
     #[error("autocxx declares {names} in the header it parses to find what each concrete! or extern_cpp_type! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
     ConcreteProbeNameTaken { names: String, diagnostics: String },
+    #[error("could not write {}, the file {variable} names: {err}", path.display())]
+    DiagnosticOutput {
+        variable: &'static str,
+        path: PathBuf,
+        err: std::io::Error,
+    },
     #[error("the include directory {} is not valid UTF-8. bindgen takes its clang arguments as text, so reach the directory through a path which is valid UTF-8.", .0.display())]
     NonUtf8IncludeDir(PathBuf),
 }
+
+/// Names a file to write the preprocessed header to.
+const AUTOCXX_PREPROCESS: &str = "AUTOCXX_PREPROCESS";
+
+/// Names a file to write a reproduction case to.
+#[cfg(feature = "reproduction_case")]
+const AUTOCXX_REPRO_CASE: &str = "AUTOCXX_REPRO_CASE";
 
 /// The name bindgen is given for the header it parses, which clang reports
 /// errors in.
@@ -911,8 +924,9 @@ impl IncludeCppEngine {
     ///
     /// Returns an [`Error`](enum@Error) when bindgen cannot parse the headers or its output,
     /// when the headers or directives ask for something autocxx refuses, when
-    /// a probe compilation fails or when an include directory is not valid
-    /// UTF-8.
+    /// a probe compilation fails, when an include directory is not valid
+    /// UTF-8 or when the file `AUTOCXX_PREPROCESS` or `AUTOCXX_REPRO_CASE`
+    /// names cannot be written.
     ///
     /// # Panics
     ///
@@ -960,7 +974,7 @@ impl IncludeCppEngine {
                 parse_callback_results.clone(),
             )));
         let header_contents = self.build_header();
-        self.dump_header_if_so_configured(&header_contents, &inc_dirs, extra_clang_args);
+        self.dump_header_if_so_configured(&header_contents, &inc_dirs, extra_clang_args)?;
         let header_and_prelude = format!(
             "{}\n\n{}\n\n{}",
             known_types().get_prelude(),
@@ -1060,44 +1074,74 @@ impl IncludeCppEngine {
         header: &str,
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
-    ) {
-        if let Ok(output_path) = std::env::var("AUTOCXX_PREPROCESS") {
+    ) -> Result<()> {
+        if let Ok(output_path) = std::env::var(AUTOCXX_PREPROCESS) {
+            let output_path = PathBuf::from(output_path);
             self.make_preprocessed_file(
-                &PathBuf::from(output_path),
+                &get_clang_path(),
+                &output_path,
                 header,
                 inc_dirs,
                 extra_clang_args,
-            );
+            )
+            .map_err(|err| Error::DiagnosticOutput {
+                variable: AUTOCXX_PREPROCESS,
+                path: output_path,
+                err,
+            })?;
         }
         #[cfg(feature = "reproduction_case")]
-        if let Ok(output_path) = std::env::var("AUTOCXX_REPRO_CASE") {
-            let tf = NamedTempFile::new().unwrap();
-            self.make_preprocessed_file(
-                &PathBuf::from(tf.path()),
+        if let Ok(output_path) = std::env::var(AUTOCXX_REPRO_CASE) {
+            let output_path = PathBuf::from(output_path);
+            self.make_repro_case(
+                &get_clang_path(),
+                &output_path,
                 header,
                 inc_dirs,
                 extra_clang_args,
-            );
-            let header = std::fs::read(tf.path()).unwrap();
-            let header = String::from_utf8_lossy(&header);
-            let output_path = PathBuf::from(output_path);
-            let config = self.config.to_token_stream().to_string();
-            let json = serde_json::json!({
-                "header": header,
-                "config": config
-            });
-            let f = File::create(output_path).unwrap();
-            serde_json::to_writer(f, &json).unwrap();
+            )
+            .map_err(|err| Error::DiagnosticOutput {
+                variable: AUTOCXX_REPRO_CASE,
+                path: output_path,
+                err,
+            })?;
         }
+        Ok(())
     }
 
-    fn make_preprocessed_file(
+    /// Writes the header and configuration as `tools/reduce` reads them.
+    #[cfg(feature = "reproduction_case")]
+    fn make_repro_case(
         &self,
+        clang: &str,
         output_path: &Path,
         header: &str,
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
-    ) {
+    ) -> std::io::Result<()> {
+        // Created first so that an unwritable path fails before clang runs.
+        let output = File::create(output_path)?;
+        let tf = NamedTempFile::new()?;
+        self.make_preprocessed_file(clang, tf.path(), header, inc_dirs, extra_clang_args)?;
+        let header = std::fs::read(tf.path())?;
+        let header = String::from_utf8_lossy(&header);
+        let config = self.config.to_token_stream().to_string();
+        let json = serde_json::json!({
+            "header": header,
+            "config": config
+        });
+        serde_json::to_writer(output, &json)?;
+        Ok(())
+    }
+
+    fn make_preprocessed_file(
+        &self,
+        clang: &str,
+        output_path: &Path,
+        header: &str,
+        inc_dirs: &[PathBuf],
+        extra_clang_args: &[&str],
+    ) -> std::io::Result<()> {
         // Include a load of system headers at the end of the preprocessed output,
         // because we would like to be able to generate bindings from the
         // preprocessed header, and then build those bindings. The C++ parts
@@ -1111,10 +1155,10 @@ impl IncludeCppEngine {
             .join("\n");
         let input = format!("/*\nautocxx config:\n\n{:?}\n\nend autocxx config.\nautocxx preprocessed input:\n*/\n\n{}\n\n/* autocxx: extra headers added below for completeness. */\n\n{}\n{}\n",
             self.config, header, suffix, cxx_gen::HEADER);
-        let mut tf = NamedTempFile::new().unwrap();
-        write!(tf, "{input}").unwrap();
+        let mut tf = NamedTempFile::new()?;
+        write!(tf, "{input}")?;
         let tp = tf.into_temp_path();
-        preprocess(&tp, &PathBuf::from(output_path), inc_dirs, extra_clang_args).unwrap();
+        preprocess_with(clang, &tp, output_path, inc_dirs, extra_clang_args)
     }
 }
 
