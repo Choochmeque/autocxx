@@ -3435,9 +3435,8 @@ impl<'a> TypeConverter<'a> {
                                 .is_subclass_holder(&inner_qn.get_final_ident().to_string())
                             {
                                 return Ok(TypeKind::SubclassHolder(inner_qn.get_final_ident()));
-                            } else {
-                                return Ok(TypeKind::Regular);
                             }
+                            return Ok(TypeKind::Regular);
                         }
                         CxxGenericType::CppUniquePtr => {
                             if !known_types().permissible_within_unique_ptr(&inner_qn) {
