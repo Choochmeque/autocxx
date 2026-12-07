@@ -242,9 +242,9 @@ unsafe impl<T> ValueParam<T> for Pin<Box<T>> {
     }
 }
 
-unsafe impl<'a, T: 'a> ValueParam<T> for &'a UniquePtr<T>
+unsafe impl<'a, T> ValueParam<T> for &'a UniquePtr<T>
 where
-    T: UniquePtrTarget + CopyNew,
+    T: 'a + UniquePtrTarget + CopyNew,
 {
     type StackStorage = <&'a T as ValueParam<T>>::StackStorage;
 
@@ -268,9 +268,9 @@ where
     }
 }
 
-unsafe impl<'a, T: 'a> ValueParam<T> for &'a Pin<Box<T>>
+unsafe impl<'a, T> ValueParam<T> for &'a Pin<Box<T>>
 where
-    T: CopyNew,
+    T: 'a + CopyNew,
 {
     type StackStorage = <&'a T as ValueParam<T>>::StackStorage;
 
