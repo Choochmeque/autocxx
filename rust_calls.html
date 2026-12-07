@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-2498af34.js";
+            window.path_to_searchindex_js = "searchindex-c14ada77.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -196,7 +196,9 @@
 <li>Declare that Rust types should be available to C++ using <a href="https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_type.html"><code>extern_rust_type</code></a></li>
 <li>Make Rust functions available to C++ using <a href="https://docs.rs/autocxx/latest/autocxx/extern_rust/attr.extern_rust_function.html"><code>extern_rust_function</code></a>.</li>
 <li>Allow Rust subclasses of C++ classes.</li>
-<li>Pass a Rust closure where a C++ function takes a <code>std::function</code>.</li>
+<li>Pass a Rust closure where a C++ function takes a <code>std::function</code>, or a Rust
+function or a closure which captures nothing where it takes a function
+pointer. See <a href="#callbacks">callbacks</a>.</li>
 </ul>
 <p>This latter option is most commonly used for implementing “listeners” or <a href="https://en.wikipedia.org/wiki/Observer_pattern">“observers”</a>, so is often in practice how C++ will call into Rust. More details below.</p>
 <h2 id="subclasses"><a class="header" href="#subclasses">Subclasses</a></h2>
@@ -380,7 +382,30 @@ instance - because there would be nothing for the implementation to call.)</p>
 <p>Older releases did not write that impl. If you filled the gap with an
 <code>impl Dinosaur_methods for Dinosaur</code> of your own, delete it when you upgrade:
 Rust rejects the two together with <code>E0119</code>, conflicting implementations.</p>
-<h2 id="closures-as-stdfunction"><a class="header" href="#closures-as-stdfunction">Closures as <code>std::function</code></a></h2>
+<h2 id="callbacks"><a class="header" href="#callbacks">Callbacks</a></h2>
+<p>A C++ function which takes a callback takes it as a <code>std::function</code> or as a
+plain function pointer. Either is passed a Rust closure, through the same
+signature rules:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th></th><th><code>std::function&lt;R(A...)&gt;</code></th><th>function pointer <code>R (*)(A...)</code></th></tr>
+</thead>
+<tbody>
+<tr><td>Passed</td><td>a closure, <code>impl Fn(A...) -&gt; R + Send + Sync + 'static</code></td><td>the same, but it must capture nothing: a function or a non-capturing closure</td></tr>
+<tr><td>Second entry point, <code>name_fn</code></td><td>a function value C++ made, by reference</td><td>an <code>Option&lt;unsafe extern "C" fn(A...) -&gt; R&gt;</code>, <code>None</code> for null; always <code>unsafe</code></td></tr>
+<tr><td>Arguments and return</td><td>as <a href="#closures-as-stdfunction">below</a></td><td>the same, but no plain <code>char</code> by value; a non-<code>const</code> reference argument only through <code>name_fn</code></td></tr>
+<tr><td>Returned by C++</td><td>a function value with a <code>call</code> method returning a <code>Result</code></td><td>an <code>Option&lt;unsafe extern "C" fn(A...) -&gt; R&gt;</code>, called with <code>unsafe</code>, or made a function value with <code>from_function_pointer</code></td></tr>
+<tr><td><code>noexcept</code></td><td>refused</td><td>part of the type, and kept</td></tr>
+<tr><td>A closure returning a raw pointer</td><td>makes the call <code>unsafe</code></td><td>makes the call <code>unsafe</code></td></tr>
+<tr><td>A panic in the closure</td><td>aborts the process</td><td>aborts the process</td></tr>
+<tr><td>Overriding a virtual method taking one</td><td>no override; a pure virtual one refuses the subclass</td><td>the same</td></tr>
+</tbody>
+</table>
+</div>
+<p>A function value cannot be passed where a function pointer is wanted: a
+<code>std::function</code> may hold state, and a function pointer has nowhere to keep it.</p>
+<h3 id="closures-as-stdfunction"><a class="header" href="#closures-as-stdfunction">Closures as <code>std::function</code></a></h3>
 <p>A C++ function, method or constructor which takes a <code>std::function</code> by value
 or by <code>const</code> reference can be passed a Rust closure. Given</p>
 <pre><code class="language-cpp">#include &lt;cstdint&gt;
@@ -411,7 +436,11 @@ a <code>const</code> reference to one of those scalars or to a class these bindi
 include as <code>&amp;T</code>, a <code>const std::string&amp;</code> as <code>&amp;CxxString</code> and a raw pointer as a
 raw pointer. An enum arrives as its newtype, by value or as <code>&amp;E</code> for a <code>const</code>
 reference, whatever value C++ passes. The closure returns nothing, one of the
-scalars or an enum.</p>
+scalars, an enum or a raw pointer; returning a raw pointer makes the call
+<code>unsafe</code>, as passing C++ one does. A <code>typedef</code> or <code>using</code> alias in the
+signature, through any chain of them, is the type it names. A top-level
+<code>const</code> on the <code>std::function</code> parameter itself, taken by value, changes
+nothing.</p>
 <p>C++ owns the closure once it has it. It may copy the <code>std::function</code>, call
 the copies from several threads at once and destroy the last copy on any
 thread at any time. That is why the closure must be <code>Sync</code>, as concurrent
@@ -440,8 +469,9 @@ is none of its enumerators, which its Rust type cannot represent;</li>
 <li><code>char16_t</code>, <code>char32_t</code> and <code>wchar_t</code>, by value or by reference;</li>
 <li>signatures taking a class by value, a non-<code>const</code> reference, an rvalue
 reference, another <code>std::function</code> or a class template specialization such
-as a <code>std::set</code> (even one named with <code>concrete!</code>); returning a class, a reference or
-anything but a scalar; C-variadic, <code>noexcept</code> and qualified function types;</li>
+as a <code>std::set</code> (even one named with <code>concrete!</code>); returning a class, a
+reference or anything but a scalar, an enum or a raw pointer; C-variadic,
+<code>noexcept</code> and qualified function types;</li>
 <li>a <code>std::function</code> taken by non-<code>const</code> reference, by rvalue reference or
 through a pointer, returned by non-<code>const</code> reference or read as a field;</li>
 <li>other templates over a function type, such as <code>std::packaged_task</code> or a
@@ -546,6 +576,601 @@ needs no annotations. A constructor gets no second entry point.</p>
 <p>A <code>const</code> reference to a typedef of a <code>std::function</code> which names the function
 value type of its signature, as above, is a reference to that type, so a
 function value is passed there as it is.</p>
+<h3 id="function-pointers"><a class="header" href="#function-pointers">Function pointers</a></h3>
+<p>A C++ function, method or constructor which takes a pointer to a function by
+value can be passed a Rust function or a closure which captures nothing. The
+pointer may be written out or named by a <code>typedef</code> or <code>using</code> alias, through
+any number of aliases.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+typedef int32_t (*Transform)(int32_t);
+inline int32_t apply(Transform t, int32_t v) { return t ? t(v) : -1; }
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("apply")
+}
+
+fn double(v: i32) -&gt; i32 {
+    v * 2
+}
+
+unsafe extern "C" fn triple(v: i32) -&gt; i32 {
+    v * 3
+}
+
+fn main() {
+    assert_eq!(ffi::apply(double, 21), 42);
+    assert_eq!(ffi::apply(|v| v + 1, 1), 2);
+    // The raw entry point: `None` reaches C++ as a null pointer.
+    assert_eq!(unsafe { ffi::apply_fn(Some(triple), 2) }, 6);
+    assert_eq!(unsafe { ffi::apply_fn(None, 2) }, -1);
+}
+</code></pre>
+<p>The parameter of the first entry point is <code>impl Fn(A...) -&gt; R + Send + Sync + 'static</code>, as for a <code>std::function</code>, with the same argument and return types,
+and the closure’s type must also take up no memory. C++ receives the address
+of a function autocxx generates for the closure’s type, which calls it; a
+plain function pointer has nowhere to keep anything the closure captured. A
+closure which captures something fails to compile with</p>
+<pre><code class="language-text">a C++ function pointer cannot carry captured state: pass a function, or a closure which captures nothing
+</code></pre>
+<p>Keep the state somewhere else - a <code>static</code>, or an object C++ passes the
+callback a pointer to - or take a <code>std::function</code> in C++ instead.</p>
+<p>The second entry point, <code>name_fn</code>, takes the type C++’s pointer has in Rust:
+an <code>Option&lt;unsafe extern "C" fn(A...) -&gt; R&gt;</code>, with each scalar as the C type
+autocxx’s raw bindings use (<code>std::os::raw::c_int</code>, <code>i32</code>) and each class and
+enum by its name in these bindings. A struct field holding a function pointer
+has that type too, so a callback C++ put in a struct can be handed back
+through it. It is named and numbered as the <code>_fn</code> entry point of a function
+taking a <code>std::function</code> is. A constructor gets only the first entry point.</p>
+<p><code>name_fn</code> is an <code>unsafe fn</code> under every <a href="safety.html"><code>safety!</code></a> policy. That
+the signature matches says nothing about what the function does with any
+argument C++ may pass, on any thread, at any later time: where C++ keeps the
+pointer, the caller vouches for every call C++ makes through it. The first
+entry point follows the block’s policy, as a closure passed as a
+<code>std::function</code> does: the closure is safe Rust which accepts every argument
+of its types, and <code>Send + Sync + 'static</code> covers C++ calling it later from
+any thread.</p>
+<p>Under either kind of callback, a closure which returns a raw pointer makes
+the call <code>unsafe</code>, the way passing C++ a raw pointer does: C++ goes on to
+use the pointer the closure returned.</p>
+<p>A panic in the closure cannot unwind into C++: the process aborts.</p>
+<p>What a function pointer’s signature may have is what a closure passed as a
+<code>std::function</code> may have, plus <code>noexcept</code>, with these refused, each with a
+note saying which part is the problem:</p>
+<ul>
+<li>before C++17, a <code>noexcept(expr)</code> other than a literal <code>noexcept(true)</code> or
+<code>noexcept(false)</code>, whose value autocxx cannot read there. From C++17 every
+exception specification is read;</li>
+<li>plain <code>char</code> by value: whether it is signed is a compiler option Rust
+cannot see, and the caller widens it to a register by that answer.
+<code>signed char</code>, <code>unsigned char</code> and pointers to <code>char</code> are fine;</li>
+<li>an rvalue reference argument, and a reference returned;</li>
+<li>another function pointer, or a pointer or array of them, anywhere in the
+signature;</li>
+<li>a C-variadic function type, and a calling convention other than the
+target’s default one;</li>
+<li>everything refused for a <code>std::function</code>: a class by value, <code>long double</code>,
+128-bit integers, <code>char16_t</code>, <code>char32_t</code>, <code>wchar_t</code> and an enum which
+<a href="cpp_types.html#enums-which-keep-the-checks">keeps the checks</a>.</li>
+</ul>
+<p>The parameter or return is refused where it is a reference to a function,
+which a <code>None</code> could not be passed as, or a pointer to member function,
+which needs an object to call and is not a plain function pointer. A pointer
+or reference to a function pointer, or an array of them, is not a callback
+parameter and stays refused.</p>
+<p>A reference argument is a pointer at the machine level, and C++ decides how
+long the object lives and what else may touch it. A <code>const</code> reference to a
+scalar, an enum, <code>std::string</code> or a class these bindings include reaches a
+closure as <code>&amp;T</code>, as it does through a <code>std::function</code>, and appears in the
+raw form’s type as <code>*const T</code>. A non-<code>const</code> one appears in the raw form as
+<code>*mut T</code>; a closure cannot take one, so a function whose callback takes one
+gets only the <code>name_fn</code> entry point, and <code>name</code> is left with a note saying
+why. Either way the pointer is never null and is valid for the duration of
+the call only.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+inline int32_t visit(int32_t (*read)(const int32_t&amp;), void (*bump)(int32_t&amp;)) {
+    int32_t v = 1;
+    bump(v);
+    return read(v);
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("visit")
+}
+
+unsafe extern "C" fn read(v: *const i32) -&gt; i32 {
+    unsafe { *v * 10 }
+}
+
+unsafe extern "C" fn bump(v: *mut i32) {
+    unsafe { *v += 1 }
+}
+
+fn main() {
+    // `bump` takes a non-`const` reference, so only `visit_fn` is generated.
+    assert_eq!(unsafe { ffi::visit_fn(Some(read), Some(bump)) }, 20);
+}
+</code></pre>
+<p>A function pointer C++ returns by value reaches Rust as that same
+<code>Option&lt;unsafe extern "C" fn(A...) -&gt; R&gt;</code>, <code>None</code> for null, under the
+function’s own name. Given</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+typedef int32_t (*Transform)(int32_t);
+inline int32_t cpp_double(int32_t v) { return v * 2; }
+inline Transform pick(bool doubling) { return doubling ? &amp;cpp_double : nullptr; }
+inline int32_t apply(Transform t, int32_t v) { return t ? t(v) : -1; }
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("pick")
+    generate!("apply")
+}
+
+fn main() {
+    let f = ffi::pick(true);
+    assert_eq!(unsafe { f.unwrap()(4) }, 8);
+    assert!(ffi::pick(false).is_none());
+    // Handed back to C++ as it is.
+    assert_eq!(unsafe { ffi::apply_fn(f, 5) }, 10);
+}
+</code></pre>
+<p>Calling it is an <code>unsafe</code> call of your own: Rust calls the C++ function
+directly, so it must be valid to call with those arguments, and a C++
+exception thrown through it is undefined behaviour, as it is for any
+<code>extern "C"</code> function. <a href="exceptions.html"><code>throws!</code></a> on the function which
+returned the pointer covers only obtaining it. Where the call may throw,
+call it from C++ instead, or take a <code>std::function</code>, whose <code>call</code> catches.</p>
+<p>To call a C++ function pointer and have what it throws arrive as an <code>Err</code>,
+make a function value of it. The function value type of each signature a
+function pointer parameter, return, variable or field has gets an associated
+function</p>
+<pre><code class="language-rust ignore">unsafe fn from_function_pointer(f: unsafe extern "C" fn(A...) -&gt; R) -&gt; cxx::UniquePtr&lt;Self&gt;</code></pre>
+<p>which builds the <code>std::function</code> C++ makes of a pointer, calling it as one
+which may throw whether or not C++ declared it <code>noexcept</code>. It is the same type
+a <code>std::function</code> of that signature is anywhere else in the block, however
+each spells its types (a pointer to <code>int32_t(int32_t)</code> shares the type of a
+<code>std::function&lt;int(int)&gt;</code> where <code>int32_t</code> is <code>int</code>) and a typedef naming that
+<code>std::function</code> names it too, so its
+<code>call</code>, <code>is_empty</code> and <code>copy</code> work as above, and it can be handed to a
+function taking a <code>std::function</code> through that function’s <code>_fn</code> entry point.
+It is <code>unsafe</code> because the caller vouches that <code>f</code> may be called with any
+arguments of those types, from any thread, for as long as the function value
+or a copy of it lives. A signature with a non-<code>const</code> reference argument has
+no function value type, and so no <code>from_function_pointer</code>. Name the type with
+<code>concrete!</code> to reach it by a name of your own, from a header which includes
+<code>&lt;functional&gt;</code>:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;functional&gt;
+#include &lt;stdexcept&gt;
+typedef int32_t (*Transform)(int32_t);
+inline int32_t cpp_checked(int32_t v) {
+    if (v &lt; 0) {
+        throw std::runtime_error("negative");
+    }
+    return v;
+}
+inline Transform pick() { return &amp;cpp_checked; }
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("pick")
+    concrete!("std::function&lt;int32_t(int32_t)&gt;", Checked)
+}
+
+fn main() {
+    let checked = unsafe { ffi::Checked::from_function_pointer(ffi::pick().unwrap()) };
+    assert_eq!(checked.call(2).unwrap(), 2);
+    assert!(checked.call(-1).is_err());
+}
+</code></pre>
+<p>A function pointer held in a variable or a field is read the way a returned
+one is:</p>
+<ul>
+<li>a variable at namespace scope gets a getter under its own name, returning
+the <code>Option&lt;unsafe extern "C" fn(A...) -&gt; R&gt;</code>. Where C++ may write the
+variable, the getter is <code>unsafe</code>, since nothing orders the read against a
+write on another thread, and an <code>unsafe fn set_&lt;name&gt;(..)</code> taking one
+writes it. A <code>const</code> variable’s getter is safe and it has no setter. A
+static data member of a class is refused, as one of any other type read
+through a getter is: autocxx cannot say what C++ calls it;</li>
+<li>a field of a class reaching Rust as an opaque type is read through its
+accessor, which returns the <code>Option</code>;</li>
+<li>a field of a <a href="cpp_types.html">POD</a> struct is the <code>Option</code> itself, as
+bindgen writes it, whatever its signature, except where calling through it
+from Rust would be wrong at the machine level: where the function takes or
+returns by value a class these bindings do not know to be plain data, such
+as <code>std::string</code>, which C++ passes by invisible reference, where it is a
+pointer to member function, or where the bindings generator misread its
+type. Such a field is an <code>autocxx::UnboundFunctionPointer</code> of the same size
+and alignment instead, documented with the reason: Rust can copy it, see
+whether it is null, read its address, and compare, order and hash it by
+that address, so a struct deriving those traits still does; it cannot call
+it. The rules
+above for parameters do not apply to fields: a field whose signature they
+refuse for other reasons keeps the type it always had, and calling through
+it is the caller’s <code>unsafe</code> call as before.</li>
+</ul>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;string&gt;
+namespace fv {
+typedef int32_t (*Transform)(int32_t);
+extern Transform current;
+inline int32_t call_current(int32_t v) { return current ? current(v) : -1; }
+struct Hooks {
+    Transform transform;
+    void (*named)(std::string);
+};
+inline int32_t cpp_double(int32_t v) { return v * 2; }
+inline Hooks hooks() { return Hooks{&amp;cpp_double, nullptr}; }
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("fv::current")
+    generate!("fv::call_current")
+    generate!("fv::hooks")
+    generate_pod!("fv::Hooks")
+}
+
+unsafe extern "C" fn plus_one(v: i32) -&gt; i32 {
+    v + 1
+}
+
+fn main() {
+    assert!(unsafe { ffi::fv::current() }.is_none());
+    unsafe { ffi::fv::set_current(Some(plus_one)) };
+    assert_eq!(ffi::fv::call_current(1), 2);
+    let hooks = ffi::fv::hooks();
+    assert_eq!(unsafe { hooks.transform.unwrap()(3) }, 6);
+    // A `std::string` by value is passed by invisible reference, so this one
+    // cannot be called from Rust.
+    let named: autocxx::UnboundFunctionPointer = hooks.named;
+    assert!(named.is_null());
+}
+</code></pre>
+<p>The C++ side receives the pointer cast to the exact type the parameter
+declares, <code>noexcept</code> included, so a function overloaded on a function
+pointer, a <code>noexcept</code> one and a <code>std::function</code> binds each under its own name
+and each calls its own declaration.</p>
+<p>Rust hands C++ the pointer through a <code>void*</code>, which compiles only where a
+function pointer and a data pointer are the same size, and is checked to.
+That holds on the targets autocxx is tested on: Linux on x86-64, macOS on
+AArch64 and Windows on x86-64 with MSVC and with the GNU toolchain. Builds
+with pointer authentication (<code>arm64e</code>) or control-flow integrity
+instrumentation are not tested.</p>
+<h3 id="callbacks-with-a-context-pointer"><a class="header" href="#callbacks-with-a-context-pointer">Callbacks with a context pointer</a></h3>
+<p>A C++ callback often comes as a function pointer and a <code>void*</code> which C++
+hands back to it on every call: the place a C caller keeps its state. Named
+in a <a href="https://docs.rs/autocxx/latest/autocxx/macro.callback.html"><code>callback!</code></a>
+directive, the two become one closure parameter, and the closure may
+capture whatever it likes:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+inline void each(const int32_t* values, int32_t n, void (*visit)(int32_t, void*), void* user) {
+    for (int32_t i = 0; i &lt; n; ++i) {
+        visit(values[i], user);
+    }
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("each")
+    callback!("each", scope = call)
+}
+
+fn main() {
+    let values = [3, 4, 5];
+    let total = std::cell::Cell::new(0);
+    unsafe { ffi::each(values.as_ptr(), 3, |v| total.set(total.get() + v)) };
+    assert_eq!(total.get(), 12);
+}
+</code></pre>
+<p>(The call is <code>unsafe</code> here only for the <code>const int32_t*</code> it passes.)</p>
+<p>The closure takes the callback’s parameters other than the context, as for a
+plain function pointer, and returns what the callback returns. The <code>_fn</code>
+entry point is unchanged: it still takes the function pointer and the
+<code>void*</code> raw, for anything the directive does not cover.</p>
+<p><code>scope</code> says how long C++ may go on calling the callback, which nothing in a
+declaration says, and with it who frees the closure:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th><code>scope</code></th><th>C++ promises</th><th>the closure</th><th>freed by</th></tr>
+</thead>
+<tbody>
+<tr><td><code>call</code></td><td>every call happens before the function returns, on the thread which called it</td><td><code>impl Fn(A...) -&gt; R</code>, borrowed for the call: it may borrow in turn and need not be <code>Send</code>, <code>Sync</code> or <code>'static</code></td><td>nobody: nothing is allocated</td></tr>
+<tr><td><code>notified</code></td><td>calls come from any thread until C++ calls the destroy function the directive names, exactly once; none starts after that, and C++ does not call it while a call is entering</td><td><code>impl Fn(A...) -&gt; R + Send + Sync + 'static</code>, moved to the heap</td><td>C++, through the destroy function</td></tr>
+<tr><td><code>forever</code></td><td>calls come from any thread for the rest of the program</td><td><code>impl Fn(A...) -&gt; R + Send + Sync + 'static</code>, moved to the heap</td><td>nobody: it is leaked</td></tr>
+<tr><td><code>manual</code></td><td>calls come from any thread until C++ is done with the callback, which it says some way the declaration does not show</td><td><code>impl Fn(A...) -&gt; R + Send + Sync + 'static</code>, moved to the heap</td><td>Rust, through <code>unsafe</code> <code>CallbackHandle::release</code></td></tr>
+<tr><td><code>once</code></td><td>at most one call, at any time and on any thread, perhaps before the function returns</td><td><code>impl FnOnce(A...) -&gt; R + Send + 'static</code>, moved to the heap</td><td>its one call, once it has run; never, if C++ never calls it</td></tr>
+</tbody>
+</table>
+</div>
+<p>Under <code>notified</code> a call already running may make C++ call the destroy
+function, as a callback removing itself does; the closure and what it
+captured live until that call returns. The destroy function is always named,
+as <code>destroy = "free"</code>, and takes the context alone, as a <code>void*</code> or <code>const void*</code>, returning nothing.</p>
+<p>Under <code>forever</code> the closure is never freed, which suits a callback
+installed once for the life of the program:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+struct Logger {
+    void (*log)(int32_t, void*);
+    void* user;
+};
+inline Logger&amp; logger() {
+    static Logger l = {nullptr, nullptr};
+    return l;
+}
+inline void set_logger(void (*log)(int32_t, void*), void* user) {
+    logger() = Logger{log, user};
+}
+inline void work(int32_t n) {
+    for (int32_t i = 0; i &lt; n; ++i) {
+        logger().log(i, logger().user);
+    }
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use std::sync::atomic::{AtomicI32, Ordering};
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("set_logger")
+    generate!("work")
+    callback!("set_logger", scope = forever)
+}
+
+static LOGGED: AtomicI32 = AtomicI32::new(0);
+
+fn main() {
+    let prefix = String::from("step");
+    ffi::set_logger(move |i| {
+        assert_eq!(prefix, "step");
+        LOGGED.fetch_add(i, Ordering::SeqCst);
+    });
+    ffi::work(4);
+    assert_eq!(LOGGED.load(Ordering::SeqCst), 6);
+}
+</code></pre>
+<p>Under <code>once</code> the closure may consume what it captured, which suits a
+completion callback:</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+#include &lt;thread&gt;
+inline void fetch(int32_t key, void (*done)(int32_t, void*), void* user) {
+    std::thread worker([key, done, user] { done(key * 10, user); });
+    worker.join();
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use std::sync::mpsc::channel;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("fetch")
+    callback!("fetch", scope = once)
+}
+
+fn main() {
+    let (reply, replies) = channel();
+    ffi::fetch(4, move |value| reply.send(value).unwrap());
+    assert_eq!(replies.recv().unwrap(), 40);
+}
+</code></pre>
+<p>Under <code>manual</code> the function hands back an <code>autocxx::CallbackHandle</code> beside
+what it returns, <code>(R, CallbackHandle)</code>, or the handle alone where it returns
+nothing. Its <code>unsafe fn release(self)</code> frees the closure, and is for once C++
+will not call the callback again and every call of it has returned: after a
+matching unregister call, say. Dropping the handle, or its <code>leak(self)</code>,
+leaves the closure alive for good, which is always sound; the handle is
+<code>#[must_use]</code> so that doing so is a choice.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+struct Listener {
+    void (*on_event)(int32_t, void*);
+    void* user;
+};
+inline Listener&amp; listener() {
+    static Listener l = {nullptr, nullptr};
+    return l;
+}
+inline int32_t listen(void (*on_event)(int32_t, void*), void* user) {
+    listener() = Listener{on_event, user};
+    return 1;
+}
+inline void stop_listening(int32_t) { listener() = Listener{nullptr, nullptr}; }
+inline void event(int32_t e) {
+    if (listener().on_event) {
+        listener().on_event(e, listener().user);
+    }
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("listen")
+    generate!("stop_listening")
+    generate!("event")
+    callback!("listen", scope = manual)
+}
+
+fn main() {
+    let events = Arc::new(AtomicI32::new(0));
+    let count = events.clone();
+    let (id, handle) = ffi::listen(move |_| {
+        count.fetch_add(1, Ordering::SeqCst);
+    });
+    ffi::event(7);
+    ffi::stop_listening(id);
+    // SAFETY: C++ no longer calls it, and no call of it is running.
+    unsafe { handle.release() };
+    assert_eq!(events.load(Ordering::SeqCst), 1);
+    assert_eq!(Arc::strong_count(&amp;events), 1);
+}
+</code></pre>
+<p>Under <a href="exceptions.html"><code>throws!</code></a> such a function returns
+<code>Result&lt;(R, CallbackHandle), Exception&gt;</code>. <code>manual</code> is refused on a function
+which builds its result in place - a constructor, or one returning a class by
+value - which hands back a recipe for the result rather than the result.</p>
+<p>A closure C++ keeps is handed over before the call and never taken back,
+even where the call throws: C++ may have kept it before throwing, or freed
+it already. It is leaked unless C++ frees it. A leak detector reports it
+unless C++ still holds its context when the program ends.</p>
+<p><em>C++ header:</em></p>
+<pre><code class="language-cpp">#include &lt;cstdint&gt;
+namespace bus {
+struct Handler {
+    void (*on_message)(int32_t, void*);
+    void* user;
+    void (*free_user)(void*);
+};
+inline Handler&amp; current() {
+    static Handler h = {nullptr, nullptr, nullptr};
+    return h;
+}
+inline void unsubscribe() {
+    Handler old = current();
+    current() = Handler{nullptr, nullptr, nullptr};
+    if (old.free_user) {
+        old.free_user(old.user);
+    }
+}
+inline void subscribe(void (*on_message)(int32_t, void*), void* user, void (*free_user)(void*)) {
+    unsubscribe();
+    current() = Handler{on_message, user, free_user};
+}
+inline void publish(int32_t message) {
+    Handler h = current();
+    if (h.on_message) {
+        h.on_message(message, h.user);
+    }
+}
+}
+
+</code></pre>
+<p><em>Rust:</em></p>
+<pre><code class="language-rust noplayground">
+use autocxx::prelude::*;
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
+
+include_cpp! {
+    #include "input.h"
+    safety!(unsafe_ffi)
+    generate!("bus::subscribe")
+    generate!("bus::unsubscribe")
+    generate!("bus::publish")
+    callback!("bus::subscribe", scope = notified, destroy = "free_user")
+}
+
+fn main() {
+    let received = Arc::new(AtomicI32::new(0));
+    let sum = received.clone();
+    ffi::bus::subscribe(move |message| {
+        sum.fetch_add(message, Ordering::SeqCst);
+    });
+    ffi::bus::publish(2);
+    ffi::bus::publish(3);
+    // C++ calls the destroy function, which drops the closure and `sum`.
+    ffi::bus::unsubscribe();
+    assert_eq!(received.load(Ordering::SeqCst), 5);
+    assert_eq!(Arc::strong_count(&amp;received), 1);
+}
+</code></pre>
+<p>Whatever the scope, the directive also asserts that C++ hands the context
+back unchanged and only to this callback, and that no C++ exception and no
+<code>longjmp</code> passes through the closure. A closure which calls C++ that may
+throw calls a <a href="exceptions.html"><code>throws!</code></a> binding of it and gets a <code>Result</code>.
+A panic in the closure aborts the process.</p>
+<p>Outside <code>once</code> the closure is <code>Fn</code>, not <code>FnMut</code>: C++ may call it again from
+inside a call.
+Keep what it changes in a <code>Cell</code> or a <code>RefCell</code>, as above.</p>
+<p>The directive vouches for the closure’s lifetime and threads, and for
+nothing else: the call is as safe as the block’s <a href="safety.html"><code>safety!</code></a>
+policy makes any call, and a closure returning a raw pointer makes it
+<code>unsafe</code>, as it does for every kind of callback.</p>
+<p><code>callback</code> and <code>context</code> name the two parameters where the short form above
+cannot tell them apart, and <code>destroy</code> names the destroy function, which the
+short form does not count: by the names the function’s first declaration
+gives them, by the names they reach Rust under (<code>type_</code> for <code>type</code>, <code>arg1</code>
+for an unnamed one), or by position as <code>"#0"</code>, counting the declared
+parameters from zero without the object a method is called on.
+<code>context_arg = n</code> says which of the callback’s own parameters is the
+context, where it takes several <code>void*</code>:</p>
+<pre><code class="language-rust ignore">callback!("ns::pick", scope = call, callback = "f", context = "user", context_arg = 1)</code></pre>
+<p>These are build errors, each naming the function:</p>
+<ul>
+<li>a context which is not a <code>void*</code> or <code>const void*</code>, such as a typed pointer,
+or a context held in a struct. A small C++ adapter taking a <code>void*</code> and
+forwarding to the typed function gives the directive one to name;</li>
+<li>two function pointer parameters which both take a <code>void*</code>, other than the
+destroy function, which may share the context;</li>
+<li>a destroy function which is not a function pointer taking the context alone
+and returning nothing;</li>
+<li>a short form where the function has more than one function pointer taking
+a <code>void*</code>, or more than one <code>void*</code>;</li>
+<li>a directive whose name matches nothing, more than one function, or a
+function autocxx did not bind or which is not in the bindings. Every
+overload of the function named has to fit what the directive says.</li>
+</ul>
 
                     </main>
 

@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-2498af34.js";
+            window.path_to_searchindex_js = "searchindex-c14ada77.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -225,6 +225,10 @@ There are no setters yet.</li>
 </ul>
 <p>By default, <code>autocxx</code> generates non-POD types. You can request a POD type using <a href="https://docs.rs/autocxx/latest/autocxx/macro.generate_pod.html"><code>generate_pod!</code></a>. Don’t worry: you can’t mess this up. If the C++ type doesn’t in fact comply with the requirements for a POD type, your build will fail thanks to some static assertions generated in the C++. (If you’re <em>really</em> sure your type is freely relocatable, because you implemented the move constructor and destructor and you promise they’re trivial, you can override these assertions using the C++ trait <code>IsRelocatable</code> per the instructions in <a href="https://github.com/dtolnay/cxx/blob/master/include/cxx.h">cxx.h</a>).</p>
 <p>See <a href="storage.html">the chapter on storage</a> for lots more detail on how you can hold onto non-POD types.</p>
+<p>A function pointer field of a POD type is an <code>Option&lt;unsafe extern "C" fn(..)&gt;</code>,
+except where calling through it from Rust would be wrong at the machine level,
+where it is an <code>autocxx::UnboundFunctionPointer</code> of the same size; see
+<a href="rust_calls.html#function-pointers">function pointers</a>.</p>
 <h2 id="construction"><a class="header" href="#construction">Construction</a></h2>
 <p>Constructing a POD object is simple: call its <code>new</code> associated function. <a href="https://en.wikipedia.org/wiki/Bob%27s_your_uncle">Bob’s your uncle!</a></p>
 <p>Multiple constructors (aka constructor overloading) follows the same <a href="cpp_functions.html#overloads---and-identifiers-ending-in-digits">rules as other functions</a>.</p>

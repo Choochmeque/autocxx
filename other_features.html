@@ -35,7 +35,7 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-2498af34.js";
+            window.path_to_searchindex_js = "searchindex-c14ada77.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-5f43b52c.js"></script>
@@ -447,14 +447,22 @@ takes or returns one is generated: not one taken by non-<code>const</code> or rv
 reference or through a pointer, nor one returned by non-<code>const</code> reference,
 nor one whose signature is beyond what a closure can take. Only those members
 are lost; the rest of the enclosing class is generated as usual.</p>
-<p>A shim which takes a plain C function pointer does not help either: <code>cxx</code> has
-no function pointer type, so <code>autocxx</code> has nothing to declare to it, and a
-function with one in its signature is refused saying so. A <em>struct field</em> of
-function pointer type is a different matter and does work: a field is data
-whose layout <code>autocxx</code> copies rather than a type crossing the language
-boundary, so a struct holding one can even be POD, and Rust can put one of its
-own <code>extern "C"</code> functions there for C++ to call. It is passing or returning
-one that has nowhere to go.</p>
+<p>A plain function pointer parameter is passed a Rust function or a closure
+which captures nothing, and one returned arrives as an
+<code>Option&lt;unsafe extern "C" fn(..)&gt;</code>: see
+<a href="rust_calls.html#function-pointers">function pointers</a>.
+A <em>struct field</em> of function pointer type is data whose layout <code>autocxx</code>
+copies, so a struct holding one can be POD, and Rust can put one of its own
+<code>extern "C"</code> functions there for C++ to call; see
+<a href="rust_calls.html#function-pointers">function pointers</a> for the few signatures
+which make it an <code>autocxx::UnboundFunctionPointer</code> instead.</p>
+<p>A pointer to data member, <code>int S::*</code>, is an offset into an object rather than
+an address, and on some targets not the size of a pointer, so a signature, a
+variable or a typedef naming one is refused. A struct field of such a type is
+stored exactly as before, as the object pointer or the blob of bytes the
+bindings generator writes for it, documented as a pointer to member Rust must
+not dereference or interpret, so the struct itself, POD or not, is still
+generated; an opaque class gets no accessor for it.</p>
 <p>For anything a closure cannot cover, either subclass a C++ observer class from
 Rust or hand C++ a named Rust function; both are described under
 <a href="rust_calls.html">callbacks into Rust</a>.</p>
