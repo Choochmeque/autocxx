@@ -39,7 +39,7 @@ use crate::types::QualifiedName;
 /// What autocxx made of the element of a container in the table. See
 /// [`super::api::Api::ConcreteType`]'s `std_container`.
 #[derive(Debug, Clone)]
-pub(crate) struct StdContainerFacts {
+pub struct StdContainerFacts {
     pub(crate) container: StdContainer,
     /// The element as the bridge spells it, or why iteration is withheld.
     /// For a pair, its `first` member, or why `first()` is withheld.
@@ -71,7 +71,7 @@ pub(crate) struct StdContainerFacts {
 /// The key the methods of a keyed container take, or the element or mapped
 /// value the methods adding one take, converted.
 #[derive(Debug, Clone)]
-pub(crate) struct LookupKey {
+pub struct LookupKey {
     pub(crate) ty: Box<crate::minisyn::Type>,
     /// Whether it is `std::string`, which a Rust string may stand for.
     pub(crate) string: bool,
@@ -99,7 +99,7 @@ impl LookupKey {
 /// An element or mapped value of a class type, which the methods adding one
 /// move in from a `UniquePtr` where `movable!` names the class.
 #[derive(Debug, Clone)]
-pub(crate) struct ClassValue {
+pub struct ClassValue {
     /// The class, as the conversion named it.
     pub(crate) name: QualifiedName,
     /// Its C++ spelling, for messages and `movable!`.
@@ -114,7 +114,7 @@ pub(crate) struct ClassValue {
 
 /// A container's element, converted.
 #[derive(Debug, Clone)]
-pub(crate) struct ContainerElement {
+pub struct ContainerElement {
     pub(crate) ty: Box<crate::minisyn::Type>,
     /// Its C++ spelling, for messages.
     pub(crate) cpp: String,
@@ -177,7 +177,7 @@ impl StdContainerFacts {
 
 /// Why an operation autocxx adds to a container in the table is not there.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Withheld {
+pub enum Withheld {
     /// The element is an enum, which a Rust reference may not point at
     /// unless the value is one of its variants.
     EnumElement(String),
@@ -539,7 +539,7 @@ impl std::fmt::Display for Withheld {
 
 /// A template in the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StdContainer {
+pub enum StdContainer {
     Set,
     Multiset,
     UnorderedSet,
@@ -568,13 +568,13 @@ const TABLE: &[(StdContainer, &str)] = &[
 ];
 
 /// `std::string` as a completed specialization's argument spells it.
-pub(crate) const STD_STRING: &str =
+pub const STD_STRING: &str =
     "std::basic_string<char, std::char_traits<char>, std::allocator<char>>";
 
 /// Whether `ty`, a completed specialization's argument spelled `spelling`, is
 /// exactly `std::string`: `std::basic_string` over `char` with the standard
 /// traits and allocator, in whichever inline namespace the library keeps it.
-pub(crate) fn is_std_string(ty: &Type, spelling: &str) -> bool {
+pub fn is_std_string(ty: &Type, spelling: &str) -> bool {
     let Type::Path(typ) = ty else {
         return false;
     };
@@ -720,7 +720,7 @@ impl StdContainer {
 
 /// A method changing a container in the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Mutator {
+pub enum Mutator {
     /// A key no element has yet, into a set.
     TryInsert,
     /// A key, into a container which may hold it more than once.
@@ -738,7 +738,7 @@ pub(crate) enum Mutator {
 
 /// How a [`Mutator`] takes the key or the element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Operand {
+pub enum Operand {
     /// By value, a `std::string` as any `autocxx::StringParam`.
     Inserted,
     /// By reference, a `std::string` as any `autocxx::StringParam`.
@@ -786,7 +786,7 @@ impl Mutator {
 /// typedef autocxx recognises. The first is a container's element. Arguments
 /// are `__bindgen_marker_CppName`s where the instantiation was completed and
 /// plain types where it was written in full.
-pub(crate) fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, String)> {
+pub fn argument_of(rs_definition: &Type, index: usize) -> Option<(Type, String)> {
     Some(normalized(raw_argument(rs_definition, index)?))
 }
 
@@ -835,7 +835,7 @@ const KEY_PRIMITIVES: &[&str] = &[
 
 /// The integers `std::os::raw` and `autocxx` name by their C++ type, but
 /// `c_char`.
-pub(crate) const C_INTEGERS: &[&str] = &[
+pub const C_INTEGERS: &[&str] = &[
     "c_schar",
     "c_uchar",
     "c_short",
@@ -906,7 +906,7 @@ fn is_plain_path(ty: &Type) -> bool {
 /// The key and each functor's argument are judged as `convert` converts
 /// them, typedefs followed: the key is then the type iteration hands it out
 /// as, and an instantiation completed reads as one written in full does.
-pub(crate) fn lookup_key(
+pub fn lookup_key(
     rs_definition: &Type,
     container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
@@ -936,7 +936,7 @@ pub(crate) fn lookup_key(
 
 /// What [`inserted_value`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InsertedKind {
+pub enum InsertedKind {
     /// `bool`, an integer but plain `char`, `float` or `double`.
     Scalar,
     String,
@@ -950,7 +950,7 @@ pub(crate) enum InsertedKind {
 /// as iteration's element is, and what kind of type it is; or why they are
 /// withheld. It is `bool`, an integer but plain `char`, `float`, `double`,
 /// `std::string` or a path which may name a class.
-pub(crate) fn inserted_value(
+pub fn inserted_value(
     rs_definition: &Type,
     container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
@@ -1061,7 +1061,7 @@ fn spelled(ty: &Type) -> (&Type, String) {
 
 /// The type arguments of `ty`, if it is `std::<template>` with or without
 /// any.
-pub(crate) fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
+pub fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a Type>> {
     let Type::Path(typ) = ty else {
         return None;
     };
@@ -1079,7 +1079,7 @@ pub(crate) fn std_arguments<'a>(ty: &'a Type, template: &str) -> Option<Vec<&'a 
 }
 
 /// The type arguments of the last segment of `ty`.
-pub(crate) fn template_arguments(ty: &Type) -> Vec<&Type> {
+pub fn template_arguments(ty: &Type) -> Vec<&Type> {
     let Type::Path(typ) = ty else {
         return Vec::new();
     };
@@ -1101,7 +1101,7 @@ pub(crate) fn template_arguments(ty: &Type) -> Vec<&Type> {
 /// omitted, or spelled so over the element, `std::pair<const K, V>` for a
 /// multimap. Arguments are judged as `convert` converts them, typedefs
 /// followed, as for a key's functors.
-pub(crate) fn check_allocator(
+pub fn check_allocator(
     rs_definition: &Type,
     container: StdContainer,
     convert: &mut dyn FnMut(&Type) -> Result<Type, String>,
@@ -1147,7 +1147,7 @@ pub(crate) fn check_allocator(
 }
 
 /// Whether `ty` is the builtin `void`, not a class named `c_void`.
-pub(crate) fn is_void(ty: &Type) -> bool {
+pub fn is_void(ty: &Type) -> bool {
     matches!(ty, Type::Path(typ) if typ.qself.is_none()
         && typ.path.segments.iter().map(|s| s.ident.to_string()).eq(["std", "os", "raw", "c_void"]))
 }
@@ -1169,7 +1169,7 @@ fn without_top_level_const(spelling: &str) -> String {
 /// messages. `std::string` is spelled so, as a signature spells it. Marked as
 /// completed wherever the multimap's arguments are. The key's `const` is a
 /// marker around it, which C++ is written from as for any other type.
-pub(crate) fn multimap_element(rs_definition: &Type) -> Option<(Type, String)> {
+pub fn multimap_element(rs_definition: &Type) -> Option<(Type, String)> {
     let side = |index| -> Option<(Type, String, bool)> {
         let argument = raw_argument(rs_definition, index)?;
         let (converted, spelling) = argument_of(rs_definition, index)?;
@@ -1194,7 +1194,7 @@ pub(crate) fn multimap_element(rs_definition: &Type) -> Option<(Type, String)> {
 }
 
 /// The template argument `index` of `rs_definition`, as bindgen wrote it.
-pub(crate) fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> {
+pub fn raw_argument(rs_definition: &Type, index: usize) -> Option<&Type> {
     let Type::Path(typ) = rs_definition else {
         return None;
     };

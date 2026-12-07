@@ -25,7 +25,7 @@ use crate::types::QualifiedName;
 /// One entry of the C++ holder a block's `throws!` wrappers fill: what it
 /// keeps of a thrown object and how.
 #[derive(Debug, Clone)]
-pub(crate) enum ExceptionEntry {
+pub enum ExceptionEntry {
     /// A copy of a class, made by its copy constructor and allocated with
     /// `new`, which `take_as` hands over in a `UniquePtr`.
     Class(QualifiedName),
@@ -44,7 +44,7 @@ pub(crate) enum ExceptionEntry {
 /// What `exception!` registers in one block, in the order of the entries the
 /// block's C++ copy holder keeps: entry `i` keeps what is thrown as the `i`th.
 #[derive(Default)]
-pub(crate) struct ExceptionClasses(Vec<ExceptionEntry>);
+pub struct ExceptionClasses(Vec<ExceptionEntry>);
 
 /// What makes two registrations one entry.
 #[derive(PartialEq, Eq, Hash)]

@@ -99,7 +99,7 @@ const ACCESSOR_ROLE: &str = "field";
 /// (`UnrepresentableMember::Volatile`), because it would leave the reading to
 /// Rust - and because the `const T&` it returns will not bind to a
 /// `const volatile T` anyway.
-pub(crate) fn add_field_accessors(
+pub fn add_field_accessors(
     apis: ApiVec<PodPhase>,
     config: &IncludeCppConfig,
     parse_callback_results: &ParseCallbackResults,

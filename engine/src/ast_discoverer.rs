@@ -25,7 +25,7 @@ use syn::{
 use thiserror::Error;
 
 #[derive(Default)]
-pub(super) struct Discoveries {
+pub struct Discoveries {
     pub(super) cpp_list: HashSet<String>,
     pub(super) extern_rust_funs: Vec<RustFun>,
     pub(super) extern_rust_types: Vec<RustPath>,

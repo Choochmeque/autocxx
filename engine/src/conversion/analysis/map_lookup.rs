@@ -43,7 +43,7 @@ use super::fun::{FnPhase, PodAndDepAnalysis};
 /// A key or mapped type `get` and `iter` are generated over, before
 /// conversion.
 #[derive(Debug, PartialEq)]
-pub(crate) struct LookupArgument {
+pub struct LookupArgument {
     /// What to convert for the bridge.
     pub(crate) ty: Type,
     /// The class it names, if it is one.
@@ -107,7 +107,7 @@ fn kind(ty: &Type, spelling: &str) -> Kind {
 
 /// What [`lookup_arguments`] found in a map specialization.
 #[derive(Debug)]
-pub(crate) struct MapArguments {
+pub struct MapArguments {
     pub(crate) key: LookupArgument,
     pub(crate) value: LookupArgument,
     /// Whether the comparator is `std::less<Key>`, or the hasher and key
@@ -132,7 +132,7 @@ pub(crate) struct MapArguments {
 /// `std::string`'s `noexcept` comparison, and whose `std::hash` and
 /// `std::equal_to` do not throw either, so `find` cannot throw; and `get`
 /// only under those defaults.
-pub(crate) fn lookup_arguments(
+pub fn lookup_arguments(
     map: &Type,
     container: MapContainer,
 ) -> Result<MapArguments, MapLookupRefusal> {
@@ -303,7 +303,7 @@ fn spelled_arguments(
 /// The class or enum keying the `container` specialization `map`, and its
 /// C++ spelling, where [`lookup_arguments`] read it as an enum; whether it is
 /// one is left to `settle_map_lookups`.
-pub(crate) fn key_class(map: &Type, container: MapContainer) -> Option<(QualifiedName, String)> {
+pub fn key_class(map: &Type, container: MapContainer) -> Option<(QualifiedName, String)> {
     let (key, key_cpp) = spelled_arguments(map, container).ok()?.key;
     match kind(key, &key_cpp) {
         Kind::Class(class) => Some((class, key_cpp)),
@@ -316,7 +316,7 @@ pub(crate) fn key_class(map: &Type, container: MapContainer) -> Option<(Qualifie
 /// standard library's, so default construction allocates and runs no code of
 /// the header's, and C++ can destroy the key and mapped type, which dropping
 /// the map does. The classes among them are left to [`settle_construction`].
-pub(crate) fn construction(map: &Type, container: MapContainer) -> MapConstruction {
+pub fn construction(map: &Type, container: MapContainer) -> MapConstruction {
     match construction_checks(map, container) {
         Ok(checks) if checks == MapConstructionChecks::default() => MapConstruction::Generated,
         Ok(checks) => MapConstruction::Unsettled(Box::new(checks)),
@@ -636,7 +636,7 @@ fn is_void_argument(ty: &Type, spelling: &str) -> bool {
 
 /// What autocxx knows of a class a map's `new` waits on.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ClassFacts {
+pub enum ClassFacts {
     /// A class C++ lets anyone destroy.
     Destructible,
     /// An enum, with the specializations of standard functors which may apply
@@ -647,7 +647,7 @@ pub(crate) enum ClassFacts {
 }
 
 /// `checks` decided by `facts`, what is known of each class.
-pub(crate) fn settle_construction(
+pub fn settle_construction(
     checks: &MapConstructionChecks,
     facts: impl Fn(&QualifiedName) -> ClassFacts,
 ) -> MapConstruction {
@@ -799,10 +799,10 @@ fn class_facts(
 
 /// Why autocxx knows nothing of destroying or moving a type `extern_cpp_type!`
 /// takes from another block: the facts are the other block's.
-pub(crate) const IMPORTED: &str = "this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one";
+pub const IMPORTED: &str = "this block imports it with extern_cpp_type!, so autocxx knows nothing here of how C++ moves or destroys one";
 
 /// Whether C++ lets anyone destroy the class `analysis` is of, or why not.
-pub(crate) fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
+pub fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
     let constructors = &analysis.constructors;
     if analysis.pod.kind == TypeKind::Abstract {
         Err("it is abstract".to_string())
@@ -816,7 +816,7 @@ pub(crate) fn destructible(analysis: &PodAndDepAnalysis) -> Result<(), String> {
 /// What a class mapped type allows, given whether `movable!` names it and
 /// whether C++ lets anyone destroy it: `erase` destroys a value, and an
 /// inserted one is moved out of an object destroyed with its `UniquePtr`.
-pub(crate) fn mapped_class(movable: bool, destructible: Result<(), String>) -> MappedClass {
+pub fn mapped_class(movable: bool, destructible: Result<(), String>) -> MappedClass {
     match (movable, destructible) {
         (true, Ok(())) => MappedClass::Moved,
         (false, Ok(())) => MappedClass::Unstated,
@@ -890,7 +890,7 @@ fn check_default_functor(
 /// Run before ignored items' dependents are removed, so that a mapped class
 /// which cannot be bound costs the map its `get` and `iter` and not the map
 /// itself.
-pub(crate) fn settle_map_lookups(
+pub fn settle_map_lookups(
     apis: ApiVec<FnPhase>,
     parse_callback_results: &ParseCallbackResults,
     config: &IncludeCppConfig,
@@ -986,7 +986,7 @@ fn note_movable_mapped_classes(
 
 /// Whether `class` is an enum in `apis`, generated or imported, or one of
 /// `blocked_enums`.
-pub(crate) fn is_enum(
+pub fn is_enum(
     apis: &ApiVec<FnPhase>,
     blocked_enums: &HashSet<QualifiedName>,
     class: &QualifiedName,
@@ -1171,7 +1171,7 @@ fn enum_definition(api: &Api<FnPhase>) -> Option<(&EnumDefinition, bool)> {
 
 /// What autocxx knows of the class or enum keying a map.
 #[derive(Debug, Clone)]
-pub(crate) enum KeyFacts {
+pub enum KeyFacts {
     /// An enum autocxx generates or imports, with the comparison operators declared over
     /// it alone and the specializations of standard functors which may apply
     /// to it, each where anything reported them, and how `iter` copies it
@@ -1187,7 +1187,7 @@ pub(crate) enum KeyFacts {
 /// How a map copies out the enum `definition`, spelled `cpp` in C++, standing
 /// as its `role`, or why it cannot. `imported` says `extern_cpp_type!` takes
 /// it from another block.
-pub(crate) fn copied_enum(
+pub fn copied_enum(
     definition: &EnumDefinition,
     imported: bool,
     cpp: String,
@@ -1289,7 +1289,7 @@ fn copied_rust_enum(
 /// `operator==`, which only a non-template `operator==` replaces, and the
 /// standard library's `std::hash<Key>` hashes the underlying integer. A
 /// specialization of the functor the program declares replaces all of it.
-pub(crate) fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
+pub fn settle_key(lookup: MapLookup, facts: &KeyFacts) -> MapLookup {
     let MapLookup::KeyUnsettled {
         key_cpp,
         container,
@@ -1553,7 +1553,7 @@ fn settle_value_class(
 /// Withholds `get` and `iter` from a map which depends on an item `ignored`
 /// lists, which only its mapped class can be, rather than leave the map to be
 /// ignored with it.
-pub(crate) fn withhold_lookup_over_ignored(
+pub fn withhold_lookup_over_ignored(
     mut api: Api<FnPhase>,
     ignored: &HashMap<QualifiedName, ConvertErrorFromCpp>,
 ) -> Api<FnPhase> {

@@ -24,11 +24,11 @@ use syn::{GenericParam, Generics, Ident, Path, TypeParamBound, WherePredicate};
 
 /// The prefix bindgen gives such a trait. The name it looks up is the rest of
 /// it, so `__bindgen_has_inner_type_value_type` is the trait for `value_type`.
-pub(crate) const INNER_TYPE_TRAIT_PREFIX: &str = "__bindgen_has_inner_type_";
+pub const INNER_TYPE_TRAIT_PREFIX: &str = "__bindgen_has_inner_type_";
 
 /// The inner-type trait a path names, however bindgen spelled the path: bare
 /// from inside its root module, or through that module from anywhere else.
-pub(crate) fn inner_type_trait_named(path: &Path) -> Option<Ident> {
+pub fn inner_type_trait_named(path: &Path) -> Option<Ident> {
     if path.leading_colon.is_some() {
         return None;
     }
@@ -50,7 +50,7 @@ pub(crate) fn inner_type_trait_named(path: &Path) -> Option<Ident> {
 
 /// The inner type a trait of this name looks up: `value_type` for
 /// `__bindgen_has_inner_type_value_type`.
-pub(crate) fn inner_type_looked_up(trait_name: &Ident) -> String {
+pub fn inner_type_looked_up(trait_name: &Ident) -> String {
     trait_name
         .to_string()
         .trim_start_matches(INNER_TYPE_TRAIT_PREFIX)
@@ -62,7 +62,7 @@ pub(crate) fn inner_type_looked_up(trait_name: &Ident) -> String {
 ///
 /// Empty for a parameter with no such bound, so the result is as long as the
 /// parameter list and can be indexed by the position of a template argument.
-pub(crate) fn inner_types_required_of_params(generics: &Generics) -> Vec<Vec<String>> {
+pub fn inner_types_required_of_params(generics: &Generics) -> Vec<Vec<String>> {
     let params: Vec<&Ident> = generics
         .params
         .iter()

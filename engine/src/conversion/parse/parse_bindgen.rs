@@ -43,7 +43,7 @@ use syn::{parse_quote, Fields, Ident, ImplItem, Item, Type, TypePath, UseTree};
 use super::parse_foreign_mod::ParseForeignMod;
 
 /// Parses a bindgen mod in order to understand the APIs within it.
-pub(crate) struct ParseBindgen<'a> {
+pub struct ParseBindgen<'a> {
     config: &'a IncludeCppConfig,
     apis: ApiVec<NullPhase>,
     parse_callback_results: &'a ParseCallbackResults,
@@ -52,7 +52,7 @@ pub(crate) struct ParseBindgen<'a> {
 }
 
 /// What [`ParseBindgen::parse_items`] found.
-pub(crate) struct ParsedItems {
+pub struct ParsedItems {
     pub(crate) apis: ApiVec<NullPhase>,
     /// The enums `block!` kept out of the `Api`s.
     pub(crate) blocked_enums: HashSet<QualifiedName>,
@@ -71,7 +71,7 @@ pub(super) fn api_name(
     ApiName::new_from_qualified_name_and_cpp_name(qn, cpp_name)
 }
 
-pub(crate) fn api_name_qualified(
+pub fn api_name_qualified(
     ns: &Namespace,
     id: Ident,
     callback_results: &ParseCallbackResults,

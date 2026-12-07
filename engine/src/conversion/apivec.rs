@@ -86,7 +86,7 @@ fn displaced_function_name<P: AnalysisPhase>(stub: &Api<P>) -> Ident {
 /// the naming-uniqueness-invariant remains, so any such mutation should
 /// allow mutation only of other fields, not the name.
 #[derive(Debug)]
-pub(crate) struct ApiVec<P: AnalysisPhase> {
+pub struct ApiVec<P: AnalysisPhase> {
     apis: Vec<Api<P>>,
     names: HashSet<QualifiedName>,
 }

@@ -18,7 +18,7 @@ use thiserror::Error;
 
 use crate::known_types::known_types;
 
-pub(crate) fn make_ident<S: AsRef<str>>(id: S) -> Ident {
+pub fn make_ident<S: AsRef<str>>(id: S) -> Ident {
     Ident::new(id.as_ref(), Span::call_site())
 }
 
@@ -92,7 +92,7 @@ impl Display for Namespace {
 /// declared beside it, and autocxx one [`Namespace`]; which of the two an item
 /// in it came from is not kept. Such a namespace is [`Self::ambiguous`].
 #[derive(Default, Clone, Debug)]
-pub(crate) struct NamespaceSpellings(
+pub struct NamespaceSpellings(
     /// Every namespace bindgen reported, by its bindgen path, and each
     /// distinct way C++ writes that whole path.
     indexmap::map::IndexMap<Namespace, Vec<String>>,
@@ -337,11 +337,11 @@ impl std::fmt::Debug for QualifiedName {
 /// shared rather than written twice. See
 /// [`crate::conversion::ConvertErrorFromCpp::UnsupportedStdFunction`] and
 /// [`InvalidIdentError::BindgenOpaqueType`].
-pub(crate) const STD_FUNCTION_ADVICE: &str = "A std::function parameter taken by value or by const reference is passed a Rust closure or a std::function C++ handed to Rust. One returned by value or by const reference reaches Rust as a type with a call method. Both hold where its signature returns void, a scalar or a raw pointer and takes only bool, integers, floating-point numbers, raw pointers and const references to classes autocxx binds or to std::string. Beyond that, std::function is not supported by bindgen or cxx, so autocxx cannot bind it. For C++ to call back into Rust otherwise, take a plain function pointer, subclass a C++ observer class from Rust or use extern_rust_function. See https://autocxx.dev/rust_calls.html#callbacks and https://github.com/google/autocxx/issues/1279.";
+pub const STD_FUNCTION_ADVICE: &str = "A std::function parameter taken by value or by const reference is passed a Rust closure or a std::function C++ handed to Rust. One returned by value or by const reference reaches Rust as a type with a call method. Both hold where its signature returns void, a scalar or a raw pointer and takes only bool, integers, floating-point numbers, raw pointers and const references to classes autocxx binds or to std::string. Beyond that, std::function is not supported by bindgen or cxx, so autocxx cannot bind it. For C++ to call back into Rust otherwise, take a plain function pointer, subclass a C++ observer class from Rust or use extern_rust_function. See https://autocxx.dev/rust_calls.html#callbacks and https://github.com/google/autocxx/issues/1279.";
 
 /// What autocxx does with a function pointer, for the refusals which name
 /// one.
-pub(crate) const FUNCTION_POINTER_ADVICE: &str = "A pointer to a function taken by value as a parameter is passed a Rust function or a closure which captures nothing, or, through the `_fn` entry point, an `Option<unsafe extern \"C\" fn(..)>`. Its signature may return void, bool, an integer, a floating-point number, a raw pointer or an enum autocxx binds as an integer newtype, and take any of those but plain char by value, or a reference to one of them or to a class autocxx binds, all with the default calling convention; a non-const reference only through the `_fn` entry point. See https://autocxx.dev/rust_calls.html#callbacks and https://github.com/google/autocxx/issues/227.";
+pub const FUNCTION_POINTER_ADVICE: &str = "A pointer to a function taken by value as a parameter is passed a Rust function or a closure which captures nothing, or, through the `_fn` entry point, an `Option<unsafe extern \"C\" fn(..)>`. Its signature may return void, bool, an integer, a floating-point number, a raw pointer or an enum autocxx binds as an integer newtype, and take any of those but plain char by value, or a reference to one of them or to a class autocxx binds, all with the default calling convention; a non-const reference only through the `_fn` entry point. See https://autocxx.dev/rust_calls.html#callbacks and https://github.com/google/autocxx/issues/227.";
 
 /// Whether this is `std::function`, by name.
 ///
@@ -352,7 +352,7 @@ pub(crate) const FUNCTION_POINTER_ADVICE: &str = "A pointer to a function taken 
 /// it has discarded. That is the case this recognises: the name is right there
 /// to be read, so the diagnostic should say what the user wrote rather than
 /// which of bindgen's limits it landed on.
-pub(crate) fn is_std_function(name: &QualifiedName) -> bool {
+pub fn is_std_function(name: &QualifiedName) -> bool {
     name.get_final_item() == "function" && name.ns_segment_iter().eq(std::iter::once("std"))
 }
 
@@ -362,7 +362,7 @@ pub(crate) fn is_std_function(name: &QualifiedName) -> bool {
 /// there is nothing better: the type is a different type on each ABI, and
 /// autocxx binds the by-value form on none of them. See
 /// [`crate::conversion::ConvertErrorFromCpp::UnsupportedVaList`].
-pub(crate) const VA_LIST_ADVICE: &str = "va_list is not bound by autocxx on any target. It is a different type on each ABI - a struct on AAPCS64 (arm64 Linux and Android), an array of one struct on x86-64 System V, which includes x86-64 macOS, and a plain char* on arm64 Apple platforms and on Windows - and the by-value form which most declarations use is one autocxx cannot bind where it is a struct. Rather than binding it on the targets whose ABI happens to fit and refusing it on the rest, which would make what a header binds depend on where it is built, autocxx refuses it everywhere. Give the C++ an overload which takes the arguments directly, or one which does the whole va_list traversal in C++, and bind that instead.";
+pub const VA_LIST_ADVICE: &str = "va_list is not bound by autocxx on any target. It is a different type on each ABI - a struct on AAPCS64 (arm64 Linux and Android), an array of one struct on x86-64 System V, which includes x86-64 macOS, and a plain char* on arm64 Apple platforms and on Windows - and the by-value form which most declarations use is one autocxx cannot bind where it is a struct. Rather than binding it on the targets whose ABI happens to fit and refusing it on the rest, which would make what a header binds depend on where it is built, autocxx refuses it everywhere. Give the C++ an overload which takes the arguments directly, or one which does the whole va_list traversal in C++, and bind that instead.";
 
 /// The spellings `va_list` reaches bindgen under, per ABI.
 ///
@@ -398,7 +398,7 @@ const VA_LIST_SPELLINGS: [&str; 8] = [
 /// the same route ends at a struct, which is refused. What the name would buy
 /// there is uniformity, not correctness: where the typedef is `char *` the
 /// binding it produces is that same type under its own name.
-pub(crate) fn is_va_list(name: &QualifiedName) -> bool {
+pub fn is_va_list(name: &QualifiedName) -> bool {
     let mut ns = name.ns_segment_iter();
     match ns.next() {
         None => VA_LIST_SPELLINGS.contains(&name.get_final_item()),
@@ -469,7 +469,7 @@ pub fn validate_ident_ok_for_rust(label: &CppOriginalName) -> Result<(), Invalid
     validate_str_ok_for_rust(label.for_validation())
 }
 
-pub(crate) fn validate_str_ok_for_rust(label: &str) -> Result<(), InvalidIdentError> {
+pub fn validate_str_ok_for_rust(label: &str) -> Result<(), InvalidIdentError> {
     let id = make_ident(label);
     syn::parse2::<syn::Ident>(id.into_token_stream())
         .map_err(|_| InvalidIdentError::ReservedName(label.to_string()))
@@ -478,7 +478,7 @@ pub(crate) fn validate_str_ok_for_rust(label: &str) -> Result<(), InvalidIdentEr
 
 /// When we're given a name like `some_function_bindgen_original1` returns
 /// `some_function_autocxx_dedup_1`
-pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String {
+pub fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String {
     let bindgen_original_re = regex_static::static_regex!(r"(.*)_bindgen_original(\d*)");
     bindgen_original_re
         .captures(effective_fun_name)
@@ -516,7 +516,7 @@ pub(crate) fn strip_bindgen_original_suffix(effective_fun_name: &str) -> String 
 /// overloads globally; the name users see is chosen much later by the
 /// overload tracker, which numbers within a scope and skips names
 /// belonging to real functions. The two agree only by coincidence.
-pub(crate) fn dedup_name_stem(name: &str) -> Option<&str> {
+pub fn dedup_name_stem(name: &str) -> Option<&str> {
     let dedup_re =
         regex_static::static_regex!(r"^(?:(.*[^_])_autocxx|(.*_)autocxx_underscored)_dedup_\d+$");
     dedup_re
@@ -526,9 +526,7 @@ pub(crate) fn dedup_name_stem(name: &str) -> Option<&str> {
 
 /// When we're given a name like `some_function_bindgen_original1` returns
 /// `some_function_autocxx_dedup_1`
-pub(crate) fn strip_bindgen_original_suffix_from_ident(
-    effective_fun_name: &syn::Ident,
-) -> syn::Ident {
+pub fn strip_bindgen_original_suffix_from_ident(effective_fun_name: &syn::Ident) -> syn::Ident {
     make_ident(strip_bindgen_original_suffix(
         &effective_fun_name.to_string(),
     ))

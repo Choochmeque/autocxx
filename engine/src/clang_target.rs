@@ -183,7 +183,7 @@ fn bindgen_extra_clang_args(env_target: Option<&str>) -> Vec<String> {
 ///
 /// `None` means leave the target alone: either somebody has already said what
 /// it is, or clang's default is right.
-pub(crate) fn extra_clang_target_arg(extra_args: &[&str]) -> Option<String> {
+pub fn extra_clang_target_arg(extra_args: &[&str]) -> Option<String> {
     let env_target = std::env::var("TARGET").ok();
     choose_clang_target_arg(
         env_target.as_deref(),
@@ -299,7 +299,7 @@ fn target_to_describe<'a>(
 
 /// How many bytes the generated C++ is to assert that `wchar_t` is, given the
 /// extra clang arguments the caller supplied. See [`wchar_t_size_for_target`].
-pub(crate) fn expected_wchar_t_size(extra_clang_args: &[&str]) -> u32 {
+pub fn expected_wchar_t_size(extra_clang_args: &[&str]) -> u32 {
     if let Some(size) = wchar_t_size_from_cargo_cfg() {
         return size;
     }
@@ -337,7 +337,7 @@ fn target_is_msvc(target: &str) -> bool {
 /// `msvc_flags` for why that trade is the right way round, and why cc's own
 /// compiler-family answer is not used instead.
 #[cfg(any(test, feature = "build"))]
-pub(crate) fn build_target_is_msvc() -> bool {
+pub fn build_target_is_msvc() -> bool {
     target_is_msvc(
         std::env::var("TARGET")
             .as_deref()

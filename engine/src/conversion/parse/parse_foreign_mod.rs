@@ -41,7 +41,7 @@ use super::ref_qualifier::CppRefQualifier;
 /// Parses a given bindgen-generated 'mod' into suitable
 /// [Api]s. In bindgen output, a given mod concerns
 /// a specific C++ namespace.
-pub(crate) struct ParseForeignMod<'a> {
+pub struct ParseForeignMod<'a> {
     ns: Namespace,
     // We mostly act upon the functions we see within the 'extern "C"'
     // block of bindgen output, but we can't actually do this until

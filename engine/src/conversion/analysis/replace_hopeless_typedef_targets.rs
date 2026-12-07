@@ -25,7 +25,7 @@ use super::pod::PodPhase;
 /// Where we find a typedef pointing at something we can't represent,
 /// e.g. because it uses too many template parameters, break the link.
 /// Use the typedef as a first-class type.
-pub(crate) fn replace_hopeless_typedef_targets(
+pub fn replace_hopeless_typedef_targets(
     config: &IncludeCppConfig,
     apis: ApiVec<PodPhase>,
 ) -> ApiVec<PodPhase> {

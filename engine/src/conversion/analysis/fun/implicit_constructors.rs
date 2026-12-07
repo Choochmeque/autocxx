@@ -103,7 +103,7 @@ impl SpecialMemberFound {
 /// docs, and every fact needed to explain it is right here in this analysis.
 /// See <https://github.com/google/autocxx/issues/1034>.
 #[derive(Debug, Clone)]
-pub(crate) enum WhyNoSpecialMember {
+pub enum WhyNoSpecialMember {
     /// autocxx doesn't understand some of this class's own bases or fields
     /// well enough to run C++'s rules, so it declined to guess. Describes the
     /// ones it couldn't work out, where it knows which they were.
@@ -252,7 +252,7 @@ impl WhyNoSpecialMember {
 /// constructors of its own, and so gets no implicit ones: those classes have
 /// visible constructors already, and a note on each of them would be noise.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WhyNoConstructors {
+pub struct WhyNoConstructors {
     pub(crate) default_constructor: Option<WhyNoSpecialMember>,
     pub(crate) copy_constructor: Option<WhyNoSpecialMember>,
     pub(crate) move_constructor: Option<WhyNoSpecialMember>,

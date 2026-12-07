@@ -40,7 +40,7 @@ use crate::conversion::concrete_probe::ConcreteNames;
 
 #[derive(std::fmt::Debug)]
 
-pub(crate) struct FieldInfo {
+pub struct FieldInfo {
     /// The field's name, as bindgen spelled it. Absent for the members of an
     /// anonymous union, which bindgen doesn't name. Only used to explain
     /// things to the user, never to generate code.
@@ -71,7 +71,7 @@ pub(crate) struct FieldInfo {
 }
 
 #[derive(std::fmt::Debug)]
-pub(crate) struct PodAnalysis {
+pub struct PodAnalysis {
     pub(crate) kind: TypeKind,
     /// Every base class, whether or not bindgen generated a field for it.
     pub(crate) bases: HashSet<QualifiedName>,
@@ -128,7 +128,7 @@ pub(crate) struct PodAnalysis {
 }
 
 #[derive(std::fmt::Debug)]
-pub(crate) struct PodPhase;
+pub struct PodPhase;
 
 impl AnalysisPhase for PodPhase {
     type TypedefAnalysis = TypedefAnalysis;
@@ -142,7 +142,7 @@ impl AnalysisPhase for PodPhase {
 /// as such. Return a set of APIs annotated with extra metadata,
 /// and an object which can be used to query the POD status of any
 /// type whether or not it's one of the [Api]s.
-pub(crate) fn analyze_pod_apis(
+pub fn analyze_pod_apis(
     apis: ApiVec<TypedefPhase>,
     config: &IncludeCppConfig,
     parse_callback_results: &ParseCallbackResults,
@@ -219,7 +219,7 @@ pub(crate) fn analyze_pod_apis(
 /// Everything else crosses in a `cxx::UniquePtr` or behind a reference, so
 /// this set is what decides the shape of any signature autocxx writes for
 /// itself as well as the ones it converts.
-pub(crate) fn pod_safe_types(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> {
+pub fn pod_safe_types(apis: &ApiVec<PodPhase>) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
             Api::Struct {

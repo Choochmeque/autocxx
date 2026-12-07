@@ -34,7 +34,7 @@ use super::fun::FnPhase;
 /// Only the bridge's own view of a type is renamed. The type's
 /// [`QualifiedName`] - the identity everything else in the engine refers to it
 /// by, including dependency edges and `type_id!` strings - never changes.
-pub(crate) struct BridgeTypeNames(HashMap<QualifiedName, Ident>);
+pub struct BridgeTypeNames(HashMap<QualifiedName, Ident>);
 
 /// The names `cxx` keeps for its own vocabulary.
 ///

@@ -158,7 +158,7 @@ impl VisitMut for Strip<'_> {
 
 /// The bindgen mod as bindgen writes it without the marker: what is emitted
 /// verbatim.
-pub(crate) fn strip_specialization_markers(module: &mut ItemMod) {
+pub fn strip_specialization_markers(module: &mut ItemMod) {
     Strip {
         keep_differ: false,
         record: None,
@@ -169,11 +169,11 @@ pub(crate) fn strip_specialization_markers(module: &mut ItemMod) {
 /// The C++ name bindgen reported for the class or enum it calls by a
 /// [`QualifiedName`], qualified by its enclosing classes if it is a member
 /// of one: `Outer::Value` for bindgen's `Outer_Value`.
-pub(crate) type ReportedCppName<'a> = &'a dyn Fn(&QualifiedName) -> Option<String>;
+pub type ReportedCppName<'a> = &'a dyn Fn(&QualifiedName) -> Option<String>;
 
 /// What marker resolution is told about the class templates in the bindgen
 /// mod, beyond the items themselves.
-pub(crate) struct TemplateFacts<'a> {
+pub struct TemplateFacts<'a> {
     pub(crate) names: ReportedCppName<'a>,
     /// Whether bindgen dropped a parameter of the class template it calls by
     /// this name.
@@ -188,10 +188,7 @@ pub(crate) struct TemplateFacts<'a> {
 
 /// The items the analysis reads: every marker completed or written back,
 /// with the identity of each written back.
-pub(crate) fn items_for_analysis(
-    items: &[Item],
-    facts: &TemplateFacts,
-) -> (Vec<Item>, WrittenIdentities) {
+pub fn items_for_analysis(items: &[Item], facts: &TemplateFacts) -> (Vec<Item>, WrittenIdentities) {
     let mut items = items.to_vec();
     let record = RefCell::new(WrittenIdentities::default());
     for item in &mut items {
@@ -921,7 +918,7 @@ fn expected_spelling(
 
 /// `T` and `spelling`, if `argument` is a completed specialization's
 /// argument `__bindgen_marker_CppName<T, "spelling">`.
-pub(crate) fn cpp_name_parts(argument: &Type) -> Option<(&Type, String)> {
+pub fn cpp_name_parts(argument: &Type) -> Option<(&Type, String)> {
     let Type::Path(argument) = argument else {
         return None;
     };

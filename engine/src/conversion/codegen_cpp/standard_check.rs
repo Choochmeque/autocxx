@@ -18,7 +18,7 @@
 //! `199711L` whatever `/std:` says unless `/Zc:__cplusplus` is passed.
 
 /// Defined by a build which compiles at an older standard knowingly.
-pub(crate) const IGNORE_MISMATCH_MACRO: &str = "AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH";
+pub const IGNORE_MISMATCH_MACRO: &str = "AUTOCXX_IGNORE_CPP_STANDARD_MISMATCH";
 
 /// `__cplusplus` for each standard, oldest first.
 const STANDARDS: &[(u32, &str)] = &[
@@ -61,7 +61,7 @@ fn report(text: &str) -> String {
 }
 
 /// The check for headers parsed with `__cplusplus` equal to `parse_cplusplus`.
-pub(crate) fn standard_check(parse_cplusplus: u32) -> String {
+pub fn standard_check(parse_cplusplus: u32) -> String {
     let parsed = standard_name(parse_cplusplus);
     let message = |compiled: &str| {
         format!(

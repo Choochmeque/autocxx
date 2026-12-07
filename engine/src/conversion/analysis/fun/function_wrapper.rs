@@ -32,7 +32,7 @@ use syn::{parse_quote, Type, TypePtr, TypeReference};
 /// every one of them a potential panic. Derived once, here, they are ordinary
 /// fields and every reader of them is a total function.
 #[derive(Clone, Debug)]
-pub(crate) struct BridgePointer {
+pub struct BridgePointer {
     pointee: crate::minisyn::Type,
     mutable: bool,
 }
@@ -88,7 +88,7 @@ impl BridgePointer {
 /// rather than a `syn::Type` match with nothing to say when it does not
 /// match.
 #[derive(Clone, Debug)]
-pub(crate) enum PointerCppConversion {
+pub enum PointerCppConversion {
     /// C++ takes the pointer exactly as the bridge declares it. Only the Rust
     /// side has anything to do.
     None,
@@ -171,7 +171,7 @@ impl PointerCppConversion {
 /// `CppRef` and `CppMutRef`. See [`PointerCppConversion`] for where they get
 /// it.
 #[derive(Clone, Debug)]
-pub(crate) enum PointerRustConversion {
+pub enum PointerRustConversion {
     /// The pointer crosses as it is.
     None,
     FromPinMaybeUninitToPtr,
@@ -199,7 +199,7 @@ pub(crate) enum PointerRustConversion {
 /// this parameter alone" - see the copy constructor's source parameter, which
 /// has to stay a `&T` even under `ReferencesWrappedAllFunctionsSafe`.
 #[derive(Clone, Debug)]
-pub(crate) enum ForcedRustConversion {
+pub enum ForcedRustConversion {
     Pointer(PointerRustConversion),
     Identity,
 }
@@ -231,7 +231,7 @@ impl ForcedRustConversion {
 
 /// What C++ does with a bridge type which nothing takes apart.
 #[derive(Clone, Debug)]
-pub(crate) enum WholeCppConversion {
+pub enum WholeCppConversion {
     None,
     Move,
     /// Hand a by-value parameter on to the real function with
@@ -301,7 +301,7 @@ pub(crate) enum WholeCppConversion {
 /// boxed closure, an `extern "Rust"` trampoline calling it and a copyable C++
 /// callable which owns the holder and calls the trampoline.
 #[derive(Clone, Debug)]
-pub(crate) struct ClosureGlue {
+pub struct ClosureGlue {
     /// The holder's name; the trampoline and the callable are named after it.
     /// Unique to the bridge, so two bridges with one signature still link.
     pub(crate) holder: String,
@@ -361,7 +361,7 @@ impl ClosureGlue {
 /// signature with their context in different places need different
 /// trampolines.
 #[derive(Clone, Debug)]
-pub(crate) struct ContextGlue {
+pub struct ContextGlue {
     /// The callback's whole signature, the context included.
     pub(crate) glue: ClosureGlue,
     /// Which of the callback's parameters the context arrives in.
@@ -483,7 +483,7 @@ impl WholeCppConversion {
 
 /// What Rust does with a bridge type which nothing takes apart.
 #[derive(Clone, Debug)]
-pub(crate) enum WholeRustConversion {
+pub enum WholeRustConversion {
     None,
     FromStr,
     /// Lend the bytes of whatever the caller passed - a `&str`, a `&[u8]`, a
@@ -579,7 +579,7 @@ fn reference_return_as_pointer(ty: &Type) -> Result<BridgePointer, ConvertErrorF
 /// built without one; the rest live in [`Self::Whole`], which holds the type
 /// and hands it on entire.
 #[derive(Clone, Debug)]
-pub(crate) enum TypeConversionPolicy {
+pub enum TypeConversionPolicy {
     /// A raw pointer, kept as the pointee and the mutability so that the
     /// conversions which read those can. Not every pairing here does read
     /// them, since an ordinary `T*` parameter which neither side converts is a
@@ -1068,7 +1068,7 @@ fn unique_ptr_of(innerty: &crate::minisyn::Type) -> Type {
 /// converted to so that codegen spells it with the name map it emits names
 /// with.
 #[derive(Clone, Debug)]
-pub(crate) enum DeclaredCppType {
+pub enum DeclaredCppType {
     Plain(crate::minisyn::Type),
     /// Spelled by analysis already, every name qualified from the global
     /// namespace: a function pointer, whose C++ type comes from bindgen.
@@ -1086,7 +1086,7 @@ pub(crate) enum DeclaredCppType {
 /// exact spelling; see `FnAnalysis::member_signature`. A free or static
 /// function's has neither qualifier.
 #[derive(Clone, Debug)]
-pub(crate) struct MemberSignature {
+pub struct MemberSignature {
     pub(crate) ret: Option<DeclaredCppType>,
     pub(crate) params: Vec<DeclaredCppType>,
     pub(crate) is_const: bool,
@@ -1097,7 +1097,7 @@ pub(crate) struct MemberSignature {
 
 /// Why a member function's type has no exact spelling.
 #[derive(Clone, Debug)]
-pub(crate) enum InexactSignature {
+pub enum InexactSignature {
     NoReceiver,
     VolatileMember,
     RValueQualified,
@@ -1130,7 +1130,7 @@ impl std::fmt::Display for InexactSignature {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum CppFunctionBody {
+pub enum CppFunctionBody {
     FunctionCall(Namespace, CppEffectiveName),
     /// A call through a pointer to function whose type is the callee's own
     /// signature, the way cxx calls a function it binds directly. The pointer's
@@ -1255,7 +1255,7 @@ pub(crate) enum CppFunctionBody {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum CppFunctionKind {
+pub enum CppFunctionKind {
     Function,
     Method,
     Constructor,
@@ -1282,7 +1282,7 @@ pub(crate) enum CppFunctionKind {
 /// called `autocxx_gen_this` produces a shim declaring that name twice, which
 /// C++ rejects with "redefinition of parameter". Nothing detects or renames
 /// around that collision today.
-pub(crate) const RECEIVER_ARG_NAME: &str = "autocxx_gen_this";
+pub const RECEIVER_ARG_NAME: &str = "autocxx_gen_this";
 
 /// The exception specification a generated C++ declaration carries.
 ///
@@ -1292,7 +1292,7 @@ pub(crate) const RECEIVER_ARG_NAME: &str = "autocxx_gen_this";
 /// function which can throw turns a propagating exception into a call to
 /// `std::terminate`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CppExceptionSpecification {
+pub enum CppExceptionSpecification {
     /// Write no specification.
     None,
     /// Write `noexcept`.
@@ -1300,7 +1300,7 @@ pub(crate) enum CppExceptionSpecification {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CppFunction {
+pub struct CppFunction {
     pub(crate) payload: CppFunctionBody,
     pub(crate) wrapper_function_name: crate::minisyn::Ident,
     /// Read only from the `CppFunction` a subclass method carries:

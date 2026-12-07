@@ -30,7 +30,7 @@ use crate::types::QualifiedName;
 /// storage rather than a wrong answer. Everything the two renderings pass
 /// through between clang's measurement and the emitted type is checked by
 /// holding each of them to that measurement.
-pub(crate) struct LayoutAssertion {
+pub struct LayoutAssertion {
     /// The size in bytes, which is what C++'s `sizeof` must answer and what
     /// the generated Rust type must come to.
     pub(crate) size: usize,
@@ -86,9 +86,7 @@ pub(crate) struct LayoutAssertion {
 /// one is padded out to the size clang reported for the class, so the
 /// assertion is the check that the padding was computed right rather than a
 /// complaint that a stand-in is a stand-in.
-pub(crate) fn layout_assertions(
-    apis: &ApiVec<FnPhase>,
-) -> IndexMap<QualifiedName, LayoutAssertion> {
+pub fn layout_assertions(apis: &ApiVec<FnPhase>) -> IndexMap<QualifiedName, LayoutAssertion> {
     apis.iter()
         .filter_map(|api| match api {
             Api::Struct {

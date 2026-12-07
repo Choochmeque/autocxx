@@ -32,14 +32,14 @@ use crate::parse_callbacks::CALL_OPERATOR;
 
 /// The checks for one function.
 #[derive(Clone, Debug)]
-pub(crate) struct SignatureCheck {
+pub struct SignatureCheck {
     pub(crate) target: SignatureCheckTarget,
     pub(crate) positions: Vec<CheckedPosition>,
 }
 
 /// What the check takes the address of.
 #[derive(Clone, Debug)]
-pub(crate) enum SignatureCheckTarget {
+pub enum SignatureCheckTarget {
     /// `&ns::name`.
     Function { ns: Namespace, name: String },
     /// `&Class::name`, for a member function or a static one. Asked through a
@@ -50,13 +50,13 @@ pub(crate) enum SignatureCheckTarget {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CheckedPosition {
+pub struct CheckedPosition {
     pub(crate) position: Position,
     pub(crate) declared: DeclaredType,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Position {
+pub enum Position {
     /// The parameter at this index, not counting the receiver.
     Param(usize),
     Return,
@@ -66,7 +66,7 @@ pub(crate) enum Position {
 /// typedef autocxx made for it. Converted, so `const T&` is `&T`, `T&` is
 /// `Pin<&mut T>` and `T&&` is a pointer with [`Self::rvalue_reference`] set.
 #[derive(Clone, Debug)]
-pub(crate) struct DeclaredType {
+pub struct DeclaredType {
     pub(crate) ty: Type,
     pub(crate) rvalue_reference: bool,
 }

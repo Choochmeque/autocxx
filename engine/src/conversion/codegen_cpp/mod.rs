@@ -14,7 +14,7 @@ mod move_or_copy_prelude;
 mod new_and_delete_prelude;
 mod standard_check;
 mod string_view_prelude;
-pub(crate) mod type_to_cpp;
+pub mod type_to_cpp;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
 use crate::conversion::generated_names;
@@ -304,7 +304,7 @@ struct ExtraCpp {
 /// generates, and perhaps we'll explore that in future. But for now,
 /// autocxx generates its own _additional_ C++ files which therefore
 /// need to be built and included in linking procedures.
-pub(crate) struct CppCodeGenerator<'a> {
+pub struct CppCodeGenerator<'a> {
     additional_functions: Vec<ExtraCpp>,
     inclusions: String,
     original_name_map: CppNameMap,

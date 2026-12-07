@@ -62,7 +62,7 @@ use super::tdef::TypedefAnalysis;
 
 /// Certain kinds of type may require special handling by callers.
 #[derive(Debug, Clone)]
-pub(crate) enum TypeKind {
+pub enum TypeKind {
     Regular,
     Pointer,
     SubclassHolder(crate::minisyn::Ident),
@@ -82,7 +82,7 @@ pub(crate) enum TypeKind {
 /// first kind has to be passed as a value to move from rather than as a
 /// pointer. See google/autocxx#1363.
 #[derive(Debug, Clone)]
-pub(crate) struct TypedefTargetInfo {
+pub struct TypedefTargetInfo {
     ty: Type,
     kind: TypeKind,
     /// Whether C++ qualified the target `const` in its own right. Same reason
@@ -102,7 +102,7 @@ pub(crate) struct TypedefTargetInfo {
 /// that back to the type the function declared depends on how deep the
 /// qualifier is. See [`TypeConverter::bury_volatile`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum UnwrittenVolatile {
+pub enum UnwrittenVolatile {
     #[default]
     Nowhere,
     /// On the pointee, where [`Annotated::has_volatile_pointee`] would have
@@ -119,7 +119,7 @@ pub(crate) enum UnwrittenVolatile {
 /// they are read from the typedef's own analysis and applied to each use of
 /// the alias. See [`TypedefAnalysis::target_is_const`].
 #[derive(Clone, Copy, Default)]
-pub(crate) struct TargetFacts {
+pub struct TargetFacts {
     is_const: bool,
     is_std_array: bool,
 }
@@ -127,7 +127,7 @@ pub(crate) struct TargetFacts {
 /// Results of some type conversion, annotated with a list of every type encountered,
 /// and optionally any extra APIs we need in order to use this type.
 #[derive(Debug)]
-pub(crate) struct Annotated<T> {
+pub struct Annotated<T> {
     pub(crate) ty: T,
     pub(crate) types_encountered: HashSet<QualifiedName>,
     pub(crate) extra_apis: ApiVec<NullPhase>,
@@ -314,7 +314,7 @@ impl Annotated<Box<Type>> {
 /// a type will only ever be used in a bindgen context,
 /// we could be more liberal. At the moment though, all outputs
 /// from [TypeConverter] _might_ be used in the [cxx::bridge].
-pub(crate) enum TypeConversionContext {
+pub enum TypeConversionContext {
     /// Behind a reference, a pointer, or an array element of whatever we were
     /// asked to convert. `within_struct_field` remembers whether that
     /// outermost thing was a struct field, because a couple of the things
@@ -405,7 +405,7 @@ impl TypeConversionContext {
 ///
 /// To do this conversion correctly, this type relies on
 /// inspecting the pre-existing list of APIs.
-pub(crate) struct TypeConverter<'a> {
+pub struct TypeConverter<'a> {
     types_found: HashSet<QualifiedName>,
     typedefs: HashMap<QualifiedName, TypedefTargetInfo>,
     concrete_templates: HashMap<String, QualifiedName>,
@@ -484,7 +484,7 @@ impl IdentityFacts for ConverterIdentityFacts<'_> {
 /// Why a class may not be destroyed here: the member which cannot be
 /// destroyed, and the incomplete type its destruction would have needed.
 #[derive(Clone, Debug)]
-pub(crate) struct UndestroyableMember {
+pub struct UndestroyableMember {
     /// What the class holds that cannot be destroyed, as a phrase naming it:
     /// a member or a base.
     pub(crate) held: String,
@@ -3818,7 +3818,7 @@ fn sibling_shared_ptr(typ: &TypePath) -> TypePath {
 ///
 /// A holder which already has a surface keeps it, which is the rule
 /// [`TypeConverter::manufacture_holder`] follows for the holders it makes.
-pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
+pub fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
     type_converter: &mut TypeConverter,
     apis: ApiVec<P>,
 ) -> ApiVec<P> {
@@ -3855,7 +3855,7 @@ pub(crate) fn attach_deferred_holder_surfaces<P: AnalysisPhase>(
         .collect()
 }
 
-pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
+pub fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
     match api {
         Api::ConcreteType {
             name,
@@ -3880,7 +3880,7 @@ pub(crate) fn add_analysis<A: AnalysisPhase>(api: UnanalyzedApi) -> Api<A> {
         _ => panic!("Function analysis created an unexpected type of extra API"),
     }
 }
-pub(crate) trait TypedefTarget {
+pub trait TypedefTarget {
     fn get_target(&self) -> Option<TypedefTargetInfo>;
 }
 
@@ -3905,7 +3905,7 @@ impl TypedefTarget for TypedefAnalysis {
     }
 }
 
-pub(crate) fn find_types<A: AnalysisPhase>(apis: &ApiVec<A>) -> HashSet<QualifiedName> {
+pub fn find_types<A: AnalysisPhase>(apis: &ApiVec<A>) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
             Api::ForwardDeclaration { .. }
@@ -4130,7 +4130,7 @@ fn identity_template_argument_within(typ: &TypePath, bare: bool) -> Option<Quali
 
 /// What [`TypeConverter::member_qualification`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MemberQualification {
+pub enum MemberQualification {
     Plain,
     Reference,
     Volatile,

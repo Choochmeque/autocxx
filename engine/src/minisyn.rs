@@ -143,7 +143,7 @@ minisyn!(Visibility);
 
 /// Converts a `syn::Punctuated` from being full of `syn` types to being
 /// full of `minisyn` types or vice-versa.
-pub(crate) fn minisynize_punctuated<T1, T2, S>(input: Punctuated<T1, S>) -> Punctuated<T2, S>
+pub fn minisynize_punctuated<T1, T2, S>(input: Punctuated<T1, S>) -> Punctuated<T2, S>
 where
     T1: Into<T2>,
 {
@@ -158,7 +158,7 @@ where
 
 /// Converts a `Vec` from being full of `syn` types to being
 /// full of `minisyn` types or vice-versa.
-pub(crate) fn minisynize_vec<T1, T2>(input: Vec<T1>) -> Vec<T2>
+pub fn minisynize_vec<T1, T2>(input: Vec<T1>) -> Vec<T2>
 where
     T1: Into<T2>,
 {

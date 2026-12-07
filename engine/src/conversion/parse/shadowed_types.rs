@@ -50,7 +50,7 @@ use crate::types::{strip_bindgen_original_suffix_from_ident, Namespace, Qualifie
 /// A name recorded here which turns out not to belong to a type is simply
 /// never looked up: the alias map is built by intersecting this set with the
 /// types we actually found.
-pub(crate) fn find_shadowed_types(items: &[Item]) -> HashSet<QualifiedName> {
+pub fn find_shadowed_types(items: &[Item]) -> HashSet<QualifiedName> {
     let mut shadowed = HashSet::new();
     // With namespaces enabled, bindgen puts everything inside a mod called
     // 'root', which corresponds to the global namespace.

@@ -44,7 +44,7 @@ struct ScopeNames {
 /// methods, per namespace for free functions) so a real name on one
 /// type cannot perturb overload numbering on an unrelated type.
 #[derive(Default)]
-pub(crate) struct OverloadTracker {
+pub struct OverloadTracker {
     fn_names: ScopeNames,
     method_names_by_type: HashMap<String, ScopeNames>,
     reserved_fn_names: HashSet<String>,
@@ -58,7 +58,7 @@ pub(crate) struct OverloadTracker {
 
 /// A member of a type, as far as which of several members requesting one
 /// Rust name gets it is concerned.
-pub(crate) struct NotedMember {
+pub struct NotedMember {
     /// Whether autocxx once gave this member a name of bindgen's own instead
     /// of the one it requests: the first declaration of a member whose C++
     /// name ends in `_`, which bindgen calls `<class>_<name>`.

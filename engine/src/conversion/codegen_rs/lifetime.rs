@@ -46,7 +46,7 @@ use syn::{
 /// function which has several would tie the result's life to all of them: the
 /// chainable setter it exists for would keep every key and value it was ever
 /// handed borrowed for as long as the returned reference lived.
-pub(crate) fn add_explicit_lifetime_if_necessary<'r>(
+pub fn add_explicit_lifetime_if_necessary<'r>(
     param_details: &[ArgumentAnalysis],
     mut params: Punctuated<FnArg, Comma>,
     ret_type: Cow<'r, ReturnType>,

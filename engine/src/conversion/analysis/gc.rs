@@ -44,7 +44,7 @@ use super::{
 ///    some methods from a given struct/class. In which case, we
 ///    don't care about the other parameter types passed into those
 ///    APIs either.
-pub(crate) fn filter_apis_by_following_edges_from_allowlist(
+pub fn filter_apis_by_following_edges_from_allowlist(
     apis: ApiVec<FnPhase>,
     config: &IncludeCppConfig,
     iterable_roots: &[QualifiedName],

@@ -52,7 +52,7 @@ use quote::quote;
 pub struct CppOriginalName(String);
 
 /// The C++ name of every call operator.
-pub(crate) const CALL_OPERATOR: &str = "operator()";
+pub const CALL_OPERATOR: &str = "operator()";
 
 impl Display for CppOriginalName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -224,7 +224,7 @@ impl CppOriginalName {
 /// emits the alias as a plain typedef, which has lost the parameters that
 /// naming the alias in C++ still requires.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AliasTemplateParams {
+pub struct AliasTemplateParams {
     pub(crate) declared: usize,
     pub(crate) type_params: usize,
 }
@@ -236,7 +236,7 @@ pub(crate) struct AliasTemplateParams {
 /// member of it survives only as accessors over that unit. So this is the only
 /// channel which says anything at all about a bitfield's own type.
 #[derive(Debug, Clone)]
-pub(crate) struct DataMember {
+pub struct DataMember {
     /// The name of the Rust field bindgen generates for the member, or of the
     /// accessors where it is a bitfield. `None` for an unnamed bitfield.
     pub(crate) name: Option<String>,
@@ -268,7 +268,7 @@ pub(crate) struct DataMember {
 /// generate - so this is the only thing which says a class template has any
 /// member functions at all, and the only place their signatures are to be had.
 #[derive(Debug, Clone)]
-pub(crate) struct TemplateMemberFunction {
+pub struct TemplateMemberFunction {
     /// The name bindgen would have generated the function under: the C++ name
     /// with a destructor's `~` traded for a `_destructor` suffix, and with the
     /// rename `generated_name_override` asks for taken off again.
@@ -306,7 +306,7 @@ pub(crate) struct TemplateMemberFunction {
 /// rendered it. The receiver is not among the arguments - see
 /// [`TemplateMemberFunction::is_const`].
 #[derive(Debug, Clone)]
-pub(crate) struct TemplateMemberSignature {
+pub struct TemplateMemberSignature {
     /// Each parameter as bindgen writes one in the `extern "C"` block it
     /// generates for a member it can generate: `arg1: *const root::Foo`.
     pub(crate) arguments: Vec<String>,
@@ -328,7 +328,7 @@ pub(crate) struct TemplateMemberSignature {
 /// own template parameters, which nothing outside it can write, and rendering
 /// only the ones which do not would be a feature of its own.
 #[derive(Debug, Clone)]
-pub(crate) struct MemberFunctionTemplate {
+pub struct MemberFunctionTemplate {
     /// The member's name, as C++ spells it. No rename has to come off this one:
     /// bindgen makes no item for such a member, so `generated_name_override`
     /// was never asked about it.
@@ -351,7 +351,7 @@ pub(crate) struct MemberFunctionTemplate {
 /// rest, this is the only thing which says such a member exists, and what a
 /// note about it stands on.
 #[derive(Debug, Clone)]
-pub(crate) struct ConversionFunction {
+pub struct ConversionFunction {
     /// What the function converts to, as libclang spells the type the
     /// declaration wrote: a C++ spelling, used for names and messages and
     /// never written into generated C++.
@@ -368,7 +368,7 @@ pub(crate) struct ConversionFunction {
 /// the rest, this is the only thing which says a class is callable, and what a
 /// note about it stands on.
 #[derive(Debug, Clone)]
-pub(crate) struct CallOperator {
+pub struct CallOperator {
     /// How many parameters C++ declared, which is what tells one overload of
     /// `operator()` from another. Not how many a call must pass: a parameter
     /// may have a default argument.
@@ -387,7 +387,7 @@ struct NameAndParent {
 
 /// The base classes bindgen reported for one type.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct BaseClasses {
+pub struct BaseClasses {
     /// The bases whose identifier resolved to a name autocxx knows.
     pub(crate) named: Vec<BaseClass>,
     /// Whether any base did not. bindgen reports a base by the identifier of
@@ -402,7 +402,7 @@ pub(crate) struct BaseClasses {
 
 /// A base class of some type, as bindgen reported it.
 #[derive(Debug, Clone)]
-pub(crate) struct BaseClass {
+pub struct BaseClass {
     pub(crate) name: QualifiedName,
     /// Whether C++ inherits it virtually. Such a base sits at no fixed offset
     /// within the derived class, so the derived class's layout is not the
@@ -418,7 +418,7 @@ pub(crate) struct BaseClass {
 /// libclang reports a proper subset of the declarations such a using-
 /// declaration introduces and bindgen therefore reports none of them.
 #[derive(Debug, Clone)]
-pub(crate) struct UsingDeclaration {
+pub struct UsingDeclaration {
     /// The name the declaration introduces into the class. For an inherited
     /// constructor - `using Base::Base;` - clang names the declaration after
     /// the derived class, so this is the derived class's own name.
@@ -435,7 +435,7 @@ pub(crate) struct UsingDeclaration {
 /// reported it: every function, function template and using-declaration
 /// declared there or in a namespace inline in it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct NamespaceScopeName {
+pub struct NamespaceScopeName {
     /// How many declarations there are, a function declared more than once
     /// counting once.
     pub(crate) declarations: usize,
@@ -453,7 +453,7 @@ pub(crate) struct NamespaceScopeName {
 /// What bindgen reported about the member functions of one name in a class
 /// which may stop their addresses being taken.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct MemberAddressFacts {
+pub struct MemberAddressFacts {
     /// The names of the attributes on them and their parameters.
     pub(crate) attributes: Vec<String>,
     /// Whether any is `consteval`.
@@ -470,7 +470,7 @@ impl MemberAddressFacts {
 /// A specialization of `std::hash`, `std::less` or `std::equal_to` which may
 /// apply to an enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FunctorSpecialization {
+pub struct FunctorSpecialization {
     pub(crate) functor: StandardFunctor,
     /// Whether it was reported for the enum, rather than being a partial
     /// specialization, or one over an unknown type, which cannot be ruled out
@@ -493,7 +493,7 @@ struct ReportedBase {
 /// The various accessor methods here return `None` if a
 /// given `QualifiedName` can't be found, because bindgen only tells us
 /// information when it actually has it.
-pub(crate) struct UnindexedParseCallbackResults {
+pub struct UnindexedParseCallbackResults {
     original_names: HashMap<DiscoveredItemId, CppOriginalName>,
     virtuals: HashMap<DiscoveredItemId, Virtualness>,
     root_mod: Option<DiscoveredItemId>,
@@ -765,7 +765,7 @@ fn resolve_exception_specification(
 
 /// A version of [`UnindexedParseCallbackResults`] with an index constructed
 /// for efficient access.
-pub(crate) struct ParseCallbackResults {
+pub struct ParseCallbackResults {
     results: UnindexedParseCallbackResults,
     /// Whether the standard the headers were parsed at makes a function's
     /// exception specification part of its type, which is what decides whether
@@ -1242,7 +1242,7 @@ impl ParseCallbackResults {
 }
 
 #[derive(Debug)]
-pub(crate) struct AutocxxParseCallbacks {
+pub struct AutocxxParseCallbacks {
     pub(crate) rebuild_dependency_recorder: Option<Box<dyn RebuildDependencyRecorder>>,
     pub(crate) results: Rc<RefCell<UnindexedParseCallbackResults>>,
 }

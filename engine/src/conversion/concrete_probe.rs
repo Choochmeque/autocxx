@@ -63,11 +63,11 @@ impl Probe {
 /// instantiation, in the order of their names, each made per-bridge so that
 /// a header is unlikely to declare one too. An import naming anything else,
 /// a typedef included, is the import it always was.
-pub(crate) struct ConcreteProbes(Vec<Probe>);
+pub struct ConcreteProbes(Vec<Probe>);
 
 /// What the probe found a directive's text to name.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProbeOutcome {
+pub enum ProbeOutcome {
     /// An instantiation bindgen marked, every argument read: the directive
     /// names that type, however a signature spells it.
     Resolved,
@@ -80,7 +80,7 @@ pub(crate) enum ProbeOutcome {
 
 /// Which directive clang refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConcreteProbeFailure {
+pub enum ConcreteProbeFailure {
     /// The headers already declare one of the probe's names.
     NameTaken,
     /// The `index`th directive's text names no type.
@@ -545,7 +545,7 @@ fn api_noun(api: &Api<FnPhase>) -> &'static str {
 
 /// The directives which resolved, by the identity of the type each names.
 #[derive(Debug, Default)]
-pub(crate) struct ProbedNames {
+pub struct ProbedNames {
     names: HashMap<InstantiationIdentity, DirectiveName>,
     imports: HashMap<InstantiationIdentity, DirectiveName>,
     /// The chosen names the headers give the very type in a typedef.
@@ -577,7 +577,7 @@ impl ProbedNames {
 /// directive imports instead: the identity of each instantiation the analysis
 /// receives written back, and the directive naming each identity.
 #[derive(Debug, Default)]
-pub(crate) struct ConcreteNames {
+pub struct ConcreteNames {
     written: WrittenIdentities,
     names: HashMap<InstantiationIdentity, DirectiveName>,
     imports: HashMap<InstantiationIdentity, QualifiedName>,
@@ -648,7 +648,7 @@ impl ConcreteNames {
 /// Where an `extern_cpp_type!` or `extern_cpp_opaque_type!` directive takes
 /// its type from.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Import {
+pub struct Import {
     /// The Rust path, as a user writes it.
     pub(crate) path: String,
     pub(crate) opaque: bool,
@@ -678,7 +678,7 @@ impl Import {
 /// A `concrete!`, `extern_cpp_type!` or `extern_cpp_opaque_type!` directive,
 /// for messages and for the name it gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct DirectiveName {
+pub struct DirectiveName {
     pub(crate) text: String,
     pub(crate) name: String,
     pub(crate) imported_from: Option<Import>,

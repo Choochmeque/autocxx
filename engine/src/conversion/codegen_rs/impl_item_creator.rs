@@ -9,7 +9,7 @@
 use autocxx_parser::IncludeCppConfig;
 use syn::{parse_quote, Ident, Item};
 
-pub(crate) fn create_impl_items(
+pub fn create_impl_items(
     id: &Ident,
     movable: bool,
     destroyable: bool,

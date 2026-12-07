@@ -12,7 +12,7 @@ mod apivec;
 mod array_witness;
 mod codegen_cpp;
 mod codegen_rs;
-pub(crate) mod concrete_probe;
+pub mod concrete_probe;
 #[cfg(test)]
 mod conversion_tests;
 mod convert_error;
@@ -20,26 +20,26 @@ mod derives;
 mod doc_attr;
 mod error_reporter;
 mod exception_classes;
-pub(crate) mod generated_names;
+pub mod generated_names;
 mod inner_type_traits;
-pub(crate) mod iterable_probe;
-pub(crate) mod iterables;
+pub mod iterable_probe;
+pub mod iterables;
 mod layout_assertions;
 mod parse;
 mod std_containers;
 mod type_helpers;
 mod utilities;
 
-pub(crate) use super::parse_callbacks::CppOriginalName;
+pub use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use analysis::fun::{CallbackFacts, FnAnalyzer};
-pub(crate) use api::ConversionTarget;
+pub use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
 };
-pub(crate) use codegen_cpp::CppCodeGenerator;
-pub(crate) use convert_error::ConvertError;
+pub use codegen_cpp::CppCodeGenerator;
+pub use convert_error::ConvertError;
 use convert_error::{ConvertErrorFromCpp, ConvertErrorWithContext, ErrorContext};
 use exception_classes::ExceptionClasses;
 use indexmap::map::IndexMap as HashMap;
@@ -98,7 +98,7 @@ const LOG_APIS: bool = true;
 /// At the moment this crate takes the view that it's OK to panic
 /// if the bindgen output is not as expected. It may be in future that
 /// we need to be a bit more graceful, but for now, that's OK.
-pub(crate) struct BridgeConverter<'a> {
+pub struct BridgeConverter<'a> {
     include_list: &'a [String],
     config: &'a IncludeCppConfig,
     /// What the generated C++ is to assert `sizeof(wchar_t)` is. Decided where
@@ -112,7 +112,7 @@ pub(crate) struct BridgeConverter<'a> {
 }
 
 /// C++ and Rust code generation output.
-pub(crate) struct CodegenResults {
+pub struct CodegenResults {
     pub(crate) rs: Vec<Item>,
     pub(crate) cpp: Option<CppFilePair>,
     pub(crate) cxxgen_header_name: String,
@@ -541,7 +541,7 @@ impl<'a> BridgeConverter<'a> {
 /// parsed, but which the code generators still need. The later analysis phases
 /// and the garbage collector discard the items these are derived from, so they
 /// have to be gathered up front and carried along.
-pub(crate) struct ParseObservations {
+pub struct ParseObservations {
     /// The type names C++ won't look up unqualified because a variable or
     /// function of the same name hides them, per [`find_shadowed_types`].
     pub(crate) shadowed_types: HashSet<QualifiedName>,
@@ -560,7 +560,7 @@ pub(crate) struct ParseObservations {
 }
 
 /// What the C++ code generator needs to know beyond the `Api`s themselves.
-pub(crate) struct CppCodegenInputs<'a> {
+pub struct CppCodegenInputs<'a> {
     /// See [`ParseObservations::shadowed_types`].
     pub(crate) shadowed_types: &'a HashSet<QualifiedName>,
     /// See [`ParseObservations::shadowed_classes`].
@@ -578,7 +578,7 @@ pub(crate) struct CppCodegenInputs<'a> {
 }
 
 /// What the Rust code generator needs to know beyond the `Api`s themselves.
-pub(crate) struct RsCodegenInputs<'a> {
+pub struct RsCodegenInputs<'a> {
     /// See [`ParseObservations`].
     pub(crate) parse_observations: &'a ParseObservations,
     /// See [`BridgeTypeNames`].
@@ -1207,7 +1207,7 @@ fn check_for_fatal_attrs(
 
 /// What [`check_for_fatal_attrs`] refuses `name` for, other than bindgen
 /// having dropped one of its template parameters.
-pub(crate) fn fatal_attr_besides_a_dropped_parameter(
+pub fn fatal_attr_besides_a_dropped_parameter(
     callback_results: &ParseCallbackResults,
     name: &QualifiedName,
 ) -> Option<ConvertErrorFromCpp> {

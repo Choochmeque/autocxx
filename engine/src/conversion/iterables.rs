@@ -44,7 +44,7 @@ const PRIMITIVES: &[&str] = &[
 
 /// Why a range is iterated.
 #[derive(Debug)]
-pub(crate) enum IterableOrigin {
+pub enum IterableOrigin {
     /// The first `iterable!` request which resolved to this range, as
     /// written.
     Requested(String),
@@ -54,7 +54,7 @@ pub(crate) enum IterableOrigin {
 
 /// One range iteration is generated for.
 #[derive(Debug)]
-pub(crate) struct IterableEntry {
+pub struct IterableEntry {
     pub(crate) origin: IterableOrigin,
     /// The range.
     pub(crate) range: QualifiedName,
@@ -74,7 +74,7 @@ pub(crate) struct IterableEntry {
 /// An operation autocxx adds to a standard container with no directive,
 /// withheld, and why.
 #[derive(Debug)]
-pub(crate) struct WithheldOperation {
+pub struct WithheldOperation {
     /// The Rust method.
     pub(crate) method: &'static str,
     pub(crate) why: Withheld,
@@ -83,7 +83,7 @@ pub(crate) struct WithheldOperation {
 /// The ranges one block generates iteration for, each once, and the
 /// operations withheld from standard containers in the table.
 #[derive(Debug, Default)]
-pub(crate) struct Iterables {
+pub struct Iterables {
     entries: Vec<IterableEntry>,
     withheld: IndexMap<QualifiedName, Vec<WithheldOperation>>,
     sizes: IndexMap<QualifiedName, ContainerSize>,
@@ -95,7 +95,7 @@ pub(crate) struct Iterables {
 /// The methods changing a standard container generated for it, each with
 /// its shims.
 #[derive(Debug)]
-pub(crate) struct ContainerMutation {
+pub struct ContainerMutation {
     pub(crate) container: StdContainer,
     /// The key or the element the methods taking one take, converted, and
     /// how: a `std::string` by reference, so that each such method has a
@@ -112,7 +112,7 @@ pub(crate) struct ContainerMutation {
 /// The C++ functions behind one method changing a container: C++ names, and
 /// the bridge's.
 #[derive(Debug)]
-pub(crate) struct MutatorShims {
+pub struct MutatorShims {
     /// Taking each `std::string` as one.
     pub(crate) shim: String,
     /// Taking the key or the element as a Rust string.
@@ -126,7 +126,7 @@ pub(crate) struct MutatorShims {
 
 /// What a method changing a container takes, converted.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct MutatorOperands {
+pub struct MutatorOperands {
     /// The key or the element, for a method taking one.
     pub(crate) operand: Option<LookupKey>,
     /// A multimap's mapped value, for `insert`.
@@ -136,7 +136,7 @@ pub(crate) struct MutatorOperands {
 /// The methods taking a key generated for a keyed container, each where it
 /// is.
 #[derive(Debug)]
-pub(crate) struct ContainerLookup {
+pub struct ContainerLookup {
     pub(crate) container: StdContainer,
     /// The key, converted.
     pub(crate) key: Type,
@@ -150,7 +150,7 @@ pub(crate) struct ContainerLookup {
 
 /// `get_all` of a keyed container which may hold a key more than once.
 #[derive(Debug)]
-pub(crate) struct GetAll {
+pub struct GetAll {
     /// Starting a walk over the elements with the key, with the cursor and
     /// `next` of the container's iteration.
     pub(crate) shim: KeyedShim,
@@ -165,7 +165,7 @@ pub(crate) struct GetAll {
 /// The C++ functions behind one method taking a key: C++ names, and the
 /// bridge's.
 #[derive(Debug)]
-pub(crate) struct KeyedShim {
+pub struct KeyedShim {
     /// Taking the key as `key_type`.
     pub(crate) shim: String,
     /// Taking a Rust string, for a `std::string` key.
@@ -174,7 +174,7 @@ pub(crate) struct KeyedShim {
 
 /// The accessors generated for a pair, each where it is.
 #[derive(Debug)]
-pub(crate) struct PairAccessors {
+pub struct PairAccessors {
     pub(crate) first: Option<PairAccessor>,
     pub(crate) second: Option<PairAccessor>,
 }
@@ -190,7 +190,7 @@ impl PairAccessors {
 
 /// One accessor of a pair.
 #[derive(Debug)]
-pub(crate) struct PairAccessor {
+pub struct PairAccessor {
     /// The C++ function behind it: its C++ name, and the bridge's.
     pub(crate) shim: String,
     /// The member's type, converted.
@@ -261,7 +261,7 @@ impl Iterables {
 /// The operations a standard container in the table gets with no
 /// directive, each with its reason where withheld.
 #[derive(Debug)]
-pub(crate) struct AutomaticOperations {
+pub struct AutomaticOperations {
     pub(crate) container: StdContainer,
     /// `iter`, with the element it hands out.
     pub(crate) iteration: Result<Type, Withheld>,
@@ -285,7 +285,7 @@ pub(crate) struct AutomaticOperations {
 /// The C++ functions behind a standard container's `len` and `is_empty`,
 /// each where it is generated: C++ names, and the bridge's.
 #[derive(Debug)]
-pub(crate) struct ContainerSize {
+pub struct ContainerSize {
     pub(crate) len: Option<String>,
     pub(crate) is_empty: Option<String>,
 }
@@ -294,7 +294,7 @@ pub(crate) struct ContainerSize {
 /// standard container with no directive, and which. `None` for any type
 /// outside [`super::std_containers`]'s table. Every reason one is withheld
 /// is decided here.
-pub(crate) fn automatic_operations(
+pub fn automatic_operations(
     api: &Api<FnPhase>,
     apis: &ApiVec<FnPhase>,
     policy: &UnsafePolicy,
@@ -621,7 +621,7 @@ fn class_insertion(class: &ClassValue, apis: &ApiVec<FnPhase>) -> Result<(), Wit
 /// reported as naming nothing. It is not asked about an enum, blocked or
 /// not. Nothing here keeps a class from garbage collection: a container
 /// never binds its element.
-pub(crate) fn settle_class_values(
+pub fn settle_class_values(
     apis: ApiVec<FnPhase>,
     config: &IncludeCppConfig,
     blocked_enums: &HashSet<QualifiedName>,
@@ -732,7 +732,7 @@ fn settle_class_value(
 /// abstract or cannot be destroyed - or a member is a reference, or under
 /// the `unsafe_references_wrapped` policy. Then each on its own, as
 /// iteration is for an element.
-pub(crate) fn pair_accessors(
+pub fn pair_accessors(
     api: &Api<FnPhase>,
     apis: &ApiVec<FnPhase>,
     policy: &UnsafePolicy,
@@ -824,7 +824,7 @@ fn whole_pair_problem(element: &ContainerElement, apis: &ApiVec<FnPhase>) -> Opt
 /// that the collector keeps no element or member only something which is not
 /// generated would have named; and whether C++ may destroy what each holds,
 /// while every class the headers declare is still there to ask.
-pub(crate) fn withhold_automatic_iteration(
+pub fn withhold_automatic_iteration(
     apis: ApiVec<FnPhase>,
     policy: &UnsafePolicy,
 ) -> ApiVec<FnPhase> {
@@ -928,7 +928,7 @@ struct Generated {
 
 /// What became of each request once maps are settled.
 #[derive(Debug)]
-pub(crate) struct PendingIterables(Vec<(String, Result<Option<Generated>, ConvertErrorFromCpp>)>);
+pub struct PendingIterables(Vec<(String, Result<Option<Generated>, ConvertErrorFromCpp>)>);
 
 impl PendingIterables {
     /// What garbage collection keeps for these requests: each range autocxx
@@ -964,7 +964,7 @@ fn element_name(item: &Type) -> Option<QualifiedName> {
 /// binding already iterates: a `cxx::CxxVector`, an array or a bound map
 /// whose `iter` is generated. Those generate nothing and their element is not
 /// checked. A map whose `iter` is withheld is refused, saying why.
-pub(crate) fn settle_native(
+pub fn settle_native(
     discoveries: Vec<Discovery>,
     apis: &ApiVec<FnPhase>,
     policy: &UnsafePolicy,
@@ -1010,7 +1010,7 @@ pub(crate) fn settle_native(
 /// for any reason is an error; two requests resolving to one range generate
 /// its iteration once, and a request naming a container which iterates with
 /// no directive generates nothing more.
-pub(crate) fn settle(
+pub fn settle(
     pending: PendingIterables,
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
@@ -1433,7 +1433,7 @@ fn has_method(range: &QualifiedName, method: &str, apis: &ApiVec<FnPhase>) -> bo
 /// accessor whose member does. Asked before the container's own dependencies
 /// are, so that the element costs the container its iteration and not its
 /// binding.
-pub(crate) fn withhold_iteration_over_ignored(
+pub fn withhold_iteration_over_ignored(
     mut api: Api<FnPhase>,
     ignored: &IndexMap<QualifiedName, ConvertErrorFromCpp>,
     declared: impl Fn(&QualifiedName) -> bool,
@@ -1505,7 +1505,7 @@ fn unstorable(name: &QualifiedName, apis: &ApiVec<FnPhase>) -> Option<&'static s
 /// Every name the iteration or the methods taking a key of a standard
 /// container which still stands need, for the C types the generated C++ has
 /// to declare: unlike an `iterable!` range's, nothing roots them.
-pub(crate) fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
+pub fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedName> {
     apis.iter()
         .filter_map(|api| match api {
             Api::ConcreteType {
@@ -1526,7 +1526,7 @@ pub(crate) fn automatic_element_names(apis: &ApiVec<FnPhase>) -> HashSet<Qualifi
 
 /// Every element type the generated iteration names, for the C types the
 /// generated C++ has to declare.
-pub(crate) fn element_names(iterables: &PendingIterables) -> HashSet<QualifiedName> {
+pub fn element_names(iterables: &PendingIterables) -> HashSet<QualifiedName> {
     iterables
         .0
         .iter()

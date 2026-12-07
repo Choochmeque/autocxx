@@ -48,7 +48,7 @@ use crate::{
 /// This is standing in for a `TrivialReason::ArrayElement` cxx does not have.
 /// Should cxx gain one, the whole of this - the set, the declaration and the
 /// definition - is deletable.
-pub(crate) fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<QualifiedName> {
+pub fn array_element_witnesses(apis: &ApiVec<FnPhase>) -> IndexSet<QualifiedName> {
     let mut witnesses = IndexSet::new();
     for api in apis.iter() {
         match api {
@@ -139,7 +139,7 @@ fn note_element(ty: &Type, witnesses: &mut IndexSet<QualifiedName>) {
 /// down any C++ identifier containing a double one - cxx-gen 0.7.200
 /// `src/syntax/ident.rs:15` - and a class called `Elem_` would otherwise make
 /// one when the rest of the name is appended.
-pub(crate) fn witness_name(config: &IncludeCppConfig, ty: &QualifiedName) -> String {
+pub fn witness_name(config: &IncludeCppConfig, ty: &QualifiedName) -> String {
     generated_names::per_bridge(
         config,
         &generated_names::companion(

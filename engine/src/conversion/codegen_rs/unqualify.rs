@@ -105,10 +105,7 @@ fn unqualify_boxed_type(typ: Box<Type>, bridge_type_names: &BridgeTypeNames) -> 
     Box::new(unqualify_type(*typ, bridge_type_names))
 }
 
-pub(crate) fn unqualify_ret_type(
-    ret_type: ReturnType,
-    bridge_type_names: &BridgeTypeNames,
-) -> ReturnType {
+pub fn unqualify_ret_type(ret_type: ReturnType, bridge_type_names: &BridgeTypeNames) -> ReturnType {
     match ret_type {
         ReturnType::Type(tok, boxed_type) => {
             ReturnType::Type(tok, unqualify_boxed_type(boxed_type, bridge_type_names))
@@ -117,7 +114,7 @@ pub(crate) fn unqualify_ret_type(
     }
 }
 
-pub(crate) fn unqualify_params_minisyn(
+pub fn unqualify_params_minisyn(
     params: Punctuated<FnArg, Token![,]>,
     bridge_type_names: &BridgeTypeNames,
 ) -> Punctuated<FnArg, Token![,]> {
@@ -134,7 +131,7 @@ pub(crate) fn unqualify_params_minisyn(
         .collect()
 }
 
-pub(crate) fn unqualify_params(
+pub fn unqualify_params(
     params: Punctuated<syn::FnArg, Token![,]>,
     bridge_type_names: &BridgeTypeNames,
 ) -> Punctuated<syn::FnArg, Token![,]> {

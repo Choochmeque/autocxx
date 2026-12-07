@@ -6,27 +6,27 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-pub(crate) mod abstract_types;
-pub(crate) mod allocators;
-pub(crate) mod bridge_type_names;
-pub(crate) mod casts;
-pub(crate) mod constructor_deps;
-pub(crate) mod ctypes;
-pub(crate) mod deps;
+pub mod abstract_types;
+pub mod allocators;
+pub mod bridge_type_names;
+pub mod casts;
+pub mod constructor_deps;
+pub mod ctypes;
+pub mod deps;
 mod depth_first;
-pub(crate) mod destructibility;
-pub(crate) mod doc_label;
-pub(crate) mod field_accessors;
-pub(crate) mod fun;
-pub(crate) mod gc;
-pub(crate) mod map_lookup;
-pub(crate) mod name_check;
-pub(crate) mod pod; // hey, that rhymes
-pub(crate) mod remove_ignored;
+pub mod destructibility;
+pub mod doc_label;
+pub mod field_accessors;
+pub mod fun;
+pub mod gc;
+pub mod map_lookup;
+pub mod name_check;
+pub mod pod; // hey, that rhymes
+pub mod remove_ignored;
 mod replace_hopeless_typedef_targets;
-pub(crate) mod statics;
-pub(crate) mod tdef;
-pub(crate) mod type_converter;
+pub mod statics;
+pub mod tdef;
+pub mod type_converter;
 
-pub(crate) use name_check::{check_names, refuse_items_in_ambiguous_namespaces};
-pub(crate) use replace_hopeless_typedef_targets::replace_hopeless_typedef_targets;
+pub use name_check::{check_names, refuse_items_in_ambiguous_namespaces};
+pub use replace_hopeless_typedef_targets::replace_hopeless_typedef_targets;

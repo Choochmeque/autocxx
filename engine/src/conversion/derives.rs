@@ -23,7 +23,7 @@ use super::{
 
 /// The traits each type is to derive, by the name autocxx knows the type by
 /// rather than by whichever C++ spelling the directive happened to use.
-pub(crate) type DeriveRequests = HashMap<QualifiedName, Vec<Path>>;
+pub type DeriveRequests = HashMap<QualifiedName, Vec<Path>>;
 
 /// What a `derive!` may name: a type whose Rust definition the user can
 /// actually see, because autocxx re-exports it from the bindgen module rather
@@ -40,7 +40,7 @@ enum DeriveTarget {
 /// Nothing here can be settled while parsing the directive: whether the name
 /// belongs to a type autocxx generated, and whether that type is one whose
 /// definition reaches the user, are both answers only the C++ can give.
-pub(crate) fn resolve_derive_directives(
+pub fn resolve_derive_directives(
     config: &IncludeCppConfig,
     apis: &ApiVec<FnPhase>,
 ) -> Result<DeriveRequests, ConvertErrorFromCpp> {

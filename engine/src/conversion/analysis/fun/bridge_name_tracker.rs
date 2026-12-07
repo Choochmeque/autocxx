@@ -47,7 +47,7 @@ use std::collections::HashMap;
 ///    declaration in the mod which we generate for the output
 ///    namespace.
 #[derive(Default)]
-pub(crate) struct BridgeNameTracker {
+pub struct BridgeNameTracker {
     next_cxx_bridge_name_for_prefix: HashMap<String, usize>,
 }
 

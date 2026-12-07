@@ -53,7 +53,7 @@ enum Mangling {
 
 /// A `cxx`/`cxx-gen` symbol naming mismatch.
 #[derive(Debug)]
-pub(crate) struct CxxVersionSkew {
+pub struct CxxVersionSkew {
     /// Full version of the `cxx` crate the crate being built links against.
     pub(crate) cxx_version: String,
     /// How the `cxx-gen` we generate C++ with names its symbols, described for
@@ -72,7 +72,7 @@ pub(crate) struct CxxVersionSkew {
 /// by a build system other than Cargo has no `DEP_` variables at all. Saying
 /// nothing is the only honest answer in those cases; the linker will still say
 /// something, just less usefully.
-pub(crate) fn detect_cxx_version_skew() -> Option<CxxVersionSkew> {
+pub fn detect_cxx_version_skew() -> Option<CxxVersionSkew> {
     // cxx declares `links = "cxxbridge1"` and its build script emits the path
     // of its own cxx.h, which Cargo passes to the build scripts of crates that
     // depend on cxx directly.

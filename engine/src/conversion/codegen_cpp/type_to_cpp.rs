@@ -71,7 +71,7 @@ const UNSHADOWING_ROLE: &str = "unshadowed";
 /// all, and a mismatch is a compile error rather than anything worse. Types
 /// brought in with `extern_cpp_type!` take their identity from the other bridge
 /// and so are deliberately left alone here.
-pub(crate) struct UnshadowingAlias {
+pub struct UnshadowingAlias {
     /// `struct`, `class`, `union` or `enum`: the class-key C++ defined the type
     /// with. `struct` and `class` are interchangeable here, but the other one
     /// draws `-Wmismatched-tags` from clang and C4099 from MSVC, which the
@@ -89,7 +89,7 @@ pub(crate) struct UnshadowingAlias {
 /// as C++ does by the [`NamespaceSpellings`] given.
 /// The "original C++ name" is mostly relevant in the case of nested types,
 /// where the typename might be A::B within a namespace C::D.
-pub(crate) struct CppNameMap {
+pub struct CppNameMap {
     original_names: HashMap<QualifiedName, CppOriginalName>,
     /// Types whose plain C++ name is hidden by a variable or function, and the
     /// typedef we generate to get at them anyway.

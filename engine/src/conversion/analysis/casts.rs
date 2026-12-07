@@ -34,7 +34,7 @@ use super::{
 };
 use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 
-pub(crate) fn add_casts(apis: ApiVec<PodPhase>) -> ApiVec<PodPhase> {
+pub fn add_casts(apis: ApiVec<PodPhase>) -> ApiVec<PodPhase> {
     apis.into_iter()
         .flat_map(|api| {
             let mut resultant_apis = match api {

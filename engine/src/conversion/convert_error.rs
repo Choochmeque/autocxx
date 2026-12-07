@@ -784,14 +784,14 @@ struct PhantomSanitized;
 /// This is used to generate suitable rustdoc in the output codegen so that
 /// the errors can be revealed in rust-analyzer-based IDEs, etc.
 #[derive(Clone, Debug)]
-pub(crate) struct ErrorContext(Box<ErrorContextType>, PhantomSanitized);
+pub struct ErrorContext(Box<ErrorContextType>, PhantomSanitized);
 
 /// The idents in this structure are sanitized against the names autocxx
 /// builds in, but not against Rust itself: a name bindgen gave an item can
 /// still be a word Rust reserves. Ask [`ErrorContextType::is_declarable`]
 /// before generating anything under one of them.
 #[derive(Clone, Debug)]
-pub(crate) enum ErrorContextType {
+pub enum ErrorContextType {
     Item(Ident),
     /// An item whose name we had to change because generating code under
     /// its real name wouldn't be safe - it collides with a type autocxx
@@ -926,7 +926,7 @@ impl std::fmt::Display for ErrorContext {
 }
 
 #[derive(Clone)]
-pub(crate) struct ConvertErrorWithContext(
+pub struct ConvertErrorWithContext(
     pub(crate) ConvertErrorFromCpp,
     pub(crate) Option<ErrorContext>,
 );

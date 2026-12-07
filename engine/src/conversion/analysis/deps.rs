@@ -17,7 +17,7 @@ use super::{
     tdef::TypedefAnalysis,
 };
 
-pub(crate) trait HasDependencies {
+pub trait HasDependencies {
     fn deps(&self) -> Box<dyn Iterator<Item = &QualifiedName> + '_>;
 }
 

@@ -55,7 +55,7 @@ const STD_FUNCTION: &str = "std::function";
 
 /// Where a marker was found, within the namespace [`FoundSignature::ns`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SignaturePosition {
+pub enum SignaturePosition {
     /// Parameter `index` of the function bindgen calls `function`, counting
     /// a method's receiver.
     Parameter {
@@ -79,7 +79,7 @@ pub(crate) enum SignaturePosition {
 
 /// How a parameter or return holds the instantiation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Passing {
+pub enum Passing {
     Value,
     ConstReference,
     MutableReference,
@@ -90,7 +90,7 @@ pub(crate) enum Passing {
 
 /// A marker and where it was.
 #[derive(Debug, Clone)]
-pub(crate) struct FoundSignature {
+pub struct FoundSignature {
     pub(crate) ns: Namespace,
     pub(crate) position: SignaturePosition,
     pub(crate) signature: FunctionSignature,
@@ -98,7 +98,7 @@ pub(crate) struct FoundSignature {
 
 /// What one marker says.
 #[derive(Debug, Clone)]
-pub(crate) struct FunctionSignature {
+pub struct FunctionSignature {
     /// The qualified name of the class template, empty where bindgen could
     /// not establish one, and for a function pointer.
     pub(crate) template: String,
@@ -115,7 +115,7 @@ pub(crate) struct FunctionSignature {
 
 /// A pointer or reference to a function, or a pointer to member function.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FunctionPointerKind {
+pub enum FunctionPointerKind {
     Pointer,
     Reference,
     RValueReference,
@@ -124,7 +124,7 @@ pub(crate) enum FunctionPointerKind {
 
 /// What the function pointer marker says of the pointer.
 #[derive(Debug, Clone)]
-pub(crate) struct FunctionPointerFacts {
+pub struct FunctionPointerFacts {
     pub(crate) kind: FunctionPointerKind,
     /// Whether the function type is `noexcept`, which from C++17 is part of
     /// the pointer's type.
@@ -215,7 +215,7 @@ impl FunctionSignature {
 /// The function type, split into what a closure would take and return, or
 /// why it cannot be.
 #[derive(Debug, Clone)]
-pub(crate) enum SignatureShape {
+pub enum SignatureShape {
     Supported {
         params: Vec<SignatureType>,
         /// `None` for `void`.
@@ -227,7 +227,7 @@ pub(crate) enum SignatureShape {
 /// One parameter or the return type of a supported signature, as bindgen
 /// rendered it.
 #[derive(Debug, Clone)]
-pub(crate) struct SignatureType {
+pub struct SignatureType {
     pub(crate) kind: SignatureTypeKind,
     pub(crate) ty: Type,
 }
@@ -239,7 +239,7 @@ impl Display for SignatureType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SignatureTypeKind {
+pub enum SignatureTypeKind {
     /// `bool`, an integer or a floating-point type.
     Scalar,
     /// A raw pointer.
@@ -256,7 +256,7 @@ pub(crate) enum SignatureTypeKind {
 
 /// Why a signature is out of reach of a closure.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UnsupportedSignature {
+pub enum UnsupportedSignature {
     CVariadic,
     Noexcept,
     /// A `noexcept(expr)` whose value bindgen could not say.
@@ -405,7 +405,7 @@ impl Display for FoundSignature {
 /// A parameter whose type is an instantiation over a function type, and how
 /// it is passed.
 #[derive(Debug, Clone)]
-pub(crate) struct ParamSignature {
+pub struct ParamSignature {
     pub(crate) signature: FunctionSignature,
     pub(crate) passing: Passing,
     /// Whether the parameter is passed a function value C++ made rather than
@@ -419,7 +419,7 @@ pub(crate) struct ParamSignature {
 }
 
 /// Every marker found in one bindgen mod.
-pub(crate) struct FunctionSignatures(
+pub struct FunctionSignatures(
     Vec<FoundSignature>,
     /// Each field which is a pointer to data member, by namespace, class and
     /// field.
@@ -747,7 +747,7 @@ impl FunctionSignatures {
 /// Every marker in `module`, each replaced by what bindgen emits without it.
 /// `noexcept_in_type` says whether the headers were parsed as C++17 or later,
 /// where an exception specification is part of a function's type.
-pub(crate) fn read_and_strip_function_signatures(
+pub fn read_and_strip_function_signatures(
     module: &mut ItemMod,
     noexcept_in_type: bool,
 ) -> FunctionSignatures {
@@ -1023,7 +1023,7 @@ fn generic_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
 }
 
 /// What the `const` lvalue reference `ty` refers to.
-pub(crate) fn closure_referent(ty: &Type) -> Option<&Type> {
+pub fn closure_referent(ty: &Type) -> Option<&Type> {
     match generic_argument(ty, "__bindgen_marker_Reference")? {
         Type::Ptr(ptr) => {
             Some(generic_argument(&ptr.elem, "__bindgen_marker_Const").unwrap_or(&ptr.elem))
@@ -1096,7 +1096,7 @@ fn is_plain_char(ty: &Type) -> bool {
 /// by its full path from the root. A class or enum is a path from `root`
 /// whatever it is called, so a C++ type named `c_int` or `u32` is none of
 /// these.
-pub(crate) fn is_scalar(ty: &Type) -> bool {
+pub fn is_scalar(ty: &Type) -> bool {
     let Type::Path(typ) = ty else { return false };
     if typ.qself.is_some() || typ.path.segments.iter().any(|s| !s.arguments.is_empty()) {
         return false;

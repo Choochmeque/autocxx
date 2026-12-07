@@ -16,7 +16,7 @@ use crate::types::QualifiedName;
 
 /// A little like `HasDependencies` but accounts for only direct fiele
 /// and bases.
-pub(crate) trait HasFieldsAndBases {
+pub trait HasFieldsAndBases {
     fn name(&self) -> &QualifiedName;
     /// Return field and base class dependencies of this item.
     /// This should only include those items where a definition is required,

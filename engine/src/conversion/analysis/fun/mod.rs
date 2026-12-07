@@ -8,16 +8,16 @@
 
 mod bridge_name_tracker;
 mod callbacks;
-pub(crate) mod conversion_names;
-pub(crate) mod function_wrapper;
+pub mod conversion_names;
+pub mod function_wrapper;
 mod implicit_constructors;
 mod overload_ambiguity;
-pub(crate) use overload_ambiguity::AmbiguousSuperCall;
+pub use overload_ambiguity::AmbiguousSuperCall;
 mod overload_tracker;
 mod signature_check;
 mod std_container_elements;
 mod subclass;
-pub(crate) use signature_check::{
+pub use signature_check::{
     CheckedPosition, DeclaredType, Position, SignatureCheck, SignatureCheckTarget,
 };
 
@@ -118,13 +118,13 @@ use super::{
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub(crate) enum ReceiverMutability {
+pub enum ReceiverMutability {
     Const,
     Mutable,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum MethodKind {
+pub enum MethodKind {
     Normal,
     Constructor { is_default: bool },
     Static,
@@ -133,7 +133,7 @@ pub(crate) enum MethodKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum TraitMethodKind {
+pub enum TraitMethodKind {
     CopyConstructor,
     MoveConstructor,
     Cast,
@@ -143,7 +143,7 @@ pub(crate) enum TraitMethodKind {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct TraitMethodDetails {
+pub struct TraitMethodDetails {
     pub(crate) trt: TraitImplSignature,
     pub(crate) avoid_self: bool,
     pub(crate) method_name: crate::minisyn::Ident,
@@ -154,7 +154,7 @@ pub(crate) struct TraitMethodDetails {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) enum FnKind {
+pub enum FnKind {
     Function,
     Method {
         method_kind: MethodKind,
@@ -175,7 +175,7 @@ pub(crate) enum FnKind {
 /// is what the user originally expected.
 #[derive(Clone, Debug)]
 
-pub(crate) enum RustRenameStrategy {
+pub enum RustRenameStrategy {
     /// cxx::bridge name matches user expectations
     None,
     /// Even the #[rust_name] attribute would cause conflicts, and we need
@@ -187,7 +187,7 @@ pub(crate) enum RustRenameStrategy {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct FnAnalysis {
+pub struct FnAnalysis {
     /// The template, if a parameter or the return is a completed
     /// specialization by value, whatever else refused the function. Nothing generated from
     /// the function - an override, a `_super` helper - may take or return
@@ -256,7 +256,7 @@ pub(crate) struct FnAnalysis {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ArgumentAnalysis {
+pub struct ArgumentAnalysis {
     pub(crate) conversion: TypeConversionPolicy,
     pub(crate) name: crate::minisyn::Pat,
     pub(crate) self_type: Option<(QualifiedName, ReceiverMutability)>,
@@ -289,7 +289,7 @@ pub(crate) struct ArgumentAnalysis {
     declared: Option<DeclaredType>,
 }
 
-pub(crate) struct ReturnTypeAnalysis {
+pub struct ReturnTypeAnalysis {
     rt: ReturnType,
     conversion: Option<TypeConversionPolicy>,
     was_reference: bool,
@@ -342,14 +342,14 @@ impl Default for ReturnTypeAnalysis {
 }
 
 #[derive(std::fmt::Debug)]
-pub(crate) struct PodAndConstructorAnalysis {
+pub struct PodAndConstructorAnalysis {
     pub(crate) pod: PodAnalysis,
     pub(crate) constructors: PublicConstructors,
 }
 
 /// What we've worked out about the superclass of a `subclass!()`ed type.
 #[derive(std::fmt::Debug)]
-pub(crate) struct SubclassAnalysis {
+pub struct SubclassAnalysis {
     /// Who C++ lets destroy a superclass instance, or `None` if we never
     /// found a destructor for it at all. A subclass may call a `protected`
     /// destructor, but only a `public` one lets anyone else - in particular
@@ -385,7 +385,7 @@ pub(crate) struct SubclassAnalysis {
 
 /// A generated override of a pure virtual method.
 #[derive(Clone, std::fmt::Debug)]
-pub(crate) struct PureVirtualOverride {
+pub struct PureVirtualOverride {
     /// The [`Api::RustSubclassFn`] which implements it.
     pub(crate) api: QualifiedName,
     /// What C++ calls the method.
@@ -394,7 +394,7 @@ pub(crate) struct PureVirtualOverride {
 
 /// A pure virtual method no Rust subclass can override, and why not.
 #[derive(Clone, std::fmt::Debug)]
-pub(crate) struct UnoverridablePureVirtual {
+pub struct UnoverridablePureVirtual {
     /// What C++ calls the method.
     pub(crate) method: String,
     pub(crate) err: ConvertErrorFromCpp,
@@ -403,7 +403,7 @@ pub(crate) struct UnoverridablePureVirtual {
 /// An analysis phase where we've analyzed each function, but
 /// haven't yet determined which constructors/etc. belong to each type.
 #[derive(std::fmt::Debug)]
-pub(crate) struct FnPrePhase1;
+pub struct FnPrePhase1;
 
 impl AnalysisPhase for FnPrePhase1 {
     type TypedefAnalysis = TypedefAnalysis;
@@ -415,7 +415,7 @@ impl AnalysisPhase for FnPrePhase1 {
 /// An analysis phase where we've analyzed each function, and identified
 /// what implicit constructors/destructors are present in each type.
 #[derive(std::fmt::Debug)]
-pub(crate) struct FnPrePhase2;
+pub struct FnPrePhase2;
 
 impl AnalysisPhase for FnPrePhase2 {
     type TypedefAnalysis = TypedefAnalysis;
@@ -427,7 +427,7 @@ impl AnalysisPhase for FnPrePhase2 {
 /// An analysis phase where we've additionally annotated each subclass with
 /// its superclass's destructor visibility.
 #[derive(std::fmt::Debug)]
-pub(crate) struct FnPrePhase3;
+pub struct FnPrePhase3;
 
 impl AnalysisPhase for FnPrePhase3 {
     type TypedefAnalysis = TypedefAnalysis;
@@ -437,7 +437,7 @@ impl AnalysisPhase for FnPrePhase3 {
 }
 
 #[derive(Debug)]
-pub(crate) struct PodAndDepAnalysis {
+pub struct PodAndDepAnalysis {
     pub(crate) pod: PodAnalysis,
     pub(crate) constructor_and_allocator_deps: Vec<QualifiedName>,
     pub(crate) constructors: PublicConstructors,
@@ -446,11 +446,11 @@ pub(crate) struct PodAndDepAnalysis {
 /// Analysis phase after we've finished analyzing functions and determined
 /// which constructors etc. belong to them.
 #[derive(std::fmt::Debug)]
-pub(crate) struct FnPhase;
+pub struct FnPhase;
 
 /// Indicates which kinds of public constructors are known to exist for a type.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct PublicConstructors {
+pub struct PublicConstructors {
     pub(crate) move_constructor: bool,
     /// Whether anyone outside the class can destroy one of these.
     /// Beware: `false` also arises for the many types we never analyzed at
@@ -563,7 +563,7 @@ struct FunctionValueSignature {
     ret: Option<crate::minisyn::Type>,
 }
 
-pub(crate) struct FnAnalyzer<'a> {
+pub struct FnAnalyzer<'a> {
     unsafe_policy: &'a UnsafePolicy,
     extra_apis: ApiVec<NullPhase>,
     type_converter: TypeConverter<'a>,
@@ -724,7 +724,7 @@ struct BesideOwnMembers {
 
 /// What the bindgen mod says of callbacks beyond the functions which take or
 /// return them.
-pub(crate) struct CallbackFacts {
+pub struct CallbackFacts {
     /// The function value types named by a `concrete!` directive or a typedef.
     pub(crate) named_function_types: Vec<(QualifiedName, FunctionSignature)>,
     /// Each function pointer field, by its class and name.
@@ -7769,7 +7769,7 @@ fn look_up_member(
 
 /// Each function value type with members: see
 /// [`FnAnalyzer::function_value_type`].
-pub(crate) fn function_value_types<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
+pub fn function_value_types<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
     apis: &ApiVec<P>,
 ) -> HashMap<QualifiedName, Vec<QualifiedName>> {
     let mut types: HashMap<QualifiedName, Vec<QualifiedName>> = HashMap::new();
@@ -7807,7 +7807,7 @@ pub(crate) fn function_value_types<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
 
 /// The closure glue each bound function's parameters need, once per holder,
 /// in the order the functions come. See [`ClosureGlue`].
-pub(crate) fn closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ClosureGlue> {
+pub fn closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ClosureGlue> {
     let mut seen = HashSet::new();
     apis.iter()
         .filter_map(|api| match api {
@@ -7846,7 +7846,7 @@ fn is_c_void(ty: &Type) -> bool {
 /// The glue of each signature a function pointer parameter is passed a
 /// closure capturing nothing for, once per signature, and whether any
 /// function pointer crosses at all.
-pub(crate) fn function_pointer_glue(apis: &ApiVec<FnPhase>) -> (Vec<ClosureGlue>, bool) {
+pub fn function_pointer_glue(apis: &ApiVec<FnPhase>) -> (Vec<ClosureGlue>, bool) {
     let mut seen = HashSet::new();
     let mut any = false;
     let glue = apis
@@ -7868,7 +7868,7 @@ pub(crate) fn function_pointer_glue(apis: &ApiVec<FnPhase>) -> (Vec<ClosureGlue>
 
 /// The glue of each callback a `callback!` directive pairs with a context,
 /// once per signature, context slot, scope and kind of destroy function.
-pub(crate) fn context_closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ContextGlue> {
+pub fn context_closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ContextGlue> {
     let mut seen = HashSet::new();
     apis.iter()
         .filter_map(|api| match api {
@@ -7896,7 +7896,7 @@ pub(crate) fn context_closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ContextGlue> {
 /// not `Outer`'s and would not compile called on it. So such an expression
 /// counts only where the `>` closing the first `<` is the end of it -
 /// `A<uint32_t>` - and anything else answers `None`.
-pub(crate) fn instantiated_template(
+pub fn instantiated_template(
     rs_definition: Option<&crate::minisyn::Type>,
     cpp_definition: &str,
 ) -> Option<QualifiedName> {

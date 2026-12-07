@@ -13,7 +13,7 @@ mod impl_item_creator;
 mod lifetime;
 mod namespace_organizer;
 mod non_pod_struct;
-pub(crate) mod unqualify;
+pub mod unqualify;
 mod utils;
 
 use crate::conversion::exception_classes::{ExceptionClasses, ExceptionEntry};
@@ -143,7 +143,7 @@ struct SuperclassTraitContents {
 /// about. Analysis records a good many methods it then declines to make
 /// callable - a protected one, say - so this is the only trustworthy answer to
 /// "can generated code call `Type::method`?".
-pub(crate) fn emitted_method_names(
+pub fn emitted_method_names(
     apis: &ApiVec<FnPhase>,
     wanted: impl Fn(&QualifiedName) -> bool,
 ) -> HashMap<&QualifiedName, HashSet<&str>> {
@@ -311,7 +311,7 @@ fn get_string_items() -> Vec<Item> {
 /// Type which handles generation of Rust code.
 /// In practice, much of the "generation" involves connecting together
 /// existing lumps of code within the Api structures.
-pub(crate) struct RsCodeGenerator<'a> {
+pub struct RsCodeGenerator<'a> {
     unsafe_policy: &'a UnsafePolicy,
     include_list: &'a [String],
     bindgen_mod: ItemMod,

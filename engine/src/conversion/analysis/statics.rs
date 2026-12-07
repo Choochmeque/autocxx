@@ -60,7 +60,7 @@ use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 /// `Pin<&mut>` receiver, and an answer to what makes that sound for an object
 /// any thread may be touching - and #94 asks for neither, so a mutable global
 /// is exposed for reading like every other one.
-pub(crate) fn expose_statics(
+pub fn expose_statics(
     apis: ApiVec<PodPhase>,
     namespace_spellings: &NamespaceSpellings,
 ) -> ApiVec<PodPhase> {
@@ -314,7 +314,7 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
 /// does. Reading a variable C++ may write is `unsafe` too, as reading any
 /// other pointer variable is: nothing orders it against a write on another
 /// thread.
-pub(crate) fn function_pointer_variables(
+pub fn function_pointer_variables(
     apis: ApiVec<NullPhase>,
     signatures: &FunctionSignatures,
 ) -> ApiVec<NullPhase> {

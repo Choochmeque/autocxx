@@ -29,7 +29,7 @@ use super::{
 };
 use crate::vendored_bindgen::callbacks::ExceptionSpecification;
 
-pub(crate) fn create_alloc_and_frees(
+pub fn create_alloc_and_frees(
     apis: ApiVec<PodPhase>,
     config: &IncludeCppConfig,
 ) -> ApiVec<PodPhase> {
@@ -125,11 +125,11 @@ fn create_alloc_and_free(ty_name: QualifiedName) -> impl Iterator<Item = Api<Pod
     )
 }
 
-pub(crate) fn get_alloc_name(ty_name: &QualifiedName) -> QualifiedName {
+pub fn get_alloc_name(ty_name: &QualifiedName) -> QualifiedName {
     get_name(ty_name, "alloc")
 }
 
-pub(crate) fn get_free_name(ty_name: &QualifiedName) -> QualifiedName {
+pub fn get_free_name(ty_name: &QualifiedName) -> QualifiedName {
     get_name(ty_name, "free")
 }
 

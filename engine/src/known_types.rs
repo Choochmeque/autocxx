@@ -26,7 +26,7 @@ const IDENTITY_TEMPLATES: &[&str] = &["std::map", "std::unordered_map"];
 /// This table is what binds that name: it feeds the entries below, the `use`
 /// injected into every bindgen module by `engine/src/lib.rs`, and the guard in
 /// `parse_bindgen.rs` which keeps that `use` from being read back as a typedef.
-pub(crate) const CXX_CHARACTER_TYPES: &[(&str, &str, &str)] = &[
+pub const CXX_CHARACTER_TYPES: &[(&str, &str, &str)] = &[
     ("char16_t", "bindgen_cchar16_t", "autocxx::c_char16_t"),
     ("wchar_t", "bindgen_cwchar_t", "autocxx::c_wchar_t"),
     ("char32_t", "bindgen_cchar32_t", "autocxx::c_char32_t"),
@@ -369,7 +369,7 @@ impl TypeDetails {
 
 /// Database of known types.
 #[derive(Default)]
-pub(crate) struct TypeDatabase {
+pub struct TypeDatabase {
     by_rs_name: HashMap<QualifiedName, TypeDetails>,
     canonical_names: HashMap<QualifiedName, QualifiedName>,
     /// For each cxx atom which cannot be a `std::unique_ptr` payload, the
@@ -380,7 +380,7 @@ pub(crate) struct TypeDatabase {
 }
 
 /// Returns a database of known types.
-pub(crate) fn known_types() -> &'static TypeDatabase {
+pub fn known_types() -> &'static TypeDatabase {
     static KNOWN_TYPES: OnceCell<TypeDatabase> = OnceCell::new();
     KNOWN_TYPES.get_or_init(create_type_database)
 }
