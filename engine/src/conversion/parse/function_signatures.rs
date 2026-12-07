@@ -1193,7 +1193,12 @@ fn classify(ty: &Type) -> Classified {
 /// of its type, and in refusing plain `char` by value, which a
 /// `std::function` reaches through C++ compiled with the same signedness.
 fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape {
-    use UnsupportedSignature::*;
+    use UnsupportedSignature::{
+        CVariadic, CallingConvention, CharByValueParameter, CharByValueReturn, ComputedNoexcept,
+        MutableReferenceParameter, NestedFunction, Noexcept, OtherParameter, OtherReturn,
+        QualifiedFunctionType, RValueReferenceParameter, ReferenceReturn,
+        ReferenceToOtherParameter,
+    };
     let unsupported = |reason| SignatureShape::Unsupported(reason);
     let words: Vec<&str> = qualifiers.split_whitespace().collect();
     if words.contains(&"variadic") {
