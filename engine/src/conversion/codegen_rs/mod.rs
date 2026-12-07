@@ -848,7 +848,7 @@ impl<'a> RsCodeGenerator<'a> {
         // checked standard library registers with the range, is destroyed.
         // Empty: the cursor is a field, destroyed as part of this drop.
         result.output_mod_items.push(parse_quote! {
-            impl<'a> ::core::ops::Drop for #iterator<'a> {
+            impl ::core::ops::Drop for #iterator<'_> {
                 fn drop(&mut self) {}
             }
         });
@@ -1056,7 +1056,7 @@ impl<'a> RsCodeGenerator<'a> {
             // checked standard library registers with it, is destroyed.
             // Empty: the cursor is a field, destroyed as part of this drop.
             result.output_mod_items.push(parse_quote! {
-                impl<'a> ::core::ops::Drop for #iterator<'a> {
+                impl ::core::ops::Drop for #iterator<'_> {
                     fn drop(&mut self) {}
                 }
             });
@@ -5395,11 +5395,11 @@ fn iterator_trait_impls(iterator: &Ident, exact: bool) -> Vec<Item> {
     let mut impls: Vec<Item> = Vec::new();
     if exact {
         impls.push(parse_quote! {
-            impl<'a> ::core::iter::ExactSizeIterator for #iterator<'a> {}
+            impl ::core::iter::ExactSizeIterator for #iterator<'_> {}
         });
     }
     impls.push(parse_quote! {
-        impl<'a> ::core::iter::FusedIterator for #iterator<'a> {}
+        impl ::core::iter::FusedIterator for #iterator<'_> {}
     });
     impls
 }
