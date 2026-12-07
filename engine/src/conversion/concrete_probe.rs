@@ -14,6 +14,7 @@
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 use quote::ToTokens;
+use std::fmt::Write as _;
 use syn::{ForeignItem, Item, ItemMod, PathArguments, Type, TypePath};
 
 use super::{
@@ -174,13 +175,11 @@ impl ConcreteProbes {
     /// What to append to the header bindgen parses: one line per directive,
     /// so that a line clang reports an error on names the directive.
     pub(crate) fn probe_text(&self) -> String {
-        self.0
-            .iter()
-            .map(|probe| {
-                let text = probe.text.replace(['\n', '\r'], " ");
-                format!("using {} = {text};\n", probe.alias)
-            })
-            .collect()
+        self.0.iter().fold(String::new(), |mut out, probe| {
+            let text = probe.text.replace(['\n', '\r'], " ");
+            let _ = writeln!(out, "using {} = {text};", probe.alias);
+            out
+        })
     }
 
     /// The names a [`ConcreteProbeFailure::NameTaken`] is about.
