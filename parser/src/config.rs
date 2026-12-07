@@ -2562,7 +2562,7 @@ mod parse_tests {
             (quote::quote! { callback!("f") }, "callback! needs a scope"),
             (
                 quote::quote! { callback!("f", scope = later) },
-                "later is not a callback scope; the scopes are call, notified, forever",
+                "later is not a callback scope; the scopes are call, notified, forever, manual",
             ),
             (
                 quote::quote! { callback!("f", scope = call, scope = call) },
@@ -2628,6 +2628,7 @@ mod parse_tests {
             callback!("visit", scope = call, callback = "f", context = "#2", context_arg = 1)
             callback!("keep", scope = notified, destroy = "free")
             callback!("ever", scope = forever)
+            callback!("by_hand", scope = manual)
         };
         let reparsed: IncludeCppConfig =
             syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();

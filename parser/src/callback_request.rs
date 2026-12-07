@@ -26,6 +26,9 @@ pub enum CallbackScope {
     Notified,
     /// C++ keeps the callback for the rest of the program.
     Forever,
+    /// C++ keeps the callback until Rust, which is told when C++ is done
+    /// with it in some way the declaration does not show, frees it.
+    Manual,
 }
 
 impl CallbackScope {
@@ -35,6 +38,7 @@ impl CallbackScope {
             CallbackScope::Call,
             CallbackScope::Notified,
             CallbackScope::Forever,
+            CallbackScope::Manual,
         ]
     }
 
@@ -44,6 +48,7 @@ impl CallbackScope {
             CallbackScope::Call => "call",
             CallbackScope::Notified => "notified",
             CallbackScope::Forever => "forever",
+            CallbackScope::Manual => "manual",
         }
     }
 
