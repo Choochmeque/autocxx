@@ -91655,6 +91655,21 @@ const ANON_FNPTR_HDR: &str = indoc! {"
     }
     inline void value(std::function<void(Hidden*)> f) { (void)f; }
     extern void (*current)(Hidden*);
+    inline int32_t plain() { return 4; }
+    }
+"};
+
+/// Classes holding a function pointer naming an anonymous-namespace type.
+/// They are kept out of the header above because GCC stops with an internal
+/// compiler error on such a class defined in a header.
+const ANON_FNPTR_FIELDS_HDR: &str = indoc! {"
+    #include <cstdint>
+    namespace an {
+    namespace {
+    struct Hidden {
+        int32_t v;
+    };
+    }
     struct Holder {
         void (*f)(Hidden*);
         int32_t after;
@@ -91701,9 +91716,14 @@ fn test_anonymous_namespace_types_in_function_pointer_signatures_are_refused() {
             &[&refusal],
         );
     }
+    // GCC cannot compile these classes at all, so they are built where the
+    // C++ compiler is clang or MSVC.
+    if !cfg!(any(target_os = "macos", target_env = "msvc")) {
+        return;
+    }
     run_test_ex(
         "",
-        ANON_FNPTR_HDR,
+        ANON_FNPTR_FIELDS_HDR,
         quote! {
             let _ = ffi::an::Opaque::new().within_unique_ptr();
             let holder = ffi::an::Holder { f: None, after: 2 };
