@@ -558,9 +558,10 @@ fn write_to_file(
 }
 
 fn rust_version_check() {
-    if !version_check::is_min_version("1.54.0").unwrap_or(false) {
-        panic!("Rust 1.54 or later is required.")
-    }
+    assert!(
+        version_check::is_min_version("1.54.0").unwrap_or(false),
+        "Rust 1.54 or later is required."
+    );
 }
 
 /// Refuse to generate C++ which the `cxx` this build links could never link
