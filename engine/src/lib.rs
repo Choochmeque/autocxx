@@ -62,6 +62,7 @@ use parse_file::CppBuildable;
 use proc_macro2::TokenStream as TokenStream2;
 use regex::Regex;
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::{
@@ -175,7 +176,30 @@ pub enum Error {
     },
     #[error("autocxx declares {names} in the header it parses to find what each concrete! or extern_cpp_type! directive names, and the headers this include_cpp! block includes declare one of those names already. Rename that item in the header. clang reported:\n{diagnostics}")]
     ConcreteProbeNameTaken { names: String, diagnostics: String },
+    #[error("could not produce the contents of {}, the file {variable} names: {err}", path.display())]
+    DiagnosticProduce {
+        variable: &'static str,
+        path: PathBuf,
+        #[source]
+        err: std::io::Error,
+    },
+    #[error("could not write {}, the file {variable} names: {err}", path.display())]
+    DiagnosticWrite {
+        variable: &'static str,
+        path: PathBuf,
+        #[source]
+        err: std::io::Error,
+    },
+    #[error("the include directory {} is not valid UTF-8. bindgen takes its clang arguments as text, so reach the directory through a path which is valid UTF-8.", .0.display())]
+    NonUtf8IncludeDir(PathBuf),
 }
+
+/// Names a file to write the preprocessed header to.
+const AUTOCXX_PREPROCESS: &str = "AUTOCXX_PREPROCESS";
+
+/// Names a file to write a reproduction case to.
+#[cfg(feature = "reproduction_case")]
+const AUTOCXX_REPRO_CASE: &str = "AUTOCXX_REPRO_CASE";
 
 /// The name bindgen is given for the header it parses, which clang reports
 /// errors in.
@@ -559,7 +583,7 @@ impl IncludeCppEngine {
         &self,
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
-    ) -> bindgen::Builder {
+    ) -> Result<bindgen::Builder> {
         // The markers we ask bindgen for. Each is a fake type wrapping what it
         // marks, and every one of them is read off the syntax bindgen emits
         // and then stripped, so what they are declared *as* only has to keep
@@ -652,7 +676,7 @@ impl IncludeCppEngine {
             format!("#[allow(unused_imports)] use super::{{{use_list}}}; {char_type_uses}");
 
         let mut builder = bindgen::builder()
-            .clang_args(make_clang_args(inc_dirs, extra_clang_args))
+            .clang_args(bindgen_clang_args(inc_dirs, extra_clang_args)?)
             .derive_copy(false)
             .derive_debug(false)
             // A struct with bitfields can only be built in Rust by filling in
@@ -850,7 +874,7 @@ impl IncludeCppEngine {
                 .map(|f| format!("\"{f}\""))
                 .join(" ")
         );
-        builder
+        Ok(builder)
     }
 
     #[must_use]
@@ -907,8 +931,12 @@ impl IncludeCppEngine {
     /// # Errors
     ///
     /// Returns an [`Error`](enum@Error) when bindgen cannot parse the headers or its output,
-    /// when the headers or directives ask for something autocxx refuses, or when
-    /// a probe compilation fails.
+    /// when the headers or directives ask for something autocxx refuses, when
+    /// a probe compilation fails, when an include directory is not valid
+    /// UTF-8 or when the file `AUTOCXX_PREPROCESS` or `AUTOCXX_REPRO_CASE`
+    /// names cannot be produced or written. Producing one fails, even where
+    /// the file is writable, when clang cannot be run, when it fails to
+    /// preprocess the header or when a temporary file cannot be made.
     ///
     /// # Panics
     ///
@@ -950,13 +978,13 @@ impl IncludeCppEngine {
             Rc::new(RefCell::new(UnindexedParseCallbackResults::default()));
         let mod_name = self.config.get_mod_name();
         let mut builder = self
-            .make_bindgen_builder(&inc_dirs, extra_clang_args)
+            .make_bindgen_builder(&inc_dirs, extra_clang_args)?
             .parse_callbacks(Box::new(AutocxxParseCallbacks::new(
                 dep_recorder,
                 parse_callback_results.clone(),
             )));
         let header_contents = self.build_header();
-        self.dump_header_if_so_configured(&header_contents, &inc_dirs, extra_clang_args);
+        self.dump_header_if_so_configured(&header_contents, &inc_dirs, extra_clang_args)?;
         let header_and_prelude = format!(
             "{}\n\n{}\n\n{}",
             known_types().get_prelude(),
@@ -1056,44 +1084,49 @@ impl IncludeCppEngine {
         header: &str,
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
-    ) {
-        if let Ok(output_path) = std::env::var("AUTOCXX_PREPROCESS") {
-            self.make_preprocessed_file(
-                &PathBuf::from(output_path),
-                header,
-                inc_dirs,
-                extra_clang_args,
-            );
+    ) -> Result<()> {
+        if let Ok(output_path) = std::env::var(AUTOCXX_PREPROCESS) {
+            write_diagnostic_output(AUTOCXX_PREPROCESS, PathBuf::from(output_path), || {
+                self.preprocessed_header(&get_clang_path(), header, inc_dirs, extra_clang_args)
+            })?;
         }
         #[cfg(feature = "reproduction_case")]
-        if let Ok(output_path) = std::env::var("AUTOCXX_REPRO_CASE") {
-            let tf = NamedTempFile::new().unwrap();
-            self.make_preprocessed_file(
-                &PathBuf::from(tf.path()),
-                header,
-                inc_dirs,
-                extra_clang_args,
-            );
-            let header = std::fs::read(tf.path()).unwrap();
-            let header = String::from_utf8_lossy(&header);
-            let output_path = PathBuf::from(output_path);
-            let config = self.config.to_token_stream().to_string();
-            let json = serde_json::json!({
-                "header": header,
-                "config": config
-            });
-            let f = File::create(output_path).unwrap();
-            serde_json::to_writer(f, &json).unwrap();
+        if let Ok(output_path) = std::env::var(AUTOCXX_REPRO_CASE) {
+            write_diagnostic_output(AUTOCXX_REPRO_CASE, PathBuf::from(output_path), || {
+                self.repro_case(&get_clang_path(), header, inc_dirs, extra_clang_args)
+            })?;
         }
+        Ok(())
     }
 
-    fn make_preprocessed_file(
+    /// The header and configuration as `tools/reduce` reads them.
+    #[cfg(feature = "reproduction_case")]
+    fn repro_case(
         &self,
-        output_path: &Path,
+        clang: &str,
         header: &str,
         inc_dirs: &[PathBuf],
         extra_clang_args: &[&str],
-    ) {
+    ) -> std::io::Result<Vec<u8>> {
+        let header = self.preprocessed_header(clang, header, inc_dirs, extra_clang_args)?;
+        let header = String::from_utf8_lossy(&header);
+        let config = self.config.to_token_stream().to_string();
+        let json = serde_json::json!({
+            "header": header,
+            "config": config
+        });
+        Ok(serde_json::to_vec(&json)?)
+    }
+
+    /// `header` preprocessed by the clang named `clang`, with the system
+    /// headers generated C++ needs.
+    fn preprocessed_header(
+        &self,
+        clang: &str,
+        header: &str,
+        inc_dirs: &[PathBuf],
+        extra_clang_args: &[&str],
+    ) -> std::io::Result<Vec<u8>> {
         // Include a load of system headers at the end of the preprocessed output,
         // because we would like to be able to generate bindings from the
         // preprocessed header, and then build those bindings. The C++ parts
@@ -1107,11 +1140,49 @@ impl IncludeCppEngine {
             .join("\n");
         let input = format!("/*\nautocxx config:\n\n{:?}\n\nend autocxx config.\nautocxx preprocessed input:\n*/\n\n{}\n\n/* autocxx: extra headers added below for completeness. */\n\n{}\n{}\n",
             self.config, header, suffix, cxx_gen::HEADER);
-        let mut tf = NamedTempFile::new().unwrap();
-        write!(tf, "{input}").unwrap();
+        let mut tf = NamedTempFile::new()?;
+        write!(tf, "{input}")?;
         let tp = tf.into_temp_path();
-        preprocess(&tp, &PathBuf::from(output_path), inc_dirs, extra_clang_args).unwrap();
+        run_preprocessor(clang, &tp, inc_dirs, extra_clang_args)
     }
+}
+
+/// Writes what `produce` makes to `output_path`, the file the environment
+/// variable `variable` names. The file is replaced only once its contents are
+/// complete, so a failure leaves what was there.
+fn write_diagnostic_output(
+    variable: &'static str,
+    output_path: PathBuf,
+    produce: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> Result<()> {
+    let contents = match produce() {
+        Ok(contents) => contents,
+        Err(err) => {
+            return Err(Error::DiagnosticProduce {
+                variable,
+                path: output_path,
+                err,
+            })
+        }
+    };
+    replace_file(&output_path, &contents).map_err(|err| Error::DiagnosticWrite {
+        variable,
+        path: output_path,
+        err,
+    })
+}
+
+/// Replaces `path` with `contents` by a rename from beside it, which is
+/// atomic; the staged file is removed if anything fails.
+fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let mut staged = NamedTempFile::new_in(dir)?;
+    staged.write_all(contents)?;
+    staged.persist(path).map_err(|err| err.error)?;
+    Ok(())
 }
 
 /// This is a list of all the headers known to be included in generated
@@ -1225,6 +1296,47 @@ pub fn make_clang_args<'a>(
     incs: &'a [PathBuf],
     extra_args: &'a [&str],
 ) -> impl Iterator<Item = String> + 'a {
+    clang_args(
+        incs.iter().map(|i| format!("-I{}", i.to_str().unwrap())),
+        extra_args,
+    )
+}
+
+/// [`make_clang_args`] as bindgen takes them, refusing an include directory
+/// which is not valid UTF-8.
+fn bindgen_clang_args(incs: &[PathBuf], extra_args: &[&str]) -> Result<Vec<String>> {
+    let include_args = incs
+        .iter()
+        .map(|dir| {
+            dir.to_str()
+                .map(|dir| format!("-I{dir}"))
+                .ok_or_else(|| Error::NonUtf8IncludeDir(dir.clone()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(clang_args(include_args.into_iter(), extra_args).collect())
+}
+
+/// [`make_clang_args`] as a command line takes them, where an include
+/// directory need not be valid UTF-8.
+fn os_clang_args<'a>(
+    incs: &'a [PathBuf],
+    extra_args: &'a [&str],
+) -> impl Iterator<Item = OsString> + 'a {
+    clang_args(
+        incs.iter().map(|dir| {
+            let mut arg = OsString::from("-I");
+            arg.push(dir);
+            arg
+        }),
+        extra_args,
+    )
+}
+
+/// The arguments clang is given around `include_args`, the `-I` arguments.
+fn clang_args<'a, T: From<String> + From<&'a str> + 'a>(
+    include_args: impl Iterator<Item = T> + 'a,
+    extra_args: &'a [&str],
+) -> impl Iterator<Item = T> + 'a {
     // Which target to parse for, where clang would otherwise guess wrong -
     // see `clang_target`. Nothing here when the caller has already said.
     let target_arg = clang_target::extra_clang_target_arg(extra_args);
@@ -1232,10 +1344,10 @@ pub fn make_clang_args<'a>(
     // argument) can be overridden by extra_args.
     AUTOCXX_CLANG_ARGS
         .iter()
-        .map(std::string::ToString::to_string)
-        .chain(target_arg)
-        .chain(incs.iter().map(|i| format!("-I{}", i.to_str().unwrap())))
-        .chain(extra_args.iter().map(std::string::ToString::to_string))
+        .map(|arg| T::from(*arg))
+        .chain(target_arg.map(T::from))
+        .chain(include_args)
+        .chain(extra_args.iter().map(|arg| T::from(*arg)))
 }
 
 /// Preprocess a file using the same options
@@ -1243,29 +1355,67 @@ pub fn make_clang_args<'a>(
 ///
 /// # Errors
 ///
-/// Returns the I/O error from creating or writing `preprocess_path`.
-///
-/// # Panics
-///
-/// Panics if `listing_path` or an include directory is not valid UTF-8, if
-/// clang cannot be run or if it fails to preprocess the file.
+/// Returns an I/O error when clang cannot be run, when it fails to preprocess
+/// the file or when `preprocess_path` cannot be created or written.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,
     incs: &[PathBuf],
     extra_clang_args: &[&str],
 ) -> Result<(), std::io::Error> {
-    let mut cmd = Command::new(get_clang_path());
+    preprocess_with(
+        &get_clang_path(),
+        listing_path,
+        preprocess_path,
+        incs,
+        extra_clang_args,
+    )
+}
+
+/// [`preprocess`] with the clang named `clang`.
+fn preprocess_with(
+    clang: &str,
+    listing_path: &Path,
+    preprocess_path: &Path,
+    incs: &[PathBuf],
+    extra_clang_args: &[&str],
+) -> Result<(), std::io::Error> {
+    let preprocessed = run_preprocessor(clang, listing_path, incs, extra_clang_args)?;
+    let mut file = File::create(preprocess_path)?;
+    file.write_all(&preprocessed)?;
+    Ok(())
+}
+
+/// What the clang named `clang` preprocesses `listing_path` to.
+fn run_preprocessor(
+    clang: &str,
+    listing_path: &Path,
+    incs: &[PathBuf],
+    extra_clang_args: &[&str],
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut cmd = Command::new(clang);
     cmd.arg("-E");
     cmd.arg("-C");
-    cmd.args(make_clang_args(incs, extra_clang_args));
-    cmd.arg(listing_path.to_str().unwrap());
+    cmd.args(os_clang_args(incs, extra_clang_args));
+    cmd.arg(listing_path);
     cmd.stderr(Stdio::inherit());
-    let result = cmd.output().expect("failed to execute clang++");
-    assert!(result.status.success(), "failed to preprocess");
-    let mut file = File::create(preprocess_path)?;
-    file.write_all(&result.stdout)?;
-    Ok(())
+    let result = cmd.output().map_err(|err| {
+        std::io::Error::new(
+            err.kind(),
+            format!(
+                "could not run {clang} to preprocess {}: {err}. Set CLANG_PATH to the clang to use.",
+                listing_path.display()
+            ),
+        )
+    })?;
+    if !result.status.success() {
+        return Err(std::io::Error::other(format!(
+            "{clang} could not preprocess {} ({}); its diagnostics are above.",
+            listing_path.display(),
+            result.status
+        )));
+    }
+    Ok(result.stdout)
 }
 
 /// Get the path to clang which is effective for any preprocessing
@@ -2312,5 +2462,221 @@ mod default_argument_tests {
                 "{function}: {reported:?}"
             );
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod non_utf8_include_dir_tests {
+    //! Only Unix can build a path which is not valid UTF-8 from bytes.
+
+    use super::{bindgen_clang_args, os_clang_args, CodegenOptions, Error, IncludeCppEngine};
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    fn non_utf8_dir() -> PathBuf {
+        PathBuf::from(OsStr::from_bytes(b"/autocxx-inc-\xff"))
+    }
+
+    #[test]
+    fn generation_refuses_the_directory() {
+        let mac: syn::Macro = syn::parse_quote! {
+            autocxx::include_cpp! { generate!("A") }
+        };
+        let mut engine =
+            IncludeCppEngine::new_from_syn(mac, Rc::new(String::new())).expect("the block parses");
+        let err = engine
+            .generate(vec![non_utf8_dir()], &[], None, &CodegenOptions::default())
+            .expect_err("bindgen cannot be given the directory");
+        assert!(matches!(err, Error::NonUtf8IncludeDir(_)), "{err:?}");
+        let message = err.to_string();
+        assert!(message.contains("/autocxx-inc-\u{fffd}"), "{message}");
+        assert!(message.contains("not valid UTF-8"), "{message}");
+    }
+
+    #[test]
+    fn bindgen_arguments_refuse_the_directory() {
+        let dir = non_utf8_dir();
+        let refused = bindgen_clang_args(&[PathBuf::from("/fine"), dir.clone()], &[]);
+        assert!(
+            matches!(&refused, Err(Error::NonUtf8IncludeDir(refused)) if *refused == dir),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn command_line_arguments_keep_the_directory() {
+        let args: Vec<OsString> = os_clang_args(&[non_utf8_dir()], &["-DX"]).collect();
+        assert!(
+            args.contains(&OsString::from(OsStr::from_bytes(b"-I/autocxx-inc-\xff"))),
+            "{args:?}"
+        );
+        assert_eq!(args.last(), Some(&OsString::from("-DX")));
+    }
+}
+
+#[cfg(test)]
+mod preprocess_tests {
+    use super::preprocess_with;
+    use std::path::Path;
+
+    #[test]
+    fn clang_which_cannot_be_run_is_named() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let err = preprocess_with(
+            "autocxx-test-no-such-clang",
+            Path::new("listing.h"),
+            &dir.path().join("out.h"),
+            &[],
+            &[],
+        )
+        .expect_err("the program does not exist");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        let message = err.to_string();
+        assert!(
+            message.contains("could not run autocxx-test-no-such-clang to preprocess listing.h"),
+            "{message}"
+        );
+        assert!(message.contains("CLANG_PATH"), "{message}");
+        assert!(!dir.path().join("out.h").exists());
+    }
+
+    #[test]
+    fn clang_which_fails_is_reported() {
+        // The test harness refuses the preprocessor's flags and exits with
+        // a failure, standing in for a clang which does the same.
+        let failing = std::env::current_exe().expect("the test executable has a path");
+        let failing = failing.to_str().expect("the test executable path is UTF-8");
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let err = preprocess_with(
+            failing,
+            Path::new("listing.h"),
+            &dir.path().join("out.h"),
+            &[],
+            &[],
+        )
+        .expect_err("the program fails");
+        let message = err.to_string();
+        assert!(
+            message.contains("could not preprocess listing.h"),
+            "{message}"
+        );
+        assert!(!dir.path().join("out.h").exists());
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_output_tests {
+    use super::{write_diagnostic_output, Error, IncludeCppEngine, AUTOCXX_PREPROCESS};
+    use std::error::Error as _;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    const NO_CLANG: &str = "autocxx-test-no-such-clang";
+
+    fn engine() -> IncludeCppEngine {
+        let mac: syn::Macro = syn::parse_quote! {
+            autocxx::include_cpp! { generate!("A") }
+        };
+        IncludeCppEngine::new_from_syn(mac, Rc::new(String::new())).expect("the block parses")
+    }
+
+    /// The names of the entries in `dir`.
+    fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
+        std::fs::read_dir(dir)
+            .expect("the temporary directory can be listed")
+            .map(|entry| entry.expect("the entry can be read").file_name())
+            .collect()
+    }
+
+    #[test]
+    fn preprocessed_header_reports_a_clang_which_cannot_run() {
+        let err = engine()
+            .preprocessed_header(NO_CLANG, "", &[], &[])
+            .expect_err("the program does not exist");
+        assert!(err.to_string().contains(NO_CLANG), "{err}");
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn failed_repro_case_leaves_an_existing_file_alone() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("repro.json");
+        std::fs::write(&path, b"an earlier reproduction").expect("the file can be written");
+        let engine = engine();
+        let err = write_diagnostic_output(super::AUTOCXX_REPRO_CASE, path.clone(), || {
+            engine.repro_case(NO_CLANG, "", &[], &[])
+        })
+        .expect_err("the program does not exist");
+        assert!(matches!(err, Error::DiagnosticProduce { .. }), "{err:?}");
+        assert_eq!(
+            std::fs::read(&path).expect("the file is still there"),
+            b"an earlier reproduction"
+        );
+        assert_eq!(entries(dir.path()), ["repro.json"]);
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn failed_repro_case_creates_no_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let engine = engine();
+        let err = write_diagnostic_output(
+            super::AUTOCXX_REPRO_CASE,
+            dir.path().join("repro.json"),
+            || engine.repro_case(NO_CLANG, "", &[], &[]),
+        )
+        .expect_err("the program does not exist");
+        assert!(matches!(err, Error::DiagnosticProduce { .. }), "{err:?}");
+        assert!(entries(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn output_replaces_the_file_once_complete() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("pre.h");
+        std::fs::write(&path, b"old").expect("the file can be written");
+        let written =
+            write_diagnostic_output(AUTOCXX_PREPROCESS, path.clone(), || Ok(b"new".to_vec()));
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(std::fs::read(&path).expect("the file is there"), b"new");
+        assert_eq!(entries(dir.path()), ["pre.h"]);
+    }
+
+    #[test]
+    fn unwritable_output_is_reported_as_a_write() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("missing").join("pre.h");
+        let err = write_diagnostic_output(AUTOCXX_PREPROCESS, path.clone(), || Ok(b"new".to_vec()))
+            .expect_err("the directory does not exist");
+        assert!(matches!(err, Error::DiagnosticWrite { .. }), "{err:?}");
+        let message = err.to_string();
+        assert!(
+            message.starts_with(&format!(
+                "could not write {}, the file AUTOCXX_PREPROCESS names: ",
+                path.display()
+            )),
+            "{message}"
+        );
+        assert!(err.source().is_some());
+    }
+
+    #[test]
+    fn failure_to_produce_is_reported_as_such() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let path = dir.path().join("pre.h");
+        let err = write_diagnostic_output(AUTOCXX_PREPROCESS, path.clone(), || {
+            Err(std::io::Error::other("clang failed"))
+        })
+        .expect_err("nothing was produced");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "could not produce the contents of {}, the file AUTOCXX_PREPROCESS names: clang failed",
+                path.display()
+            )
+        );
+        assert!(err.source().is_some());
     }
 }

@@ -11,7 +11,7 @@ use std::{fs::File, io::Write, path::Path};
 use indexmap::map::IndexMap as HashMap;
 
 use assert_cmd::Command;
-use autocxx_integration_tests::{build_from_folder, RsFindMode};
+use autocxx_integration_tests::{build_from_folder, RsFindMode, TestError};
 use itertools::Itertools;
 use tempfile::{tempdir, TempDir};
 
@@ -572,6 +572,32 @@ fn test_gen_archive_second_entry() -> Result<(), Box<dyn std::error::Error>> {
         println!("Tempdir: {:?}", tmp_dir.keep().to_str());
     }
     r.unwrap();
+    Ok(())
+}
+
+#[test]
+fn test_gen_archive_without_the_block_is_a_compile_error() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp_dir = tempdir()?;
+    base_test(&tmp_dir, &RsGenMode::Archive, |_| {})?;
+    // An archive the codegen tool wrote for some other version of the block.
+    std::fs::write(tmp_dir.path().join("gen.rs.json"), "{}")?;
+    let err = build_from_folder(
+        tmp_dir.path(),
+        &tmp_dir.path().join("demo/main.rs"),
+        vec![tmp_dir.path().join("gen.rs.json")],
+        &["gen0.cc"],
+        RsFindMode::AutocxxRsArchive,
+    )
+    .expect_err("the archive holds no bindings for the block");
+    let TestError::RsBuild(diagnostics) = err else {
+        panic!("expected the Rust build to fail, but got {err:?}");
+    };
+    assert!(
+        diagnostics.contains("is keyed for this include_cpp! block"),
+        "{diagnostics}"
+    );
+    assert!(!diagnostics.contains("panicked"), "{diagnostics}");
     Ok(())
 }
 

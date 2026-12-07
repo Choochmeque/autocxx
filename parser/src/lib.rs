@@ -87,12 +87,21 @@ impl IncludeCpp {
     }
 
     /// Generate the Rust bindings.
+    ///
+    /// Where the generated bindings cannot be found, what is returned is a
+    /// `compile_error!` saying why, located at the macro invocation.
     #[must_use]
     pub fn generate_rs(&self) -> TokenStream2 {
+        self.generate_rs_from(&FileLocationStrategy::new())
+    }
+
+    fn generate_rs_from(&self, strategy: &FileLocationStrategy) -> TokenStream2 {
         if self.config.parse_only {
             return TokenStream2::new();
         }
-        FileLocationStrategy::new().make_include(self)
+        strategy.make_include(self).unwrap_or_else(|err| {
+            syn::Error::new(proc_macro2::Span::call_site(), err).into_compile_error()
+        })
     }
 
     #[must_use]
@@ -109,7 +118,7 @@ impl IncludeCpp {
 
 #[cfg(test)]
 mod parse_tests {
-    use crate::IncludeCpp;
+    use crate::{FileLocationStrategy, IncludeCpp};
     use syn::parse_quote;
 
     #[test]
@@ -117,5 +126,25 @@ mod parse_tests {
         let _i: IncludeCpp = parse_quote! {
             generate_all!()
         };
+    }
+
+    #[test]
+    fn bindings_which_cannot_be_found_become_a_compile_error() {
+        let block: IncludeCpp = parse_quote! {
+            generate!("A")
+        };
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let output = block
+            .generate_rs_from(&FileLocationStrategy::FromAutocxxRsJsonArchive(
+                dir.path().join("gen.rs.json"),
+            ))
+            .to_string();
+        assert!(output.contains("compile_error"), "{output}");
+        assert!(
+            output.contains("none of the paths listed in AUTOCXX_RS_JSON_ARCHIVE"),
+            "{output}"
+        );
+        // The path itself is escaped inside the string literal on Windows.
+        assert!(output.contains("gen.rs.json"), "{output}");
     }
 }
