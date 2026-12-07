@@ -65965,7 +65965,7 @@ const DATA_MEMBER_POINTER_HDR: &str = indoc! {"
 /// A pointer to data member is an offset, not the object pointer bindgen
 /// writes: it is refused in a signature, a variable and a typedef of its own,
 /// and a field of one - an array of them too - is stored exactly as bindgen
-/// writes it, so a POD struct holding one still builds.
+/// writes it, so a POD struct holding one still builds where it did before.
 #[test]
 fn test_data_member_pointers() {
     let cpp = "dm::Offset dm::chosen = &dm::S::v;";
@@ -65992,13 +65992,35 @@ fn test_data_member_pointers() {
             let p = ffi::dm::make_plain();
             assert_eq!(p.before, 1);
             assert_eq!(p.after, 2);
-            let several = ffi::dm::make_several();
-            assert_eq!(several.after, 3);
             let _ = ffi::dm::Opaque::new().within_unique_ptr();
         },
-        &["dm::make_plain", "dm::make_several", "dm::Opaque"],
-        &["dm::Plain", "dm::Several"],
+        &["dm::make_plain", "dm::Opaque"],
+        &["dm::Plain"],
     );
+    // MSVC makes a pointer to data member narrower than a pointer, and
+    // bindgen writes an array of them as an opaque blob there, which no POD
+    // struct may hold: as it always did.
+    if cfg!(target_env = "msvc") {
+        run_test_expect_fail_with_errors_ex(
+            cpp,
+            DATA_MEMBER_POINTER_HDR,
+            quote! {},
+            directives_from_lists(&["dm::make_several"], &["dm::Several"], None),
+            None,
+            &["Type dm::Several could not be POD because its member `members`"],
+        );
+    } else {
+        run_test(
+            cpp,
+            DATA_MEMBER_POINTER_HDR,
+            quote! {
+                let several = ffi::dm::make_several();
+                assert_eq!(several.after, 3);
+            },
+            &["dm::make_several"],
+            &["dm::Several"],
+        );
+    }
 }
 
 /// A struct whose function pointer field became an
