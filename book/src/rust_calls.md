@@ -645,7 +645,8 @@ function
 unsafe fn from_function_pointer(f: unsafe extern "C" fn(A...) -> R) -> cxx::UniquePtr<Self>
 ```
 
-which builds the `std::function` C++ makes of a pointer. It is the same type
+which builds the `std::function` C++ makes of a pointer, calling it as one
+which may throw whether or not C++ declared it `noexcept`. It is the same type
 a `std::function` of that signature is anywhere else in the block, so its
 `call`, `is_empty` and `copy` work as above, and it can be handed to a
 function taking a `std::function` through that function's `_fn` entry point.
