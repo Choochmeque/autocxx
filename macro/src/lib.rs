@@ -71,7 +71,7 @@ fn subclass_impl(attr: TokenStream, item: TokenStream) -> Result<proc_macro2::To
                 #new_field
             }
         }),
-        _ => return Err(Error::new(Span::call_site(), "Expect a struct with named fields - use struct A{} or struct A; as opposed to struct A()")),
+        Fields::Unnamed(_) => return Err(Error::new(Span::call_site(), "Expect a struct with named fields - use struct A{} or struct A; as opposed to struct A()")),
     };
     let subclass_attrs: SubclassAttrs = syn::parse(attr)
         .map_err(|_| Error::new(Span::call_site(), "Unable to parse attributes"))?;

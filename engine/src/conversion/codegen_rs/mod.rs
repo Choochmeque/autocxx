@@ -182,7 +182,7 @@ fn constructed_into_rust_storage(apis: &ApiVec<FnPhase>) -> HashSet<QualifiedNam
                 Type::Path(typ) => Some(QualifiedName::from_type_path(typ)),
                 _ => None,
             },
-            _ => None,
+            TypeConversionPolicy::Whole { .. } => None,
         })
         .collect()
 }

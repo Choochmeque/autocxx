@@ -1764,14 +1764,14 @@ mod tests {
                 params.iter().map(|param| param.kind).collect(),
                 ret.map(|ret| ret.kind),
             ),
-            other => panic!("{other:?}"),
+            other @ SignatureShape::Unsupported(_) => panic!("{other:?}"),
         }
     }
 
     fn reason(qualifiers: &str, function: &Type) -> UnsupportedSignature {
         match shape(qualifiers, function) {
             SignatureShape::Unsupported(reason) => reason,
-            other => panic!("{other:?}"),
+            other @ SignatureShape::Supported { .. } => panic!("{other:?}"),
         }
     }
 
@@ -1963,7 +1963,7 @@ mod tests {
         let pointer_reason =
             |qualifiers: &str, function: Type| match shape_of(qualifiers, &function, true) {
                 SignatureShape::Unsupported(reason) => reason,
-                other => panic!("{other:?}"),
+                other @ SignatureShape::Supported { .. } => panic!("{other:?}"),
             };
         assert!(matches!(
             shape_of(

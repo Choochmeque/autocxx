@@ -3452,7 +3452,7 @@ impl<'a> TypeConverter<'a> {
                                 return Err(ConvertErrorFromCpp::GenericsWithinVector);
                             }
                         }
-                        _ => {}
+                        CxxGenericType::Not => {}
                     }
                 }
                 _ => {

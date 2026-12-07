@@ -225,7 +225,7 @@ pub fn remove_ownership_of_non_destructible_types(
                             analysis.ignore_reason = Err(ConvertErrorWithContext(err, Some(ctx)));
                         }
                     }
-                    _ => {}
+                    FnKind::TraitMethod { .. } => {}
                 }
             }
             api

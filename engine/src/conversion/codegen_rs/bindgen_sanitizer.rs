@@ -463,7 +463,7 @@ fn cast_newtype_enum_bitfields(f: &mut ImplItemFn, enums: &NewtypeEnums) {
                     .map(|field| (ident.ident.to_string(), field.wrapped)),
                 _ => None,
             },
-            _ => None,
+            FnArg::Receiver(_) => None,
         })
         .collect();
     if params.is_empty() {

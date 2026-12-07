@@ -110,7 +110,7 @@ pub fn unqualify_ret_type(ret_type: ReturnType, bridge_type_names: &BridgeTypeNa
         ReturnType::Type(tok, boxed_type) => {
             ReturnType::Type(tok, unqualify_boxed_type(boxed_type, bridge_type_names))
         }
-        _ => ret_type,
+        ReturnType::Default => ret_type,
     }
 }
 
@@ -125,7 +125,7 @@ pub fn unqualify_params_minisyn(
                 pt.ty = unqualify_boxed_type(pt.ty, bridge_type_names);
                 syn::FnArg::Typed(pt)
             }
-            _ => p.0,
+            syn::FnArg::Receiver(_) => p.0,
         })
         .map(FnArg)
         .collect()
@@ -142,7 +142,7 @@ pub fn unqualify_params(
                 pt.ty = unqualify_boxed_type(pt.ty, bridge_type_names);
                 syn::FnArg::Typed(pt)
             }
-            _ => p,
+            syn::FnArg::Receiver(_) => p,
         })
         .collect()
 }

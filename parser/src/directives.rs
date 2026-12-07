@@ -266,7 +266,7 @@ impl Directive for Generate {
                     .iter()
                     .filter_map(|i| match i {
                         AllowlistEntry::Item(s) => Some(s),
-                        _ => None,
+                        AllowlistEntry::Namespace(_) => None,
                     })
                     .map(|s| quote! { #s }),
             ),
@@ -304,12 +304,12 @@ impl Directive for GenerateNs {
                     .iter()
                     .filter_map(|i| match i {
                         AllowlistEntry::Namespace(s) => Some(s),
-                        _ => None,
+                        AllowlistEntry::Item(_) => None,
                     })
                     .map(|s| quote! { #s }),
             ),
             Allowlist::Unspecified(_) => panic!("Allowlist mode not yet determined"),
-            _ => Box::new(std::iter::empty()),
+            Allowlist::All => Box::new(std::iter::empty()),
         }
     }
 }
@@ -338,7 +338,7 @@ impl Directive for GenerateAll {
         match &config.allowlist {
             Allowlist::All => Box::new(std::iter::once(TokenStream::new())),
             Allowlist::Unspecified(_) => panic!("Allowlist mode not yet determined"),
-            _ => Box::new(std::iter::empty()),
+            Allowlist::Specific(_) => Box::new(std::iter::empty()),
         }
     }
 }

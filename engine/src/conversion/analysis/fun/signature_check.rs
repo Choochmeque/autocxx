@@ -197,7 +197,7 @@ pub(super) fn receiver_class(fun: &FuncToConvert) -> Option<QualifiedName> {
                 },
                 _ => None,
             },
-            _ => None,
+            syn::FnArg::Receiver(_) => None,
         })
     })
 }

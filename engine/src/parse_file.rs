@@ -409,7 +409,7 @@ impl ParsedFile {
                             Box::new(std::iter::once(cxxbridge as &dyn CppBuildable))
                         }
                         Segment::Mod(_, segments) => Box::new(do_get_cpp_buildables(segments)),
-                        _ => Box::new(std::iter::empty()),
+                        Segment::Other => Box::new(std::iter::empty()),
                     }
                 })
         }

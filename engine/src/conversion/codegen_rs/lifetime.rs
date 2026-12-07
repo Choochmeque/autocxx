@@ -119,7 +119,7 @@ pub fn add_explicit_lifetime_if_necessary<'r>(
             }
             _ => None,
         },
-        _ => None,
+        ReturnType::Default => None,
     };
 
     match new_return_type {
@@ -241,7 +241,7 @@ fn reference_parameter_is_non_pod_reference(
             },
             _ => false,
         },
-        _ => false,
+        syn::FnArg::Receiver(_) => false,
     })
 }
 
@@ -260,7 +260,7 @@ fn return_type_is_pod_or_known_type_reference(
             },
             _ => false,
         },
-        _ => false,
+        ReturnType::Default => false,
     }
 }
 

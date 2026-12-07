@@ -197,7 +197,7 @@ pub(super) fn gen_function(
             FnKind::TraitMethod { ref details, .. } => {
                 trait_impl_entry = Some(fn_generator.generate_trait_impl(details));
             }
-            _ => {
+            FnKind::Function => {
                 // Generate plain old function
                 output_mod_items.push(fn_generator.generate_function_impl());
             }
