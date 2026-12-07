@@ -1264,7 +1264,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         }
     }
 
-    fn generated_name_override(&self, _item_info: ItemInfo<'_>) -> Option<String> {
+    fn generated_name_override(&self, item_info: ItemInfo<'_>) -> Option<String> {
         // We rename all functions in the original bindgen mod because
         // we will generate alternative implementations instead. We still need
         // to retain the functions so that we can detect them as we
@@ -1274,8 +1274,8 @@ impl ParseCallbacks for AutocxxParseCallbacks {
         // namespace. But for methods, we have no way to avoid conflicts
         // if we generate an alternative implementation of a method
         // with a given name.
-        match _item_info.kind {
-            ItemKind::Function => Some(format!("{}_bindgen_original", _item_info.name)),
+        match item_info.kind {
+            ItemKind::Function => Some(format!("{}_bindgen_original", item_info.name)),
             _ => None,
         }
     }
