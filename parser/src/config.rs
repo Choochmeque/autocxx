@@ -847,8 +847,7 @@ impl IncludeCppConfig {
 
     pub fn get_mod_name(&self) -> Ident {
         self.mod_name
-            .as_ref()
-            .cloned()
+            .clone()
             .unwrap_or_else(|| Ident::new("ffi", Span::call_site()))
     }
 
