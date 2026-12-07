@@ -90760,3 +90760,170 @@ fn test_callback_scope_notified_needs_static() {
         &["may outlive"],
     );
 }
+
+/// The C++ side of the `scope = manual` tests: a registry which says, by an
+/// unregister call the declaration does not tie to the callback, when it is
+/// done with one.
+const CALLBACK_MANUAL_HDR: &str = indoc! {"
+    #include <cstdint>
+    #include <stdexcept>
+    #include <string>
+    namespace mn {
+    struct Entry {
+        void (*cb)(int32_t, void*);
+        void* user;
+    };
+    inline Entry* entries() {
+        static Entry e[4] = {};
+        return e;
+    }
+    inline int32_t add(void (*cb)(int32_t, void*), void* user) {
+        for (int32_t i = 0; i < 4; ++i) {
+            if (!entries()[i].cb) {
+                entries()[i] = Entry{cb, user};
+                return i;
+            }
+        }
+        return -1;
+    }
+    inline void add_quietly(void (*cb)(int32_t, void*), void* user) { add(cb, user); }
+    inline void remove(int32_t id) { entries()[id] = Entry{nullptr, nullptr}; }
+    inline void fire(int32_t v) {
+        for (int32_t i = 0; i < 4; ++i) {
+            if (entries()[i].cb) {
+                entries()[i].cb(v, entries()[i].user);
+            }
+        }
+    }
+    inline int32_t add_then_throw(void (*cb)(int32_t, void*), void* user) {
+        add(cb, user);
+        throw std::runtime_error(\"after adding\");
+    }
+    class Widget {
+    public:
+        Widget(void (*cb)(void*), void* user) { cb(user); }
+    };
+    inline std::string describe(void (*cb)(void*), void* user) {
+        cb(user);
+        return \"described\";
+    }
+    struct Built {
+        std::string name;
+    };
+    inline Built build(void (*cb)(void*), void* user) {
+        cb(user);
+        return Built{\"built\"};
+    }
+    }
+"};
+
+/// A closure C++ keeps until Rust frees it: the function hands back a
+/// handle beside its result, which frees the closure only when released.
+#[test]
+fn test_callback_scope_manual() {
+    let rs = quote! {
+        use ::std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
+        use ::std::sync::Arc;
+        struct Dropped(Arc<AtomicUsize>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let drops = Arc::new(AtomicUsize::new(0));
+        let dropped = Dropped(drops.clone());
+        let seen = Arc::new(AtomicI32::new(0));
+        let sum = seen.clone();
+        let (id, handle): (i32, autocxx::CallbackHandle) = ffi::mn::add(move |v| {
+            let _ = &dropped;
+            sum.fetch_add(v, Ordering::SeqCst);
+        });
+        ffi::mn::fire(2);
+        assert_eq!(seen.load(Ordering::SeqCst), 2);
+        ffi::mn::remove(id);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        // SAFETY: removed, and no call of it is running.
+        unsafe { handle.release() };
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        // Only the handle comes back from a function returning nothing.
+        let quiet = Arc::new(AtomicI32::new(0));
+        let quiet_sum = quiet.clone();
+        let handle: autocxx::CallbackHandle = ffi::mn::add_quietly(move |v| {
+            quiet_sum.fetch_add(v, Ordering::SeqCst);
+        });
+        ffi::mn::fire(3);
+        assert_eq!(quiet.load(Ordering::SeqCst), 3);
+        handle.leak();
+
+        // C++ kept it, then threw: Rust gets no handle, and it stays alive.
+        let thrown = Arc::new(AtomicI32::new(0));
+        let thrown_sum = thrown.clone();
+        let result: Result<(i32, autocxx::CallbackHandle), autocxx::Exception> =
+            ffi::mn::add_then_throw(move |v| {
+                thrown_sum.fetch_add(v, Ordering::SeqCst);
+            });
+        assert!(result.is_err());
+        ffi::mn::fire(4);
+        assert_eq!(thrown.load(Ordering::SeqCst), 4);
+
+        // A value returned through a smart pointer comes back beside it.
+        let (described, handle) = ffi::mn::describe(|| {});
+        assert_eq!(described.to_str().unwrap(), "described");
+        // SAFETY: C++ called it during the call and kept nothing.
+        unsafe { handle.release() };
+    };
+    run_test_ex(
+        "",
+        CALLBACK_MANUAL_HDR,
+        rs,
+        quote! {
+            generate!("mn::add")
+            generate!("mn::add_quietly")
+            generate!("mn::remove")
+            generate!("mn::fire")
+            generate!("mn::add_then_throw")
+            throws!("mn::add_then_throw")
+            callback!("mn::add", scope = manual)
+            callback!("mn::add_quietly", scope = manual)
+            callback!("mn::add_then_throw", scope = manual)
+            generate!("mn::describe")
+            callback!("mn::describe", scope = manual)
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// `scope = manual` hands its handle back beside the result, which a
+/// constructor, or a function returning a class by value, does not return.
+#[test]
+fn test_callback_scope_manual_refused_in_place() {
+    for (directives, expected) in [
+        (
+            quote! {
+                generate!("mn::Widget")
+                callback!("mn::Widget::Widget", scope = manual)
+            },
+            "reaches mn::Widget::Widget, which autocxx did not bind: A 'callback' directive with scope = manual",
+        ),
+        (
+            quote! {
+                generate!("mn::build")
+                generate!("mn::Built")
+                callback!("mn::build", scope = manual)
+            },
+            "reaches mn::build, which autocxx did not bind: A 'callback' directive with scope = manual",
+        ),
+    ] {
+        run_test_expect_fail_with_errors_ex(
+            "",
+            CALLBACK_MANUAL_HDR,
+            quote! {},
+            directives,
+            None,
+            &[expected],
+        );
+    }
+}
