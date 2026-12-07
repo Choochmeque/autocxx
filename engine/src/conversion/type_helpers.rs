@@ -252,6 +252,42 @@ pub(crate) fn is_volatile_qualified(ty: &Type) -> bool {
     matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_volatile(typ).is_some())
 }
 
+/// The first answer `found` gives for a path anywhere within `ty`: the path
+/// itself, its template arguments, pointer and reference targets, array
+/// elements and the parts of a function type.
+pub(crate) fn find_in_paths<T>(
+    ty: &Type,
+    found: &mut impl FnMut(&TypePath) -> Option<T>,
+) -> Option<T> {
+    match ty {
+        Type::Path(typ) => found(typ).or_else(|| {
+            typ.path.segments.iter().find_map(|seg| {
+                let PathArguments::AngleBracketed(args) = &seg.arguments else {
+                    return None;
+                };
+                args.args.iter().find_map(|arg| match arg {
+                    GenericArgument::Type(inner) => find_in_paths(inner, found),
+                    _ => None,
+                })
+            })
+        }),
+        Type::Array(arr) => find_in_paths(&arr.elem, found),
+        Type::Ptr(ptr) => find_in_paths(&ptr.elem, found),
+        Type::Reference(r) => find_in_paths(&r.elem, found),
+        Type::FnPtr(f) => f
+            .inputs
+            .iter()
+            .find_map(|arg| find_in_paths(&arg.ty, found))
+            .or_else(|| match &f.output {
+                syn::ReturnType::Type(_, ty) => find_in_paths(ty, found),
+                syn::ReturnType::Default => None,
+            }),
+        Type::Paren(inner) => find_in_paths(&inner.elem, found),
+        Type::Group(inner) => find_in_paths(&inner.elem, found),
+        _ => None,
+    }
+}
+
 fn mentions_marker(ty: &Type, marker: &str) -> bool {
     match ty {
         Type::Path(typ) => {
