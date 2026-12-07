@@ -1235,8 +1235,7 @@ impl IncludeCppConfig {
             "autocxx-{}-gen.rs",
             self.mod_name
                 .as_ref()
-                .map(|id| id.to_string())
-                .unwrap_or_else(|| "ffi-default".into())
+                .map_or_else(|| "ffi-default".into(), |id| id.to_string())
         )
     }
 
