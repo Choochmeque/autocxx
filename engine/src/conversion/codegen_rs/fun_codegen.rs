@@ -242,7 +242,7 @@ pub(super) fn gen_function(
             ReturnType::Type(arrow, ty) => parse_quote! { #arrow Result<#ty> },
         }
     } else {
-        ret_type.clone()
+        ret_type
     };
 
     // And we need to make an attribute for the namespace that the function

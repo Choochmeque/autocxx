@@ -1635,7 +1635,7 @@ mod tests {
         let operations =
             automatic_operations(api, &apis, &UnsafePolicy::AllFunctionsUnsafe).unwrap();
         let incomplete = Err(Withheld::IncompleteArgument("Fwd".into()));
-        assert_eq!(operations.len, incomplete.clone());
+        assert_eq!(operations.len, incomplete);
         assert_eq!(operations.is_empty, incomplete);
     }
 

@@ -2580,8 +2580,8 @@ mod tests {
         for (key, value) in [
             (int(), int()),
             (string(), string()),
-            (float.clone(), char_value.clone()),
-            (pointer.clone(), vector_of_int.clone()),
+            (float, char_value),
+            (pointer, vector_of_int),
         ] {
             assert!(matches!(
                 ordered_new(&key, &value, &less(&key), &allocator()),
@@ -2943,7 +2943,7 @@ mod tests {
             ),
             (
                 std_functor("hash", &k),
-                by_desc.clone(),
+                by_desc,
                 vec!["K"],
                 vec!["key equality"],
             ),
@@ -3122,7 +3122,7 @@ mod tests {
             "the hasher `std::hash<K>` hashes `K`, which the standard library does not hash; autocxx cannot establish that it is enabled and default-constructible"
         );
         let inner_hashed = MapConstructionChecks {
-            inner_hashed: vec![k.clone()],
+            inner_hashed: vec![k],
             ..Default::default()
         };
         // Destroying a held map asks nothing of a specialization for its key.

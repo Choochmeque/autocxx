@@ -3953,7 +3953,7 @@ impl<'a> RsCodeGenerator<'a> {
         // wrapper this generates: a parameter can have a bound, which a fresh
         // parameter of our own invention could not reproduce.
         let bindgen_generics = match item_creator() {
-            Some(Item::Struct(s)) => s.generics.clone(),
+            Some(Item::Struct(s)) => s.generics,
             _ => Generics::default(),
         };
         // We have a choice here to either:

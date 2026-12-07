@@ -1308,7 +1308,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             let original_name = strip_bindgen_original_suffix(original_name);
             results
                 .original_names
-                .insert(id, CppOriginalName(original_name.to_string()));
+                .insert(id, CppOriginalName(original_name));
         }
         if let Some(namespace_mod) = namespace_mod {
             results.mods_for_items.insert(id, namespace_mod);
@@ -1589,7 +1589,7 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .push(TemplateMemberFunction {
                 // bindgen reports the name under which it would have emitted
                 // the function, which `generated_name_override` above renamed.
-                name: strip_bindgen_original_suffix(member.name).to_string(),
+                name: strip_bindgen_original_suffix(member.name),
                 kind: member.kind,
                 is_const: member.is_const,
                 visibility: member.visibility,

@@ -1953,11 +1953,9 @@ impl<'a> CppCodeGenerator<'a> {
                 String::new(),
                 false,
             ),
-            CppFunctionBody::FunctionValueFromPointer => (arg_list.clone(), String::new(), false),
+            CppFunctionBody::FunctionValueFromPointer => (arg_list, String::new(), false),
             CppFunctionBody::FunctionValueCopy => (
-                receiver
-                    .expect("a copy of a std::function with no receiver")
-                    .to_string(),
+                receiver.expect("a copy of a std::function with no receiver"),
                 String::new(),
                 false,
             ),

@@ -32,7 +32,7 @@ fn unqualify_type_path(typ: TypePath, bridge_type_names: &BridgeTypeNames) -> Ty
             ab.args = unqualify_punctuated(ab.args, bridge_type_names);
             PathArguments::AngleBracketed(ab)
         }
-        _ => last_seg.arguments.clone(),
+        _ => last_seg.arguments,
     };
     let last_seg: PathSegment = parse_quote!( #ident #args );
     parse_quote!(

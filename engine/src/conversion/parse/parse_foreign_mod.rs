@@ -101,7 +101,7 @@ impl<'a> ParseForeignMod<'a> {
                 self.funcs_to_convert.push(FuncToConvert {
                     provenance: Provenance::Bindgen,
                     self_ty: None,
-                    ident: unsuffixed_name.clone().into(),
+                    ident: unsuffixed_name.into(),
                     doc_attrs: minisynize_vec(doc_attrs),
                     inputs: minisynize_punctuated(item.sig.inputs.clone()),
                     output: item.sig.output.clone().into(),

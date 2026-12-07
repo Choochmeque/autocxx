@@ -108,9 +108,7 @@ pub fn expose_statics(
             unreachable!("just matched the same shape")
         };
         if !name_is_cpp_name {
-            return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(
-                name.name.clone(),
-            ));
+            return Err(ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name));
         }
         // Asked before `holdable`, which answers yes for every known type: a
         // holder over a `std::string_view` would have accessors naming a Rust
