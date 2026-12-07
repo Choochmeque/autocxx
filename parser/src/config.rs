@@ -82,9 +82,9 @@ impl Parse for UnsafePolicy {
 impl ToTokens for UnsafePolicy {
     fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
         if *self == UnsafePolicy::AllFunctionsSafe {
-            tokens.extend(quote! { unsafe })
+            tokens.extend(quote! { unsafe });
         } else if *self == UnsafePolicy::ReferencesWrappedAllFunctionsSafe {
-            tokens.extend(quote! { unsafe_references_wrapped })
+            tokens.extend(quote! { unsafe_references_wrapped });
         }
     }
 }
@@ -1377,7 +1377,7 @@ impl ToTokens for IncludeCppConfig {
             for output in directive.output(self) {
                 tokens.extend(quote! {
                     #hexathorpe #id #output
-                })
+                });
             }
         }
         for (id, directive) in &directives.need_exclamation {
@@ -1385,7 +1385,7 @@ impl ToTokens for IncludeCppConfig {
             for output in directive.output(self) {
                 tokens.extend(quote! {
                     #id ! (#output)
-                })
+                });
             }
         }
     }
@@ -1832,7 +1832,7 @@ mod parse_tests {
         let us: UnsafePolicy = parse_quote! {
             unsafe
         };
-        assert_eq!(us, UnsafePolicy::AllFunctionsSafe)
+        assert_eq!(us, UnsafePolicy::AllFunctionsSafe);
     }
 
     #[test]
@@ -1840,13 +1840,13 @@ mod parse_tests {
         let us: UnsafePolicy = parse_quote! {
             unsafe_ffi
         };
-        assert_eq!(us, UnsafePolicy::AllFunctionsSafe)
+        assert_eq!(us, UnsafePolicy::AllFunctionsSafe);
     }
 
     #[test]
     fn test_safety_safe() {
         let us: UnsafePolicy = parse_quote! {};
-        assert_eq!(us, UnsafePolicy::AllFunctionsUnsafe)
+        assert_eq!(us, UnsafePolicy::AllFunctionsUnsafe);
     }
 
     /// The archive key crosses a process boundary - `autocxx-gen` writes it and
