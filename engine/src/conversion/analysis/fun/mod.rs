@@ -7735,7 +7735,8 @@ pub(crate) fn function_value_types<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
                 Some((
                     CppFunctionBody::FunctionValueCall
                         | CppFunctionBody::FunctionValueIsEmpty
-                        | CppFunctionBody::FunctionValueCopy,
+                        | CppFunctionBody::FunctionValueCopy
+                        | CppFunctionBody::FunctionValueFromPointer,
                     _
                 ))
             ) {
