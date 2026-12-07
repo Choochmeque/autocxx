@@ -1179,7 +1179,7 @@ impl<'a> CppCodeGenerator<'a> {
                         },
                 } => self.generate_subclass(
                     superclass,
-                    superclass_destructor_visibility,
+                    *superclass_destructor_visibility,
                     *superclass_destructor_virtual,
                     name,
                     constructors_by_subclass
@@ -3141,7 +3141,7 @@ impl<'a> CppCodeGenerator<'a> {
     fn generate_subclass(
         &mut self,
         superclass: &QualifiedName,
-        superclass_destructor_visibility: &Option<CppVisibility>,
+        superclass_destructor_visibility: Option<CppVisibility>,
         superclass_destructor_virtual: bool,
         subclass: &SubclassName,
         constructors: Vec<&CppFunction>,

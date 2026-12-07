@@ -61,17 +61,17 @@ pub(super) enum SpecialMemberFound {
 impl SpecialMemberFound {
     /// Whether nobody may call it: for a destructor, which every class has,
     /// one C++ deleted.
-    pub(super) const fn is_deleted(&self) -> bool {
+    pub(super) const fn is_deleted(self) -> bool {
         matches!(self, Self::NotPresent)
     }
 
     /// Returns whether code outside of subclasses can call this special member function.
-    pub const fn callable_any(&self) -> bool {
+    pub const fn callable_any(self) -> bool {
         matches!(self, Self::Explicit(CppVisibility::Public) | Self::Implicit)
     }
 
     /// Returns whether code in a subclass can call this special member function.
-    pub const fn callable_subclass(&self) -> bool {
+    pub const fn callable_subclass(self) -> bool {
         matches!(
             self,
             Self::Explicit(CppVisibility::Public | CppVisibility::Protected) | Self::Implicit
@@ -81,15 +81,15 @@ impl SpecialMemberFound {
     /// Returns whether this exists at all. Note that this will return true even if it's private,
     /// which is generally not very useful, but does come into play for some rules around which
     /// default special member functions are deleted vs don't exist.
-    pub const fn exists(&self) -> bool {
+    pub const fn exists(self) -> bool {
         matches!(self, Self::Explicit(_) | Self::Implicit)
     }
 
-    pub const fn exists_implicit(&self) -> bool {
+    pub const fn exists_implicit(self) -> bool {
         matches!(self, Self::Implicit)
     }
 
-    pub const fn exists_explicit(&self) -> bool {
+    pub const fn exists_explicit(self) -> bool {
         matches!(self, Self::Explicit(_))
     }
 }
