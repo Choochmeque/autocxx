@@ -37471,7 +37471,7 @@ fn test_double_destruction() {
         Err(TestError::CppBuild(_)) => {} // be sure this fails due to a static_assert
         // rather than some runtime problem
         _ => panic!("Test didn't fail as expected"),
-    };
+    }
 }
 
 #[test]

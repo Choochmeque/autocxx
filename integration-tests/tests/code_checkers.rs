@@ -89,7 +89,7 @@ impl CodeCheckerFns for StringFinder {
                 return Err(TestError::RsCodeExaminationFail(format!(
                     "Couldn't find string '{msg}'"
                 )));
-            };
+            }
         }
         Ok(())
     }
@@ -110,7 +110,7 @@ impl CodeCheckerFns for StringAbsenceFinder {
                 return Err(TestError::RsCodeExaminationFail(format!(
                     "Unexpectedly found string '{msg}'"
                 )));
-            };
+            }
         }
         Ok(())
     }
@@ -133,7 +133,7 @@ impl CodeCheckerFns for RustCodeFinder {
                 return Err(TestError::RsCodeExaminationFail(format!(
                     "Couldn't find tokens '{needle}'"
                 )));
-            };
+            }
         }
         Ok(())
     }
