@@ -716,6 +716,14 @@ mod tests {
                 true,
                 "(anonymous namespace)::(anonymous namespace)::A",
             ),
+            // Named namespaces which only look like bindgen's.
+            (
+                "library::_bindgen_mod_user::E",
+                false,
+                "library::_bindgen_mod_user::E",
+            ),
+            ("_bindgen_mod_id_::E", false, "_bindgen_mod_id_::E"),
+            ("_bindgen_mod_id_4x::E", false, "_bindgen_mod_id_4x::E"),
         ];
         for (name, anonymous, spelled) in cases {
             let name = QualifiedName::new_from_cpp_name(name);

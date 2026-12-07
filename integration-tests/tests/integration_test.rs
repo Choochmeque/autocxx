@@ -35724,6 +35724,29 @@ fn test_anonymous_namespace_types_in_template_arguments_are_refused() {
     );
 }
 
+/// A named namespace whose name looks like the one bindgen invents for an
+/// anonymous namespace is an ordinary namespace.
+#[test]
+fn test_namespace_named_like_a_bindgen_module_binds() {
+    let hdr = indoc! {"
+        namespace library {
+            namespace _bindgen_mod_user {
+                enum E { Value = 7 };
+            }
+        }
+        inline int read(library::_bindgen_mod_user::E e) { return static_cast<int>(e); }
+    "};
+    run_test(
+        "",
+        hdr,
+        quote! {
+            assert_eq!(ffi::read(ffi::library::_bindgen_mod_user::E::Value), c_int(7));
+        },
+        &["read"],
+        &[],
+    );
+}
+
 /// Asking for a function which names such a type, or for a POD holding one,
 /// fails with the reason rather than with C++ which does not compile. GCC's
 /// `-Wsubobject-linkage` is off for the two classes holding one, which are
