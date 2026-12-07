@@ -1547,7 +1547,7 @@ mod tests {
 
     /// No template drops a parameter, no directive names one and no alias
     /// is autocxx's own.
-    fn facts<'a>(names: ReportedCppName<'a>) -> TemplateFacts<'a> {
+    fn facts(names: ReportedCppName<'_>) -> TemplateFacts<'_> {
         TemplateFacts {
             names,
             drops_parameter: &|_| false,
