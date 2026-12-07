@@ -2403,3 +2403,53 @@ mod os_clang_args_tests {
         assert_eq!(args.last(), Some(&OsString::from("-DX")));
     }
 }
+
+#[cfg(test)]
+mod preprocess_tests {
+    use super::preprocess_with;
+    use std::path::Path;
+
+    #[test]
+    fn clang_which_cannot_be_run_is_named() {
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let err = preprocess_with(
+            "autocxx-test-no-such-clang",
+            Path::new("listing.h"),
+            &dir.path().join("out.h"),
+            &[],
+            &[],
+        )
+        .expect_err("the program does not exist");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        let message = err.to_string();
+        assert!(
+            message.contains("could not run autocxx-test-no-such-clang to preprocess listing.h"),
+            "{message}"
+        );
+        assert!(message.contains("CLANG_PATH"), "{message}");
+        assert!(!dir.path().join("out.h").exists());
+    }
+
+    #[test]
+    fn clang_which_fails_is_reported() {
+        // The test harness refuses the preprocessor's flags and exits with
+        // a failure, standing in for a clang which does the same.
+        let failing = std::env::current_exe().expect("the test executable has a path");
+        let failing = failing.to_str().expect("the test executable path is UTF-8");
+        let dir = tempfile::tempdir().expect("a temporary directory can be created");
+        let err = preprocess_with(
+            failing,
+            Path::new("listing.h"),
+            &dir.path().join("out.h"),
+            &[],
+            &[],
+        )
+        .expect_err("the program fails");
+        let message = err.to_string();
+        assert!(
+            message.contains("could not preprocess listing.h"),
+            "{message}"
+        );
+        assert!(!dir.path().join("out.h").exists());
+    }
+}
