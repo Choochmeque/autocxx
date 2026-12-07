@@ -291,7 +291,7 @@ fn main() -> miette::Result<()> {
         }
         // Kept alongside the parsed file so a name two inputs both claim can be
         // reported against the inputs which claimed it.
-        parsed_files.push((input.to_string(), parsed_file));
+        parsed_files.push((input.clone(), parsed_file));
     }
 
     for (_, parsed_file) in &mut parsed_files {

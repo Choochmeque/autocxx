@@ -318,14 +318,14 @@ fn handle_code_block(
         String::new(),
         "*C++ header:*".to_string(),
         "```cpp".to_string(),
-        hdr.to_string(),
+        hdr.clone(),
         "```".to_string(),
     ];
     if !cpp.is_empty() && !flags.contains("hidecpp") {
         output.push(String::new());
         output.push("*C++ implementation:*".to_string());
         output.push("```cpp".to_string());
-        output.push(cpp.to_string());
+        output.push(cpp.clone());
         output.push("```".to_string());
     }
     output.push(String::new());
