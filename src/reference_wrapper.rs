@@ -172,7 +172,7 @@ impl<T: ?Sized> Deref for CppLtRef<'_, T> {
     fn deref(&self) -> &Self::Target {
         // Safety: this type is transparent and contains a CppRef<T> as
         // its only non-zero field.
-        unsafe { std::mem::transmute(self) }
+        unsafe { &*std::ptr::from_ref(self).cast::<CppRef<T>>() }
     }
 }
 
@@ -265,7 +265,7 @@ impl<T: ?Sized> Deref for CppMutRef<T> {
     fn deref(&self) -> &Self::Target {
         // Safety: `CppMutRef<T>` and `CppRef<T>` have the same
         // layout.
-        unsafe { std::mem::transmute(self) }
+        unsafe { &*std::ptr::from_ref(self).cast::<CppRef<T>>() }
     }
 }
 
