@@ -508,7 +508,7 @@ const fn found_if_user_defined(explicit: Option<&ExplicitFound>) -> SpecialMembe
 /// Analyzes which constructors are present for each type.
 ///
 /// If a type has explicit constructors, bindgen will generate corresponding
-/// constructor functions, which we'll have already converted to make_unique methods.
+/// constructor functions, which we'll have already converted to `make_unique` methods.
 /// For types with implicit constructors, we enumerate them here.
 ///
 /// It is tempting to make this a separate analysis phase, to be run later than

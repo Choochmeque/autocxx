@@ -20,7 +20,7 @@ use crate::{
     types::{Namespace, QualifiedName},
 };
 
-/// Run some code which may generate a ConvertError.
+/// Run some code which may generate a `ConvertError`.
 /// If it does, try to note the problem in our output APIs
 /// such that users will see documentation of the error.
 pub fn report_any_error<F, T>(

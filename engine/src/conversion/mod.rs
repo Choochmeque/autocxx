@@ -166,7 +166,7 @@ impl<'a> BridgeConverter<'a> {
             .any(|name| self.config.is_smart_pointer_template(&name))
     }
 
-    /// Convert a TokenStream of bindgen-generated bindings to a form
+    /// Convert a `TokenStream` of bindgen-generated bindings to a form
     /// suitable for cxx.
     ///
     /// This is really the heart of autocxx. It parses the output of `bindgen`
@@ -629,7 +629,7 @@ fn find_names_duplicated_by_bindgen(apis: &ApiVec<NullPhase>) -> HashSet<Qualifi
 /// string comes from, so that no Rust identifier becomes a C++ name without
 /// something having said why it may. The sources are: a name bindgen reported
 /// ([`CppOriginalName::to_effective_name`], and [`Self::from_api_details`]
-/// where an API is asked for its name); a name in the cxx::bridge mod, which
+/// where an API is asked for its name); a name in the `cxx::bridge` mod, which
 /// cxx spells identically in the C++ it generates
 /// ([`Self::from_cxxbridge_name`]); a name autocxx built for C++ out of a
 /// [`QualifiedName`] ([`Self::from_fully_qualified_name_for_subclass`]); and
@@ -648,7 +648,7 @@ impl CppEffectiveName {
     /// anonymous or enclosed by an anonymous type, that being the one thing
     /// bindgen reports no name for; and every caller asks about a type or
     /// about a method, a method always having a name reported for it. So the
-    /// segment a caller would get - the identifier for a type, the cxx::bridge
+    /// segment a caller would get - the identifier for a type, the `cxx::bridge`
     /// name for a function - stays hypothetical. `conversion_tests` is where
     /// it does not: converting a hand-written bindgen mod records no callback
     /// results at all, so every item there falls back on its identifier, which
@@ -664,7 +664,7 @@ impl CppEffectiveName {
         &self.0
     }
 
-    /// The C++ name of a function declared in the cxx::bridge mod, which is
+    /// The C++ name of a function declared in the `cxx::bridge` mod, which is
     /// simply the name it has there: cxx spells a bridge entry the same way in
     /// the C++ it generates unless asked for a `#[cxx_name]`, and neither
     /// caller asks.

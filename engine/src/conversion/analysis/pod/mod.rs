@@ -104,7 +104,7 @@ pub struct PodAnalysis {
     /// abstract or not.
     pub(crate) castable_bases: HashSet<QualifiedName>,
     /// All field types. e.g. for std::unique_ptr<A>, this would include
-    /// both std::unique_ptr and A
+    /// both `std::unique_ptr` and A
     pub(crate) field_deps: HashSet<QualifiedName>,
     /// Types within fields where we need a definition, e.g. for
     /// std::unique_ptr<A> it would just be std::unique_ptr.

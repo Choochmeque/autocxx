@@ -176,7 +176,7 @@ pub enum FnKind {
 #[derive(Clone, Debug)]
 
 pub enum RustRenameStrategy {
-    /// cxx::bridge name matches user expectations
+    /// `cxx::bridge` name matches user expectations
     None,
     /// Even the #[rust_name] attribute would cause conflicts, and we need
     /// to use a 'use XYZ as ABC'
@@ -198,14 +198,14 @@ pub struct FnAnalysis {
     /// specialization by rvalue reference, which a subclass override would
     /// take by value.
     pub(crate) passes_specialization_by_rvalue_reference: Option<CanonicalTemplate>,
-    /// Each entry in the cxx::bridge needs to have a unique name, even if
+    /// Each entry in the `cxx::bridge` needs to have a unique name, even if
     /// (from the perspective of Rust and C++) things are in different
     /// namespaces/mods.
     pub(crate) cxxbridge_name: crate::minisyn::Ident,
     /// ... so record also the name under which we wish to expose it in Rust.
     pub(crate) rust_name: String,
     /// And also the name of the underlying C++ function if it differs
-    /// from the cxxbridge_name.
+    /// from the `cxxbridge_name`.
     pub(crate) cpp_call_name: Option<CppOriginalName>,
     pub(crate) rust_rename_strategy: RustRenameStrategy,
     pub(crate) params: Punctuated<FnArg, Comma>,
@@ -3830,12 +3830,12 @@ impl<'a> FnAnalyzer<'a> {
     /// Determine how to materialize a function.
     ///
     /// The main job here is to determine whether a function can simply be noted
-    /// in the [cxx::bridge] mod and passed directly to cxx, or if it needs a Rust-side
+    /// in the [`cxx::bridge`] mod and passed directly to cxx, or if it needs a Rust-side
     /// wrapper function, or if it needs a C++-side wrapper function, or both.
     /// We aim for the simplest case but, for example:
     /// * We'll need a C++ wrapper for static methods
     /// * We'll need a C++ wrapper for parameters which need to be wrapped and unwrapped
-    ///   to [cxx::UniquePtr]
+    ///   to [`cxx::UniquePtr`]
     /// * We'll need a Rust wrapper if we've got a C++ wrapper and it's a method.
     /// * We may need wrappers if names conflict.
     /// * etc.
@@ -7374,7 +7374,7 @@ impl<'a> FnAnalyzer<'a> {
     }
 
     /// If a type has explicit constructors, bindgen will generate corresponding
-    /// constructor functions, which we'll have already converted to make_unique methods.
+    /// constructor functions, which we'll have already converted to `make_unique` methods.
     /// C++ mandates the synthesis of certain implicit constructors, to which we
     /// need to create bindings too. We do that here.
     /// It is tempting to make this a separate analysis phase, to be run later than
@@ -8981,7 +8981,7 @@ impl Api<FnPhase> {
     }
 
     /// Whether this API requires generation of additional C++.
-    /// This seems an odd place for this function (as opposed to in the [codegen_cpp]
+    /// This seems an odd place for this function (as opposed to in the [`codegen_cpp`]
     /// module) but, as it happens, even our Rust codegen phase needs to know if
     /// more C++ is needed (so it can add #includes in the cxx mod).
     /// And we can't answer the question _prior_ to this function analysis phase.

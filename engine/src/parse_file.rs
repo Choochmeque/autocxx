@@ -26,7 +26,7 @@ use syn::Item;
 use thiserror::Error;
 
 /// Errors which may occur when parsing a Rust source file to discover
-/// and interpret include_cxx macros.
+/// and interpret `include_cxx` macros.
 #[derive(Error, Diagnostic, Debug)]
 pub enum ParseError {
     #[error("unable to open the source file containing your autocxx bindings. (This filename is usually specified within your build.rs file.): {0}")]
@@ -66,7 +66,7 @@ pub enum ParseError {
     Discovery(DiscoveryErr),
 }
 
-/// Parse a Rust file, and spot any include_cpp macros within it.
+/// Parse a Rust file, and spot any `include_cpp` macros within it.
 pub fn parse_file<P1: AsRef<Path>>(
     rs_file: P1,
     auto_allowlist: bool,
@@ -280,7 +280,7 @@ fn parse_file_contents(
 }
 
 /// A Rust file parsed by autocxx. May contain zero or more autocxx 'engines',
-/// i.e. the `IncludeCpp` class, corresponding to zero or more include_cpp
+/// i.e. the `IncludeCpp` class, corresponding to zero or more `include_cpp`
 /// macros within this file. Also contains `syn::Item` structures for all
 /// the rest of the Rust code, such that it can be reconstituted if necessary.
 pub struct ParsedFile(Vec<Segment>);
@@ -440,7 +440,7 @@ impl ParsedFile {
         Ok(())
     }
 
-    /// Determines the include dirs that were set for each include_cpp, so they can be
+    /// Determines the include dirs that were set for each `include_cpp`, so they can be
     /// used as input to a `cc::Build`.
     #[cfg(any(test, feature = "build"))]
     pub(crate) fn include_dirs(&self) -> impl Iterator<Item = &PathBuf> {
@@ -494,8 +494,8 @@ impl ParsedFile {
     }
 }
 
-/// Shenanigans required to share the same RebuildDependencyRecorder
-/// with all of the include_cpp instances in this one file.
+/// Shenanigans required to share the same `RebuildDependencyRecorder`
+/// with all of the `include_cpp` instances in this one file.
 #[derive(Debug, Clone)]
 struct CompositeDepRecorder(Rc<dyn RebuildDependencyRecorder>);
 

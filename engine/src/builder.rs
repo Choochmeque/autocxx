@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// Errors returned during creation of a [`cc::Build`] from an include_cxx
+/// Errors returned during creation of a [`cc::Build`] from an `include_cxx`
 /// macro.
 #[derive(Error, Diagnostic, Debug)]
 #[cfg_attr(feature = "nightly", doc(cfg(feature = "build")))]

@@ -254,7 +254,7 @@ pub enum WholeCppConversion {
     /// `direct_new` spells the wrapper's body `std::unique_ptr<T>(new
     /// T(call))` rather than `std::make_unique<T>(call)`, so that the call's
     /// result initializes the new object without a move (guaranteed from
-    /// C++17). Set for a std::map specialization only, whose move constructor
+    /// C++17). Set for a `std::map` specialization only, whose move constructor
     /// allocates on MSVC.
     FromValueToUniquePtr {
         direct_new: bool,
@@ -557,10 +557,10 @@ fn reference_return_as_pointer(ty: &Type) -> Result<BridgePointer, ConvertErrorF
 
 /// A policy for converting types. Conversion may occur on both the Rust and
 /// C++ side. The most complex example is a C++ function which takes
-/// std::string by value, which might do this:
+/// `std::string` by value, which might do this:
 /// * Client Rust code: `&str`
 /// * Rust wrapper function: converts `&str` to `UniquePtr<CxxString>`
-/// * cxx::bridge mod: refers to `UniquePtr<CxxString>`
+/// * `cxx::bridge` mod: refers to `UniquePtr<CxxString>`
 /// * C++ wrapper function converts `std::unique_ptr<std::string>` to just
 ///   `std::string`
 /// * Finally, the actual C++ API receives a `std::string` by value.
@@ -836,7 +836,7 @@ impl TypeConversionPolicy {
         )
     }
 
-    /// A std::map specialization returned by value: see
+    /// A `std::map` specialization returned by value: see
     /// [`WholeCppConversion::FromValueToUniquePtr`].
     pub(crate) fn new_map_to_unique_ptr(ty: Type) -> Self {
         Self::whole(

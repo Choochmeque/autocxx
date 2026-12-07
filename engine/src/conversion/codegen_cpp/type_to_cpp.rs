@@ -84,11 +84,11 @@ pub struct UnshadowingAlias {
     pub(crate) alias: String,
 }
 
-/// Map from QualifiedName to original C++ name. Original C++ name does not
-/// include the namespace, which is the namespace in the QualifiedName, spelled
+/// Map from `QualifiedName` to original C++ name. Original C++ name does not
+/// include the namespace, which is the namespace in the `QualifiedName`, spelled
 /// as C++ does by the [`NamespaceSpellings`] given.
 /// The "original C++ name" is mostly relevant in the case of nested types,
-/// where the typename might be A::B within a namespace C::D.
+/// where the typename might be `A::B` within a namespace `C::D`.
 pub struct CppNameMap {
     original_names: HashMap<QualifiedName, CppOriginalName>,
     /// Types whose plain C++ name is hidden by a variable or function, and the
@@ -208,9 +208,9 @@ impl CppNameMap {
             .map(|alias| alias.alias.as_str())
     }
 
-    /// Imagine a nested struct in namespace::outer::inner
-    /// This function converts from the bindgen name, namespace::outer_inner,
-    /// to namespace::outer::inner.
+    /// Imagine a nested struct in `namespace::outer::inner`
+    /// This function converts from the bindgen name, `namespace::outer_inner`,
+    /// to `namespace::outer::inner`.
     pub(crate) fn map(&self, qual_name: &QualifiedName) -> String {
         if let Some(alias) = self.unshadowing_aliases.get(qual_name) {
             return self

@@ -36,7 +36,7 @@ use super::{
 /// 1) We simplify some struct to be non-POD. In this case, we'll
 ///    discard all the fields within it. Those fields can be, and
 ///    in fact often _are_, stuff which we have trouble converting
-///    e.g. std::string or std::string::value_type or
+///    e.g. `std::string` or `std::string::value_type` or
 ///    my_derived_thing<std::basic_string::value_type> or some
 ///    other permutation. In such cases, we want to discard those
 ///    field types with prejudice.

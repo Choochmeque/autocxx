@@ -396,10 +396,10 @@ pub enum CxxGenericType {
     /// `cxx::SharedPtr` or `cxx::WeakPtr`, which take the same contents as a
     /// `UniquePtr` plus the numeric atoms, and no `CxxVector`.
     CppSharedPtr,
-    /// Some generic like cxx::Vector where the contents must be a
+    /// Some generic like `cxx::Vector` where the contents must be a
     /// complete type, and some types of int are allowed too.
     CppVector,
-    /// Some generic like rust::Box where forward declarations are OK
+    /// Some generic like `rust::Box` where forward declarations are OK
     Rust,
 }
 
@@ -424,10 +424,10 @@ impl TypeDatabase {
     /// Prelude of C++ for squirting into bindgen. This configures
     /// bindgen to output simpler types to replace some STL types
     /// that bindgen just can't cope with. Although we then replace
-    /// those types with cxx types (e.g. UniquePtr), this intermediate
+    /// those types with cxx types (e.g. `UniquePtr`), this intermediate
     /// step is still necessary because bindgen can't otherwise
     /// give us the templated types (e.g. when faced with the STL
-    /// unique_ptr, bindgen would normally give us std_unique_ptr
+    /// `unique_ptr`, bindgen would normally give us `std_unique_ptr`
     /// as opposed to std_unique_ptr<T>.)
     pub(crate) fn get_prelude(&self) -> String {
         itertools::join(
@@ -488,8 +488,8 @@ impl TypeDatabase {
         })
     }
 
-    /// Whether this TypePath should be treated as a value in C++
-    /// but a reference in Rust. This only applies to rust::Str
+    /// Whether this `TypePath` should be treated as a value in C++
+    /// but a reference in Rust. This only applies to `rust::Str`
     /// (C++ name) which is &str in Rust.
     pub(crate) fn should_dereference_in_cpp(&self, tn: &QualifiedName) -> bool {
         self.get(tn)
@@ -538,9 +538,9 @@ impl TypeDatabase {
     }
 
     /// Here we substitute any names which we know are Special from
-    /// our type database, e.g. std::unique_ptr -> UniquePtr.
+    /// our type database, e.g. `std::unique_ptr` -> `UniquePtr`.
     /// We strip off and ignore
-    /// any PathArguments within this TypePath - callers should
+    /// any `PathArguments` within this `TypePath` - callers should
     /// put them back again if needs be.
     pub(crate) fn consider_substitution(&self, tn: &QualifiedName) -> Option<TypePath> {
         self.get(tn).map(|td| td.to_type_path())

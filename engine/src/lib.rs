@@ -1,6 +1,6 @@
 //! The core of the `autocxx` engine, used by both the
 //! `autocxx_macro` and also code generators (e.g. `autocxx_build`).
-//! See [IncludeCppEngine] for general description of how this engine works.
+//! See [`IncludeCppEngine`] for general description of how this engine works.
 
 // Copyright 2020 Google LLC
 //
@@ -499,8 +499,8 @@ impl IncludeCppEngine {
         Ok(this)
     }
 
-    /// Used if we find that we're asked to auto-discover extern_rust_type and similar
-    /// but didn't have any include_cpp macro at all.
+    /// Used if we find that we're asked to auto-discover `extern_rust_type` and similar
+    /// but didn't have any `include_cpp` macro at all.
     pub fn new_for_autodiscover() -> Self {
         let config = IncludeCppConfig::default();
         let config_hash = config.get_hash();
@@ -1007,7 +1007,7 @@ impl IncludeCppEngine {
         Ok(())
     }
 
-    /// Return the include directories used for this include_cpp invocation.
+    /// Return the include directories used for this `include_cpp` invocation.
     #[cfg(any(test, feature = "build"))]
     fn include_dirs(&self) -> impl Iterator<Item = &PathBuf> {
         match &self.state {
@@ -1083,7 +1083,7 @@ impl IncludeCppEngine {
 /// C++ by cxx. We only use this when `AUTOCXX_PERPROCESS` is set to true,
 /// in an attempt to make the resulting preprocessed header more hermetic.
 /// We clearly should _not_ use this in any other circumstance; obviously
-/// we'd then want to add an API to cxx_gen such that we could retrieve
+/// we'd then want to add an API to `cxx_gen` such that we could retrieve
 /// that information from source.
 static ALL_KNOWN_SYSTEM_HEADERS: &[&str] = &[
     "memory",
@@ -1193,7 +1193,7 @@ pub fn make_clang_args<'a>(
 }
 
 /// Preprocess a file using the same options
-/// as is used by autocxx. Input: listing_path, output: preprocess_path.
+/// as is used by autocxx. Input: `listing_path`, output: `preprocess_path`.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,

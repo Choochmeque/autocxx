@@ -28,7 +28,7 @@ use syn::{
 /// 1) where the parameter is a Pin<&mut T>
 ///    and the return type is some kind of reference - because lifetime elision
 ///    is not smart enough to see inside a Pin.
-/// 2) as a workaround for https://github.com/dtolnay/cxx/issues/1024, where the
+/// 2) as a workaround for <https://github.com/dtolnay/cxx/issues/1024>, where the
 ///    input parameter is a non-POD type but the output reference is a POD or
 ///    built-in type
 /// 3) Any parameter is any form of reference, and we're returning an `impl New`

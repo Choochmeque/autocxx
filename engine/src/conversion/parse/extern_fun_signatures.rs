@@ -50,7 +50,7 @@ pub(super) fn assemble_extern_fun_deps(
     Ok(deps.into_iter().collect())
 }
 
-/// For all types within an extern_rust_function signature, add them to the deps
+/// For all types within an `extern_rust_function` signature, add them to the deps
 /// hash, or raise an appropriate error.
 fn add_type_to_deps(
     ty: &Type,

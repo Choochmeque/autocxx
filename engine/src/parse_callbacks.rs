@@ -29,7 +29,7 @@ use quote::quote;
 /// Newtype wrapper for a C++ "original name"; that is, an annotation
 /// derived from bindgen that this is the original name of the C++ item.
 ///
-/// Keeping this apart from the Rust and cxx::bridge names is only worth
+/// Keeping this apart from the Rust and `cxx::bridge` names is only worth
 /// anything if a Rust identifier cannot become a C++ name without something
 /// saying why it may, so each constructor here is named for where its string
 /// comes from.
@@ -202,7 +202,7 @@ impl CppOriginalName {
         Self(name.to_string())
     }
 
-    /// Determines whether we need to generate a cxxbridge::name attribute
+    /// Determines whether we need to generate a `cxxbridge::name` attribute
     pub(crate) fn does_not_match_cxxbridge_name(
         &self,
         cxxbridge_name: &crate::minisyn::Ident,

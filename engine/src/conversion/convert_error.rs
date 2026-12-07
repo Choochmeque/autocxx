@@ -976,7 +976,7 @@ mod tests {
     /// ```
     ///
     /// No test on a libstdc++ or libc++ host can produce that - there
-    /// std::function is erased before autocxx sees the name - so this assembles
+    /// `std::function` is erased before autocxx sees the name - so this assembles
     /// it by hand and checks the advice survives both wrappers, which is what
     /// `test_std_function_parameter_says_what_went_wrong` asserts.
     #[test]

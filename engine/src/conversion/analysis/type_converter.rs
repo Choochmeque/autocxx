@@ -313,7 +313,7 @@ impl Annotated<Box<Type>> {
 /// __, whereas cxx doesn't. If we could identify cases where
 /// a type will only ever be used in a bindgen context,
 /// we could be more liberal. At the moment though, all outputs
-/// from [TypeConverter] _might_ be used in the [cxx::bridge].
+/// from [`TypeConverter`] _might_ be used in the [`cxx::bridge`].
 pub enum TypeConversionContext {
     /// Behind a reference, a pointer, or an array element of whatever we were
     /// asked to convert. `within_struct_field` remembers whether that
@@ -400,7 +400,7 @@ impl TypeConversionContext {
 /// A type which can convert from a type encountered in `bindgen`
 /// output to the sort of type we should represeent to `cxx`.
 /// As a simple example, `std::string` should be replaced
-/// with [CxxString]. This also involves keeping track
+/// with [`CxxString`]. This also involves keeping track
 /// of typedefs, and any instantiated concrete types.
 ///
 /// To do this conversion correctly, this type relies on
@@ -2425,7 +2425,7 @@ impl<'a> TypeConverter<'a> {
     /// which converts the alias asks again: the typedef arm of
     /// `convert_type_path_which_is_not_a_reference` re-converts a pointer
     /// target against that position's own context. See
-    /// https://github.com/google/autocxx/issues/1278.
+    /// <https://github.com/google/autocxx/issues/1278>.
     ///
     /// Asked of the referent as converted, so that a pointer behind an alias -
     /// `typedef int* P; void f(P&&)` - is the pointer it names.
@@ -3803,7 +3803,7 @@ fn sibling_shared_ptr(typ: &TypePath) -> TypePath {
 /// Processing functions sometimes results in new types being materialized.
 /// These types haven't been through the analysis phases (chicken and egg
 /// problem) but fortunately, don't need to. We need to keep the type
-/// system happy by adding an [ApiAnalysis] but in practice, for the sorts
+/// system happy by adding an [`ApiAnalysis`] but in practice, for the sorts
 /// of things that get created, it's always blank.
 /// Put onto each holder the accessor surface a conversion worked out for it
 /// after it already existed.

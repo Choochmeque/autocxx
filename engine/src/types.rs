@@ -155,8 +155,8 @@ impl<'a> IntoIterator for &'a Namespace {
 /// 'bindgen::root' prefix; that means a type not in any C++
 /// namespace should have an empty namespace segment list.
 /// Some types have names that change as they flow through the
-/// autocxx pipeline. e.g. you start with std::string
-/// and end up with CxxString. This TypeName type can store
+/// autocxx pipeline. e.g. you start with `std::string`
+/// and end up with `CxxString`. This `TypeName` type can store
 /// either. It doesn't directly have functionality to convert
 /// from one to the other; `replace_type_path_without_arguments`
 /// does that.
@@ -164,7 +164,7 @@ impl<'a> IntoIterator for &'a Namespace {
 pub struct QualifiedName(Namespace, String);
 
 impl QualifiedName {
-    /// From a TypePath which starts with 'root'
+    /// From a `TypePath` which starts with 'root'
     pub(crate) fn from_type_path(typ: &TypePath) -> Self {
         let mut seg_iter = typ.path.segments.iter().peekable();
         let first_seg = seg_iter.next().unwrap().ident.clone();
@@ -196,7 +196,7 @@ impl QualifiedName {
         Self(ns.clone(), id.to_string())
     }
 
-    /// Create from user input, e.g. a name in an AllowPOD directive.
+    /// Create from user input, e.g. a name in an `AllowPOD` directive.
     pub(crate) fn new_from_cpp_name(id: &str) -> Self {
         let mut seg_iter = id.split("::").peekable();
         let mut ns = Namespace::new();
@@ -437,7 +437,7 @@ pub enum InvalidIdentError {
 /// cxx doesn't allow identifiers containing __. These are OK elsewhere
 /// in our output mod. It would be nice in future to think of a way we
 /// can enforce this using the Rust type system, e.g. a newtype
-/// wrapper for a CxxCompatibleIdent which is used in any context
+/// wrapper for a `CxxCompatibleIdent` which is used in any context
 /// where code will be output as part of the `#[cxx::bridge]` mod.
 pub fn validate_ident_ok_for_cxx(id: &str) -> Result<(), InvalidIdentError> {
     validate_str_ok_for_rust(id)?;

@@ -62,8 +62,8 @@ impl StructDetails {
 
 /// Type which is able to check whether it's safe to make a type
 /// fully representable by cxx. For instance if it is a struct containing
-/// a struct containing a std::string, the answer is no, because that
-/// std::string contains a self-referential pointer.
+/// a struct containing a `std::string`, the answer is no, because that
+/// `std::string` contains a self-referential pointer.
 /// It is possible that this is duplicative of the information stored
 /// elsewhere in the `Api` list and could possibly be removed or simplified.
 /// In general this is one of the oldest parts of autocxx and
@@ -119,7 +119,7 @@ impl ByValueChecker {
         }
     }
 
-    /// Scan APIs to work out which are by-value safe. Constructs a [ByValueChecker]
+    /// Scan APIs to work out which are by-value safe. Constructs a [`ByValueChecker`]
     /// that others can use to query the results.
     pub(crate) fn new_from_apis(
         apis: &ApiVec<TypedefPhase>,
@@ -573,7 +573,7 @@ impl ByValueChecker {
 
     /// Return whether a given type is POD (i.e. can be represented by value in Rust) or not.
     /// Unless we've got a definite record that it _is_, we return false.
-    /// Some types won't be in our `results` map. For example: (a) AutocxxConcrete types
+    /// Some types won't be in our `results` map. For example: (a) `AutocxxConcrete` types
     /// which we've synthesized; (b) types we couldn't parse but returned ignorable
     /// errors so that we could continue. Assume non-POD for all such cases.
     pub fn is_pod(&self, ty_id: &QualifiedName) -> bool {
@@ -1214,7 +1214,7 @@ mod tests {
     /// A member whose name merely starts with `_base_` - a `_base_ref`, say -
     /// on a class which does have bases. Only `_base` and `_base_<digits>` are
     /// bindgen's base-subobject fields, so this is a member and must be blamed
-    /// as one, has_bases notwithstanding.
+    /// as one, `has_bases` notwithstanding.
     #[test]
     fn test_blob_member_with_base_prefix_is_still_a_member() {
         let mut bvc = ByValueChecker::new();

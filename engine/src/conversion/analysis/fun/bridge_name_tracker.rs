@@ -10,7 +10,7 @@ use crate::conversion::generated_names;
 use crate::types::Namespace;
 use std::collections::HashMap;
 
-/// Type to generate unique names for entries in the [cxx::bridge]
+/// Type to generate unique names for entries in the [`cxx::bridge`]
 /// mod which is flat.
 ///
 /// # All about the names involved in autocxx
@@ -21,7 +21,7 @@ use std::collections::HashMap;
 /// 2. The name reported by bindgen. Not always the same, as
 ///    bindgen may generate a different name for different overloads.
 ///    See `overload_tracker` for the conversion here.
-/// 3. The name in the cxx::bridge mod. This is a flat namespace,
+/// 3. The name in the `cxx::bridge` mod. This is a flat namespace,
 ///    and it's the responsibility of this type to generate a
 ///    suitable name here.
 ///    If this is different from the C++ name in (1), we'll
@@ -39,10 +39,10 @@ use std::collections::HashMap;
 ///    method name is the intended name, but it calls the
 ///    cxxbridge name.
 /// 2. For simple functions, we use the #[rust_name] attribute.
-/// 3. Occasionally, there can be conflicts in the rust_name
+/// 3. Occasionally, there can be conflicts in the `rust_name`
 ///    namespace (if there are two identically named functions
 ///    in different C++ namespaces). That's detected by
-///    rust_name_tracker.rs. In such a case, we'll omit the
+///    `rust_name_tracker.rs`. In such a case, we'll omit the
 ///    #[rust_name] attribute and instead generate a 'use A = B;'
 ///    declaration in the mod which we generate for the output
 ///    namespace.
@@ -57,8 +57,8 @@ impl BridgeNameTracker {
     }
 
     /// Figure out the least confusing unique name for this function in the
-    /// cxx::bridge section, which has a flat namespace.
-    /// We mostly just qualify the name with the namespace_with_underscores.
+    /// `cxx::bridge` section, which has a flat namespace.
+    /// We mostly just qualify the name with the `namespace_with_underscores`.
     /// It doesn't really matter; we'll rebind these things to
     /// better Rust-side names so it's really just a matter of how it shows up
     /// in stack traces and for our own sanity as maintainers of autocxx.
@@ -66,7 +66,7 @@ impl BridgeNameTracker {
     /// namespace mods.
     /// There is a slight advantage in using the same name as either the
     /// Rust or C++ symbols as it reduces the amount of rebinding required
-    /// by means of cxx_name or rust_name attributes. In extreme cases it
+    /// by means of `cxx_name` or `rust_name` attributes. In extreme cases it
     /// may even allow us to remove whole impl blocks. So we may wish to try
     /// harder to find better names in future instead of always prepending
     /// the namespace.

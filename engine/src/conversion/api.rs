@@ -726,7 +726,7 @@ impl EnumRepr {
 pub enum MutableValue {
     /// `&mut V`: bool, a built-in integer, f32 or f64.
     Plain,
-    /// `Pin<&mut V>`: std::string or a class.
+    /// `Pin<&mut V>`: `std::string` or a class.
     Pinned,
 }
 
@@ -749,7 +749,7 @@ pub fn movable_statement(class: &str, assignment: bool) -> String {
 pub enum InsertedValue {
     /// By value: bool, a built-in integer, f32, f64 or an enum.
     ByValue,
-    /// std::string, as any `autocxx::StringParam`: a C++ string by reference,
+    /// `std::string`, as any `autocxx::StringParam`: a C++ string by reference,
     /// copied by C++, or a Rust string's bytes, which C++ constructs the value
     /// from.
     ByReference,
@@ -2321,7 +2321,7 @@ pub enum ConcreteProvenance {
 /// which it is composed, should be wrapped in `crate::minisyn` equivalents
 /// to avoid excessively verbose `Debug` logging.
 pub enum Api<T: AnalysisPhase> {
-    /// A forward declaration, which we mustn't store in a UniquePtr.
+    /// A forward declaration, which we mustn't store in a `UniquePtr`.
     ForwardDeclaration {
         name: ApiName,
         /// If we found a problem parsing this forward declaration, we'll
@@ -2329,8 +2329,8 @@ pub enum Api<T: AnalysisPhase> {
         /// converting it to an `IgnoredItem`. That's because the
         /// 'replace_hopeless_typedef_targets' analysis phase needs to spot
         /// cases where there was an error which was _also_ a forward declaration.
-        /// That phase will then discard such Api::ForwardDeclarations
-        /// and replace them with normal Api::IgnoredItems.
+        /// That phase will then discard such `Api::ForwardDeclarations`
+        /// and replace them with normal `Api::IgnoredItems`.
         err: Option<ConvertErrorWithContext>,
     },
     /// We found a typedef to something that we didn't fully understand.
@@ -2338,8 +2338,8 @@ pub enum Api<T: AnalysisPhase> {
     OpaqueTypedef {
         name: ApiName,
         /// Further store whether this was a typedef to a forward declaration.
-        /// If so we can't allow it to live in a UniquePtr, just like a regular
-        /// Api::ForwardDeclaration.
+        /// If so we can't allow it to live in a `UniquePtr`, just like a regular
+        /// `Api::ForwardDeclaration`.
         forward_declaration: bool,
         /// What was wrong with the thing this typedef named, where we know.
         /// Anything which goes on to use the typedef has to be refused, and
@@ -2573,7 +2573,7 @@ impl<T: AnalysisPhase> Api<T> {
     /// For types, it's important that this never changes, since
     /// functions or other types may refer to this.
     /// Yet for functions, this may not actually be the name
-    /// used in the [cxx::bridge] mod -  see
+    /// used in the [`cxx::bridge`] mod -  see
     /// [Api<FnAnalysis>::cxxbridge_name]
     pub(crate) const fn name(&self) -> &QualifiedName {
         &self.name_info().name
@@ -2591,7 +2591,7 @@ impl<T: AnalysisPhase> Api<T> {
         self.name_info().cpp_name()
     }
 
-    /// If this API turns out to have the same QualifiedName as another,
+    /// If this API turns out to have the same `QualifiedName` as another,
     /// whether it's OK to just discard it?
     ///
     /// A variable can clash with a type of the same name - C++ allows
