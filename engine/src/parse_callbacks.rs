@@ -814,17 +814,19 @@ impl ParseCallbackResults {
             })
     }
 
-    const fn get_root_mod(&self) -> DiscoveredItemId {
-        self.results
-            .root_mod
-            .expect("Root mod not yet reported by bindgen")
+    /// `None` where bindgen generated nothing at all: it reports the root
+    /// module only when it emits one.
+    const fn get_root_mod(&self) -> Option<DiscoveredItemId> {
+        self.results.root_mod
     }
 
     /// How C++ spells each namespace bindgen gave a module name of its own,
     /// which it does to one named after a Rust keyword.
     pub(crate) fn namespace_spellings(&self) -> NamespaceSpellings {
         let mut spellings = NamespaceSpellings::default();
-        let root = self.get_root_mod();
+        let Some(root) = self.get_root_mod() else {
+            return spellings;
+        };
         for id in &self.results.namespace_mods {
             let mut rust_path = Vec::new();
             let mut cpp_path = Vec::new();
@@ -861,7 +863,7 @@ impl ParseCallbackResults {
     }
 
     fn mod_id_by_namespace(&self, namespace: &Namespace) -> Option<DiscoveredItemId> {
-        self.mod_id_by_inner_namespace(self.get_root_mod(), namespace.iter())
+        self.mod_id_by_inner_namespace(self.get_root_mod()?, namespace.iter())
     }
 
     fn mod_id_by_inner_namespace<'a>(
