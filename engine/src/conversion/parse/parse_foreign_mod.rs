@@ -15,7 +15,7 @@ use crate::conversion::{
     convert_error::ConvertErrorWithContext,
     convert_error::ErrorContext,
     type_helpers::{
-        is_volatile_qualified, mentions_data_member_pointer, mentions_float128,
+        find_in_paths, is_volatile_qualified, mentions_data_member_pointer, mentions_float128,
         mentions_long_double, mentions_nullptr, ptr_is_mut, strip_const_markers,
         unwrap_function_pointer, unwrap_reference,
     },
@@ -271,6 +271,17 @@ fn analyze_static(
     // declaration, so a refusal here is what stops autocxx re-exporting it.
     if is_volatile_qualified(ty) {
         return Err(ConvertErrorFromCpp::VolatileVariable(ident.to_string()));
+    }
+    // A function pointer variable whose signature names a type in an
+    // anonymous namespace has internal linkage for that reason, which is the
+    // one worth saying.
+    if matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_function_pointer(typ).is_some())
+    {
+        if let Some(anonymous) = find_in_paths(ty, &mut |path| {
+            Some(QualifiedName::from_type_path(path)).filter(|qn| qn.is_in_anonymous_namespace())
+        }) {
+            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
+        }
     }
     if matches!(
         linkage,
