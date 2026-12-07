@@ -38,7 +38,7 @@ use crate::{
     conversion::{
         api::{AnalysisPhase, Api, NullPhase, Provenance},
         apivec::ApiVec,
-        convert_error::ConvertErrorFromCpp,
+        convert_error::{ConvertErrorFromCpp, ErrorContext},
         type_helpers::ptr_is_mut,
     },
     types::{strip_bindgen_original_suffix, Namespace, QualifiedName},
@@ -412,6 +412,8 @@ pub(crate) struct FunctionSignatures(
     /// Each field which is a pointer to data member, by namespace, class and
     /// field.
     Vec<(Namespace, String, String)>,
+    /// Each typedef of a pointer to data member, by namespace and name.
+    Vec<(Namespace, String)>,
 );
 
 impl FunctionSignatures {
@@ -516,6 +518,34 @@ impl FunctionSignatures {
             })
             .collect();
         (apis, named)
+    }
+
+    /// Each typedef of a pointer to data member refused, its declaration in
+    /// the bindgen mod being the object pointer bindgen writes for one.
+    pub(crate) fn refuse_data_member_pointer_typedefs(
+        &self,
+        apis: ApiVec<NullPhase>,
+    ) -> ApiVec<NullPhase> {
+        if self.2.is_empty() {
+            return apis;
+        }
+        apis.into_iter()
+            .map(|api| match api {
+                Api::Typedef { name, .. }
+                    if self.2.iter().any(|(ns, typedef)| {
+                        ns == name.name.get_namespace() && typedef == name.name.get_final_item()
+                    }) =>
+                {
+                    let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
+                    Api::IgnoredItem {
+                        name,
+                        err: ConvertErrorFromCpp::DataMemberPointer,
+                        ctx,
+                    }
+                }
+                other => other,
+            })
+            .collect()
     }
 
     /// Whether field `field` of the class bindgen calls `class` in `ns` is a
@@ -716,6 +746,7 @@ pub(crate) fn read_and_strip_function_signatures(
         functions: Vec::new(),
         aliases: HashMap::new(),
         data_member_fields: Vec::new(),
+        data_member_typedefs: HashMap::new(),
     };
     strip.visit_item_mod_mut(module);
     // Shaped once every alias is known: bindgen names an alias in a function
@@ -744,7 +775,32 @@ pub(crate) fn read_and_strip_function_signatures(
     for found in &strip.found {
         log::info!("Function signature: {found}");
     }
-    FunctionSignatures(strip.found, strip.data_member_fields)
+    let found_after_strip = std::mem::take(&mut strip.found);
+    // A field naming a typedef of a pointer to data member names what the
+    // typedef is, which is refused as a binding of its own.
+    let mut typedef_fields = Vec::new();
+    UnaliasDataMemberFields {
+        typedefs: &strip.data_member_typedefs,
+        mods: Vec::new(),
+        fields: &mut typedef_fields,
+    }
+    .visit_item_mod_mut(module);
+    let mut data_member_fields = strip.data_member_fields;
+    data_member_fields.extend(typedef_fields);
+    let data_member_typedefs = strip
+        .data_member_typedefs
+        .into_keys()
+        .filter_map(|path| {
+            let mut segments: Vec<String> = path.split("::").map(str::to_string).collect();
+            let name = segments.pop()?;
+            let ns = segments
+                .into_iter()
+                .skip(1)
+                .fold(Namespace::new(), |ns, segment| ns.push(segment));
+            Some((ns, name))
+        })
+        .collect();
+    FunctionSignatures(found_after_strip, data_member_fields, data_member_typedefs)
 }
 
 /// The parts of a marker: the type it stands for, the template and
@@ -1226,9 +1282,32 @@ struct Strip {
     /// Each field which is a pointer to data member, by namespace, class and
     /// field.
     data_member_fields: Vec<(Namespace, String, String)>,
+    /// Each typedef of a pointer to data member, by its path from `root`,
+    /// and what bindgen declared it as.
+    data_member_typedefs: HashMap<String, Type>,
 }
 
 impl Strip {
+    /// Notes `field` of `class` as a pointer to data member, which Rust must
+    /// not read as the type bindgen wrote for it.
+    fn note_data_member_field(&mut self, class: &str, field: &mut syn::Field) {
+        field.attrs.push(parse_quote! {
+            #[doc = "A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret."]
+        });
+        if let Some(ident) = &field.ident {
+            self.data_member_fields
+                .push((self.ns(), class.to_string(), ident.to_string()));
+        }
+    }
+
+    /// Puts back, in `ty`, which is storage, what bindgen wrote for each
+    /// pointer to data member, saying whether there was one.
+    fn visit_storage(&mut self, ty: &mut Type) -> bool {
+        let mut storage = DataMembersInStorage(false);
+        storage.visit_type_mut(ty);
+        storage.0
+    }
+
     /// The namespace of the modules entered: those inside `root`.
     fn ns(&self) -> Namespace {
         let mut ns = Namespace::new();
@@ -1245,11 +1324,12 @@ impl Strip {
     }
 }
 
-/// The marker bindgen puts on a pointer to data member, with the blob of its
-/// size and the type as written.
+/// The marker bindgen puts on a pointer to data member, with what it emits
+/// without the marker and the type as written.
 const DATA_MEMBER_POINTER_MARKER: &str = "__bindgen_marker_DataMemberPointer";
 
-/// The blob a pointer to data member's marker carries, if `ty` is one.
+/// What bindgen emits for a pointer to data member without its marker, if
+/// `ty` is one.
 fn data_member_pointer_blob(ty: &Type) -> Option<&Type> {
     if path_ident(ty).as_deref() != Some(DATA_MEMBER_POINTER_MARKER) {
         return None;
@@ -1257,13 +1337,115 @@ fn data_member_pointer_blob(ty: &Type) -> Option<&Type> {
     generic_argument(ty, DATA_MEMBER_POINTER_MARKER)
 }
 
+/// Replaces, in each field, a path naming a typedef of a pointer to data
+/// member with what bindgen declared the typedef as, through any chain of
+/// them, noting the field.
+struct UnaliasDataMemberFields<'a> {
+    typedefs: &'a HashMap<String, Type>,
+    mods: Vec<String>,
+    fields: &'a mut Vec<(Namespace, String, String)>,
+}
+
+impl UnaliasDataMemberFields<'_> {
+    fn unalias(&self, ty: &mut Type) -> bool {
+        struct Unalias<'b>(&'b HashMap<String, Type>, bool);
+        impl VisitMut for Unalias<'_> {
+            fn visit_type_mut(&mut self, ty: &mut Type) {
+                for _ in 0..64 {
+                    let Type::Path(typ) = &*ty else { break };
+                    let key = typ
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .join("::");
+                    match self.0.get(&key) {
+                        Some(target) => {
+                            *ty = target.clone();
+                            self.1 = true;
+                        }
+                        None => break,
+                    }
+                }
+                visit_mut::visit_type_mut(self, ty);
+            }
+        }
+        let mut unalias = Unalias(self.typedefs, false);
+        unalias.visit_type_mut(ty);
+        unalias.1
+    }
+
+    fn ns(&self) -> Namespace {
+        self.mods
+            .iter()
+            .skip_while(|m| *m != "root")
+            .skip(1)
+            .fold(Namespace::new(), |ns, m| ns.push(m.clone()))
+    }
+
+    fn note(&mut self, class: &syn::Ident, field: &mut syn::Field) {
+        field.attrs.push(parse_quote! {
+            #[doc = "A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret."]
+        });
+        if let Some(ident) = &field.ident {
+            let ns = self.ns();
+            self.fields.push((ns, class.to_string(), ident.to_string()));
+        }
+    }
+}
+
+impl VisitMut for UnaliasDataMemberFields<'_> {
+    fn visit_item_mod_mut(&mut self, m: &mut ItemMod) {
+        self.mods.push(m.ident.to_string());
+        visit_mut::visit_item_mod_mut(self, m);
+        self.mods.pop();
+    }
+
+    fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
+        if self.typedefs.is_empty() {
+            return;
+        }
+        for field in s.fields.iter_mut() {
+            if self.unalias(&mut field.ty) {
+                self.note(&s.ident, field);
+            }
+        }
+    }
+
+    fn visit_item_union_mut(&mut self, u: &mut syn::ItemUnion) {
+        if self.typedefs.is_empty() {
+            return;
+        }
+        for field in u.fields.named.iter_mut() {
+            if self.unalias(&mut field.ty) {
+                self.note(&u.ident, field);
+            }
+        }
+    }
+}
+
+/// Storage - a field, or a typedef - keeps exactly what bindgen wrote for a
+/// pointer to data member, so that every struct is laid out as it was.
+struct DataMembersInStorage(bool);
+
+impl VisitMut for DataMembersInStorage {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Some(inner) = data_member_pointer_blob(ty) {
+            self.0 = true;
+            *ty = inner.clone();
+        }
+        visit_mut::visit_type_mut(self, ty);
+    }
+}
+
 impl VisitMut for Strip {
     fn visit_type_mut(&mut self, ty: &mut Type) {
-        // Kept, as the newtype the refusals look for, without the spelling
-        // only the marker's reader wanted.
-        if let Some(blob) = data_member_pointer_blob(ty) {
-            let blob = blob.clone();
-            *ty = parse_quote! { __bindgen_marker_DataMemberPointer<#blob> };
+        // Outside storage the marker stays, as the newtype the refusals look
+        // for, without the spelling only the marker's reader wanted.
+        if let Some(inner) = data_member_pointer_blob(ty) {
+            let mut inner = inner.clone();
+            self.visit_type_mut(&mut inner);
+            *ty = parse_quote! { __bindgen_marker_DataMemberPointer<#inner> };
             return;
         }
         if let Some(parts) = marker_parts(ty) {
@@ -1333,6 +1515,16 @@ impl VisitMut for Strip {
     }
 
     fn visit_item_type_mut(&mut self, t: &mut syn::ItemType) {
+        if self.visit_storage(&mut t.ty) {
+            let path = self
+                .mods
+                .iter()
+                .skip_while(|m| *m != "root")
+                .cloned()
+                .chain(std::iter::once(t.ident.to_string()))
+                .join("::");
+            self.data_member_typedefs.insert(path, (*t.ty).clone());
+        }
         let position = if passing_of(&t.ty) == Passing::Value {
             SignaturePosition::Typedef {
                 name: t.ident.to_string(),
@@ -1390,19 +1582,8 @@ impl VisitMut for Strip {
     fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
         let class = s.ident.to_string();
         for field in s.fields.iter_mut() {
-            // A field keeps the space it takes and nothing else.
-            if let Some(blob) = data_member_pointer_blob(
-                generic_argument(&field.ty, "__bindgen_marker_Const").unwrap_or(&field.ty),
-            ) {
-                field.ty = blob.clone();
-                field.attrs.push(parse_quote! {
-                    #[doc = "A C++ pointer to data member, an offset into an object, which autocxx does not bind. It keeps its place in the struct as bytes Rust does not interpret."]
-                });
-                if let Some(ident) = &field.ident {
-                    self.data_member_fields
-                        .push((self.ns(), class.clone(), ident.to_string()));
-                }
-                continue;
+            if self.visit_storage(&mut field.ty) {
+                self.note_data_member_field(&class, field);
             }
             let position = match &field.ident {
                 Some(ident) if passing_of(&field.ty) == Passing::Value => {
@@ -1417,13 +1598,26 @@ impl VisitMut for Strip {
         }
     }
 
+    fn visit_item_union_mut(&mut self, u: &mut syn::ItemUnion) {
+        let class = u.ident.to_string();
+        for field in u.fields.named.iter_mut() {
+            if self.visit_storage(&mut field.ty) {
+                self.note_data_member_field(&class, field);
+            }
+            self.with_position(SignaturePosition::Other, |st| {
+                st.visit_type_mut(&mut field.ty)
+            });
+        }
+    }
+
     // Any other item puts what it holds at some other position.
     fn visit_item_mut(&mut self, item: &mut syn::Item) {
         match item {
             syn::Item::Mod(_)
             | syn::Item::ForeignMod(_)
             | syn::Item::Type(_)
-            | syn::Item::Struct(_) => visit_mut::visit_item_mut(self, item),
+            | syn::Item::Struct(_)
+            | syn::Item::Union(_) => visit_mut::visit_item_mut(self, item),
             _ => self.with_position(SignaturePosition::Other, |s| {
                 visit_mut::visit_item_mut(s, item)
             }),
