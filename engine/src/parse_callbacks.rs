@@ -1719,7 +1719,7 @@ mod tests {
         RefQualifier, SpecializedArgument, StandardFunctor, StandardFunctorSpecializationInfo,
         UnindexedParseCallbackResults, VariableLinkage,
     };
-    use crate::types::QualifiedName;
+    use crate::types::{Namespace, QualifiedName};
     use std::{cell::RefCell, rc::Rc};
 
     /// Only an operator whose two parameters are both the enum replaces its
@@ -2184,5 +2184,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// bindgen reports the root module only when it emits it, which it does
+    /// not for a header it generated nothing from. Such results name nothing.
+    #[test]
+    fn results_without_a_root_module_name_nothing() {
+        let results = UnindexedParseCallbackResults::default().index(true);
+        let ns = Namespace::new().push("a".into());
+        assert_eq!(results.namespace_spellings().cpp_path(&ns), "a");
+        assert!(results
+            .get_original_name(&QualifiedName::new_from_cpp_name("a::B"))
+            .is_none());
     }
 }
