@@ -79,8 +79,9 @@ namespace is at the top level, inside a named namespace or inside another
 anonymous one, nor a type in a named namespace inside an anonymous one. Nor
 does it bind anything which names such a type: a function, a method or a data
 member's accessor which takes or returns one by value, by reference or through
-a pointer. A template argument naming one counts too, as
-in `std::vector<A>`, `std::unique_ptr<A>` or `std::function<int(const A&)>`.
+a pointer. A template argument naming one counts too, at any depth, in the
+standard library's templates such as `std::vector<A>`, `std::map<int, A>` or
+`std::function<int(const A&)>` and in the header's own such as `Wrap<A*>`.
 
 Each of those appears in the bindings as an item whose documentation names
 the type that stopped it. The rest of the header binds as usual, so a class
@@ -90,7 +91,7 @@ does a `generate_pod!` for a struct holding such a type. A `generate!` naming
 the type itself reports that nothing was generated.
 
 A typedef in an anonymous namespace to a type autocxx binds works like any
-other typedef. Functions and variables in an anonymous namespace are not bound
+other typedef, a template argument included. Functions and variables in an anonymous namespace are not bound
 either, because each file including the header gets its own copy of them.
 
 To use such a type from Rust, move it into a named namespace. Where the header
