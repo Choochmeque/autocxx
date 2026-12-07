@@ -1263,28 +1263,67 @@ fn os_clang_args<'a>(
 ///
 /// # Errors
 ///
-/// Returns the I/O error from creating or writing `preprocess_path`.
-///
-/// # Panics
-///
-/// Panics if clang cannot be run or if it fails to preprocess the file.
+/// Returns an I/O error when clang cannot be run, when it fails to preprocess
+/// the file or when `preprocess_path` cannot be created or written.
 pub fn preprocess(
     listing_path: &Path,
     preprocess_path: &Path,
     incs: &[PathBuf],
     extra_clang_args: &[&str],
 ) -> Result<(), std::io::Error> {
-    let mut cmd = Command::new(get_clang_path());
+    preprocess_with(
+        &get_clang_path(),
+        listing_path,
+        preprocess_path,
+        incs,
+        extra_clang_args,
+    )
+}
+
+/// [`preprocess`] with the clang named `clang`.
+fn preprocess_with(
+    clang: &str,
+    listing_path: &Path,
+    preprocess_path: &Path,
+    incs: &[PathBuf],
+    extra_clang_args: &[&str],
+) -> Result<(), std::io::Error> {
+    let preprocessed = run_preprocessor(clang, listing_path, incs, extra_clang_args)?;
+    let mut file = File::create(preprocess_path)?;
+    file.write_all(&preprocessed)?;
+    Ok(())
+}
+
+/// What the clang named `clang` preprocesses `listing_path` to.
+fn run_preprocessor(
+    clang: &str,
+    listing_path: &Path,
+    incs: &[PathBuf],
+    extra_clang_args: &[&str],
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut cmd = Command::new(clang);
     cmd.arg("-E");
     cmd.arg("-C");
     cmd.args(os_clang_args(incs, extra_clang_args));
     cmd.arg(listing_path);
     cmd.stderr(Stdio::inherit());
-    let result = cmd.output().expect("failed to execute clang++");
-    assert!(result.status.success(), "failed to preprocess");
-    let mut file = File::create(preprocess_path)?;
-    file.write_all(&result.stdout)?;
-    Ok(())
+    let result = cmd.output().map_err(|err| {
+        std::io::Error::new(
+            err.kind(),
+            format!(
+                "could not run {clang} to preprocess {}: {err}. Set CLANG_PATH to the clang to use.",
+                listing_path.display()
+            ),
+        )
+    })?;
+    if !result.status.success() {
+        return Err(std::io::Error::other(format!(
+            "{clang} could not preprocess {} ({}); its diagnostics are above.",
+            listing_path.display(),
+            result.status
+        )));
+    }
+    Ok(result.stdout)
 }
 
 /// Get the path to clang which is effective for any preprocessing
