@@ -48,6 +48,15 @@ borrow_from_self="\", \"self\")"
 borrow_from_this="\", \"this\")"
 borrow_from_position="\", \"#0\")"
 
+# The directive taking a string literal and then keyword arguments, plus
+# each keyword and each scope `CallbackScope` accepts.
+callback="callback!(\""
+callback_scope="\", scope = "
+callback_scope_call="scope = call"
+callback_callback=", callback = \""
+callback_context=", context = \""
+callback_context_arg=", context_arg = 0"
+
 # The directive taking an identifier, a comma, and then one or more string
 # literals, plus every style `EnumStyle::parse` accepts.
 enum_style="enum_style!("

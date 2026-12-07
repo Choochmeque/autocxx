@@ -19,6 +19,7 @@ use quote::{quote, ToTokens};
 use syn::parse::ParseStream;
 
 use crate::borrow_source::{BorrowSource, BorrowSourceError};
+use crate::callback_request::CallbackRequest;
 use crate::config::AllowlistErr;
 use crate::exception_request::ExceptionRequest;
 
@@ -60,6 +61,10 @@ pub const EXCEPTION: &str = "exception";
 /// The name of the `iterable!` directive. Also read by the engine, which
 /// names the directive in what it reports about one.
 pub const ITERABLE: &str = "iterable";
+
+/// The name of the `callback!` directive. Also read by the engine, which
+/// names the directive in what it reports about one.
+pub const CALLBACK: &str = "callback";
 
 static DIRECTIVES: OnceCell<DirectivesMap> = OnceCell::new();
 
@@ -164,6 +169,7 @@ pub(crate) fn get_directives() -> &'static DirectivesMap {
             RETURNS_BORROW_FROM.into(),
             Box::new(ReturnsBorrowFromDirective),
         );
+        need_exclamation.insert(CALLBACK.into(), Box::new(CallbackDirective));
         need_exclamation.insert("name".into(), Box::new(ModName));
         need_exclamation.insert("concrete".into(), Box::new(Concrete));
         need_exclamation.insert("rust_type".into(), Box::new(RustType { output: false }));
@@ -1010,6 +1016,49 @@ impl Directive for ReturnsBorrowFromDirective {
     }
 }
 
+/// `callback!("ns::subscribe", scope = call)` - pair a function pointer
+/// parameter with the `void*` C++ hands back to it, so that Rust passes one
+/// closure for the two. See the `callback!` documentation in the `autocxx`
+/// crate.
+struct CallbackDirective;
+
+impl Directive for CallbackDirective {
+    fn parse(
+        &self,
+        args: ParseStream,
+        config: &mut IncludeCppConfig,
+        ident_span: &Span,
+    ) -> ParseResult<()> {
+        let function: syn::LitStr = args.parse()?;
+        let request = CallbackRequest::parse(args, *ident_span)?;
+        config
+            .callbacks
+            .push(function.value(), request)
+            .map_err(|_| {
+                syn::Error::new(
+                    function.span(),
+                    format!(
+                        "callback!({:?}) is written twice, saying different things",
+                        function.value()
+                    ),
+                )
+            })
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    fn output<'a>(
+        &self,
+        config: &'a IncludeCppConfig,
+    ) -> Box<dyn Iterator<Item = TokenStream> + 'a> {
+        Box::new(config.callbacks.iter().map(|(function, request)| {
+            let rest = request.to_tokens();
+            quote! {
+                #function #rest
+            }
+        }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{check_extern_cpp_type_name, get_directives, EnumStyle};
@@ -1057,6 +1106,17 @@ mod tests {
                 entries.contains(style.as_str()),
                 "parse_include_cpp.dict is missing the {} enum style",
                 style.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn fuzz_dictionary_lists_every_callback_scope() {
+        let entries = dict_entries();
+        for scope in crate::CallbackScope::all() {
+            assert!(
+                entries.contains(&format!("scope = {scope}")),
+                "parse_include_cpp.dict is missing the {scope} callback scope"
             );
         }
     }
