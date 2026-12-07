@@ -370,6 +370,12 @@ pub(crate) struct SubclassAnalysis {
     /// A virtual method of the superclass whose `_super` helper C++ cannot
     /// resolve, if there is one; the directive is refused.
     pub(crate) ambiguous_super_call: Option<AmbiguousSuperCall>,
+    /// Each pure virtual method of any class which no override can be
+    /// generated for, with the class declaring it: why a pure virtual the
+    /// superclass inherits unimplemented cannot be overridden either. See
+    /// [`crate::conversion::analysis::abstract_types::mark_types_abstract`].
+    pub(crate) inherited_unoverridable_pure_virtuals:
+        Vec<(QualifiedName, UnoverridablePureVirtual)>,
 }
 
 /// A generated override of a pure virtual method.
@@ -537,8 +543,11 @@ struct ConvertedSignature {
     /// `std::function<R(Args...)>`, where C++ can spell every type.
     cpp: Option<String>,
     deps: HashSet<QualifiedName>,
-    /// The same for every spelling of one signature.
+    /// The same for every spelling of one signature in Rust.
     key: String,
+    /// The same for every spelling of one signature in C++: `int(int)` and
+    /// `int32_t(int32_t)` where `int32_t` is `int`, which Rust spells apart.
+    identity: String,
 }
 
 /// What `call` on a function value type takes and returns, as bindgen wrote
@@ -579,6 +588,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// subclassed or not, and handed to each `subclass!` of one by
     /// [`Self::add_subclass_constructors`].
     unoverridable_pure_virtuals: HashMap<QualifiedName, UnoverridablePureVirtual>,
+    /// Every pure virtual method no override can be generated for, with the
+    /// class declaring it, for subclasses of classes inheriting one.
+    all_unoverridable_pure_virtuals: Vec<(QualifiedName, UnoverridablePureVirtual)>,
     /// By superclass, a virtual method whose `_super` helper C++ cannot
     /// resolve.
     ambiguous_super_calls: HashMap<QualifiedName, AmbiguousSuperCall>,
@@ -596,8 +608,11 @@ pub(crate) struct FnAnalyzer<'a> {
     /// returns. See [`Self::function_value_type`].
     function_value_types: HashMap<QualifiedName, FunctionValueSignature>,
     /// The type a `concrete!` directive names for a `std::function`
-    /// signature, by the signature's converted types.
+    /// signature, by [`ConvertedSignature::identity`].
     function_type_directives: HashMap<String, QualifiedName>,
+    /// Each function value type made so far, by
+    /// [`ConvertedSignature::identity`].
+    function_types_by_identity: HashMap<String, QualifiedName>,
     /// For each subclass, the overrides it was given of pure virtual methods.
     pure_virtual_overrides: HashMap<QualifiedName, Vec<PureVirtualOverride>>,
     /// For each class named as the source of a `using Base::foo;`, the classes
@@ -779,12 +794,14 @@ impl<'a> FnAnalyzer<'a> {
             existing_superclass_trait_api_names: HashSet::new(),
             cpp_names_taken_on_peer_classes: Self::build_virtual_method_cpp_names(&apis),
             unoverridable_pure_virtuals: HashMap::new(),
+            all_unoverridable_pure_virtuals: Vec::new(),
             ambiguous_super_calls: HashMap::new(),
             specialization_by_value: None,
             specialization_by_rvalue_reference: None,
             super_helpers: HashMap::new(),
             closure_holders: HashMap::new(),
             function_value_types: HashMap::new(),
+            function_types_by_identity: HashMap::new(),
             function_type_directives: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
             types_in_anonymous_namespace: Self::build_types_in_anonymous_namespace(&apis),
@@ -894,11 +911,14 @@ impl<'a> FnAnalyzer<'a> {
             ) else {
                 continue;
             };
-            if self.function_type_directives.contains_key(&converted.key) {
+            if self
+                .function_type_directives
+                .contains_key(&converted.identity)
+            {
                 continue;
             }
             self.function_type_directives
-                .insert(converted.key, name.clone());
+                .insert(converted.identity, name.clone());
             // Members whether or not anything else names the type.
             self.function_value_types
                 .entry(name)
@@ -1823,6 +1843,9 @@ impl<'a> FnAnalyzer<'a> {
                             .cloned(),
                         ambiguous_super_call: self.ambiguous_super_calls.get(&superclass).cloned(),
                         pure_virtual_overrides,
+                        inherited_unoverridable_pure_virtuals: self
+                            .all_unoverridable_pure_virtuals
+                            .clone(),
                     },
                     superclass,
                 })))
@@ -1895,12 +1918,15 @@ impl<'a> FnAnalyzer<'a> {
             Some(err),
         ) = (&analysis.kind, &override_refusal)
         {
+            let unoverridable = UnoverridablePureVirtual {
+                method: name.cpp_name().to_string_for_cpp_generation().to_string(),
+                err: err.clone(),
+            };
+            self.all_unoverridable_pure_virtuals
+                .push((sup.clone(), unoverridable.clone()));
             self.unoverridable_pure_virtuals
                 .entry(sup.clone())
-                .or_insert_with(|| UnoverridablePureVirtual {
-                    method: name.cpp_name().to_string_for_cpp_generation().to_string(),
-                    err: err.clone(),
-                });
+                .or_insert(unoverridable);
         }
         let subclass_source = match &analysis.kind {
             FnKind::Method {
@@ -5813,6 +5839,7 @@ impl<'a> FnAnalyzer<'a> {
             cpp,
             deps,
             key,
+            identity: _,
         } = self.convert_signature(
             &function_type.signature,
             ns,
@@ -6199,6 +6226,7 @@ impl<'a> FnAnalyzer<'a> {
             }
         };
         let key = quote! { (#(#converted_params),*) -> #converted_ret }.to_string();
+        let identity = signature.identity().unwrap_or_else(|| key.clone());
         let cpp = spellings
             .into_iter()
             .collect::<Option<Vec<_>>>()
@@ -6216,6 +6244,7 @@ impl<'a> FnAnalyzer<'a> {
             cpp,
             deps,
             key,
+            identity,
         })
     }
 
@@ -6229,17 +6258,25 @@ impl<'a> FnAnalyzer<'a> {
     ) -> Result<QualifiedName, ConvertErrorFromCpp> {
         let refuse = ConvertErrorFromCpp::UnsupportedFunctionValueSignature;
         let converted = self.convert_signature(signature, ns, refuse)?;
+        if let Some(name) = self.function_types_by_identity.get(&converted.identity) {
+            return Ok(name.clone());
+        }
         let SignatureShape::Supported { params, ret } = &signature.shape else {
             unreachable!("an unsupported signature is refused above")
         };
         let cpp = converted
             .cpp
             .ok_or_else(|| refuse("autocxx cannot spell one of its types in C++".to_string()))?;
-        let directive = self.function_type_directives.get(&converted.key).cloned();
+        let directive = self
+            .function_type_directives
+            .get(&converted.identity)
+            .cloned();
         let (name, api) = self.type_converter.function_type(cpp, directive.as_ref());
         if let Some(api) = api {
             self.extra_apis.push(api);
         }
+        self.function_types_by_identity
+            .insert(converted.identity, name.clone());
         self.function_value_types
             .entry(name.clone())
             .or_insert_with(|| FunctionValueSignature {
@@ -8005,6 +8042,16 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
         Some(ConvertErrorFromCpp::OverrideOfConversionOperator)
     } else if fun.is_call_operator {
         Some(ConvertErrorFromCpp::OverrideOfCallOperator)
+    } else if fun
+        .function_type_params
+        .iter()
+        .flatten()
+        .chain(&fun.function_type_return)
+        .any(|function_type| function_type.signature.is_closure_target())
+    {
+        // An override would receive or return the function value itself,
+        // which crosses only into and out of calls Rust makes.
+        Some(ConvertErrorFromCpp::OverrideWithFunctionType)
     } else {
         None
     }
