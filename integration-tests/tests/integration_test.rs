@@ -298,7 +298,7 @@ fn test_float128_field_makes_a_type_non_pod() {
                 "impl UniquePtr < HasF128 >",
                 "`__float128`",
             ]
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .to_vec(),
         )])),
         None,
@@ -1890,7 +1890,7 @@ fn test_field_accessor_refuses_member_of_non_allowlisted_type() {
         None,
         Some(make_string_finder(
             ["Outer::inner", "not on the allowlist"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -1932,7 +1932,7 @@ fn test_field_accessor_refuses_arrays_and_references() {
                 "Bob::aliased_ref",
                 "a reference",
             ]
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .to_vec(),
         )),
         None,
@@ -11947,7 +11947,10 @@ fn test_map_iter_withheld_is_a_stub() {
             }
         }
         checks.push(make_string_finder(
-            MAP_ITER_OF_WITHHELD.iter().map(|f| f.to_string()).collect(),
+            MAP_ITER_OF_WITHHELD
+                .iter()
+                .map(std::string::ToString::to_string)
+                .collect(),
         ));
         checks.push(Box::new(CppLineCount(
             &["struct ", "_autocxx_cursor_0x", "const_iterator current;"],
@@ -32896,7 +32899,7 @@ fn test_volatile_member_needing_a_borrowed_getter_is_refused() {
         None,
         Some(make_string_finder(
             ["Outer::inner", "`volatile`"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -32991,7 +32994,9 @@ fn test_volatile_member_of_copyable_class_type_is_still_refused() {
         directives_from_lists(&["Holder"], &[], None),
         None,
         Some(make_string_finder(
-            ["Holder::s", "`volatile`"].map(|s| s.to_string()).to_vec(),
+            ["Holder::s", "`volatile`"]
+                .map(std::string::ToString::to_string)
+                .to_vec(),
         )),
         None,
     );
@@ -33018,7 +33023,9 @@ fn test_volatile_array_member_refused() {
         directives_from_lists(&["Ports"], &[], None),
         None,
         Some(make_string_finder(
-            ["Ports::gpio", "an array"].map(|s| s.to_string()).to_vec(),
+            ["Ports::gpio", "an array"]
+                .map(std::string::ToString::to_string)
+                .to_vec(),
         )),
         None,
     );
@@ -33362,7 +33369,7 @@ fn test_volatile_alias_member_needing_a_borrowed_getter_is_refused() {
             None,
             Some(make_string_finder(
                 ["fx_Outer::inner", "`volatile`"]
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                     .to_vec(),
             )),
             None,
@@ -33394,7 +33401,7 @@ fn test_volatile_alias_array_member_refused() {
         None,
         Some(make_string_finder(
             ["fx_Ports::gpio", "an array"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -33433,7 +33440,7 @@ fn test_volatile_alias_class_member_deletes_copy_and_move() {
             None,
             Some(make_string_finder(
                 ["`volatile` field `inner` of type"]
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                     .to_vec(),
             )),
             None,
@@ -33970,7 +33977,7 @@ fn test_volatile_class_member_deletes_copy_and_move() {
         None,
         Some(make_string_finder(
             ["`volatile` field `inner` of type `Inner`"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -34005,7 +34012,7 @@ fn test_volatile_class_array_member_deletes_copy_and_move() {
         None,
         Some(make_string_finder(
             ["`volatile` field `inner` of type `Inner`"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -34282,7 +34289,7 @@ fn test_const_volatile_class_member_is_answered_by_the_volatile_rule() {
         None,
         Some(make_string_finder(
             ["`const volatile` field `inner` of type `Inner`"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -37336,7 +37343,7 @@ fn test_error_generated_for_array_dependent_method() {
         None,
         Some(make_string_finder(
             ["take_func", "couldn't be generated"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -38712,7 +38719,7 @@ fn test_doc_passthru() {
         None,
         Some(make_string_finder(
             ["Giraffes", "Elephants", "Rhinos"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )),
         None,
@@ -50204,7 +50211,7 @@ fn test_member_with_only_non_const_copy_constructor() {
                 "but as `T(T&)` rather than `T(const T&)`",
                 "its field `m` of type `MutableCopyOnly` has no copy constructor accepting a const source",
             ]
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .to_vec(),
         )),
         None,
@@ -53849,7 +53856,7 @@ fn test_member_of_instantiation_on_incomplete_type_is_still_a_member() {
                     "-> & output :: au_bb_AutocxxConcrete",
                     "has not given this type a copy constructor",
                 ]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
             ),
             make_string_absence_finder(vec!["synthetic_const_copy_ctor".to_string()]),
@@ -53891,7 +53898,7 @@ fn test_member_of_instantiation_on_incomplete_type_without_a_destructor() {
             ]),
             make_string_absence_finder(
                 ["impl UniquePtr < Owner >", "impl CxxVector < Owner >"]
-                    .map(|s| s.to_string())
+                    .map(std::string::ToString::to_string)
                     .to_vec(),
             ),
         ])),
@@ -54282,7 +54289,7 @@ fn test_virtual_base_with_an_undestroyable_member() {
         None,
         Some(make_checks(vec![make_string_absence_finder(
             ["impl UniquePtr < Derived >", "impl UniquePtr < Owner >"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )])),
         None,
@@ -54310,7 +54317,7 @@ fn test_base_class_with_an_undestroyable_member() {
         None,
         Some(make_checks(vec![make_string_absence_finder(
             ["impl UniquePtr < Derived >", "impl UniquePtr < Owner >"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )])),
         None,
@@ -54337,7 +54344,7 @@ fn test_class_holding_a_class_with_an_undestroyable_member() {
         None,
         Some(make_checks(vec![make_string_absence_finder(
             ["impl UniquePtr < Outer >", "impl UniquePtr < Owner >"]
-                .map(|s| s.to_string())
+                .map(std::string::ToString::to_string)
                 .to_vec(),
         )])),
         None,
@@ -61237,7 +61244,7 @@ fn test_closure_inherited_overloads_docs_and_conversion_operators() {
                 "`on(std::function<int32_t()>) const`: autocxx cannot write the C++ type of its parameter 1 exactly",
                 "C++ declares a conversion operator to std::function",
             ]
-            .map(|s| s.to_string())
+            .map(std::string::ToString::to_string)
             .to_vec(),
         )),
         None,

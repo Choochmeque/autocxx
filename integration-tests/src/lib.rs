@@ -559,7 +559,7 @@ impl LaneDirs {
                 .parse()
                 .unwrap_or_else(|err| panic!("{LANES_VAR} is not a number of lanes: {err}")),
             Err(_) => DEFAULT_LANES
-                .min(std::thread::available_parallelism().map_or(1, |threads| threads.get())),
+                .min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get)),
         };
         assert!(count > 0, "{LANES_VAR} has to leave at least one lane");
         // Under `tests`, so that emptying it - which is what anyone short of

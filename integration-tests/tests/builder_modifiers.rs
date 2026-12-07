@@ -109,7 +109,7 @@ struct ClangArgAdder(Vec<String>);
 
 pub fn make_clang_arg_adder(args: &[&str]) -> Option<BuilderModifier> {
     Some(Box::new(ClangArgAdder(
-        args.iter().map(|a| a.to_string()).collect(),
+        args.iter().map(std::string::ToString::to_string).collect(),
     )))
 }
 
@@ -118,7 +118,7 @@ impl BuilderModifierFns for ClangArgAdder {
         &self,
         builder: Builder<'a, TestBuilderContext>,
     ) -> Builder<'a, TestBuilderContext> {
-        let refs: Vec<_> = self.0.iter().map(|s| s.as_str()).collect();
+        let refs: Vec<_> = self.0.iter().map(std::string::String::as_str).collect();
         builder.extra_clang_args(&refs)
     }
 
@@ -139,7 +139,7 @@ impl BuilderModifierFns for ClangArgAdder {
 /// it. Such a test skips the build; see `make_checks_without_building`.
 pub fn make_bindgen_only_clang_arg_adder(args: &[&str]) -> Option<BuilderModifier> {
     Some(Box::new(BindgenOnlyClangArgAdder(
-        args.iter().map(|a| a.to_string()).collect(),
+        args.iter().map(std::string::ToString::to_string).collect(),
     )))
 }
 
@@ -150,7 +150,7 @@ impl BuilderModifierFns for BindgenOnlyClangArgAdder {
         &self,
         builder: Builder<'a, TestBuilderContext>,
     ) -> Builder<'a, TestBuilderContext> {
-        let refs: Vec<_> = self.0.iter().map(|s| s.as_str()).collect();
+        let refs: Vec<_> = self.0.iter().map(std::string::String::as_str).collect();
         builder.extra_clang_args(&refs)
     }
 }
