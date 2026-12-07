@@ -2181,9 +2181,9 @@ mod ctype_tests {
     fn compares_with_a_converted_integer() {
         let x = c_int(5);
         let y: i32 = 5;
-        assert!(x == y.into());
         assert_eq!(x, y.into());
-        assert!(x == 5.into());
+        assert_eq!(x, y.into());
+        assert_eq!(x, 5.into());
         assert!(c_long(6) > 5.into());
         let shift: u8 = 1;
         assert_eq!(c_uint(1) << shift.into(), c_uint(2));
