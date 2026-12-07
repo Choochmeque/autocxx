@@ -742,7 +742,7 @@ fn create_rs_file(rs_path: &Path, directives: &[String]) -> Result<(), std::io::
     for directive in directives {
         file.write_all(directive.as_bytes())?;
     }
-    file.write_all(");\n".as_bytes())?;
+    file.write_all(b");\n")?;
     Ok(())
 }
 
