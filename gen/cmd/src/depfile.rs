@@ -15,7 +15,7 @@ use std::{
 
 /// Type which knows how to write a .d file. All outputs depend on all
 /// dependencies.
-pub(crate) struct Depfile {
+pub struct Depfile {
     file: File,
     outputs: Vec<PathBuf>,
     dependencies: Vec<PathBuf>,
