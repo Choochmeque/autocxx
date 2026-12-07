@@ -327,3 +327,199 @@ mod tests {
         assert!(rs_dir_for_macro("a/b/c").is_absolute());
     }
 }
+
+#[cfg(test)]
+mod make_include_tests {
+    use super::{FileLocationStrategy, FindBindingsError};
+    use crate::{IncludeCpp, MultiBindings};
+    use quote::quote;
+    use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+
+    fn block() -> IncludeCpp {
+        syn::parse_quote! { generate!("A") }
+    }
+
+    fn temp_dir() -> TempDir {
+        tempfile::tempdir().expect("a temporary directory can be created")
+    }
+
+    fn write(path: &Path, contents: &str) {
+        std::fs::write(path, contents).expect("the temporary file can be written");
+    }
+
+    fn from_archive(archive: PathBuf) -> Result<String, FindBindingsError> {
+        FileLocationStrategy::FromAutocxxRsJsonArchive(archive)
+            .find_bindings(&block())
+            .map(|tokens| tokens.to_string())
+    }
+
+    #[test]
+    fn archive_holding_the_block_gives_its_bindings() {
+        let dir = temp_dir();
+        let archive = dir.path().join("gen.rs.json");
+        let mut bindings = MultiBindings::default();
+        assert!(bindings
+            .insert(block().config_hash(), quote! { mod ffi {} })
+            .is_ok());
+        write(
+            &archive,
+            &serde_json::to_string(&bindings).expect("an archive serializes"),
+        );
+        // The first listed path which opens is the archive.
+        let listed = std::env::join_paths([dir.path().join("absent.json"), archive])
+            .expect("the paths can be listed");
+        let found = from_archive(PathBuf::from(listed)).map_err(|err| err.to_string());
+        assert_eq!(found, Ok("mod ffi { }".to_string()));
+    }
+
+    #[test]
+    fn missing_archive_is_reported_with_its_path() {
+        let dir = temp_dir();
+        let archive = dir.path().join("gen.rs.json");
+        let err = from_archive(archive.clone()).expect_err("there is no archive to read");
+        assert!(
+            matches!(err, FindBindingsError::ArchiveNotFound { .. }),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&archive.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("--gen-rs-archive"), "{message}");
+    }
+
+    #[test]
+    fn archive_which_is_not_json_is_reported_with_its_path() {
+        let dir = temp_dir();
+        let archive = dir.path().join("gen.rs.json");
+        write(&archive, "not an archive");
+        let err = from_archive(archive.clone()).expect_err("the archive is not JSON");
+        assert!(
+            matches!(err, FindBindingsError::ArchiveNotReadable { .. }),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&archive.display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains("is not an archive of Rust bindings"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn archive_without_the_block_explains_the_stale_key() {
+        let dir = temp_dir();
+        let archive = dir.path().join("gen.rs.json");
+        write(&archive, "{}");
+        let err = from_archive(archive.clone()).expect_err("the archive has no entry");
+        assert!(
+            matches!(err, FindBindingsError::MissingBindings { .. }),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&archive.display().to_string()),
+            "{message}"
+        );
+        assert!(
+            message.contains("The key is a hash of the block"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn archive_entry_which_is_not_rust_is_reported_with_its_path() {
+        let dir = temp_dir();
+        let archive = dir.path().join("gen.rs.json");
+        // An unterminated string literal does not lex as Rust.
+        write(
+            &archive,
+            &format!(r#"{{"{}": "\"unterminated"}}"#, block().config_hash().0),
+        );
+        let err = from_archive(archive.clone()).expect_err("the entry is not Rust");
+        assert!(
+            matches!(err, FindBindingsError::BindingsNotParseable { .. }),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&archive.display().to_string()),
+            "{message}"
+        );
+        assert!(message.contains("not valid Rust tokens"), "{message}");
+    }
+
+    #[test]
+    fn bindings_which_cannot_be_found_become_a_compile_error() {
+        let dir = temp_dir();
+        let output = FileLocationStrategy::FromAutocxxRsJsonArchive(dir.path().join("gen.rs.json"))
+            .make_include(&block())
+            .to_string();
+        assert!(output.contains("compile_error"), "{output}");
+        assert!(
+            output.contains("none of the paths listed in AUTOCXX_RS_JSON_ARCHIVE"),
+            "{output}"
+        );
+        // The path itself is escaped inside the string literal on Windows.
+        assert!(output.contains("gen.rs.json"), "{output}");
+    }
+
+    #[test]
+    fn custom_location_is_refused() {
+        let err = FileLocationStrategy::Custom(PathBuf::from("gen"))
+            .find_bindings(&block())
+            .expect_err("the macro cannot read a custom location");
+        assert!(matches!(err, FindBindingsError::CustomLocation), "{err:?}");
+    }
+
+    /// A path which is not valid UTF-8. Only Unix can build one from bytes.
+    #[cfg(unix)]
+    fn non_utf8_path() -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(b"/autocxx-gen-\xff"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_rs_file_is_reported() {
+        let err = FileLocationStrategy::FromAutocxxRsFile(non_utf8_path())
+            .find_bindings(&block())
+            .expect_err("include! cannot take the path");
+        assert!(
+            matches!(
+                err,
+                FindBindingsError::NonUtf8Path {
+                    variable: "AUTOCXX_RS_FILE",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(message.contains("/autocxx-gen-\u{fffd}"), "{message}");
+        assert!(message.contains("not valid UTF-8"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_rs_dir_is_reported() {
+        let err = FileLocationStrategy::FromAutocxxRs(non_utf8_path())
+            .find_bindings(&block())
+            .expect_err("include! cannot take the path");
+        assert!(
+            matches!(
+                err,
+                FindBindingsError::NonUtf8Path {
+                    variable: "AUTOCXX_RS",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+}
