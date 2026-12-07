@@ -7,6 +7,7 @@
 // except according to those terms.
 
 mod bridge_name_tracker;
+mod callbacks;
 pub(crate) mod conversion_names;
 pub(crate) mod function_wrapper;
 mod implicit_constructors;
@@ -44,13 +45,14 @@ use crate::{
         convert_error::{ConvertErrorWithContext, ErrorContext, ErrorContextType},
         error_reporter::{convert_apis, report_any_error},
         parse::{
-            closure_referent, is_signature_scalar, CppRefQualifier, FunctionSignature,
-            ParamSignature, Passing, SignatureShape, SignatureTypeKind, UnsupportedSignature,
+            closure_referent, is_signature_scalar, CppRefQualifier, FunctionPointerKind,
+            FunctionSignature, ParamSignature, Passing, SignatureShape, SignatureTypeKind,
+            UnsupportedSignature,
         },
         type_helpers::extract_pinned_mutable_reference_type,
         type_helpers::{
             cpp_array_element, denotes_cpp_array_behind_pointer, is_volatile_qualified, ptr_is_mut,
-            type_is_reference, unwrap_has_opaque,
+            type_is_reference, unwrap_const, unwrap_has_opaque,
         },
         CppEffectiveName, CppOriginalName,
     },
@@ -71,8 +73,8 @@ use autocxx_parser::{
     UnsafePolicy,
 };
 use function_wrapper::{
-    ClosureGlue, CppExceptionSpecification, CppFunction, CppFunctionBody, DeclaredCppType,
-    InexactSignature, MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
+    ClosureGlue, ContextGlue, CppExceptionSpecification, CppFunction, CppFunctionBody,
+    DeclaredCppType, InexactSignature, MemberSignature, TypeConversionPolicy, RECEIVER_ARG_NAME,
 };
 use itertools::Itertools;
 use quote::{quote, ToTokens};
@@ -247,6 +249,10 @@ pub(crate) struct FnAnalysis {
     /// This member function's type as C++ declares it, or why it has no
     /// exact spelling. See [`member_signature`].
     pub(crate) member_signature: Result<MemberSignature, InexactSignature>,
+    /// The `callback!` requests naming this function, by position, which
+    /// hold it to binding with the closure they ask for, and the name a
+    /// diagnostic about them calls it by.
+    pub(crate) callback_requests: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -606,6 +612,9 @@ pub(crate) struct FnAnalyzer<'a> {
     /// Each function value type made so far, with what its `call` takes and
     /// returns. See [`Self::function_value_type`].
     function_value_types: HashMap<QualifiedName, FunctionValueSignature>,
+    /// The function value types made for function pointer signatures, each
+    /// with the first such signature: each gets `from_function_pointer`.
+    function_pointer_adapters: HashMap<QualifiedName, FunctionSignature>,
     /// The type a `concrete!` directive names for a `std::function`
     /// signature, by [`ConvertedSignature::identity`].
     function_type_directives: HashMap<String, QualifiedName>,
@@ -713,6 +722,15 @@ struct BesideOwnMembers {
     notes: Vec<(QualifiedName, String, CppOriginalName, ConvertErrorFromCpp)>,
 }
 
+/// What the bindgen mod says of callbacks beyond the functions which take or
+/// return them.
+pub(crate) struct CallbackFacts {
+    /// The function value types named by a `concrete!` directive or a typedef.
+    pub(crate) named_function_types: Vec<(QualifiedName, FunctionSignature)>,
+    /// Each function pointer field, by its class and name.
+    pub(crate) pod_function_pointer_fields: Vec<(QualifiedName, String, FunctionSignature)>,
+}
+
 /// The members of one name a base declares several member functions of, as
 /// far as importing them onto a deriving class goes.
 #[derive(Default)]
@@ -745,8 +763,12 @@ impl<'a> FnAnalyzer<'a> {
         parse_callback_results: &'a ParseCallbackResults,
         concrete_names: &'a ConcreteNames,
         force_wrapper_generation: bool,
-        function_type_directives: Vec<(QualifiedName, FunctionSignature)>,
+        callbacks: CallbackFacts,
     ) -> ApiVec<FnPrePhase3> {
+        let CallbackFacts {
+            named_function_types: function_type_directives,
+            pod_function_pointer_fields,
+        } = callbacks;
         let ancestry = Self::build_ancestry(&apis);
         let scoped_enums = apis
             .iter()
@@ -800,6 +822,7 @@ impl<'a> FnAnalyzer<'a> {
             super_helpers: HashMap::new(),
             closure_holders: HashMap::new(),
             function_value_types: HashMap::new(),
+            function_pointer_adapters: HashMap::new(),
             function_types_by_identity: HashMap::new(),
             function_type_directives: HashMap::new(),
             pure_virtual_overrides: HashMap::new(),
@@ -850,6 +873,7 @@ impl<'a> FnAnalyzer<'a> {
         };
         me.reserve_ideal_names(&apis);
         me.read_named_function_types(function_type_directives);
+        let apis = me.check_pod_function_pointer_fields(apis, pod_function_pointer_fields);
         let mut results = ApiVec::new();
         convert_apis(
             apis,
@@ -888,6 +912,109 @@ impl<'a> FnAnalyzer<'a> {
         // Again, because the passes above convert types of their own and may
         // have worked out a surface for a holder since.
         attach_deferred_holder_surfaces(&mut me.type_converter, results)
+    }
+
+    /// Checks each function pointer field of a POD class for a signature
+    /// Rust would call wrongly at the ABI: a class not known to be plain
+    /// data by value, a pointer to member function, or a function type
+    /// bindgen misread. One is recorded on the class, which keeps the field as
+    /// an opaque value of the same size rather than as a function Rust could
+    /// call with the wrong types; every other field keeps the type bindgen
+    /// gave it.
+    fn check_pod_function_pointer_fields(
+        &mut self,
+        apis: ApiVec<PodPhase>,
+        fields: Vec<(QualifiedName, String, FunctionSignature)>,
+    ) -> ApiVec<PodPhase> {
+        let mut unbound: HashMap<QualifiedName, Vec<(String, String)>> = HashMap::new();
+        for (class, field, signature) in fields {
+            let pointer = signature
+                .pointer
+                .as_ref()
+                .expect("a function pointer field has the pointer marker's facts");
+            // Only where Rust calling through the field would be wrong at
+            // the ABI: anything else keeps the type it always had.
+            let refusal = match pointer.kind {
+                FunctionPointerKind::MemberPointer => {
+                    Some("it is a pointer to member function".to_string())
+                }
+                _ if matches!(
+                    signature.shape,
+                    SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+                ) =>
+                {
+                    Some(UnsupportedSignature::MisreadParameters.to_string())
+                }
+                _ => self.class_by_value_in(&pointer.function),
+            };
+            if let Some(refusal) = refusal {
+                unbound.entry(class).or_default().push((field, refusal));
+            }
+        }
+        if unbound.is_empty() {
+            return apis;
+        }
+        apis.into_iter()
+            .map(|api| match api {
+                Api::Struct {
+                    name,
+                    details,
+                    mut analysis,
+                } if matches!(analysis.kind, TypeKind::Pod) => {
+                    if let Some(fields) = unbound.swap_remove(&name.name) {
+                        analysis.unbound_function_pointer_fields = fields;
+                    }
+                    Api::Struct {
+                        name,
+                        details,
+                        analysis,
+                    }
+                }
+                other => other,
+            })
+            .collect()
+    }
+
+    /// Which part of the function type `function` is a class passed by
+    /// value which these bindings do not know to be plain data, and so may
+    /// be passed by invisible reference, as `std::string` is.
+    fn class_by_value_in(&self, function: &Type) -> Option<String> {
+        let Type::FnPtr(function) = function else {
+            return None;
+        };
+        let not_plain = |ty: &Type| match ty {
+            Type::Path(path) if path.qself.is_none() && !is_signature_scalar(ty) => {
+                let first = path.path.segments.first().map(|s| s.ident.to_string());
+                let last = path.path.segments.last().map(|s| s.ident.to_string());
+                match (first.as_deref(), last.as_deref()) {
+                    (_, Some("__bindgen_marker_Opaque")) => true,
+                    (Some("root"), _) => !self
+                        .pod_safe_types
+                        .contains(&QualifiedName::from_type_path(path)),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if let Some(index) = function
+            .inputs
+            .iter()
+            .position(|input| not_plain(&input.ty))
+        {
+            return Some(format!(
+                "parameter {} takes a class by value which is not known to be plain data, \
+                 which C++ may pass by invisible reference",
+                index + 1
+            ));
+        }
+        match &function.output {
+            ReturnType::Type(_, ty) if not_plain(ty) => Some(
+                "it returns a class by value which is not known to be plain data, which C++ \
+                 may return through a hidden pointer"
+                    .to_string(),
+            ),
+            _ => None,
+        }
     }
 
     /// Files each named function value type, from a `concrete!` directive or
@@ -950,7 +1077,15 @@ impl<'a> FnAnalyzer<'a> {
             else {
                 continue;
             };
-            if analysis.ignore_reason.is_err()
+            // A function pointer whose signature only the raw form carries
+            // leaves the first entry point refused, saying so, and the second
+            // made all the same.
+            let raw_only = matches!(
+                &analysis.ignore_reason,
+                Err(ConvertErrorWithContext(ConvertErrorFromCpp::Argument { err, .. }, _))
+                    if matches!(**err, ConvertErrorFromCpp::FunctionPointerRawOnly(_))
+            );
+            if (analysis.ignore_reason.is_err() && !raw_only)
                 || !matches!(
                     analysis.kind,
                     FnKind::Function
@@ -965,11 +1100,44 @@ impl<'a> FnAnalyzer<'a> {
             {
                 continue;
             }
-            let closures: Vec<bool> = analysis
-                .param_details
-                .iter()
-                .map(|param| param.conversion.closure_glue().is_some())
-                .collect();
+            let closures: Vec<bool> = if raw_only {
+                fun.function_type_params
+                    .iter()
+                    .map(|param| {
+                        param.as_ref().is_some_and(|param| {
+                            (param.signature.pointer.is_some() && param.passing == Passing::Value)
+                                || (param.signature.is_closure_target()
+                                    && matches!(
+                                        param.passing,
+                                        Passing::Value | Passing::ConstReference
+                                    ))
+                        })
+                    })
+                    .collect()
+            } else {
+                // A function pointer by what C++ declared, not by how this
+                // entry point passes it: a `callback!` directive adapts a
+                // destroy function into no closure, and the second entry point
+                // takes it raw all the same.
+                analysis
+                    .param_details
+                    .iter()
+                    .enumerate()
+                    .map(|(index, param)| {
+                        param.conversion.closure_glue().is_some()
+                            || fun
+                                .function_type_params
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|param| {
+                                    param.passing == Passing::Value
+                                        && param.signature.pointer.as_ref().is_some_and(|pointer| {
+                                            pointer.kind == FunctionPointerKind::Pointer
+                                        })
+                                })
+                    })
+                    .collect()
+            };
             if !closures.contains(&true) || closures.len() != fun.inputs.len() {
                 continue;
             }
@@ -1053,6 +1221,39 @@ impl<'a> FnAnalyzer<'a> {
                     None,
                 );
                 let fun = function_value_member(&ty, &signature, member, ident, cpp_name);
+                self.analyze_and_add(
+                    api_name,
+                    fun,
+                    &mut results,
+                    TypeConversionSophistication::Regular,
+                    Some(rust_name),
+                );
+            }
+            if let Some(pointer) = self.function_pointer_adapters.get(&ty).cloned() {
+                let name = "from_function_pointer";
+                let ident = make_ident(generated_names::member_item(ty.get_final_item(), name));
+                let cpp_name = CppOriginalName::from_function_value_member(name);
+                let api_name = ApiName::new_with_cpp_name(
+                    ty.get_namespace(),
+                    ident.clone(),
+                    Some(cpp_name.clone()),
+                );
+                let (rust_name, _) = self.get_overload_name(
+                    ty.get_namespace(),
+                    ty.get_final_item(),
+                    name.to_string(),
+                    None,
+                );
+                // The potentially throwing type, whichever pointer of this
+                // signature was met first: a `noexcept` one converts to it,
+                // and a throwing one cast to a `noexcept` type is called as
+                // one which cannot throw.
+                let mut pointer = pointer;
+                if let Some(facts) = pointer.pointer.as_mut() {
+                    facts.noexcept = false;
+                    facts.noexcept_false = false;
+                }
+                let fun = function_value_from_pointer(&ty, pointer, ident, cpp_name);
                 self.analyze_and_add(
                     api_name,
                     fun,
@@ -4211,6 +4412,16 @@ impl<'a> FnAnalyzer<'a> {
         if fun.variadic {
             set_ignore_reason(ConvertErrorFromCpp::Variadic);
         }
+        let (callback_requests, callback_applied) = self.apply_callback_directive(
+            fun,
+            &kind,
+            &diagnostic_name,
+            &directive_members,
+            bads.is_empty(),
+            &params,
+            &mut param_details,
+        );
+        callback_applied.unwrap_or_else(&mut set_ignore_reason);
         if let Some(problem) = bads.into_iter().next() {
             match problem {
                 Ok(_) => panic!("No error in the error"),
@@ -4400,7 +4611,43 @@ impl<'a> FnAnalyzer<'a> {
             params.push(extra_param);
         }
 
-        let requires_unsafe = self.should_be_unsafe(&param_details, &kind);
+        // A `scope = manual` callback hands its handle back beside the result,
+        // which a function building its result in place - a constructor, or
+        // one returning a class by value - hands back as a recipe instead.
+        let builds_in_place = param_details
+            .iter()
+            .any(|pd| pd.is_placement_return_destination)
+            || matches!(
+                kind,
+                FnKind::Method {
+                    method_kind: MethodKind::Constructor { .. },
+                    ..
+                }
+            );
+        if builds_in_place
+            && param_details.iter().any(|pd| {
+                pd.conversion
+                    .context_closure_glue()
+                    .is_some_and(|glue| glue.scope == autocxx_parser::CallbackScope::Manual)
+            })
+        {
+            set_ignore_reason(ConvertErrorFromCpp::CallbackManualInPlace);
+        }
+
+        let requires_unsafe = if matches!(
+            fun.synthetic_cpp,
+            Some((
+                CppFunctionBody::VariableRead {
+                    unsynchronized: true,
+                    ..
+                },
+                _
+            ))
+        ) {
+            UnsafetyNeeded::Always
+        } else {
+            self.should_be_unsafe(&param_details, &kind)
+        };
 
         // The refusal further up caught a `T&&` return spelled out, which
         // reaches us as one of bindgen's markers. Behind a typedef it does
@@ -4475,6 +4722,7 @@ impl<'a> FnAnalyzer<'a> {
                 }
                 BorrowSourceMatch::One(source) => match resolve_borrow_source(
                     &source,
+                    &fun.cpp_param_names,
                     &param_details,
                     &params,
                     &directive_name_for(&kind, &diagnostic_name),
@@ -4683,7 +4931,9 @@ impl<'a> FnAnalyzer<'a> {
         let reads_storage = matches!(
             fun.synthetic_cpp,
             Some((
-                CppFunctionBody::FieldRead(_) | CppFunctionBody::VariableRead(_),
+                CppFunctionBody::FieldRead(_)
+                    | CppFunctionBody::VariableRead { .. }
+                    | CppFunctionBody::VariableWrite(_),
                 _
             ))
         );
@@ -4725,11 +4975,11 @@ impl<'a> FnAnalyzer<'a> {
         );
         // An entry point handed a function value for a `std::function` taken
         // by value copies it before the call, which may throw likewise.
-        let copies_function_value = fun
-            .function_type_params
-            .iter()
-            .flatten()
-            .any(|param| param.function_value && param.passing == Passing::Value);
+        let copies_function_value = fun.function_type_params.iter().flatten().any(|param| {
+            param.function_value
+                && param.passing == Passing::Value
+                && param.signature.pointer.is_none()
+        });
         let may_throw = (designated_as_throwing && designation_can_be_honoured)
             || calls_function_value
             || copies_function_value;
@@ -5200,6 +5450,7 @@ impl<'a> FnAnalyzer<'a> {
             rename_doc,
             signature_check,
             member_signature,
+            callback_requests,
         };
         // For everything other than functions, the API name is immutable.
         // It would be nice to get to that point with functions, but at present
@@ -5600,6 +5851,11 @@ impl<'a> FnAnalyzer<'a> {
         construct_into_self: bool,
         function_type: Option<&ParamSignature>,
     ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        if let Some(function_type) =
+            function_type.filter(|f| f.signature.pointer.is_some() && f.passing == Passing::Value)
+        {
+            return self.convert_function_pointer_arg(arg, ns, function_type);
+        }
         if let Some(function_type) = function_type.filter(|f| {
             f.signature.is_closure_target()
                 && matches!(f.passing, Passing::Value | Passing::ConstReference)
@@ -5847,6 +6103,7 @@ impl<'a> FnAnalyzer<'a> {
             params,
             ret,
         };
+        let requires_unsafe = closure_unsafety(&glue);
         let conversion = TypeConversionPolicy::closure(glue);
         let cpp_spelling = cpp.map(|function| match function_type.passing {
             Passing::ConstReference => format!("const {function}&"),
@@ -5864,7 +6121,7 @@ impl<'a> FnAnalyzer<'a> {
                 is_mutable_reference: false,
                 is_borrow_source: false,
                 deps,
-                requires_unsafe: UnsafetyNeeded::None,
+                requires_unsafe,
                 is_placement_return_destination: false,
                 has_buried_volatile: false,
                 passing: ParamPassing::Other(format!("closure {key}")),
@@ -5874,6 +6131,289 @@ impl<'a> FnAnalyzer<'a> {
                 declared_cpp: None,
             },
         ))
+    }
+
+    /// A pointer to a function taken by value. The entry point named after
+    /// the function takes a Rust function or a closure capturing nothing,
+    /// whose trampoline C++ is handed; the second, `_fn`, entry point takes
+    /// the `Option<unsafe extern "C" fn(..)>` C++'s type is in Rust and is
+    /// always `unsafe`: that the signature matches says nothing of what the
+    /// function does with any argument, on any thread, at any later time C++
+    /// calls it. The bridge carries either as a `void*`, which the C++
+    /// wrapper casts to the exact type the parameter declares. The signature
+    /// is checked by the rules a closure passed as a `std::function` is.
+    fn convert_function_pointer_arg(
+        &mut self,
+        arg: &FnArg,
+        ns: &Namespace,
+        function_type: &ParamSignature,
+    ) -> Result<(FnArg, ArgumentAnalysis), ConvertErrorFromCpp> {
+        let syn::FnArg::Typed(pt) = &arg.0 else {
+            panic!("Did not expect FnArg::Receiver to be generated by bindgen")
+        };
+        let mut pt = pt.clone();
+        if let syn::Pat::Ident(pp) = &*pt.pat {
+            validate_ident_ok_for_cxx(&pp.ident.to_string())
+                .map_err(ConvertErrorFromCpp::InvalidIdent)?;
+        }
+        let signature = &function_type.signature;
+        let pointer = signature
+            .pointer
+            .as_ref()
+            .expect("a function pointer parameter has the pointer marker's facts");
+        match pointer.kind {
+            FunctionPointerKind::Pointer => {}
+            FunctionPointerKind::Reference | FunctionPointerKind::RValueReference => {
+                return Err(ConvertErrorFromCpp::FunctionReferenceParameter(
+                    pointer.written.clone(),
+                ))
+            }
+            FunctionPointerKind::MemberPointer => {
+                return Err(ConvertErrorFromCpp::MemberFunctionPointer(
+                    pointer.written.clone(),
+                ))
+            }
+        }
+        if !function_type.function_value {
+            if let SignatureShape::Supported { params, .. } = &signature.shape {
+                if let Some(index) = params
+                    .iter()
+                    .position(|p| p.kind == SignatureTypeKind::MutableReference)
+                {
+                    return Err(ConvertErrorFromCpp::FunctionPointerRawOnly(
+                        UnsupportedSignature::MutableReferenceParameter(index).to_string(),
+                    ));
+                }
+            }
+        }
+        let ConvertedSignature {
+            params,
+            ret,
+            mut deps,
+            key,
+            ..
+        } = self.convert_signature(
+            signature,
+            ns,
+            ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
+        )?;
+        let cpp = pointer.cpp_type().ok_or_else(|| {
+            ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
+        })?;
+        let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
+        deps.extend(carrier.types_encountered.iter().cloned());
+        let carrier = *carrier.ty;
+        if let Some(adapter) = self.function_pointer_adapter(signature, ns) {
+            deps.insert(adapter);
+        }
+        let (conversion, requires_unsafe) = if function_type.function_value {
+            let (raw, function) = self.raw_function_pointer_type(signature, ns)?;
+            (
+                if function_type.non_null {
+                    TypeConversionPolicy::non_null_function_pointer(carrier, function, cpp.clone())
+                } else {
+                    TypeConversionPolicy::raw_function_pointer(carrier, raw, cpp.clone())
+                },
+                UnsafetyNeeded::Always,
+            )
+        } else {
+            let next = self.closure_holders.len();
+            let holder = self
+                .closure_holders
+                .entry(key)
+                .or_insert_with(|| generated_names::closure_holder(self.config, next))
+                .clone();
+            let glue = ClosureGlue {
+                holder,
+                params,
+                ret,
+            };
+            // The bridge's pointer parameter makes its declaration `unsafe`.
+            let requires_unsafe = match closure_unsafety(&glue) {
+                UnsafetyNeeded::None => UnsafetyNeeded::JustBridge,
+                other => other,
+            };
+            (
+                TypeConversionPolicy::stateless_closure(carrier, glue, cpp.clone()),
+                requires_unsafe,
+            )
+        };
+        let name: crate::minisyn::Pat = (*pt.pat).clone().into();
+        pt.ty = Box::new(conversion.cxxbridge_type());
+        Ok((
+            syn::FnArg::Typed(pt).into(),
+            ArgumentAnalysis {
+                self_type: None,
+                name,
+                conversion,
+                has_lifetime: false,
+                is_mutable_reference: false,
+                is_borrow_source: false,
+                deps,
+                requires_unsafe,
+                is_placement_return_destination: false,
+                has_buried_volatile: false,
+                passing: ParamPassing::Other(format!("function pointer {cpp}")),
+                cpp_spelling: Some(pointer.written.clone()),
+                declared: None,
+                declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
+            },
+        ))
+    }
+
+    /// The function value type of a function pointer's signature, which
+    /// gets `from_function_pointer` to make one of a pointer: `None` where
+    /// the signature is beyond what a function value can be called with.
+    fn function_pointer_adapter(
+        &mut self,
+        signature: &FunctionSignature,
+        ns: &Namespace,
+    ) -> Option<QualifiedName> {
+        if !signature.is_function_pointer() {
+            return None;
+        }
+        let SignatureShape::Supported { params, .. } = &signature.shape else {
+            return None;
+        };
+        if params
+            .iter()
+            .any(|p| p.kind == SignatureTypeKind::MutableReference)
+        {
+            return None;
+        }
+        let name = self.function_value_type(signature, ns).ok()?;
+        self.function_pointer_adapters
+            .entry(name.clone())
+            .or_insert_with(|| signature.clone());
+        Some(name)
+    }
+
+    /// `Option<unsafe extern "C" fn(..) -> R>` for a function pointer's
+    /// signature, as a struct field holding one shows it, and the function
+    /// type inside it: each scalar as bindgen wrote it, each class or enum by
+    /// the name these bindings give it. The signature has been checked
+    /// already.
+    fn raw_function_pointer_type(
+        &mut self,
+        signature: &FunctionSignature,
+        ns: &Namespace,
+    ) -> Result<(Type, Type), ConvertErrorFromCpp> {
+        let SignatureShape::Supported { params, ret } = &signature.shape else {
+            unreachable!("an unsupported signature is refused before this")
+        };
+        let params = params
+            .iter()
+            .map(|param| self.raw_signature_part(&param.ty, ns))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ret = match ret {
+            Some(ret) => {
+                let ret = self.raw_signature_part(&ret.ty, ns)?;
+                Some(quote! { -> #ret })
+            }
+            None => None,
+        };
+        let function: Type = parse_quote! { unsafe extern "C" fn(#(#params),*) #ret };
+        Ok((parse_quote! { ::core::option::Option<#function> }, function))
+    }
+
+    /// A pointer to a function returned by value, which reaches Rust as the
+    /// `Option<unsafe extern "C" fn(..)>` C++'s type is in Rust, `None` for
+    /// null. Calling it is the caller's `unsafe` call. The signature is
+    /// checked as a parameter's is.
+    fn convert_function_pointer_return(
+        &mut self,
+        function_type: &ParamSignature,
+        arrow: syn::token::RArrow,
+        ns: &Namespace,
+    ) -> Result<ReturnTypeAnalysis, ConvertErrorFromCpp> {
+        let signature = &function_type.signature;
+        let pointer = signature
+            .pointer
+            .as_ref()
+            .expect("a function pointer return has the pointer marker's facts");
+        match pointer.kind {
+            FunctionPointerKind::Pointer => {}
+            FunctionPointerKind::Reference | FunctionPointerKind::RValueReference => {
+                return Err(ConvertErrorFromCpp::FunctionReferenceReturn(
+                    pointer.written.clone(),
+                ))
+            }
+            FunctionPointerKind::MemberPointer => {
+                return Err(ConvertErrorFromCpp::MemberFunctionPointer(
+                    pointer.written.clone(),
+                ))
+            }
+        }
+        let ConvertedSignature { mut deps, .. } = self.convert_signature(
+            signature,
+            ns,
+            ConvertErrorFromCpp::UnsupportedFunctionPointerSignature,
+        )?;
+        let cpp = pointer.cpp_type().ok_or_else(|| {
+            ConvertErrorFromCpp::UnspellableFunctionPointer(pointer.written.clone())
+        })?;
+        let carrier = self.convert_boxed_type(parse_quote! { *mut ::std::os::raw::c_void }, ns)?;
+        deps.extend(carrier.types_encountered.iter().cloned());
+        let carrier = *carrier.ty;
+        if let Some(adapter) = self.function_pointer_adapter(signature, ns) {
+            deps.insert(adapter);
+        }
+        let (raw, function) = self.raw_function_pointer_type(signature, ns)?;
+        Ok(ReturnTypeAnalysis {
+            rt: ReturnType::Type(arrow, Box::new(carrier.clone())),
+            conversion: Some(TypeConversionPolicy::function_pointer_return(
+                carrier,
+                raw,
+                function,
+                cpp.clone(),
+            )),
+            deps,
+            declared_cpp: Some(DeclaredCppType::Spelled(cpp)),
+            ..Default::default()
+        })
+    }
+
+    /// One part of [`Self::raw_function_pointer_type`].
+    fn raw_signature_part(
+        &mut self,
+        ty: &Type,
+        ns: &Namespace,
+    ) -> Result<Type, ConvertErrorFromCpp> {
+        if is_signature_scalar(ty) {
+            return Ok(ty.clone());
+        }
+        // A reference is a raw pointer at the ABI, and C++ decides what it
+        // may alias and how long it lives.
+        if let Type::Path(typ) = ty {
+            if let Some(last) = typ.path.segments.last() {
+                if last.ident == "__bindgen_marker_Reference" {
+                    if let syn::PathArguments::AngleBracketed(args) = &last.arguments {
+                        if let Some(syn::GenericArgument::Type(Type::Ptr(ptr))) = args.args.first()
+                        {
+                            return self.raw_signature_part(&Type::Ptr(ptr.clone()), ns);
+                        }
+                    }
+                }
+            }
+        }
+        match ty {
+            Type::Ptr(ptr) => {
+                let pointee = match &*ptr.elem {
+                    Type::Path(typ) => unwrap_const(typ).unwrap_or(&ptr.elem),
+                    other => other,
+                };
+                let pointee = if is_c_void(pointee) {
+                    pointee.clone()
+                } else {
+                    self.raw_signature_part(pointee, ns)?
+                };
+                Ok(Type::Ptr(TypePtr {
+                    elem: Box::new(pointee),
+                    ..ptr.clone()
+                }))
+            }
+            _ => Ok(*self.convert_boxed_type(Box::new(ty.clone()), ns)?.ty),
+        }
     }
 
     /// The parameter of a function's second entry point which a closure
@@ -5945,8 +6485,27 @@ impl<'a> FnAnalyzer<'a> {
                     index + 1
                 )));
             }
-            if param.kind == SignatureTypeKind::ConstReference {
+            if matches!(
+                param.kind,
+                SignatureTypeKind::ConstReference | SignatureTypeKind::MutableReference
+            ) {
                 self.check_closure_referent(&param.ty, index, refuse)?;
+            }
+            // Only a function pointer's raw form takes one, as the raw
+            // pointer it is at the ABI.
+            if param.kind == SignatureTypeKind::MutableReference {
+                let Some(referent) = closure_referent(&param.ty) else {
+                    return Err(refuse(format!(
+                        "parameter {} has an unsupported type",
+                        index + 1
+                    )));
+                };
+                let annotated =
+                    self.convert_boxed_type(Box::new(parse_quote! { *mut #referent }), ns)?;
+                deps.extend(annotated.types_encountered.iter().cloned());
+                spellings.push(None);
+                converted_params.push((*annotated.ty).clone().into());
+                continue;
             }
             if param.kind == SignatureTypeKind::Named
                 && !self.is_enum_holding_every_value(&param.ty)
@@ -5986,7 +6545,7 @@ impl<'a> FnAnalyzer<'a> {
                     (
                         SignatureTypeKind::Scalar | SignatureTypeKind::Named,
                         Type::Path(_)
-                    )
+                    ) | (SignatureTypeKind::Pointer, Type::Ptr(_))
                 ) {
                     return Err(refuse("it returns an unsupported type".to_string()));
                 }
@@ -6073,7 +6632,8 @@ impl<'a> FnAnalyzer<'a> {
     /// `std::string`, a class these bindings declare and an enum whose Rust
     /// type holds every value. Any other enum is refused: C++ may hold any
     /// value of its underlying type in one while its Rust type allows only the
-    /// enumerators. So is anything else, a typedef among them.
+    /// enumerators. So is anything else. An alias is seen through before
+    /// this, by `function_signatures`.
     fn check_closure_referent(
         &self,
         ty: &Type,
@@ -6501,6 +7061,14 @@ impl<'a> FnAnalyzer<'a> {
         diagnostic_name: &QualifiedName,
         sophistication: TypeConversionSophistication,
     ) -> Result<ReturnTypeAnalysis, ConvertErrorFromCpp> {
+        if let (Some(function_type), ReturnType::Type(arrow, _)) = (
+            fun.function_type_return
+                .as_ref()
+                .filter(|f| f.signature.pointer.is_some() && f.passing == Passing::Value),
+            &*fun.output,
+        ) {
+            return self.convert_function_pointer_return(function_type, *arrow, ns);
+        }
         let converted = self.convert_return_type(&fun.output, ns, diagnostic_name, sophistication);
         let (Some(function_type), ReturnType::Type(arrow, _)) = (
             fun.function_type_return
@@ -7022,6 +7590,7 @@ impl<'a> FnAnalyzer<'a> {
                         is_call_operator: false,
                         default_calling_convention: true,
                         defaulted_parameters: 0,
+                        cpp_param_names: Vec::new(),
                         function_type_params: Vec::new(),
                         function_type_return: None,
                     }),
@@ -7221,7 +7790,8 @@ pub(crate) fn function_value_types<P: AnalysisPhase<FunAnalysis = FnAnalysis>>(
                 Some((
                     CppFunctionBody::FunctionValueCall
                         | CppFunctionBody::FunctionValueIsEmpty
-                        | CppFunctionBody::FunctionValueCopy,
+                        | CppFunctionBody::FunctionValueCopy
+                        | CppFunctionBody::FunctionValueFromPointer,
                     _
                 ))
             ) {
@@ -7249,6 +7819,67 @@ pub(crate) fn closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ClosureGlue> {
         .flatten()
         .filter_map(|param| param.conversion.closure_glue())
         .filter(|glue| seen.insert(glue.holder.clone()))
+        .cloned()
+        .collect()
+}
+
+/// What passing a closure of `glue`'s signature needs: none of its own,
+/// unless the closure returns a raw pointer, which C++ goes on to use as it
+/// would a raw pointer argument Rust passed it.
+fn closure_unsafety(glue: &ClosureGlue) -> UnsafetyNeeded {
+    if glue.returns_pointer() {
+        UnsafetyNeeded::Always
+    } else {
+        UnsafetyNeeded::None
+    }
+}
+
+/// Whether `ty` is `c_void` as bindgen writes it.
+fn is_c_void(ty: &Type) -> bool {
+    let Type::Path(typ) = ty else { return false };
+    typ.path
+        .segments
+        .last()
+        .is_some_and(|s| s.ident == "c_void")
+}
+
+/// The glue of each signature a function pointer parameter is passed a
+/// closure capturing nothing for, once per signature, and whether any
+/// function pointer crosses at all.
+pub(crate) fn function_pointer_glue(apis: &ApiVec<FnPhase>) -> (Vec<ClosureGlue>, bool) {
+    let mut seen = HashSet::new();
+    let mut any = false;
+    let glue = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(analysis.param_details.iter())
+            }
+            _ => None,
+        })
+        .flatten()
+        .inspect(|param| any |= param.conversion.is_function_pointer())
+        .filter_map(|param| param.conversion.stateless_closure_glue())
+        .filter(|glue| seen.insert(glue.holder.clone()))
+        .cloned()
+        .collect();
+    (glue, any)
+}
+
+/// The glue of each callback a `callback!` directive pairs with a context,
+/// once per signature, context slot, scope and kind of destroy function.
+pub(crate) fn context_closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ContextGlue> {
+    let mut seen = HashSet::new();
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(analysis.param_details.iter())
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|param| param.conversion.context_closure_glue())
+        .filter(|glue| seen.insert(glue.pass()))
         .cloned()
         .collect()
 }
@@ -7371,7 +8002,70 @@ fn function_value_member(
         is_call_operator: false,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
+        function_type_return: None,
+        ref_qualifier: CppRefQualifier::None,
+    })
+}
+
+/// A function value type's `from_function_pointer`: a static member taking
+/// a non-null function pointer of the signature `pointer` and returning a
+/// function value holding it.
+fn function_value_from_pointer(
+    self_ty: &QualifiedName,
+    pointer: FunctionSignature,
+    ident: crate::minisyn::Ident,
+    cpp_name: CppOriginalName,
+) -> Box<FuncToConvert> {
+    let path = self_ty.to_type_path();
+    let doc =
+        " A function value holding the C++ function pointer `f`, so that `call` catches what \
+               it throws.\n\n # Safety\n\n `f` must be callable with any arguments of these types, \
+               from any thread, for as long as the function value or a copy of it lives.";
+    Box::new(FuncToConvert {
+        provenance: Provenance::SynthesizedOther,
+        ident,
+        doc_attrs: make_doc_attrs(doc.to_string())
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        inputs: {
+            let inputs: Punctuated<syn::FnArg, Comma> =
+                parse_quote! { f: *mut ::std::os::raw::c_void };
+            minisynize_punctuated(inputs)
+        },
+        variadic: false,
+        output: parse_quote! { -> #path },
+        vis: parse_quote! { pub },
+        virtualness: None,
+        cpp_vis: CppVisibility::Public,
+        special_member: None,
+        method_kind: Some(CppMethodKind::Static),
+        original_name: Some(cpp_name),
+        self_ty: Some(self_ty.clone()),
+        synthesized_this_type: None,
+        add_to_trait: None,
+        synthetic_cpp: Some((
+            CppFunctionBody::FunctionValueFromPointer,
+            CppFunctionKind::Function,
+        )),
+        is_deleted: None,
+        deprecation: None,
+        exception_specification: ExceptionSpecification::None,
+        explicit_object: false,
+        is_volatile: false,
+        conversion_target: None,
+        is_call_operator: false,
+        default_calling_convention: true,
+        defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
+        function_type_params: vec![Some(ParamSignature {
+            signature: pointer,
+            passing: Passing::Value,
+            function_value: true,
+            non_null: true,
+        })],
         function_type_return: None,
         ref_qualifier: CppRefQualifier::None,
     })
@@ -7505,6 +8199,7 @@ fn template_member_function(
         is_call_operator: false,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
         // A class may declare both qualifications of one name, and the shim
@@ -7760,18 +8455,28 @@ fn operator_override_refusal(fun: &FuncToConvert) -> Option<ConvertErrorFromCpp>
         Some(ConvertErrorFromCpp::OverrideOfConversionOperator)
     } else if fun.is_call_operator {
         Some(ConvertErrorFromCpp::OverrideOfCallOperator)
-    } else if fun
-        .function_type_params
-        .iter()
-        .flatten()
-        .chain(&fun.function_type_return)
-        .any(|function_type| function_type.signature.is_closure_target())
-    {
-        // An override would receive or return the function value itself,
-        // which crosses only into and out of calls Rust makes.
-        Some(ConvertErrorFromCpp::OverrideWithFunctionType)
     } else {
-        None
+        // An override would receive or return the callable itself, which
+        // crosses only into and out of calls Rust makes.
+        let function_types = || {
+            fun.function_type_params
+                .iter()
+                .flatten()
+                .chain(&fun.function_type_return)
+        };
+        if function_types().any(|function_type| function_type.signature.is_closure_target()) {
+            Some(ConvertErrorFromCpp::OverrideWithFunctionType(
+                "std::function",
+            ))
+        } else if function_types().any(|function_type| {
+            function_type.signature.pointer.is_some() && function_type.passing == Passing::Value
+        }) {
+            Some(ConvertErrorFromCpp::OverrideWithFunctionType(
+                "function pointer",
+            ))
+        } else {
+            None
+        }
     }
 }
 
@@ -8070,7 +8775,10 @@ fn exact_signature(
     }
     let exact = |ty: Option<&DeclaredCppType>, what: String| {
         ty.and_then(|ty| {
-            let spelled = conversion_names::globally_qualified(&spell(ty)?)?;
+            let spelled = match ty {
+                DeclaredCppType::Spelled(spelled) => spelled.clone(),
+                _ => conversion_names::globally_qualified(&spell(ty)?)?,
+            };
             Some((ty.clone(), spelled))
         })
         .ok_or(InexactSignature::Unspellable(what))
@@ -8455,6 +9163,7 @@ fn undirected_reference_refusal(
 /// still declined; see the `resolve_borrow_source` call site.
 fn resolve_borrow_source(
     source: &BorrowSource,
+    cpp_names: &[Option<String>],
     param_details: &[ArgumentAnalysis],
     params: &Punctuated<FnArg, Comma>,
     function: &str,
@@ -8485,9 +9194,16 @@ fn resolve_borrow_source(
                 function: function.clone(),
                 parameter: source.to_string(),
             })?,
-        BorrowSource::Named(name) => declared()
-            .find(|(_, (pd, _))| matches!(&pd.name.0, Pat::Ident(id) if id.ident == *name))
-            .ok_or_else(not_a_parameter)?,
+        BorrowSource::Named(name) => {
+            let index = find_named_parameter(
+                name,
+                cpp_names,
+                param_details,
+                declared().map(|(index, _)| index),
+            )
+            .ok_or_else(not_a_parameter)?;
+            (index, (&param_details[index], &params[index]))
+        }
         BorrowSource::Position(position) => {
             declared().nth(*position).ok_or_else(not_a_parameter)?
         }
@@ -8527,6 +9243,57 @@ fn resolve_borrow_source(
     Ok(index)
 }
 
+/// The name C++ declares the parameter at `index` with, where bindgen
+/// reported one: not the one it made fit for Rust, `type_` for `type` or
+/// `arg1` for an unnamed one.
+fn declared_parameter_name(cpp_names: &[Option<String>], index: usize) -> Option<&str> {
+    cpp_names.get(index).and_then(|name| name.as_deref())
+}
+
+/// The name a parameter reaches Rust under: `type_` for `type`, `arg1` for an
+/// unnamed one.
+fn rust_parameter_name(pd: &ArgumentAnalysis) -> Option<String> {
+    match &pd.name.0 {
+        Pat::Ident(id) => Some(id.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// Which of `candidates`, by index, a directive naming a parameter `name`
+/// means: the one C++ declares under that name, or else the one reaching Rust
+/// under it, which directives written before the C++ names were known use.
+/// The C++ name wins where one parameter has it and another reaches Rust as
+/// it - `type` beside `type_`.
+fn find_named_parameter(
+    name: &str,
+    cpp_names: &[Option<String>],
+    param_details: &[ArgumentAnalysis],
+    candidates: impl Iterator<Item = usize> + Clone,
+) -> Option<usize> {
+    let rust_names: Vec<Option<String>> = param_details.iter().map(rust_parameter_name).collect();
+    find_named(name, cpp_names, &rust_names, candidates)
+}
+
+/// [`find_named_parameter`], over the names alone.
+fn find_named(
+    name: &str,
+    cpp_names: &[Option<String>],
+    rust_names: &[Option<String>],
+    candidates: impl Iterator<Item = usize> + Clone,
+) -> Option<usize> {
+    let named = |names: &[Option<String>], index: usize| {
+        names.get(index).and_then(|n| n.as_deref()) == Some(name)
+    };
+    candidates
+        .clone()
+        .find(|index| named(cpp_names, *index))
+        .or_else(|| {
+            candidates
+                .into_iter()
+                .find(|index| named(rust_names, *index))
+        })
+}
+
 /// The name a directive would have been written with to reach this function,
 /// for a diagnostic about one: the class in front for a member function, and
 /// the namespaces alone for a free one. The name autocxx carries for
@@ -8536,10 +9303,10 @@ fn directive_name_for(kind: &FnKind, diagnostic_name: &QualifiedName) -> String 
     match kind {
         FnKind::Method { impl_for, .. } | FnKind::TraitMethod { impl_for, .. } => format!(
             "{}::{}",
-            impl_for.to_cpp_name(),
+            impl_for.to_cpp_name_for_diagnostics(),
             diagnostic_name.get_final_item()
         ),
-        FnKind::Function => diagnostic_name.to_cpp_name(),
+        FnKind::Function => diagnostic_name.to_cpp_name_for_diagnostics(),
     }
 }
 
@@ -8660,5 +9427,39 @@ fn describe_arg(arg: &syn::FnArg) -> String {
             Pat::Ident(pti) => pti.ident.to_string(),
             _ => "another argument we don't know how to describe".into(),
         },
+    }
+}
+
+#[cfg(test)]
+mod parameter_name_tests {
+    use super::find_named;
+
+    fn names(names: &[Option<&str>]) -> Vec<Option<String>> {
+        names.iter().map(|n| n.map(str::to_string)).collect()
+    }
+
+    /// `f(int type, const int& type_)` reaches Rust as `(type_, type_)`:
+    /// `"type_"` is the second parameter's C++ name and the first's Rust one,
+    /// and the C++ name wins.
+    #[test]
+    fn test_the_cpp_name_wins() {
+        let cpp = names(&[Some("type"), Some("type_")]);
+        let rust = names(&[Some("type_"), Some("type_")]);
+        assert_eq!(find_named("type_", &cpp, &rust, 0..2), Some(1));
+        assert_eq!(find_named("type", &cpp, &rust, 0..2), Some(0));
+    }
+
+    /// The name bindgen gives a parameter still names it: a keyword's
+    /// mangled spelling, and an unnamed parameter's generated one.
+    #[test]
+    fn test_the_rust_name_still_names_a_parameter() {
+        let cpp = names(&[Some("fn"), None]);
+        let rust = names(&[Some("fn_"), Some("arg1")]);
+        assert_eq!(find_named("fn", &cpp, &rust, 0..2), Some(0));
+        assert_eq!(find_named("fn_", &cpp, &rust, 0..2), Some(0));
+        assert_eq!(find_named("arg1", &cpp, &rust, 0..2), Some(1));
+        assert_eq!(find_named("other", &cpp, &rust, 0..2), None);
+        // Only the candidates, the declared parameters, are asked.
+        assert_eq!(find_named("fn", &cpp, &rust, 1..2), None);
     }
 }

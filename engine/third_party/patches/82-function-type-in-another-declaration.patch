@@ -1,0 +1,44 @@
+Subject: Read a function type written out in a function's declaration from the type
+
+A function type which appears written out in the declaration of another
+function - `int (*f())(int)`, a function returning a pointer to one - is
+parsed with that function's cursor as its location. `FunctionSig::from_ty`
+then reads the outer function's parameters as the inner type's, and for a
+member function inserts its receiver, so the pointer is rendered as
+`Option<unsafe extern "C" fn(this: *mut S, ..)>` or with the outer
+function's extra parameters: a type C++ does not have, which compiles.
+
+Such a function type is now read from the type alone, as one with no
+declaration of its own is. Its parameters lose the names the outer
+declaration did not give them anyway.
+
+diff --git a/ir/ty.rs b/ir/ty.rs
+index 67699da..3cf797e 100644
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -1465,6 +1465,25 @@ impl Type {
+                     TypeKind::Array(inner, 0)
+                 }
+                 CXType_FunctionNoProto | CXType_FunctionProto => {
++                    // A function type written out in the declaration of
++                    // another function - its return type, say - is met with
++                    // that function's cursor, whose parameters and receiver
++                    // are not this type's. Read it from the type alone then.
++                    let declares_another_function = matches!(
++                        location.kind(),
++                        CXCursor_FunctionDecl |
++                            CXCursor_CXXMethod |
++                            CXCursor_ConversionFunction |
++                            CXCursor_Constructor |
++                            CXCursor_Destructor |
++                            CXCursor_FunctionTemplate
++                    ) && location.cur_type().canonical_type() !=
++                        ty.canonical_type();
++                    let location = if declares_another_function {
++                        ty.declaration()
++                    } else {
++                        location
++                    };
+                     let signature = FunctionSig::from_ty(ty, &location, ctx)?;
+                     TypeKind::Function(signature)
+                 }

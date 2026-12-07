@@ -33,9 +33,9 @@ use crate::{
             is_volatile_qualified, mentions_cpp_array, mentions_float128, mentions_long_double,
             mentions_nullptr, mentions_volatile, mentions_written_arguments_differ, nullptr_target,
             ptr_is_mut, strip_qualifier_markers, type_is_reference, unqualified_array_element_type,
-            unwrap_bitfield, unwrap_const, unwrap_float128, unwrap_function_pointer,
-            unwrap_has_opaque, unwrap_long_double, unwrap_nullptr, unwrap_reference,
-            unwrap_std_array, unwrap_volatile, unwrap_written_arguments_differ,
+            unwrap_bitfield, unwrap_const, unwrap_data_member_pointer, unwrap_float128,
+            unwrap_function_pointer, unwrap_has_opaque, unwrap_long_double, unwrap_nullptr,
+            unwrap_reference, unwrap_std_array, unwrap_volatile, unwrap_written_arguments_differ,
         },
         ConvertErrorFromCpp,
     },
@@ -979,6 +979,11 @@ impl<'a> TypeConverter<'a> {
                 ));
             }
             self.convert_type(ty.clone(), ns, ctx)
+        } else if unwrap_data_member_pointer(&typ).is_some() {
+            // An offset, which bindgen would have written as an object
+            // pointer. A field holding one is the bare blob by now; see
+            // `conversion::parse::function_signatures`.
+            Err(ConvertErrorFromCpp::DataMemberPointer)
         } else if let Some(ty) = unwrap_long_double(&typ) {
             // C++ `long double`. bindgen substituted a Rust type of the right
             // size - `f64` where the type is 8 bytes, an integer of the same

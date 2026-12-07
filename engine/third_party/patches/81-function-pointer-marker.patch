@@ -1,0 +1,483 @@
+Subject: Mark pointers and references to functions with what they point to
+
+bindgen writes a pointer to a function, a reference to one and a pointer to
+member function that fits in a pointer alike, as `Option<unsafe extern
+"C" fn(..)>`, and a typedef of any of them as a path to that. What is lost
+is which of the three it was, the function type's exception specification,
+which C++17 made part of its type, and the exact C++ types of its return and
+parameters: `long` and `long long` render alike where they are one width,
+and so do an enum and its underlying type in a typedef chain.
+
+`--use-function-pointer-marker` writes each of them as
+`__bindgen_marker_FunctionPointer<T, "kind", "qualifiers", "canonical", F,
+"written", "return", "parameter"...>`:
+
+- `T` is what is emitted today: the `Option`, the path to the typedef that
+  names it or, for a pointer to member function wider than a pointer, the
+  blob standing in for it;
+- `kind` is `pointer`, `reference`, `rvalue reference` or `member pointer`;
+- `qualifiers` lists what the function type has beyond `R(Args...)`, as the
+  function signature marker does, `noexcept` before C++17 too, and
+  `noexcept(computed)` where the specification is a `noexcept(expr)` whose
+  value is not known: before C++17 libclang does not report it, and an
+  evaluated `noexcept(false)` from C++17 cannot be told from one;
+- `canonical` is clang's spelling of the canonical function type;
+- `F` is the function type rendered as bindgen renders a function pointer's
+  pointee, `unsafe extern "C" fn(..) -> R`;
+- `written` is the type as written, and the rest are the canonical
+  spellings of the function type's return type and of each parameter type.
+
+A pointer to data member, `int S::*`, is rendered as the object pointer
+`*mut c_int`, which it is not: it is an offset, and on some targets not
+even pointer-sized, where a blob stands in for it. With the option it is
+written as `__bindgen_marker_DataMemberPointer<T, "written">`, `T` being
+what is emitted today, so that a consumer can refuse it where it would be
+read, and keep a struct's storage exactly as it was.
+
+The marker goes wherever the type is written, through typedefs too: a use
+of a typedef of a function pointer carries the facts of the pointer it
+names, so a consumer never has to chase an alias chain to find them. The
+qualifiers are read by the code the function signature marker uses, now
+shared. Like the other markers it is a fake type for the caller to replace;
+off by default, so nothing changes unless asked.
+
+diff --git a/codegen/mod.rs b/codegen/mod.rs
+index fb8ef5e..39a2d9a 100644
+--- a/codegen/mod.rs
++++ b/codegen/mod.rs
+@@ -6077,6 +6077,10 @@ impl TryToOpaque for Item {
+             Some(TypeKind::TemplateInstantiation(inst)) => inst
+                 .function_signature_marker(ctx, blob.clone())
+                 .unwrap_or(blob),
++            // A pointer to member function wider than a pointer.
++            Some(TypeKind::Pointer(_)) => {
++                resolved.expect_type().function_pointer_marker(ctx, blob)
++            }
+             _ => blob,
+         }
+     }
+@@ -6115,6 +6119,54 @@ impl TryToOpaque for Type {
+     }
+ }
+ 
++impl Type {
++    /// `inner`, which stands for this pointer or reference to a function,
++    /// marked with what clang says of it, if this is one and the marker was
++    /// asked for. See `FunctionPointerFacts`.
++    fn function_pointer_marker(
++        &self,
++        ctx: &BindgenContext,
++        inner: syn::Type,
++    ) -> syn::Type {
++        if let Some(written) = self.data_member_pointer() {
++            return syn::parse_quote! {
++                __bindgen_marker_DataMemberPointer<#inner, #written>
++            };
++        }
++        let Some(facts) = self.function_pointer() else {
++            return inner;
++        };
++        let (TypeKind::Pointer(pointee) | TypeKind::Reference(pointee, _)) =
++            *self.kind()
++        else {
++            return inner;
++        };
++        let function = pointee
++            .into_resolver()
++            .through_type_refs()
++            .through_type_aliases()
++            .resolve(ctx);
++        let Some(TypeKind::Function(ref signature)) =
++            function.as_type().map(Type::kind)
++        else {
++            return inner;
++        };
++        let Ok(rendered) = signature.try_to_rust_ty(ctx, function) else {
++            return inner;
++        };
++        let kind = facts.kind;
++        let qualifiers = facts.qualifiers.join(" ");
++        let canonical = &facts.canonical;
++        let written = &facts.written;
++        let parts = &facts.canonical_parts;
++        syn::parse_quote! {
++            __bindgen_marker_FunctionPointer<
++                #inner, #kind, #qualifiers, #canonical, #rendered, #written #(, #parts)*
++            >
++        }
++    }
++}
++
+ impl TryToRustTy for Type {
+     type Extra = Item;
+ 
+@@ -6248,7 +6300,17 @@ impl Type {
+                 {
+                     Ok(ty)
+                 } else {
++                    // A typedef of a pointer to a function says so wherever
++                    // it is used, as the pointer written out does.
++                    let target = item
++                        .id()
++                        .into_resolver()
++                        .through_type_refs()
++                        .through_type_aliases()
++                        .resolve(ctx)
++                        .expect_type();
+                     utils::build_path(item, ctx)
++                        .map(|path| target.function_pointer_marker(ctx, path))
+                 }
+             }
+             TypeKind::Comp(ref info) => {
+@@ -6311,8 +6373,9 @@ impl Type {
+ 
+                 // Avoid the first function pointer level, since it's already
+                 // represented in Rust.
+-                if inner_ty.canonical_type(ctx).is_function() || is_objc_pointer
+-                {
++                if inner_ty.canonical_type(ctx).is_function() {
++                    Ok(self.function_pointer_marker(ctx, ty))
++                } else if is_objc_pointer {
+                     Ok(ty)
+                 } else if ctx.options().generate_cxx_nonnull_references &&
+                     matches!(self.kind(), TypeKind::Reference(..))
+@@ -6331,7 +6394,7 @@ impl Type {
+                             *rvalue,
+                             ctx,
+                         )),
+-                        _ => Ok(ty_ptr),
++                        _ => Ok(self.function_pointer_marker(ctx, ty_ptr)),
+                     }
+                 }
+             }
+diff --git a/ir/function.rs b/ir/function.rs
+index bf454bd..ce5dd1f 100644
+--- a/ir/function.rs
++++ b/ir/function.rs
+@@ -1633,3 +1633,64 @@ impl ComparisonOperatorDeclaration {
+         &self.parameters
+     }
+ }
++
++/// What the function type `function`, written as `written`, has beyond
++/// `R(Args...)`: each of `variadic`, `noexcept`, `const`, `volatile`, `&` and
++/// `&&` it has, or `noexcept(computed)` where whether it may throw is a
++/// `noexcept(expr)` this cannot evaluate.
++///
++/// From C++17 the canonical type carries the exception specification,
++/// evaluated: `noexcept(true)` is `noexcept` and `noexcept(false)` is none.
++/// Before C++17 only the written type carries one, and libclang reports a
++/// `noexcept(expr)` there without saying which way it went - nor which
++/// language mode it is in, so an evaluated `noexcept(false)` in C++17 looks
++/// the same.
++pub(crate) fn function_type_qualifiers(
++    written: &clang::Type,
++    function: &clang::Type,
++) -> Vec<&'static str> {
++    use clang_sys::*;
++
++    let mut qualifiers = Vec::new();
++    if function.is_variadic() {
++        qualifiers.push("variadic");
++    }
++    let non_throwing = |kind| {
++        matches!(
++            kind,
++            CXCursor_ExceptionSpecificationKind_BasicNoexcept |
++                CXCursor_ExceptionSpecificationKind_DynamicNone |
++                CXCursor_ExceptionSpecificationKind_NoThrow
++        )
++    };
++    let canonical = function.exception_specification();
++    if non_throwing(canonical) {
++        qualifiers.push("noexcept");
++    } else if canonical == CXCursor_ExceptionSpecificationKind_ComputedNoexcept {
++        qualifiers.push("noexcept(computed)");
++    } else {
++        let written = written.exception_specification();
++        if non_throwing(written) {
++            qualifiers.push("noexcept");
++        } else if written == CXCursor_ExceptionSpecificationKind_ComputedNoexcept {
++            qualifiers.push("noexcept(computed)");
++        }
++    }
++    // libclang has no query for a function type's own cv-qualifiers,
++    // which follow its parameter list in the spelling.
++    let spelling = function.spelling();
++    let trailing = spelling.rsplit_once(')').map_or("", |(_, t)| t);
++    for word in trailing.split_whitespace() {
++        match word {
++            "const" => qualifiers.push("const"),
++            "volatile" => qualifiers.push("volatile"),
++            _ => {}
++        }
++    }
++    match function.cxx_ref_qualifier() {
++        CXRefQualifier_LValue => qualifiers.push("&"),
++        CXRefQualifier_RValue => qualifiers.push("&&"),
++        _ => {}
++    }
++    qualifiers
++}
+diff --git a/ir/template.rs b/ir/template.rs
+index 0538f83..740901e 100644
+--- a/ir/template.rs
++++ b/ir/template.rs
+@@ -27,6 +27,7 @@
+ //! };
+ //! ```
+ 
++use super::function::function_type_qualifiers;
+ use super::context::{BindgenContext, ItemId, TypeId};
+ use super::item::{IsOpaque, Item, ItemAncestors};
+ use super::traversal::{EdgeKind, Trace, Tracer};
+@@ -283,38 +284,10 @@ impl TemplateInstantiation {
+             };
+             template = primary;
+         }
+-        let mut qualifiers = Vec::new();
+-        if function.is_variadic() {
+-            qualifiers.push("variadic");
+-        }
+-        if matches!(
+-            function.exception_specification(),
+-            CXCursor_ExceptionSpecificationKind_BasicNoexcept |
+-                CXCursor_ExceptionSpecificationKind_ComputedNoexcept |
+-                CXCursor_ExceptionSpecificationKind_DynamicNone |
+-                CXCursor_ExceptionSpecificationKind_NoThrow
+-        ) {
+-            qualifiers.push("noexcept");
+-        }
+-        // libclang has no query for a function type's own cv-qualifiers,
+-        // which follow its parameter list in the spelling.
+         let spelling = function.spelling();
+-        let trailing = spelling.rsplit_once(')').map_or("", |(_, t)| t);
+-        for word in trailing.split_whitespace() {
+-            match word {
+-                "const" => qualifiers.push("const"),
+-                "volatile" => qualifiers.push("volatile"),
+-                _ => {}
+-            }
+-        }
+-        match function.cxx_ref_qualifier() {
+-            CXRefQualifier_LValue => qualifiers.push("&"),
+-            CXRefQualifier_RValue => qualifiers.push("&&"),
+-            _ => {}
+-        }
+         self.function_signature = Some(FunctionSignatureFacts {
+             template: qualified_template_name(&template),
+-            qualifiers,
++            qualifiers: function_type_qualifiers(&function, &function),
+             canonical: spelling,
+         });
+         self
+diff --git a/ir/ty.rs b/ir/ty.rs
+index b04b0d6..67699da 100644
+--- a/ir/ty.rs
++++ b/ir/ty.rs
+@@ -4,7 +4,7 @@ use super::comp::CompInfo;
+ use super::context::{BindgenContext, ItemId, TypeId};
+ use super::dot::DotAttributes;
+ use super::enum_ty::Enum;
+-use super::function::FunctionSig;
++use super::function::{function_type_qualifiers, FunctionSig};
+ use super::item::{IsOpaque, Item};
+ use super::layout::Layout;
+ use super::objc::ObjCInterface;
+@@ -38,6 +38,78 @@ pub(crate) struct Type {
+     is_const: bool,
+     /// Whether this type is volatile-qualified.
+     is_volatile: bool,
++    /// See `FunctionPointerFacts`.
++    function_pointer: Option<FunctionPointerFacts>,
++    /// For a pointer to data member, the type as written.
++    data_member_pointer: Option<String>,
++}
++
++/// What clang says of a pointer or reference to a function, or of a pointer
++/// to member function, beyond what bindgen's rendering of it keeps: the
++/// rendering of all of them is the same `Option<fn>`.
++#[derive(Clone, Debug)]
++pub(crate) struct FunctionPointerFacts {
++    /// `pointer`, `reference`, `rvalue reference` or `member pointer`.
++    pub(crate) kind: &'static str,
++    /// See [`function_type_qualifiers`].
++    pub(crate) qualifiers: Vec<&'static str>,
++    /// clang's spelling of the canonical function type.
++    pub(crate) canonical: String,
++    /// The type as written.
++    pub(crate) written: String,
++    /// The canonical spelling of the function type's return type, then of
++    /// each of its parameter types.
++    pub(crate) canonical_parts: Vec<String>,
++}
++
++impl FunctionPointerFacts {
++    /// What `ty` is, if it is a pointer or reference to a function or a
++    /// pointer to member function, and that was asked for.
++    fn of(ty: &clang::Type, ctx: &BindgenContext) -> Option<Self> {
++        use clang_sys::*;
++
++        if !ctx.options().use_function_pointer_marker {
++            return None;
++        }
++        let kind = match ty.kind() {
++            CXType_Pointer => "pointer",
++            CXType_LValueReference => "reference",
++            CXType_RValueReference => "rvalue reference",
++            CXType_MemberPointer => "member pointer",
++            _ => return None,
++        };
++        let pointee = ty.pointee_type()?;
++        let function = pointee.canonical_type();
++        if !matches!(
++            function.kind(),
++            CXType_FunctionProto | CXType_FunctionNoProto
++        ) {
++            return None;
++        }
++        // Before C++17 the canonical type drops the exception specification
++        // a function type written out still carries.
++        let written = if pointee.kind() == CXType_FunctionProto {
++            pointee
++        } else {
++            function
++        };
++        let mut canonical_parts =
++            vec![function.ret_type()?.canonical_type().qualified_spelling()];
++        canonical_parts.extend(
++            function
++                .args()
++                .unwrap_or_default()
++                .iter()
++                .map(|arg| arg.canonical_type().qualified_spelling()),
++        );
++        Some(FunctionPointerFacts {
++            kind,
++            qualifiers: function_type_qualifiers(&written, &function),
++            canonical: function.qualified_spelling(),
++            written: ty.qualified_spelling(),
++            canonical_parts,
++        })
++    }
+ }
+ 
+ /// The maximum number of items in an array for which Rust implements common
+@@ -69,9 +141,32 @@ impl Type {
+             kind,
+             is_const,
+             is_volatile: false,
++            function_pointer: None,
++            data_member_pointer: None,
+         }
+     }
+ 
++    /// Record what clang says of this type if it is a pointer or reference
++    /// to a function. See [`FunctionPointerFacts`].
++    fn with_function_pointer(
++        mut self,
++        function_pointer: Option<FunctionPointerFacts>,
++    ) -> Self {
++        self.function_pointer = function_pointer;
++        self
++    }
++
++    /// See [`FunctionPointerFacts`].
++    pub(crate) fn function_pointer(&self) -> Option<&FunctionPointerFacts> {
++        self.function_pointer.as_ref()
++    }
++
++    /// The type as written, if this is a pointer to data member and the
++    /// function pointer marker was asked for.
++    pub(crate) fn data_member_pointer(&self) -> Option<&str> {
++        self.data_member_pointer.as_deref()
++    }
++
+     /// Record that C++ qualified this type `volatile`.
+     ///
+     /// Separate from `new` because only the sites which build a `Type` out of
+@@ -1591,8 +1686,15 @@ impl Type {
+             (ty.kind() == CXType_ConstantArray &&
+                 ty.elem_type().is_some_and(|element| element.is_volatile()));
+ 
+-        let ty =
+-            Type::new(name, layout, kind, is_const).with_volatile(is_volatile);
++        let function_pointer = FunctionPointerFacts::of(ty, ctx);
++        let data_member_pointer = (ctx.options().use_function_pointer_marker &&
++            ty.kind() == CXType_MemberPointer &&
++            function_pointer.is_none())
++        .then(|| ty.qualified_spelling());
++        let mut ty = Type::new(name, layout, kind, is_const)
++            .with_volatile(is_volatile)
++            .with_function_pointer(function_pointer);
++        ty.data_member_pointer = data_member_pointer;
+         // TODO: maybe declaration.canonical()?
+         Ok(ParseResult::New(ty, Some(cursor.canonical())))
+     }
+diff --git a/options/cli.rs b/options/cli.rs
+index c1f246a..56913de 100644
+--- a/options/cli.rs
++++ b/options/cli.rs
+@@ -553,6 +553,9 @@ struct BindgenCommand {
+     /// Mark instantiations over a function type with its signature
+     #[arg(long)]
+     use_function_signature_marker: bool,
++    /// Mark pointers and references to functions with what they point to
++    #[arg(long)]
++    use_function_pointer_marker: bool,
+     /// Enables generation of vtable functions.
+     #[arg(long)]
+     vtable_generation: bool,
+@@ -781,6 +784,7 @@ where
+         use_volatile_newtype_wrapper,
+         use_specialization_newtype_wrapper,
+         use_function_signature_marker,
++        use_function_pointer_marker,
+         use_long_double_newtype_wrapper,
+         use_float128_newtype_wrapper,
+         use_nullptr_newtype_wrapper,
+@@ -1110,6 +1114,7 @@ where
+             use_volatile_newtype_wrapper,
+             use_specialization_newtype_wrapper,
+             use_function_signature_marker,
++            use_function_pointer_marker,
+             use_long_double_newtype_wrapper,
+             use_float128_newtype_wrapper,
+             use_nullptr_newtype_wrapper,
+diff --git a/options/mod.rs b/options/mod.rs
+index 1efeefe..4c4e7a5 100644
+--- a/options/mod.rs
++++ b/options/mod.rs
+@@ -576,6 +576,32 @@ options! {
+         as_args: "--use-function-signature-marker",
+     },
+ 
++    /// Whether a pointer or reference to a function, or a pointer to member
++    /// function, is wrapped as `__bindgen_marker_FunctionPointer<T, "kind",
++    /// "qualifiers", "canonical", F, "written", "return", "parameter"...>`
++    /// wherever it is written, by name through a typedef too: `T` is what
++    /// would otherwise be emitted, `kind` one of `pointer`, `reference`,
++    /// `rvalue reference` and `member pointer`, `qualifiers` what the
++    /// function type has beyond `R(Args...)`, `canonical` clang's spelling of
++    /// the canonical function type, `F` the function type written as a
++    /// function pointer, `written` the type as written and the rest the
++    /// canonical spellings of the function type's return type and parameter
++    /// types. A pointer to data member is written as
++    /// `__bindgen_marker_DataMemberPointer<T, "written">`, `T` being what
++    /// would otherwise be emitted: the object pointer it is not, or the blob
++    /// standing in for one wider than a pointer.
++    use_function_pointer_marker: bool {
++        methods: {
++            /// If this is true, mark pointers and references to functions
++            /// with what clang says of them.
++            pub fn use_function_pointer_marker(mut self, doit: bool) -> Builder {
++                self.options.use_function_pointer_marker = doit;
++                self
++            }
++        },
++        as_args: "--use-function-pointer-marker",
++    },
++
+     /// Whether a C++ `long double` should be marked as one.
+     ///
+     /// bindgen renders `long double` by its size: `f64` where it is eight

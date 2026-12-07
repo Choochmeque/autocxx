@@ -19,7 +19,7 @@ use crate::{
     known_types, proc_macro_span_to_miette_span,
     types::{
         make_ident, validate_str_ok_for_rust, InvalidIdentError, Namespace, QualifiedName,
-        STD_FUNCTION_ADVICE, VA_LIST_ADVICE,
+        FUNCTION_POINTER_ADVICE, STD_FUNCTION_ADVICE, VA_LIST_ADVICE,
     },
 };
 
@@ -97,8 +97,54 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("It is declared by {0}, a base of the superclass, and autocxx generates a Rust subclass's overrides only for the virtual methods the superclass declares itself.")]
     InheritedPureVirtual(String),
-    #[error("This method takes or returns a std::function, and a Rust subclass cannot override a method which does: a closure or a function value crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
-    OverrideWithFunctionType,
+    #[error("This method takes or returns a {0}, and a Rust subclass cannot override a method which does: a closure, a function value or a function pointer crosses only into and out of calls Rust makes to C++. Calling the method from Rust is unaffected, and a Rust subclass leaves it to the superclass's own implementation, where there is one.")]
+    OverrideWithFunctionType(&'static str),
+    #[error("The 'callback' directive for {function} names neither the callback nor its context, which it may leave out only where the declaration has exactly one function pointer parameter taking exactly one void* and exactly one void* parameter of its own; {reason}. Name both, as callback = \"...\" and context = \"...\".")]
+    CallbackShortForm { function: String, reason: String },
+    #[error("The 'callback' directive for {function} names '{parameter}', which is none of its parameters. Name a parameter as C++ declares it, or by position as \"#0\", counting from zero and not counting the object a method is called on.")]
+    CallbackParameterNotFound { function: String, parameter: String },
+    #[error("The 'callback' directive for {function} names '{parameter}' as the callback, which autocxx passes as {rust_type}: the callback has to be a pointer to a function taking the context among its parameters, which autocxx can pass a closure for.")]
+    CallbackNotAFunctionPointer {
+        function: String,
+        parameter: String,
+        rust_type: String,
+    },
+    #[error("The 'callback' directive for {function} names '{parameter}' as the context, which autocxx passes as {rust_type}. Only a void* or const void* context is supported, not a typed one or one held in a struct. A C++ adapter which takes a void* and forwards to the typed function makes a declaration the directive can name.")]
+    CallbackTypedContext {
+        function: String,
+        parameter: String,
+        rust_type: String,
+    },
+    #[error("The 'callback' directive for {function} cannot tell where the callback receives its context: {reason}.")]
+    CallbackContextSlot { function: String, reason: String },
+    #[error("The 'callback' directive for {function} names '{parameter}' as the destroy function, and {reason}.")]
+    CallbackDestroyShape {
+        function: String,
+        parameter: String,
+        reason: String,
+    },
+    #[error("The 'callback' directive for {function} pairs one callback with the context, and the function pointer parameter '{other}' takes a void* too, which may be the same context: several callbacks sharing one context are not supported. The function's _fn entry point takes every function pointer and pointer raw.")]
+    CallbackSharedContext { function: String, other: String },
+    #[error("Two 'callback' directives reach {function} and say different things: callback!(\"{first}\", ...) and callback!(\"{second}\", ...). A name a directive is written with claims every function answering to it, so one of these reaches further than it was meant to.")]
+    ConflictingCallbacks {
+        function: String,
+        first: String,
+        second: String,
+    },
+    #[error("A 'callback' directive with scope = manual hands back the closure's CallbackHandle beside what the function returns, and this function builds its result in place: it is a constructor, or returns a class by value, which Rust receives as a recipe for making it. Use another scope, or a C++ function which takes the callback and returns the object through a smart pointer.")]
+    CallbackManualInPlace,
+    #[error("The 'callback' directive for '{0}' matched no function autocxx saw, so it did nothing. Perhaps it was mis-spelled, or written without the namespace or class which declares the function, or names one no 'generate' directive brings in?")]
+    CallbackDirectiveMatchedNothing(String),
+    #[error("The 'callback' directive for '{request}' names more than one function: {functions}. It has to name one function and its overloads, so that what it promises is about one declaration; write the name out in full.")]
+    CallbackDirectiveAmbiguous { request: String, functions: String },
+    #[error("The 'callback' directive for '{request}' reaches {function}, which autocxx did not bind: {reason}")]
+    CallbackDirectiveRefused {
+        request: String,
+        function: String,
+        reason: Box<ConvertErrorFromCpp>,
+    },
+    #[error("The 'callback' directive for '{request}' reaches {function}, which is not in the bindings: something it depends on was left out, or nothing names it in a 'generate' directive.")]
+    CallbackDirectiveNotGenerated { request: String, function: String },
     #[error("Function {0} returns a reference, and a Rust subclass cannot override a method which does. The override is given the Rust object borrowed only for the duration of the call, so a reference into that object could not outlive the override which returned it.")]
     OverrideReturnsReference(String),
     #[error("Encountered type not yet supported by autocxx: {0}")]
@@ -107,6 +153,8 @@ pub enum ConvertErrorFromCpp {
     UnknownType(String),
     #[error("This signature mentions C++'s `long double`, which autocxx does not pass between the languages, for a reason which differs by target. Where it is 8 bytes wide (MSVC, Apple Arm) it is a `double` under another name, and cxx checks the C++ function's exact type against the one it was told about, so declaring a `f64` is rejected by the C++ compiler. Where it is 16 bytes wide it is an 80-bit x87 float (x86-64 System V, passed in memory and returned in st(0)) or an IEEE binary128 (AArch64 Linux), and Rust has no such type at all. A representation which works on some targets and does not exist on others is not one autocxx can offer, so the signature is turned down everywhere instead. Declaring the C++ function in terms of `double`, or adding a C++ wrapper which converts, is the way across. A `long double` *field* is unaffected: it is bytes the struct carries and Rust never reads.")]
     LongDouble,
+    #[error("This signature or variable mentions a pointer to data member (`T C::*`), which is an offset into an object rather than an address, and on some targets not the size of a pointer. Rust has no type for one, and the object pointer bindgen would write in its place is not one. A C++ wrapper which takes or returns the member's address, or the object, is the way across. A field of such a type keeps its place in a struct as bytes Rust does not interpret.")]
+    DataMemberPointer,
     #[error("This signature mentions C++'s `__float128`, a 128-bit floating-point type Rust has no equivalent for: `f128` is not a stable Rust type, and the 128-bit type Rust does have, `u128`, is an integer - the same bits read as a different kind of number. bindgen substitutes that `u128` because it is the right size, and autocxx will not put it in a signature, because the shim would compile and the arithmetic on either side of it would be wrong. `unsigned __int128`, which arrives as the same `u128` token and really is that integer, is supported as `autocxx::c_u128`. Declaring the C++ function in terms of `double`, or adding a C++ wrapper which converts, is the way across. A `__float128` *field* is unaffected: it is bytes the struct carries and Rust never reads.")]
     Float128,
     #[error("This signature mentions C++'s `std::nullptr_t` (`decltype(nullptr)`), which bindgen renders as `*const c_void`: the Rust type of a `const void*`. A binding declared that way names `const void*` where C++ has `std::nullptr_t`. On its own the generated C++ does not compile; beside an overload taking `const void*` the call would reach that overload instead; as a template argument it names a different specialization. A `std::nullptr_t` has one value, so a C++ wrapper of your own which takes no such parameter and passes `nullptr` is the way across. A `std::nullptr_t` struct member is unaffected: it is bytes the struct carries.")]
@@ -404,8 +452,20 @@ pub enum ConvertErrorFromCpp {
     DefaultedButDeleted,
     #[error("This structure has an rvalue reference field (&&) which is not yet supported.")]
     RValueReferenceField,
-    #[error("A function pointer appears in this signature. cxx has no function pointer type, so autocxx has no way to declare one to it; a function pointer can only be held as struct field data, where it is copied about rather than crossing the language boundary. For C++ to call back into Rust, subclass a C++ observer class from Rust or hand C++ a named Rust function with extern_rust_function - both are described at https://autocxx.dev/rust_calls.html. See https://github.com/google/autocxx/issues/1494.")]
+    #[error("A function pointer appears in this signature where autocxx does not bind one: it binds a pointer to a function taken or returned by value, and holds one as struct field data, but not a pointer or reference to a function pointer or an array of them. {advice}", advice = FUNCTION_POINTER_ADVICE)]
     FunctionPointerInSignature,
+    #[error("A Rust closure cannot be passed as this function pointer, because {0}. Its `_fn` entry point takes the function as an Option<unsafe extern \"C\" fn(..)>, with the reference as a raw pointer, instead. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    FunctionPointerRawOnly(String),
+    #[error("This function pointer parameter has a signature autocxx cannot carry: {0}. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    UnsupportedFunctionPointerSignature(String),
+    #[error("This parameter is a reference to a function ({0}). autocxx passes a function pointer as an Option, whose None a reference cannot take; declare the parameter as a pointer, or wrap the function in C++ which takes one. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    FunctionReferenceParameter(String),
+    #[error("This function returns a reference to a function ({0}). autocxx hands back a function pointer as an Option, which says nothing of a reference never being null; return a pointer, or wrap the function in C++ which does. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    FunctionReferenceReturn(String),
+    #[error("This parameter or return is a pointer to member function ({0}). Calling one needs an object, and its size and representation depend on the class and the compiler, so it is not a plain function pointer and autocxx does not bind it. {advice}", advice = FUNCTION_POINTER_ADVICE)]
+    MemberFunctionPointer(String),
+    #[error("This function pointer parameter is spelled with a type C++ cannot name from outside its scope ({0}), so autocxx cannot write the cast which hands it on.")]
+    UnspellableFunctionPointer(String),
     #[error("This type was not on the allowlist, so we are not generating methods for it.")]
     MethodOfNonAllowlistedType,
     #[error("This type is templated, so we can't generate bindings. We will instead generate bindings for each instantiation.")]

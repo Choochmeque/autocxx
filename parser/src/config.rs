@@ -26,13 +26,15 @@ use syn::{Ident, Result as ParseResult};
 use thiserror::Error;
 
 use crate::borrow_source::BorrowSource;
+use crate::callback_request::CallbackRequest;
 use crate::derives::DeriveMap;
 use crate::enum_style::{EnumStyle, EnumStyleMap};
 use crate::exception_request::ExceptionRequest;
 use crate::stable_hash::stable_hash;
 use crate::{
     directives::{
-        get_directives, BLOCK_FUNCTIONS, EXCEPTION, ITERABLE, MOVABLE, RETURNS_BORROW_FROM,
+        get_directives, BLOCK_FUNCTIONS, CALLBACK, EXCEPTION, ITERABLE, MOVABLE,
+        RETURNS_BORROW_FROM,
     },
     RustPath,
 };
@@ -540,6 +542,90 @@ impl BorrowSourceList {
     }
 }
 
+/// The `callback!` requests, as function name and what the directive says
+/// of it, held as `returns_borrow_from!` requests are.
+#[derive(Debug, Default)]
+pub struct CallbackList {
+    functions: DirectiveList,
+    requests: Vec<CallbackRequest>,
+}
+
+impl Hash for CallbackList {
+    /// Nothing for an empty list, so that a block without the directive keeps
+    /// the hash it had before the directive existed.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        if !self.requests.is_empty() {
+            CALLBACK.hash(state);
+            self.functions.hash(state);
+            self.requests.hash(state);
+        }
+    }
+}
+
+/// What the `callback!` directives say about one function.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CallbackMatch {
+    /// No directive named this function.
+    None,
+    /// One request, which every directive naming this function agrees with,
+    /// and the position of each of those directives among the `callback!`
+    /// directives.
+    One(Vec<usize>, CallbackRequest),
+    /// Two directives naming this function which say different things, by
+    /// position, in the order they were written.
+    Conflict(usize, usize),
+}
+
+impl CallbackList {
+    /// Record a request, or report the one naming `function` identically
+    /// which it contradicts.
+    pub(crate) fn push(
+        &mut self,
+        function: String,
+        request: CallbackRequest,
+    ) -> Result<(), CallbackRequest> {
+        if let Some(previous) = self
+            .functions
+            .iter()
+            .position(|written| written == function)
+            .map(|index| self.requests[index].clone())
+        {
+            if previous != request {
+                return Err(previous);
+            }
+        }
+        self.functions.push(function);
+        self.requests.push(request);
+        Ok(())
+    }
+
+    fn request(&self, cpp_name: &str) -> CallbackMatch {
+        let hits = self
+            .functions
+            .matching_indices(|request| function_name_matches_directive(cpp_name, request));
+        let Some(&first) = hits.first() else {
+            return CallbackMatch::None;
+        };
+        if let Some(&other) = hits
+            .iter()
+            .find(|index| self.requests[**index] != self.requests[first])
+        {
+            return CallbackMatch::Conflict(first, other);
+        }
+        CallbackMatch::One(hits, self.requests[first].clone())
+    }
+
+    /// The function name of the request at `index`, as written.
+    pub fn function(&self, index: usize) -> &str {
+        self.functions.iter().nth(index).unwrap_or_default()
+    }
+
+    /// Every request, as written.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &CallbackRequest)> {
+        self.functions.iter().zip(self.requests.iter())
+    }
+}
+
 /// A name-matching directive request which nothing answered to. See
 /// [`IncludeCppConfig::unmatched_directives`].
 pub struct UnmatchedDirective {
@@ -709,6 +795,9 @@ pub struct IncludeCppConfig {
     /// The C++ types an `iterable!` directive asks to iterate from Rust, as
     /// written.
     pub(crate) iterables: IterableList,
+    /// The functions a `callback!` directive pairs a callback and its
+    /// context pointer in.
+    pub(crate) callbacks: CallbackList,
 }
 
 impl Parse for IncludeCppConfig {
@@ -915,6 +1004,17 @@ impl IncludeCppConfig {
         self.smart_pointers
             .iter()
             .any(|entry| name_matches_directive(cpp_name, entry))
+    }
+
+    /// What a `callback!` directive says of the function autocxx knows by
+    /// `cpp_name`, one of the names it answers to.
+    pub fn callback_request(&self, cpp_name: &str) -> CallbackMatch {
+        self.callbacks.request(cpp_name)
+    }
+
+    /// The `callback!` directives, as written.
+    pub fn callback_requests(&self) -> &CallbackList {
+        &self.callbacks
     }
 
     /// What a `returns_borrow_from!` directive promises the reference returned
@@ -1181,6 +1281,9 @@ impl IncludeCppConfig {
             iterables: _,
             // `derive!`, settled by `derives::resolve_derive_directives`.
             derives: _,
+            // `callback!`, settled by the engine against the bindings the
+            // directive changed, which says more than "matched nothing" can.
+            callbacks: _,
 
             // Matched inside `bindgen`: `opaque!` becomes
             // `Builder::opaque_type` and `enum_style!` one of `Builder`'s
@@ -1290,8 +1393,11 @@ impl ToTokens for IncludeCppConfig {
 
 #[cfg(test)]
 mod parse_tests {
-    use crate::config::{BorrowSourceMatch, ThrowsDesignation, UnsafePolicy};
-    use crate::{BorrowSource, ConfigHash, EnumStyle, ExceptionRequest, IncludeCppConfig};
+    use crate::config::{BorrowSourceMatch, CallbackMatch, ThrowsDesignation, UnsafePolicy};
+    use crate::{
+        BorrowSource, CallbackRequest, CallbackScope, ConfigHash, EnumStyle, ExceptionRequest,
+        IncludeCppConfig,
+    };
     use syn::parse_quote;
 
     #[test]
@@ -2390,5 +2496,163 @@ mod parse_tests {
             throws!("Goat::*")
         };
         assert_ne!(exact.get_hash(), wildcard.get_hash());
+    }
+
+    fn callback_parse_error(directive: proc_macro2::TokenStream) -> String {
+        syn::parse2::<IncludeCppConfig>(directive)
+            .expect_err("expected the callback! directive to be rejected")
+            .to_string()
+    }
+
+    /// `callback!` names a function as `block_functions!` does, and a
+    /// request which nothing answered to stays unmatched.
+    #[test]
+    fn test_callback_matching() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            callback!("ns::each", scope = call)
+            callback!("visit", scope = call, callback = "f", context = "#2", context_arg = 1)
+            callback!("ns::Thing::never", scope = call)
+        };
+        let short = CallbackRequest {
+            scope: CallbackScope::Call,
+            callback: None,
+            context: None,
+            context_arg: None,
+            destroy: None,
+        };
+        assert_eq!(
+            config.callback_request("ns::each"),
+            CallbackMatch::One(vec![0], short)
+        );
+        assert_eq!(config.callback_request("other::each"), CallbackMatch::None);
+        assert_eq!(
+            config.callback_request("a::b::visit"),
+            CallbackMatch::One(
+                vec![1],
+                CallbackRequest {
+                    scope: CallbackScope::Call,
+                    callback: Some(BorrowSource::Named("f".into())),
+                    context: Some(BorrowSource::Position(2)),
+                    context_arg: Some(1),
+                    destroy: None,
+                }
+            )
+        );
+        assert_eq!(config.callback_requests().function(1), "visit");
+        // Settled by the engine, not by the shared report.
+        assert!(config.unmatched_directives().is_empty());
+    }
+
+    #[test]
+    fn test_conflicting_callbacks_reported() {
+        let config: IncludeCppConfig = parse_quote! {
+            callback!("ns::each", scope = call)
+            callback!("each", scope = call, callback = "f", context = "c")
+        };
+        assert_eq!(
+            config.callback_request("ns::each"),
+            CallbackMatch::Conflict(0, 1)
+        );
+    }
+
+    #[test]
+    fn test_callback_rejections() {
+        for (directive, expected) in [
+            (quote::quote! { callback!("f") }, "callback! needs a scope"),
+            (
+                quote::quote! { callback!("f", scope = later) },
+                "later is not a callback scope; the scopes are call, notified, forever, manual, once",
+            ),
+            (
+                quote::quote! { callback!("f", scope = call, scope = call) },
+                "callback! takes scope once",
+            ),
+            (
+                quote::quote! { callback!("f", scope = call, callback = "cb") },
+                "callback! names both the callback and the context, or neither",
+            ),
+            (
+                quote::quote! { callback!("f", scope = call, callback = "self", context = "c") },
+                "is the object a method is called on",
+            ),
+            (
+                quote::quote! { callback!("f", scope = call, callback = "#x", context = "c") },
+                "is not a parameter",
+            ),
+            (
+                quote::quote! { callback!("f", scope = call, undo = "d") },
+                "callback! takes scope, callback, context, context_arg and destroy, not undo",
+            ),
+            (
+                quote::quote! { callback!("f", scope = call, destroy = "d") },
+                "callback! names a destroy function only with scope = notified, not scope = call",
+            ),
+            (
+                quote::quote! { callback!("f", scope = forever, destroy = "d") },
+                "only with scope = notified, not scope = forever",
+            ),
+            (
+                quote::quote! { callback!("f", scope = notified) },
+                "callback! with scope = notified names the destroy function",
+            ),
+            (
+                quote::quote! { callback!("f", scope = call) callback!("f", scope = call, callback = "a", context = "b") },
+                "callback!(\"f\") is written twice, saying different things",
+            ),
+        ] {
+            let err = callback_parse_error(directive);
+            assert!(err.contains(expected), "{err}");
+        }
+    }
+
+    #[test]
+    fn test_repeated_callback_accepted() {
+        let config: IncludeCppConfig = parse_quote! {
+            callback!("f", scope = call)
+            callback!("f", scope = call,)
+            callback!("ns::f", scope = call)
+        };
+        assert!(matches!(
+            config.callback_request("ns::f"),
+            CallbackMatch::One(indices, _) if indices == [0, 1, 2]
+        ));
+    }
+
+    #[cfg(feature = "reproduction_case")]
+    #[test]
+    fn test_callback_reproduction_case_round_trips() {
+        let config: IncludeCppConfig = parse_quote! {
+            generate_all!()
+            callback!("ns::each", scope = call)
+            callback!("visit", scope = call, callback = "f", context = "#2", context_arg = 1)
+            callback!("keep", scope = notified, destroy = "free")
+            callback!("ever", scope = forever)
+            callback!("by_hand", scope = manual)
+            callback!("one_shot", scope = once)
+        };
+        let reparsed: IncludeCppConfig =
+            syn::parse2(quote::ToTokens::to_token_stream(&config)).unwrap();
+        assert_eq!(
+            reparsed.callback_requests().iter().collect::<Vec<_>>(),
+            config.callback_requests().iter().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn test_config_hash_moves_only_with_callback() {
+        let hexathorpe = syn::token::Pound(proc_macro2::Span::call_site());
+        let with: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            callback!("each", scope = call)
+        };
+        assert_ne!(with.get_hash(), ConfigHash(0xdeb8238f44416b7b));
+        let other: IncludeCppConfig = parse_quote! {
+            #hexathorpe include "a.h"
+            generate!("Foo")
+            callback!("each", scope = call, callback = "f", context = "c")
+        };
+        assert_ne!(with.get_hash(), other.get_hash());
     }
 }

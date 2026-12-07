@@ -9,6 +9,7 @@
 use indexmap::set::IndexSet as HashSet;
 use std::borrow::Cow;
 
+use autocxx_parser::CallbackScope;
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use syn::{
@@ -20,7 +21,7 @@ use syn::{
 };
 
 use super::{
-    function_wrapper_rs::RustParamConversion,
+    function_wrapper_rs::{RustParamConversion, WrapperLocals},
     maybe_unsafes_to_tokens,
     unqualify::{unqualify_params_minisyn, unqualify_ret_type},
     utils::generate_cxx_use_stmt,
@@ -409,7 +410,12 @@ impl<'a> FnGenerator<'a> {
             .map(Cow::Owned)
             .unwrap_or_else(|| Cow::Borrowed(self.ret_type));
         let mut any_conversion_requires_unsafe = false;
-        let mut variable_counter = 0usize;
+        let parameter_names: Vec<String> = self
+            .param_details
+            .iter()
+            .map(|pd| pd.name.to_token_stream().to_string())
+            .collect();
+        let mut locals = WrapperLocals::new(&parameter_names);
         for pd in self.param_details {
             let wrapper_arg_name: syn::Pat = if pd.self_type.is_some() && !avoid_self {
                 parse_quote!(self)
@@ -418,7 +424,7 @@ impl<'a> FnGenerator<'a> {
             };
             let rust_for_param = pd
                 .conversion
-                .rust_conversion(parse_quote! { #wrapper_arg_name }, &mut variable_counter);
+                .rust_conversion(parse_quote! { #wrapper_arg_name }, &mut locals);
             match rust_for_param {
                 RustParamConversion::Param {
                     ty,
@@ -439,6 +445,7 @@ impl<'a> FnGenerator<'a> {
                     any_conversion_requires_unsafe =
                         conversion_requires_unsafe || any_conversion_requires_unsafe;
                 }
+                RustParamConversion::Hidden { conversion } => arg_list.push(conversion),
                 RustParamConversion::ReturnValue { ty } => {
                     ptr_arg_name = Some(pd.name.to_token_stream());
                     ret_type = Cow::Owned(placement_return_type(&ty, self.may_throw));
@@ -529,8 +536,7 @@ impl<'a> FnGenerator<'a> {
                 //   do_return_conversion(temp_ret_val)
                 // by returning a vector of MaybeUnsafes within call_body.
                 let expr = maybe_unsafes_to_tokens(vec![call_body], context_is_unsafe);
-                let conv =
-                    ret_conversion.rust_conversion(parse_quote! { #expr }, &mut variable_counter);
+                let conv = ret_conversion.rust_conversion(parse_quote! { #expr }, &mut locals);
                 let (conversion, requires_unsafe, ty) = match conv {
                     RustParamConversion::Param {
                         local_variables, ..
@@ -563,6 +569,37 @@ impl<'a> FnGenerator<'a> {
         // `try_by_raw`'s returns `Result<(), autocxx::Exception>`, which is
         // exactly what the bridge call above produces, so the two differ only in
         // the factory named here.
+        // A `scope = manual` callback's handle goes back beside what the
+        // function returns, out of the parts its conversion made. The analysis
+        // refuses such a callback where the result is built in place.
+        let manual_callback = self.param_details.iter().any(|pd| {
+            pd.conversion
+                .context_closure_glue()
+                .is_some_and(|glue| glue.scope == CallbackScope::Manual)
+        });
+        let (call_body, ret_type) = if manual_callback && ptr_arg_name.is_none() {
+            let parts = &locals.callback_parts;
+            let result = &locals.callback_result;
+            let call = maybe_unsafes_to_tokens(vec![call_body], context_is_unsafe);
+            match ret_type.as_ref() {
+                ReturnType::Default => (
+                    MaybeUnsafeStmt::Normal(quote! {
+                        #call;
+                        #parts.2
+                    }),
+                    Cow::Owned(parse_quote! { -> autocxx::CallbackHandle }),
+                ),
+                ReturnType::Type(arrow, ty) => (
+                    MaybeUnsafeStmt::Normal(quote! {
+                        let #result = #call;
+                        (#result, #parts.2)
+                    }),
+                    Cow::Owned(parse_quote! { #arrow (#ty, autocxx::CallbackHandle) }),
+                ),
+            }
+        } else {
+            (call_body, ret_type)
+        };
         let call_stmts = if let Some(ptr_arg_name) = ptr_arg_name {
             let mut closure_stmts = local_variables;
             closure_stmts.push(MaybeUnsafeStmt::binary(

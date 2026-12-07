@@ -526,6 +526,7 @@ pub(crate) struct UnindexedParseCallbackResults {
     explicit_object_members: HashSet<DiscoveredItemId>,
     volatile_members: HashSet<DiscoveredItemId>,
     default_arguments: HashMap<DiscoveredItemId, usize>,
+    parameter_names: HashMap<DiscoveredItemId, Vec<Option<String>>>,
     /// The methods bindgen generated for conversion functions, with what each
     /// converts to.
     conversion_function_methods: HashMap<DiscoveredItemId, ConversionTarget>,
@@ -913,6 +914,14 @@ impl ParseCallbackResults {
     pub(crate) fn defaulted_parameters(&self, name: &QualifiedName) -> usize {
         self.id_by_name(name)
             .and_then(|id| self.results.default_arguments.get(&id).copied())
+            .unwrap_or_default()
+    }
+
+    /// The name C++ gives each parameter of a function bindgen generated,
+    /// `None` for an unnamed one: see [`crate::conversion::api::FuncToConvert`].
+    pub(crate) fn parameter_names(&self, name: &QualifiedName) -> Vec<Option<String>> {
+        self.id_by_name(name)
+            .and_then(|id| self.results.parameter_names.get(&id).cloned())
             .unwrap_or_default()
     }
 
@@ -1418,6 +1427,13 @@ impl ParseCallbacks for AutocxxParseCallbacks {
             .borrow_mut()
             .default_arguments
             .insert(id, count);
+    }
+
+    fn denote_parameter_names(&self, id: DiscoveredItemId, names: &[Option<String>]) {
+        self.results
+            .borrow_mut()
+            .parameter_names
+            .insert(id, names.to_vec());
     }
 
     fn denote_class_key(&self, id: DiscoveredItemId, class_key: ClassKey) {

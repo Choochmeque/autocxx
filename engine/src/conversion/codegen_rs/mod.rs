@@ -28,7 +28,7 @@ use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
 use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
-use autocxx_parser::{ExternCppType, IncludeCppConfig, RustFun, UnsafePolicy};
+use autocxx_parser::{CallbackScope, ExternCppType, IncludeCppConfig, RustFun, UnsafePolicy};
 
 use itertools::Itertools;
 use proc_macro2::{Span, TokenStream};
@@ -58,8 +58,8 @@ use super::{
         bridge_type_names::BridgeTypeNames,
         doc_label::make_doc_attrs,
         fun::{
-            closure_glue, function_value_types,
-            function_wrapper::{ClosureGlue, TypeConversionPolicy},
+            closure_glue, context_closure_glue, function_pointer_glue, function_value_types,
+            function_wrapper::{ClosureGlue, ContextGlue, TypeConversionPolicy},
             FnKind, FnPhase, PodAndDepAnalysis, ReceiverMutability, SubclassAnalysis,
         },
         pod::PodAnalysis,
@@ -382,7 +382,24 @@ impl<'a> RsCodeGenerator<'a> {
         let array_element_witnesses = array_element_witnesses(&all_apis);
         let layout_assertions = layout_assertions(&all_apis);
         let newtype_enum_fields = newtype_enum_fields(self.newtype_enums);
+        let unbound_function_pointer_fields: HashMap<QualifiedName, Vec<(String, String)>> =
+            all_apis
+                .iter()
+                .filter_map(|api| match api {
+                    Api::Struct { name, analysis, .. }
+                        if !analysis.pod.unbound_function_pointer_fields.is_empty() =>
+                    {
+                        Some((
+                            name.name.clone(),
+                            analysis.pod.unbound_function_pointer_fields.clone(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
         let closures = closure_glue(&all_apis);
+        let (stateless_closures, uses_function_pointers) = function_pointer_glue(&all_apis);
+        let context_closures = context_closure_glue(&all_apis);
         // Now let's generate the Rust code.
         let (rs_codegen_results_and_namespaces, additional_cpp_needs): (Vec<_>, Vec<_>) = all_apis
             .into_iter()
@@ -493,6 +510,28 @@ impl<'a> RsCodeGenerator<'a> {
             extern_rust_mod_items.extend(bridge_items);
             all_items.extend(items);
         }
+        for glue in &stateless_closures {
+            all_items.extend(Self::generate_stateless_closure(glue));
+        }
+        let mut context_items = HashSet::new();
+        for glue in &context_closures {
+            all_items.extend(
+                Self::generate_context_closure(glue)
+                    .into_iter()
+                    .filter(|(name, _)| context_items.insert(name.clone()))
+                    .map(|(_, item)| item),
+            );
+        }
+        if uses_function_pointers {
+            // The bridge carries a function pointer as a `*mut c_void`.
+            all_items.push(parse_quote! {
+                const _: () = assert!(
+                    ::core::mem::size_of::<*const ()>()
+                        == ::core::mem::size_of::<unsafe extern "C" fn()>(),
+                    "autocxx passes a function pointer as a pointer, which is a different size on this target"
+                );
+            });
+        }
         // We will always create an extern "C" mod even if bindgen
         // didn't generate one, e.g. because it only generated types.
         // We still want cxx to know about those types.
@@ -517,6 +556,10 @@ impl<'a> RsCodeGenerator<'a> {
         bindgen_sanitizer::remove_unbound_type_aliases(&mut self.bindgen_mod);
         bindgen_sanitizer::remove_zero_filling_defaults(&mut self.bindgen_mod);
         bindgen_sanitizer::normalise_newtype_enums(&mut self.bindgen_mod, &newtype_enum_fields);
+        bindgen_sanitizer::unbind_function_pointer_fields(
+            &mut self.bindgen_mod,
+            &unbound_function_pointer_fields,
+        );
         bindgen_sanitizer::simplify_bitfield_transmutes(&mut self.bindgen_mod);
         bindgen_sanitizer::add_requested_derives(&mut self.bindgen_mod, self.derive_requests);
         self.bindgen_mod.vis = parse_quote! {};
@@ -2442,6 +2485,276 @@ impl<'a> RsCodeGenerator<'a> {
             },
         ];
         (bridge_items, items)
+    }
+
+    /// The Rust half of a function pointer parameter passed a closure: a
+    /// generic `extern "C"` trampoline per signature, which C++ calls as the
+    /// function pointer, and the generic function which hands C++ its
+    /// address for one closure type. A function pointer has no slot for
+    /// state, so the closure must capture nothing; the trampoline calls a
+    /// value of its type parameter it conjures. A panic in the closure aborts
+    /// the process: it may not unwind out of an `extern "C"` function.
+    ///
+    /// The trampoline takes the types the closure does, which have the ABI
+    /// of the C++ types the function pointer declares: a C integer newtype
+    /// or an enum newtype is `#[repr(transparent)]` over the integer, and
+    /// the rest are the same types. Each is valid whatever C++ passes, by
+    /// the same argument as [`Self::generate_closure`]'s.
+    ///
+    /// SAFETY of the reference the trampoline conjures: `F` is zero-sized,
+    /// which the erasing function asserts at compile time before handing out
+    /// the trampoline's address, so a dangling, aligned pointer is a valid
+    /// reference to a value of it. A value of `F` was moved into that
+    /// function and forgotten, never dropped, so the reference stands for a
+    /// value which exists for the rest of the program, as a leaked one does.
+    /// `F: Fn + Sync` permits any number of calls through shared references,
+    /// from any thread.
+    fn generate_stateless_closure(glue: &ClosureGlue) -> Vec<Item> {
+        let erase = make_ident(glue.stateless_erase());
+        let trampoline = make_ident(glue.stateless_trampoline());
+        let params = &glue.params;
+        let ret = glue.ret.as_ref().map(|ret| quote! { -> #ret });
+        let args: Vec<_> = (0..params.len())
+            .map(|i| make_ident(format!("arg{i}")))
+            .collect();
+        let bound = quote! { Fn(#(#params),*) #ret + Send + Sync + 'static };
+        vec![
+            parse_quote! {
+                #[doc(hidden)]
+                pub fn #erase<F: #bound>(f: F) -> *const () {
+                    const {
+                        assert!(
+                            ::core::mem::size_of::<F>() == 0,
+                            "a C++ function pointer cannot carry captured state: pass a function, or a closure which captures nothing"
+                        )
+                    };
+                    // Never dropped: the trampoline stands for it from now on.
+                    ::core::mem::forget(f);
+                    let trampoline: unsafe extern "C" fn(#(#params),*) #ret = #trampoline::<F>;
+                    trampoline as *const ()
+                }
+            },
+            parse_quote! {
+                #[doc(hidden)]
+                unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #params),*) #ret {
+                    // SAFETY: see `generate_stateless_closure`.
+                    let f: &F = unsafe { ::core::ptr::NonNull::<F>::dangling().as_ref() };
+                    f(#(#args),*)
+                }
+            },
+        ]
+    }
+
+    /// The Rust half of a callback a `callback!` directive pairs with a
+    /// context: a generic `extern "C"` trampoline per signature, context
+    /// slot and scope, which C++ calls as the callback and which finds the
+    /// closure through the context, a destroy function where the scope has
+    /// one, and the generic function which makes their addresses and the
+    /// context for one closure. Each comes with its name, since the
+    /// trampoline of one scope is shared by both kinds of destroy function.
+    /// A panic in the closure, or in dropping it, aborts the process: it may
+    /// not unwind out of an `extern "C"` function.
+    ///
+    /// The arguments are valid values of their Rust types whatever C++
+    /// passes, by the same argument as [`Self::generate_closure`]'s, and
+    /// have the ABI of the C++ types, as [`Self::generate_stateless_closure`]
+    /// says.
+    ///
+    /// * `call`: the context is the address of the closure, borrowed by the
+    ///   wrapper for the whole call, which the directive promises every call
+    ///   of the callback falls within, on the calling thread.
+    /// * `notified`: the context is an `autocxx::callback::SharedClosure`,
+    ///   whose reference C++ holds until it calls the destroy function. Each
+    ///   call takes a reference of its own first, so a closure which makes
+    ///   C++ destroy the context keeps its captures until it returns.
+    ///   `Send + Sync + 'static`: C++ calls it from any thread, at any time
+    ///   before the destroy function, and frees it on any thread.
+    /// * `forever`: the context is the closure, leaked, which C++ calls from
+    ///   any thread at any time.
+    /// * `manual`: the context is the closure, boxed, which C++ calls from
+    ///   any thread until `autocxx::CallbackHandle::release` frees it.
+    /// * `once`: the context is the closure, boxed, which its single call
+    ///   takes back and consumes. A callback never called leaks it.
+    fn generate_context_closure(glue: &ContextGlue) -> Vec<(String, Item)> {
+        let pass = make_ident(glue.pass());
+        let trampoline = make_ident(glue.trampoline());
+        let all_params = &glue.glue.params;
+        let visible = glue.visible_params();
+        let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
+        let args: Vec<_> = (0..all_params.len())
+            .map(|i| make_ident(format!("arg{i}")))
+            .collect();
+        let context = &args[glue.slot];
+        let visible_args: Vec<_> = args
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != glue.slot)
+            .map(|(_, arg)| arg)
+            .collect();
+        let callable = quote! { Fn(#(#visible),*) #ret };
+        let bound = match glue.scope {
+            CallbackScope::Call => callable,
+            CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
+                quote! { #callable + Send + Sync + 'static }
+            }
+            CallbackScope::Once => quote! { FnOnce(#(#visible),*) #ret + Send + 'static },
+        };
+        let trampoline_type = quote! { unsafe extern "C" fn(#(#all_params),*) #ret };
+        let mut items = Vec::new();
+        match glue.scope {
+            CallbackScope::Call => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: &F) -> (*const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        (trampoline as *const (), (f as *const F).cast())
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the `&F` `pass` made, which C++
+                        // hands back unchanged, and only to this callback, during
+                        // the call the wrapper borrows the closure for: the
+                        // `callback!` directive's promise for this scope.
+                        let f: &F = unsafe { &*#context.cast::<F>() };
+                        f(#(#visible_args),*)
+                    }
+                });
+            }
+            CallbackScope::Notified => {
+                let destroy = make_ident(glue.destroy());
+                let destroy_param = glue
+                    .destroy
+                    .as_ref()
+                    .expect("scope = notified names a destroy function");
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        let destroy: unsafe extern "C" fn(#destroy_param) = #destroy::<F>;
+                        (
+                            trampoline as *const (),
+                            autocxx::callback::SharedClosure::into_context(f).cast_const().cast(),
+                            destroy as *const (),
+                        )
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the `SharedClosure<F>` `pass`
+                        // made, which C++ hands back unchanged, and only to this
+                        // callback, holding its reference until it calls the
+                        // destroy function, which it does not do while a call
+                        // is entering: the `callback!` directive's promise for
+                        // this scope.
+                        let call = unsafe {
+                            autocxx::callback::SharedClosure::<F>::enter(
+                                #context.cast::<::core::ffi::c_void>(),
+                            )
+                        };
+                        (call.closure())(#(#visible_args),*)
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #destroy<F: #bound>(context: #destroy_param) {
+                        // SAFETY: the context is the `SharedClosure<F>` `pass`
+                        // made, which C++ hands back unchanged and destroys
+                        // once: the `callback!` directive's promise for this
+                        // scope.
+                        unsafe {
+                            autocxx::callback::SharedClosure::<F>::release(
+                                context.cast::<::core::ffi::c_void>(),
+                            )
+                        }
+                    }
+                });
+            }
+            CallbackScope::Once => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        (
+                            trampoline as *const (),
+                            ::std::boxed::Box::into_raw(::std::boxed::Box::new(f))
+                                .cast_const()
+                                .cast(),
+                        )
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the `Box<F>` `pass` made, which
+                        // C++ hands back unchanged, and only to this callback, at
+                        // most once: the `callback!` directive's promise for this
+                        // scope. Taking it back here is the one release, after
+                        // which the closure runs and its captures go with it.
+                        let f = unsafe { ::std::boxed::Box::from_raw(#context.cast::<F>() as *mut F) };
+                        f(#(#visible_args),*)
+                    }
+                });
+            }
+            CallbackScope::Manual => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const (), autocxx::CallbackHandle) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        let (context, handle) = autocxx::CallbackHandle::into_context(f);
+                        (trampoline as *const (), context.cast_const().cast(), handle)
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the closure `pass` boxed, which
+                        // C++ hands back unchanged, and only to this callback,
+                        // and which is freed only by `CallbackHandle::release`,
+                        // whose caller promises C++ no longer calls it. `F:
+                        // Sync` lets any thread call it.
+                        let f: &F = unsafe { &*#context.cast::<F>() };
+                        f(#(#visible_args),*)
+                    }
+                });
+            }
+            CallbackScope::Forever => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        (
+                            trampoline as *const (),
+                            autocxx::callback::leak_closure(f).cast_const().cast(),
+                        )
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the closure `pass` leaked, which
+                        // lives for the rest of the program and which C++ hands
+                        // back unchanged, and only to this callback: the
+                        // `callback!` directive's promise. `F: Sync` lets any
+                        // thread call it.
+                        let f: &F = unsafe { &*#context.cast::<F>() };
+                        f(#(#visible_args),*)
+                    }
+                });
+            }
+        }
+        items
+            .into_iter()
+            .map(|item: Item| {
+                let name = match &item {
+                    Item::Fn(f) => f.sig.ident.to_string(),
+                    _ => unreachable!("only functions are made here"),
+                };
+                (name, item)
+            })
+            .collect()
     }
 
     fn args_from_sig(params: &Punctuated<FnArg, Comma>) -> impl Iterator<Item = Expr> + '_ {

@@ -23,6 +23,8 @@
 // autocxx_macro::include_cpp_impl.
 
 mod argv;
+#[doc(hidden)]
+pub mod callback;
 mod exception;
 mod fallible;
 #[doc(hidden)]
@@ -35,6 +37,7 @@ mod value_param;
 mod volatile;
 
 pub use argv::{ArgvError, ArgvHolder};
+pub use callback::CallbackHandle;
 pub use exception::{Exception, ExceptionClass, ExceptionType};
 #[doc(hidden)]
 pub use exception::{ExceptionClasses, ExceptionSlot, ExceptionValue};
@@ -1186,6 +1189,13 @@ macro_rules! movable {
 /// `f(const A&, int b, const C&)` the first parameter is `arg1` and the third
 /// is `arg2`. Writing `"#0"` and `"#2"` says what was meant.
 ///
+/// The name a parameter reaches Rust under names it too: `"type_"` for one
+/// C++ calls `type`, `"arg1"` for the first unnamed one. Where one parameter's
+/// C++ name is another's Rust name, the C++ name wins. The names are those
+/// of the function's first declaration in the translation unit; a later
+/// declaration or the definition naming a parameter differently is not
+/// asked.
+///
 /// The whole overload set of the name is claimed, as it is for
 /// `block_functions!`: C++ overload resolution is not something a directive
 /// naming one name could select within. The claim is monotone, though: an
@@ -1219,6 +1229,152 @@ macro_rules! movable {
 /// [include_cpp] - see [include_cpp] for general information.
 #[macro_export]
 macro_rules! returns_borrow_from {
+    ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
+}
+
+/// Pass one Rust closure, which may capture state, for a C++ callback and the
+/// context pointer C++ hands back to it, and say how long C++ may go on
+/// calling it.
+///
+/// The syntax is:
+/// `callback!("ns::each", scope = call)`, or with the parameters named,
+/// `callback!("ns::each", scope = call, callback = "visit", context = "user")`;
+/// and for a callback C++ keeps until it calls a destroy function,
+/// `callback!("ns::subscribe", scope = notified, destroy = "free")`.
+///
+/// C++ callbacks commonly come as a function pointer and a `void*` which the
+/// function hands back to it on every call:
+///
+/// ```cpp
+/// void each(const Item* items, size_t n, void (*visit)(const Item*, void*), void* user);
+/// ```
+///
+/// Without the directive autocxx binds `each` with the function pointer and
+/// the `void*` as they are: a Rust function or a closure capturing nothing,
+/// and a raw pointer. With it, the two become one closure parameter which
+/// may capture whatever it likes, and the binding takes care of the
+/// pointer:
+///
+/// ```ignore
+/// let count = std::cell::Cell::new(0);
+/// ffi::ns::each(items, n, |_item| count.set(count.get() + 1));
+/// ```
+///
+/// The closure takes the callback's parameters other than the context, as a
+/// closure passed for a function pointer takes them, and returns what the
+/// callback returns. The `each_fn` entry point is unchanged and still takes
+/// the function pointer and the `void*` raw.
+///
+/// # The scope
+///
+/// `scope` is always written: nothing in a declaration says how long C++
+/// keeps a callback, and it is what decides who frees the closure.
+///
+/// * `scope = call`: C++ calls the callback only during the call it was
+///   passed to, on the thread making that call, and never after it returns.
+///   The closure is borrowed for the call, so it may borrow in turn and need
+///   not be `Send`, `Sync` or `'static`: it is an `impl Fn(..)`. Nothing is
+///   allocated and nothing needs freeing.
+/// * `scope = notified`: C++ keeps the callback, calls it from any thread,
+///   and frees the context by calling the destroy function the directive
+///   names, as `destroy = "free"`, exactly once; after that it never enters
+///   the callback, and it does not call the destroy function while a call of
+///   the callback is entering. A call already running may make C++ destroy
+///   the context, as a callback removing itself does: the closure lives until
+///   that call returns. The closure is an `impl Fn(..) + Send + Sync +
+///   'static`, moved to the heap and freed by the destroy function. The
+///   destroy function takes the context alone, as a `void*` or `const
+///   void*`, and returns nothing.
+/// * `scope = forever`: C++ keeps the callback for the rest of the program and
+///   calls it from any thread. The closure is an `impl Fn(..) + Send + Sync +
+///   'static`, moved to the heap and never freed.
+/// * `scope = manual`: C++ keeps the callback and calls it from any thread
+///   until it is done with it, which it says some way the declaration does
+///   not show, such as a matching unregister call. The closure is an `impl
+///   Fn(..) + Send + Sync + 'static`, moved to the heap, and the function
+///   hands back a [`CallbackHandle`] beside what it returns, as `(R,
+///   CallbackHandle)`, or the handle alone where it returns nothing. The
+///   handle frees the closure only through its `unsafe` [`CallbackHandle::release`];
+///   dropping it leaks the closure. Under [`throws!`] the function returns
+///   `Result<(R, CallbackHandle), Exception>`, and the closure is leaked on
+///   `Err`.
+///
+/// * `scope = once`: C++ calls the callback at most once, at any time and on
+///   any thread, perhaps before the function returns, as a completion
+///   callback is. The closure is an `impl FnOnce(..) + Send + 'static`, moved
+///   to the heap and freed by its one call, after it has run; a callback C++
+///   never calls leaks it.
+///
+/// A scope which hands the closure to C++ hands it over before the call, and
+/// Rust never takes it back, even where the call throws: C++ may have kept it
+/// before throwing. Such a closure is leaked unless C++ frees it; a leak
+/// detector reports it unless C++ still holds its context at exit.
+///
+/// Every scope also promises that C++ hands the context back unchanged and
+/// only to this callback, and that no C++ exception and no `longjmp` passes
+/// through the closure. A closure calling C++ which may throw calls a
+/// binding named in [`throws!`], which hands it a `Result`. A panic in the
+/// closure aborts the process: it may not unwind into C++.
+///
+/// Outside `once` the closure is `Fn` rather than `FnMut`, since C++ may call
+/// it again from inside a call; state it changes goes in a `Cell` or a
+/// `RefCell`.
+///
+/// The directive vouches for how long the closure lives and which threads
+/// call it, and for nothing else. The call is otherwise as safe as the
+/// block's [`safety!`] policy makes any call, with one rule shared by every
+/// closure autocxx takes: a value the closure returns is treated like an
+/// argument, so a callback returning a raw pointer makes the function
+/// `unsafe`.
+///
+/// # Naming the function and the parameters
+///
+/// The function is named as [`block_functions`] names one: a member function
+/// with the class which declares it in front, a free function by its
+/// namespaces. The name has to reach one function, with all of its
+/// overloads, and the directive applies to each of them: an overload it
+/// does not fit is a build error rather than left as it was.
+///
+/// `callback`, `context` and `destroy` name the function pointer parameter,
+/// the `void*` or `const void*` parameter and the destroy function, as C++
+/// names them or by position as
+/// `"#0"`, `"#1"` and so on, counting the declared parameters from zero and
+/// not counting the object a method is called on. Both may be left out
+/// where the function has exactly one function pointer parameter taking
+/// exactly one `void*`, and exactly one `void*` parameter of its own, not
+/// counting the destroy function; the directive then asserts that those two
+/// belong together. The destroy function is always named. Where the
+/// callback takes several `void*` parameters, `context_arg = n` says which
+/// of them is the context, counting the callback's parameters from zero.
+////// A parameter is named as for [`returns_borrow_from`]: by its C++ name, or
+/// the name it reaches Rust under where that differs (the C++ name winning
+/// where the two meet), taken from the function's first declaration in the
+/// translation unit.
+///
+/// # What it does not cover
+///
+/// These are build errors, naming the function:
+///
+/// * a context which is not a `void*` or `const void*`, such as a typed
+///   pointer, or a context held in a struct;
+/// * several callbacks which may share one context, which is a second
+///   function pointer parameter taking a `void*` other than the destroy
+///   function;
+/// * a destroy function which is not a function pointer taking the context
+///   alone and returning nothing;
+/// * `scope = manual` on a function which builds its result in place: a
+///   constructor, or one returning a class by value;
+/// * a name matching nothing, matching more than one function, or matching a
+///   function which autocxx did not bind or which nothing generates.
+///
+/// A Rust subclass does not override a virtual method taking a function
+/// pointer, with or without the directive; calling the method from Rust is
+/// unaffected.
+///
+/// A directive to be included inside
+/// [include_cpp] - see [include_cpp] for general information.
+#[macro_export]
+macro_rules! callback {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
@@ -1349,6 +1505,62 @@ pub use autocxx_macro::include_cpp_impl;
 
 #[doc(hidden)]
 pub use autocxx_macro::cpp_semantics;
+
+/// A function pointer a plain-data struct holds whose signature Rust would
+/// call wrongly: the field keeps its place, size and alignment, and its
+/// documentation says why it is not a callable `Option<unsafe extern "C" fn(..)>`.
+/// Rust can see whether it is null and what address it holds, copy it, and
+/// compare, order and hash it as the `Option` it replaces can be; all of those
+/// go by the address alone, null first. It cannot be called.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnboundFunctionPointer(Option<unsafe extern "C" fn()>);
+
+impl UnboundFunctionPointer {
+    /// Whether C++ stored a null pointer here.
+    pub fn is_null(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// The address C++ stored here.
+    pub fn as_ptr(&self) -> *const ::core::ffi::c_void {
+        match self.0 {
+            None => ::core::ptr::null(),
+            Some(f) => f as *const ::core::ffi::c_void,
+        }
+    }
+
+    /// The address as an integer, which every comparison goes by.
+    fn address(&self) -> usize {
+        self.as_ptr() as usize
+    }
+}
+
+impl PartialEq for UnboundFunctionPointer {
+    fn eq(&self, other: &Self) -> bool {
+        self.address() == other.address()
+    }
+}
+
+impl Eq for UnboundFunctionPointer {}
+
+impl PartialOrd for UnboundFunctionPointer {
+    fn partial_cmp(&self, other: &Self) -> Option<::std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for UnboundFunctionPointer {
+    fn cmp(&self, other: &Self) -> ::std::cmp::Ordering {
+        self.address().cmp(&other.address())
+    }
+}
+
+impl ::std::hash::Hash for UnboundFunctionPointer {
+    fn hash<H: ::std::hash::Hasher>(&self, state: &mut H) {
+        self.address().hash(state)
+    }
+}
 
 /// A transparent newtype over `$p` which cxx sees as the named C++ type `$c`.
 macro_rules! ctype_newtype {

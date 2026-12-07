@@ -7,21 +7,27 @@
 // except according to those terms.
 
 //! bindgen's `__bindgen_marker_FunctionSignature<T, "template", "qualifiers",
-//! "canonical", F>`.
+//! "canonical", F>` and `__bindgen_marker_FunctionPointer<T, "kind",
+//! "qualifiers", "canonical", F, "written", "return", "parameter"...>`.
 //!
-//! bindgen puts it on an instantiation of a class template whose only template
-//! argument is a function type: `T` is what it emits for the instantiation
-//! without the marker, `template` the qualified name of the class template,
-//! `qualifiers` what the function type has beyond `R(Args...)`, `canonical`
-//! clang's spelling of the canonical function type and `F` the function type
-//! as `unsafe extern "C" fn(..) -> R`. Each marker is recorded
-//! against the place it was found and written back as `T`, so nothing after
+//! bindgen puts the first on an instantiation of a class template whose only
+//! template argument is a function type: `T` is what it emits for the
+//! instantiation without the marker, `template` the qualified name of the class
+//! template, `qualifiers` what the function type has beyond `R(Args...)`,
+//! `canonical` clang's spelling of the canonical function type and `F` the
+//! function type as `unsafe extern "C" fn(..) -> R`. It puts the second on a
+//! pointer or reference to a function and on a pointer to member function,
+//! wherever one is written: `kind` says which, `written` is the type as
+//! written and the rest are the canonical C++ spellings of the function
+//! type's return and parameter types. Each marker is recorded against the
+//! place it was found and written back as `T`, so nothing after
 //! [`read_and_strip_function_signatures`] sees one.
 
 use std::fmt::{self, Display};
 
 use quote::ToTokens;
 use syn::{
+    parse_quote,
     visit_mut::{self, VisitMut},
     Expr, GenericArgument, ItemMod, Lit, PathArguments, ReturnType, Type, TypeFnPtr,
 };
@@ -32,15 +38,17 @@ use crate::{
     conversion::{
         api::{AnalysisPhase, Api, NullPhase, Provenance},
         apivec::ApiVec,
-        convert_error::ConvertErrorFromCpp,
+        convert_error::{ConvertErrorFromCpp, ErrorContext},
         type_helpers::ptr_is_mut,
     },
     types::{strip_bindgen_original_suffix, Namespace, QualifiedName},
 };
+use indexmap::map::IndexMap as HashMap;
 use indexmap::set::IndexSet as HashSet;
 
-/// The marker's name.
+/// The markers' names.
 const MARKER: &str = "__bindgen_marker_FunctionSignature";
+const POINTER_MARKER: &str = "__bindgen_marker_FunctionPointer";
 
 /// The class template whose instantiations a Rust closure can stand in for.
 const STD_FUNCTION: &str = "std::function";
@@ -61,6 +69,9 @@ pub(crate) enum SignaturePosition {
     Typedef { name: String },
     /// The type of field `field` of the class bindgen calls `class`.
     Field { class: String, field: String },
+    /// The type of the variable bindgen calls `name`, which C++ may write to
+    /// where `mutable`.
+    Static { name: String, mutable: bool },
     /// Anywhere else: a template argument, inside another signature, a layout
     /// check.
     Other,
@@ -89,28 +100,100 @@ pub(crate) struct FoundSignature {
 #[derive(Debug, Clone)]
 pub(crate) struct FunctionSignature {
     /// The qualified name of the class template, empty where bindgen could
-    /// not establish one.
+    /// not establish one, and for a function pointer.
     pub(crate) template: String,
+    /// What the function pointer marker says beyond the signature; `None`
+    /// for an instantiation.
+    pub(crate) pointer: Option<FunctionPointerFacts>,
     /// clang's spelling of the canonical function type: one for `int(int)`
-    /// and `int32_t(int32_t)` where `int32_t` is `int`. Empty where bindgen
-    /// gave none.
+    /// and `int32_t(int32_t)` where `int32_t` is `int`, without the
+    /// `noexcept` a function pointer's may have. Empty where bindgen gave
+    /// none.
     pub(crate) canonical: String,
     pub(crate) shape: SignatureShape,
+}
+
+/// A pointer or reference to a function, or a pointer to member function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FunctionPointerKind {
+    Pointer,
+    Reference,
+    RValueReference,
+    MemberPointer,
+}
+
+/// What the function pointer marker says of the pointer.
+#[derive(Debug, Clone)]
+pub(crate) struct FunctionPointerFacts {
+    pub(crate) kind: FunctionPointerKind,
+    /// Whether the function type is `noexcept`, which from C++17 is part of
+    /// the pointer's type.
+    pub(crate) noexcept: bool,
+    /// Whether it is written `noexcept(false)`, the same type as none.
+    pub(crate) noexcept_false: bool,
+    /// clang's spelling of the canonical function type.
+    pub(crate) canonical: String,
+    /// The type as written, for messages and documentation.
+    pub(crate) written: String,
+    /// bindgen's function type, with every alias resolved.
+    pub(crate) function: Type,
+    /// The canonical C++ spelling of the return type and of each parameter
+    /// type.
+    pub(crate) cpp_return: String,
+    pub(crate) cpp_params: Vec<String>,
+}
+
+impl FunctionPointerFacts {
+    /// `R (*)(Args...)`, with `noexcept` where the function type has it:
+    /// before C++17 an exception specification is allowed there and
+    /// ignored by the type system, from C++17 it is part of the type. `None`
+    /// where a part has no spelling C++ accepts outside its scope.
+    pub(crate) fn cpp_type(&self) -> Option<String> {
+        let parts = std::iter::once(&self.cpp_return).chain(&self.cpp_params);
+        for part in parts {
+            if part.contains("(anonymous") || part.contains("(unnamed") || part.contains("(lambda")
+            {
+                return None;
+            }
+        }
+        let noexcept = if self.noexcept {
+            " noexcept"
+        } else if self.noexcept_false {
+            " noexcept(false)"
+        } else {
+            ""
+        };
+        Some(format!(
+            "{} (*)({}){noexcept}",
+            self.cpp_return,
+            self.cpp_params.join(", ")
+        ))
+    }
 }
 
 impl FunctionSignature {
     /// Whether this instantiation is one a Rust closure can stand in for:
     /// `std::function`, and no other template over a function type.
     pub(crate) fn is_closure_target(&self) -> bool {
-        self.template == STD_FUNCTION
+        self.template == STD_FUNCTION && self.pointer.is_none()
     }
 
-    /// The same for two `std::function`s of one canonical function type;
-    /// `None` for any other.
+    /// Whether this is a pointer to a function, the one kind of
+    /// [`FunctionPointerKind`] a Rust function or closure can stand in for.
+    pub(crate) fn is_function_pointer(&self) -> bool {
+        self.pointer
+            .as_ref()
+            .is_some_and(|p| p.kind == FunctionPointerKind::Pointer)
+    }
+
+    /// The same for two `std::function`s, or function pointers, of one
+    /// canonical function type, whose function value type they share; `None`
+    /// for any other.
     pub(crate) fn identity(&self) -> Option<String> {
         match &self.shape {
             SignatureShape::Supported { .. }
-                if self.is_closure_target() && !self.canonical.is_empty() =>
+                if (self.is_closure_target() || self.is_function_pointer())
+                    && !self.canonical.is_empty() =>
             {
                 Some(self.canonical.clone())
             }
@@ -163,6 +246,9 @@ pub(crate) enum SignatureTypeKind {
     Pointer,
     /// A `const` lvalue reference.
     ConstReference,
+    /// A non-`const` lvalue reference, which only a function pointer's raw
+    /// form passes on, as a raw pointer.
+    MutableReference,
     /// A named type by value, which only an enum holding every value of its
     /// underlying type may be: the analysis, which knows the names, decides.
     Named,
@@ -173,6 +259,17 @@ pub(crate) enum SignatureTypeKind {
 pub(crate) enum UnsupportedSignature {
     CVariadic,
     Noexcept,
+    /// A `noexcept(expr)` whose value bindgen could not say.
+    ComputedNoexcept,
+    /// The calling convention bindgen wrote, other than the default `C` one.
+    CallingConvention(String),
+    /// Plain `char` by value, which a function pointer cannot take or return:
+    /// whether it is signed is a compiler option Rust cannot see, and the
+    /// caller widens it to a register by that answer.
+    CharByValueParameter(usize),
+    CharByValueReturn,
+    /// bindgen's Rust function type has parameters the C++ one does not.
+    MisreadParameters,
     QualifiedFunctionType(String),
     NestedFunction,
     ClassByValueParameter(usize),
@@ -190,17 +287,57 @@ impl Display for UnsupportedSignature {
         match self {
             Self::CVariadic => write!(f, "the function type is C-variadic"),
             Self::Noexcept => write!(f, "the function type is noexcept"),
+            Self::ComputedNoexcept => write!(
+                f,
+                "the function type's exception specification is a noexcept(expr) whose value \
+                 autocxx cannot read, so it cannot write the type exactly; spell it noexcept, \
+                 or leave it out"
+            ),
+            Self::CallingConvention(abi) => write!(
+                f,
+                "the function type has the calling convention `{abi}`, not the default one"
+            ),
+            Self::CharByValueParameter(i) => write!(
+                f,
+                "parameter {} is a plain `char` by value, whose signedness is a compiler \
+                 option Rust cannot see; `signed char`, `unsigned char` and pointers to \
+                 `char` are supported",
+                i + 1
+            ),
+            Self::MisreadParameters => write!(
+                f,
+                "bindgen read the function type with the parameters of the function returning \
+                 it, as it may for one written out in a return type; name the function pointer \
+                 type with a typedef or using alias instead"
+            ),
+            Self::CharByValueReturn => write!(
+                f,
+                "it returns a plain `char` by value, whose signedness is a compiler option \
+                 Rust cannot see; `signed char` and `unsigned char` are supported"
+            ),
             Self::QualifiedFunctionType(q) => {
                 write!(f, "the function type is qualified ({q})")
             }
             Self::NestedFunction => write!(
                 f,
-                "the function type takes or returns another instantiation over a function type"
+                "the function type takes or returns another instantiation over a function \
+                 type or a function pointer, or a pointer to either"
             ),
-            Self::ClassByValueParameter(i) => {
-                write!(f, "parameter {} takes a class or enum by value", i + 1)
-            }
-            Self::ClassByValueReturn => write!(f, "it returns a class or enum by value"),
+            Self::ClassByValueParameter(i) => write!(
+                f,
+                "parameter {} takes a class or enum by value, and only an enum which holds \
+                 every value of its type crosses that way: a class may be passed differently \
+                 by a C caller and a C++ one, by invisible reference where it is not trivially \
+                 copyable and on Windows even where it is, if it has a constructor or a base",
+                i + 1
+            ),
+            Self::ClassByValueReturn => write!(
+                f,
+                "it returns a class or enum by value, and only an enum which holds every value \
+                 of its type crosses that way: a class may be returned differently to a C \
+                 caller and a C++ one, through a hidden pointer where it is not trivially \
+                 copyable and on Windows even where it is, if it has a constructor or a base"
+            ),
             Self::ReferenceReturn => write!(f, "it returns a reference"),
             Self::MutableReferenceParameter(i) => {
                 write!(f, "parameter {} is a non-const reference", i + 1)
@@ -219,10 +356,14 @@ impl Display for UnsupportedSignature {
 
 impl Display for FoundSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let template = if self.signature.template.is_empty() {
-            "an unnamed template"
-        } else {
-            &self.signature.template
+        let canonical;
+        let template = match &self.signature.pointer {
+            Some(pointer) => {
+                canonical = format!("{} ({})", pointer.written, pointer.canonical);
+                &canonical
+            }
+            None if self.signature.template.is_empty() => "an unnamed template",
+            None => &self.signature.template,
         };
         write!(f, "{template} at ")?;
         let ns = self.ns.to_cpp_path();
@@ -238,9 +379,10 @@ impl Display for FoundSignature {
             }
             SignaturePosition::Typedef { name } => write!(f, "typedef {ns}{name}")?,
             SignaturePosition::Field { class, field } => write!(f, "field {ns}{class}::{field}")?,
+            SignaturePosition::Static { name, .. } => write!(f, "variable {ns}{name}")?,
             SignaturePosition::Other => write!(f, "another position in {}", self.ns)?,
         }
-        if !self.signature.is_closure_target() {
+        if !self.signature.is_closure_target() && !self.signature.is_function_pointer() {
             write!(f, ", not a closure target")?;
         }
         match &self.signature.shape {
@@ -270,10 +412,21 @@ pub(crate) struct ParamSignature {
     /// a closure: set only on the second entry point a function taking a
     /// closure gets.
     pub(crate) function_value: bool,
+    /// Whether a function pointer is passed as a non-null
+    /// `unsafe extern "C" fn(..)` rather than an `Option` of one: set only on
+    /// the parameter of a function value type's `from_function_pointer`.
+    pub(crate) non_null: bool,
 }
 
 /// Every marker found in one bindgen mod.
-pub(crate) struct FunctionSignatures(Vec<FoundSignature>);
+pub(crate) struct FunctionSignatures(
+    Vec<FoundSignature>,
+    /// Each field which is a pointer to data member, by namespace, class and
+    /// field.
+    Vec<(Namespace, String, String)>,
+    /// Each typedef of a pointer to data member, by namespace and name.
+    Vec<(Namespace, String)>,
+);
 
 impl FunctionSignatures {
     /// Each function bindgen declared, with the signature each of its
@@ -379,6 +532,107 @@ impl FunctionSignatures {
         (apis, named)
     }
 
+    /// Each typedef of a pointer to data member refused, its declaration in
+    /// the bindgen mod being the object pointer bindgen writes for one.
+    pub(crate) fn refuse_data_member_pointer_typedefs(
+        &self,
+        apis: ApiVec<NullPhase>,
+    ) -> ApiVec<NullPhase> {
+        if self.2.is_empty() {
+            return apis;
+        }
+        apis.into_iter()
+            .map(|api| match api {
+                Api::Typedef { name, .. }
+                    if self.2.iter().any(|(ns, typedef)| {
+                        ns == name.name.get_namespace() && typedef == name.name.get_final_item()
+                    }) =>
+                {
+                    let ctx = Some(ErrorContext::new_for_item(name.name.get_final_ident()));
+                    Api::IgnoredItem {
+                        name,
+                        err: ConvertErrorFromCpp::DataMemberPointer,
+                        ctx,
+                    }
+                }
+                other => other,
+            })
+            .collect()
+    }
+
+    /// Whether field `field` of the class bindgen calls `class` in `ns` is a
+    /// pointer to data member, which bindgen wrote as the blob it now is.
+    pub(crate) fn is_data_member_pointer_field(
+        &self,
+        ns: &Namespace,
+        class: &str,
+        field: &str,
+    ) -> bool {
+        self.1
+            .iter()
+            .any(|(n, c, f)| n == ns && c == class && f == field)
+    }
+
+    /// The function pointer recorded at field `field` of the class bindgen
+    /// calls `class` in `ns`, if one was.
+    pub(crate) fn at_field(
+        &self,
+        ns: &Namespace,
+        class: &str,
+        field: &str,
+    ) -> Option<ParamSignature> {
+        self.0.iter().find_map(|found| match &found.position {
+            SignaturePosition::Field { class: c, field: f }
+                if &found.ns == ns
+                    && c == class
+                    && f == field
+                    && found.signature.pointer.is_some() =>
+            {
+                Some(ParamSignature {
+                    signature: found.signature.clone(),
+                    passing: Passing::Value,
+                    function_value: false,
+                    non_null: false,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    /// Every function pointer recorded at a field, with its class and
+    /// field.
+    pub(crate) fn function_pointer_fields(
+        &self,
+    ) -> impl Iterator<Item = (QualifiedName, &str, &FunctionSignature)> {
+        self.0.iter().filter_map(|found| match &found.position {
+            SignaturePosition::Field { class, field } if found.signature.pointer.is_some() => {
+                Some((
+                    QualifiedName::new(&found.ns, crate::types::make_ident(class)),
+                    field.as_str(),
+                    &found.signature,
+                ))
+            }
+            _ => None,
+        })
+    }
+
+    /// The function pointer recorded at the variable `name` in `ns`, and
+    /// whether C++ may write to the variable, if one was.
+    pub(crate) fn at_static(
+        &self,
+        ns: &Namespace,
+        name: &str,
+    ) -> Option<(&FunctionSignature, bool)> {
+        self.0.iter().find_map(|found| match &found.position {
+            SignaturePosition::Static { name: n, mutable }
+                if &found.ns == ns && n == name && found.signature.pointer.is_some() =>
+            {
+                Some((&found.signature, *mutable))
+            }
+            _ => None,
+        })
+    }
+
     /// The signature recorded at the typedef `name` in `ns`, if one was.
     pub(crate) fn at_typedef(&self, ns: &Namespace, name: &str) -> Option<&FunctionSignature> {
         self.0.iter().find_map(|found| match &found.position {
@@ -411,6 +665,7 @@ impl FunctionSignatures {
                         signature: found.signature.clone(),
                         passing: *passing,
                         function_value: false,
+                        non_null: false,
                     })
                 }
                 _ => None,
@@ -430,6 +685,7 @@ impl FunctionSignatures {
                         signature: found.signature.clone(),
                         passing: *passing,
                         function_value: false,
+                        non_null: false,
                     })
                 }
                 _ => None,
@@ -480,6 +736,7 @@ impl FunctionSignatures {
                     signature: found.signature.clone(),
                     passing,
                     function_value: false,
+                    non_null: false,
                 })
             }
             _ => None,
@@ -488,27 +745,183 @@ impl FunctionSignatures {
 }
 
 /// Every marker in `module`, each replaced by what bindgen emits without it.
-pub(crate) fn read_and_strip_function_signatures(module: &mut ItemMod) -> FunctionSignatures {
+/// `noexcept_in_type` says whether the headers were parsed as C++17 or later,
+/// where an exception specification is part of a function's type.
+pub(crate) fn read_and_strip_function_signatures(
+    module: &mut ItemMod,
+    noexcept_in_type: bool,
+) -> FunctionSignatures {
     let mut strip = Strip {
         mods: Vec::new(),
         position: Vec::new(),
         found: Vec::new(),
+        functions: Vec::new(),
+        aliases: HashMap::new(),
+        data_member_fields: Vec::new(),
+        data_member_typedefs: HashMap::new(),
     };
     strip.visit_item_mod_mut(module);
+    // Shaped once every alias is known: bindgen names an alias in a function
+    // type as it was written, and its target is what decides the part's kind.
+    for (found, (qualifiers, function)) in strip.found.iter_mut().zip(&strip.functions) {
+        let qualifiers = match &mut found.signature.pointer {
+            Some(pointer) => {
+                let qualifiers = settle_noexcept(qualifiers, &pointer.written, noexcept_in_type);
+                pointer.noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
+                pointer.noexcept_false = qualifiers
+                    .split_whitespace()
+                    .any(|q| q == "noexcept(false)");
+                qualifiers
+            }
+            None => qualifiers.clone(),
+        };
+        let qualifiers = &qualifiers;
+        let mut function = function.clone();
+        ResolveAliases(&strip.aliases).visit_type_mut(&mut function);
+        if let Some(pointer) = &mut found.signature.pointer {
+            pointer.function = function.clone();
+        }
+        found.signature.shape =
+            shape_with_facts(qualifiers, &function, found.signature.pointer.as_ref());
+    }
     for found in &strip.found {
         log::info!("Function signature: {found}");
     }
-    FunctionSignatures(strip.found)
+    let found_after_strip = std::mem::take(&mut strip.found);
+    // A field naming a typedef of a pointer to data member names what the
+    // typedef is, which is refused as a binding of its own.
+    let mut typedef_fields = Vec::new();
+    UnaliasDataMemberFields {
+        typedefs: &strip.data_member_typedefs,
+        mods: Vec::new(),
+        fields: &mut typedef_fields,
+    }
+    .visit_item_mod_mut(module);
+    let mut data_member_fields = strip.data_member_fields;
+    data_member_fields.extend(typedef_fields);
+    let data_member_typedefs = strip
+        .data_member_typedefs
+        .into_keys()
+        .filter_map(|path| {
+            let mut segments: Vec<String> = path.split("::").map(str::to_string).collect();
+            let name = segments.pop()?;
+            let ns = segments
+                .into_iter()
+                .skip(1)
+                .fold(Namespace::new(), |ns, segment| ns.push(segment));
+            Some((ns, name))
+        })
+        .collect();
+    FunctionSignatures(found_after_strip, data_member_fields, data_member_typedefs)
 }
 
 /// The parts of a marker: the type it stands for, the template, the
-/// qualifiers, the canonical spelling and the function type.
+/// qualifiers, the canonical spelling and the function type, and for a
+/// function pointer what its marker says beyond those.
 struct MarkerParts {
     inner: Type,
     template: String,
     qualifiers: String,
     canonical: String,
     function: Type,
+    pointer: Option<FunctionPointerFacts>,
+}
+
+impl MarkerParts {
+    fn signature(&self) -> FunctionSignature {
+        // The function value of a function pointer's signature is one
+        // `std::function` of the type without its exception specification.
+        let canonical = match self.canonical.strip_suffix(" noexcept") {
+            Some(plain) if self.pointer.is_some() => plain.to_string(),
+            _ => self.canonical.clone(),
+        };
+        FunctionSignature {
+            template: self.template.clone(),
+            canonical,
+            shape: shape_with_facts(&self.qualifiers, &self.function, self.pointer.as_ref()),
+            pointer: self.pointer.clone(),
+        }
+    }
+}
+
+/// `qualifiers` with a `noexcept(computed)` settled where it can be. From
+/// C++17 bindgen reads the canonical type, which carries an evaluated
+/// specification, so one it could not read is a `noexcept(false)`. Before
+/// C++17 only a literal `noexcept(true)` or `noexcept(false)` in `written`,
+/// the function pointer type as written, says.
+fn settle_noexcept(qualifiers: &str, written: &str, noexcept_in_type: bool) -> String {
+    let words: Vec<&str> = qualifiers.split_whitespace().collect();
+    if !words.contains(&"noexcept(computed)") {
+        return qualifiers.to_string();
+    }
+    let written: String = written.chars().filter(|c| !c.is_whitespace()).collect();
+    // Spelled `noexcept(false)`, not left out: the two are one type, and
+    // clang warns where a declaration and a pointer to it differ in how
+    // they wrote it.
+    let settled = if noexcept_in_type || written.ends_with("noexcept(false)") {
+        Some("noexcept(false)")
+    } else if written.ends_with("noexcept(true)") {
+        Some("noexcept")
+    } else {
+        return qualifiers.to_string();
+    };
+    words
+        .into_iter()
+        .filter_map(|word| match word {
+            "noexcept(computed)" => settled,
+            other => Some(other),
+        })
+        .join(" ")
+}
+
+/// [`shape_of`], for a function pointer only where bindgen's function type
+/// has as many parameters as C++'s.
+fn shape_with_facts(
+    qualifiers: &str,
+    function: &Type,
+    pointer: Option<&FunctionPointerFacts>,
+) -> SignatureShape {
+    match (pointer, function) {
+        // bindgen may read a function type written out in a return type with
+        // the parameters of the function returning it, receiver and all.
+        (Some(pointer), Type::FnPtr(function))
+            if function.inputs.len() != pointer.cpp_params.len() =>
+        {
+            SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+        }
+        _ => shape_of(qualifiers, function, pointer.is_some()),
+    }
+}
+
+/// Replaces each alias bindgen declared, through any chain of them, by its
+/// target, leaving the markers inside alone: a function type names a part by
+/// the alias written, and only the target says what the part is.
+struct ResolveAliases<'a>(&'a HashMap<String, Type>);
+
+impl VisitMut for ResolveAliases<'_> {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if path_ident(ty).is_some_and(|name| name == MARKER || name == POINTER_MARKER) {
+            return;
+        }
+        // Bounded, as a chain of aliases bindgen declared is.
+        for _ in 0..64 {
+            let Type::Path(typ) = &*ty else { break };
+            if typ.qself.is_some() || typ.path.segments.iter().any(|s| !s.arguments.is_empty()) {
+                break;
+            }
+            let key = typ
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .join("::");
+            match self.0.get(&key) {
+                Some(target) => *ty = target.clone(),
+                None => break,
+            }
+        }
+        visit_mut::visit_type_mut(self, ty);
+    }
 }
 
 fn marker_parts(ty: &Type) -> Option<MarkerParts> {
@@ -517,7 +930,8 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
         return None;
     }
     let seg = typ.path.segments.last()?;
-    if seg.ident != MARKER {
+    let is_pointer = seg.ident == POINTER_MARKER;
+    if seg.ident != MARKER && !is_pointer {
         return None;
     }
     let PathArguments::AngleBracketed(args) = &seg.arguments else {
@@ -533,28 +947,53 @@ fn marker_parts(ty: &Type) -> Option<MarkerParts> {
     let mut it = args.args.iter();
     let (
         Some(GenericArgument::Type(inner)),
-        Some(template),
+        Some(second),
         Some(qualifiers),
         Some(canonical),
         Some(GenericArgument::Type(function)),
-        None,
-    ) = (
-        it.next(),
-        it.next(),
-        it.next(),
-        it.next(),
-        it.next(),
-        it.next(),
-    )
+    ) = (it.next(), it.next(), it.next(), it.next(), it.next())
     else {
         return None;
     };
+    let qualifiers = string(qualifiers)?;
+    let canonical = string(canonical)?;
+    if !is_pointer {
+        return it.next().is_none().then(|| MarkerParts {
+            inner: inner.clone(),
+            template: string(second).unwrap_or_default(),
+            qualifiers,
+            canonical,
+            function: function.clone(),
+            pointer: None,
+        });
+    }
+    let kind = match string(second)?.as_str() {
+        "pointer" => FunctionPointerKind::Pointer,
+        "reference" => FunctionPointerKind::Reference,
+        "rvalue reference" => FunctionPointerKind::RValueReference,
+        "member pointer" => FunctionPointerKind::MemberPointer,
+        _ => return None,
+    };
+    let written = string(it.next()?)?;
+    let cpp_return = string(it.next()?)?;
+    let cpp_params = it.map(string).collect::<Option<Vec<_>>>()?;
+    let noexcept = qualifiers.split_whitespace().any(|q| q == "noexcept");
     Some(MarkerParts {
         inner: inner.clone(),
-        template: string(template)?,
-        qualifiers: string(qualifiers)?,
-        canonical: string(canonical)?,
+        template: String::new(),
+        qualifiers,
+        canonical: canonical.clone(),
         function: function.clone(),
+        pointer: Some(FunctionPointerFacts {
+            kind,
+            noexcept,
+            noexcept_false: false,
+            function: function.clone(),
+            canonical,
+            written,
+            cpp_return,
+            cpp_params,
+        }),
     })
 }
 
@@ -595,6 +1034,10 @@ pub(crate) fn closure_referent(ty: &Type) -> Option<&Type> {
 
 /// How `ty`, a parameter or return type, holds a marker directly under it.
 fn passing_of(ty: &Type) -> Passing {
+    // A top-level `const` on a parameter is no part of its type.
+    if let Some(inner) = generic_argument(ty, "__bindgen_marker_Const") {
+        return passing_of(inner);
+    }
     if marker_parts(ty).is_some() {
         return Passing::Value;
     }
@@ -624,7 +1067,28 @@ fn passing_of(ty: &Type) -> Passing {
 
 /// Whether a marker appears anywhere in `ty`.
 fn contains_marker(ty: &Type) -> bool {
-    ty.to_token_stream().to_string().contains(MARKER)
+    let text = ty.to_token_stream().to_string();
+    text.contains(MARKER) || text.contains(POINTER_MARKER)
+}
+
+/// Whether `ty` is plain `char` as bindgen renders it.
+fn is_plain_char(ty: &Type) -> bool {
+    let Type::Path(typ) = ty else { return false };
+    let segments: Vec<String> = typ
+        .path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect();
+    typ.path.leading_colon.is_some()
+        && matches!(
+            segments
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice(),
+            ["std", "os", "raw", "c_char"] | ["core", "ffi", "c_char"]
+        )
 }
 
 /// The C and fixed-width integer, floating-point and `bool` types as bindgen
@@ -723,16 +1187,28 @@ fn classify(ty: &Type) -> Classified {
     }
 }
 
-fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
+/// The shape of the function type `function` with `qualifiers`, for a
+/// `std::function` or, where `pointer`, a function pointer. The rules are
+/// one set; a function pointer differs in taking `noexcept`, which is part
+/// of its type, and in refusing plain `char` by value, which a
+/// `std::function` reaches through C++ compiled with the same signedness.
+fn shape_of(qualifiers: &str, function: &Type, pointer: bool) -> SignatureShape {
     use UnsupportedSignature::*;
     let unsupported = |reason| SignatureShape::Unsupported(reason);
     let words: Vec<&str> = qualifiers.split_whitespace().collect();
     if words.contains(&"variadic") {
         return unsupported(CVariadic);
     }
-    if words.contains(&"noexcept") {
+    if words.contains(&"noexcept(computed)") {
+        return unsupported(ComputedNoexcept);
+    }
+    if words.contains(&"noexcept") && !pointer {
         return unsupported(Noexcept);
     }
+    let words: Vec<&str> = words
+        .into_iter()
+        .filter(|w| *w != "noexcept" && !(pointer && *w == "noexcept(false)"))
+        .collect();
     if !words.is_empty() {
         return unsupported(QualifiedFunctionType(words.join(" ")));
     }
@@ -740,6 +1216,7 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
         inputs,
         output,
         variadic,
+        abi,
         ..
     }) = function
     else {
@@ -748,15 +1225,27 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
     if variadic.is_some() {
         return unsupported(CVariadic);
     }
+    let abi = abi
+        .as_ref()
+        .and_then(|abi| abi.name.as_ref())
+        .map(|name| name.value())
+        .unwrap_or_else(|| "Rust".to_string());
+    if abi != "C" {
+        return unsupported(CallingConvention(abi));
+    }
     if contains_marker(function) {
         return unsupported(NestedFunction);
     }
     let mut params = Vec::new();
     for (index, input) in inputs.iter().enumerate() {
         let ty = &input.ty;
+        if pointer && is_plain_char(ty) {
+            return unsupported(CharByValueParameter(index));
+        }
         let kind = match classify(ty) {
             Classified::Supported(kind) => kind,
             Classified::ClassByValue => SignatureTypeKind::Named,
+            Classified::MutableReference if pointer => SignatureTypeKind::MutableReference,
             Classified::MutableReference => return unsupported(MutableReferenceParameter(index)),
             Classified::RValueReference => return unsupported(RValueReferenceParameter(index)),
             Classified::Other => return unsupported(OtherParameter(index)),
@@ -769,6 +1258,9 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
     }
     let ret = match output {
         ReturnType::Default => None,
+        ReturnType::Type(_, ty) if pointer && is_plain_char(ty) => {
+            return unsupported(CharByValueReturn)
+        }
         ReturnType::Type(_, ty) => match classify(ty) {
             Classified::Supported(SignatureTypeKind::Scalar) => Some(Box::new(SignatureType {
                 kind: SignatureTypeKind::Scalar,
@@ -778,7 +1270,9 @@ fn shape_of(qualifiers: &str, function: &Type) -> SignatureShape {
                 kind: SignatureTypeKind::Pointer,
                 ty: (**ty).clone(),
             })),
-            Classified::Supported(SignatureTypeKind::ConstReference)
+            Classified::Supported(
+                SignatureTypeKind::ConstReference | SignatureTypeKind::MutableReference,
+            )
             | Classified::MutableReference
             | Classified::RValueReference
             | Classified::ReferenceToOther => return unsupported(ReferenceReturn),
@@ -800,9 +1294,40 @@ struct Strip {
     /// Where the visitor is, if at a position [`SignaturePosition`] names.
     position: Vec<SignaturePosition>,
     found: Vec<FoundSignature>,
+    /// Each marker's qualifiers and function type, beside it in `found`.
+    functions: Vec<(String, Type)>,
+    /// Each alias bindgen declared, by its path from `root`, and its target
+    /// with the markers taken off.
+    aliases: HashMap<String, Type>,
+    /// Each field which is a pointer to data member, by namespace, class and
+    /// field.
+    data_member_fields: Vec<(Namespace, String, String)>,
+    /// Each typedef of a pointer to data member, by its path from `root`,
+    /// and what bindgen declared it as.
+    data_member_typedefs: HashMap<String, Type>,
 }
 
 impl Strip {
+    /// Notes `field` of `class` as a pointer to data member, which Rust must
+    /// not read as the type bindgen wrote for it.
+    fn note_data_member_field(&mut self, class: &str, field: &mut syn::Field) {
+        field.attrs.push(parse_quote! {
+            #[doc = "A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret."]
+        });
+        if let Some(ident) = &field.ident {
+            self.data_member_fields
+                .push((self.ns(), class.to_string(), ident.to_string()));
+        }
+    }
+
+    /// Puts back, in `ty`, which is storage, what bindgen wrote for each
+    /// pointer to data member, saying whether there was one.
+    fn visit_storage(&mut self, ty: &mut Type) -> bool {
+        let mut storage = DataMembersInStorage(false);
+        storage.visit_type_mut(ty);
+        storage.0
+    }
+
     /// The namespace of the modules entered: those inside `root`.
     fn ns(&self) -> Namespace {
         let mut ns = Namespace::new();
@@ -819,8 +1344,130 @@ impl Strip {
     }
 }
 
+/// The marker bindgen puts on a pointer to data member, with what it emits
+/// without the marker and the type as written.
+const DATA_MEMBER_POINTER_MARKER: &str = "__bindgen_marker_DataMemberPointer";
+
+/// What bindgen emits for a pointer to data member without its marker, if
+/// `ty` is one.
+fn data_member_pointer_blob(ty: &Type) -> Option<&Type> {
+    if path_ident(ty).as_deref() != Some(DATA_MEMBER_POINTER_MARKER) {
+        return None;
+    }
+    generic_argument(ty, DATA_MEMBER_POINTER_MARKER)
+}
+
+/// Replaces, in each field, a path naming a typedef of a pointer to data
+/// member with what bindgen declared the typedef as, through any chain of
+/// them, noting the field.
+struct UnaliasDataMemberFields<'a> {
+    typedefs: &'a HashMap<String, Type>,
+    mods: Vec<String>,
+    fields: &'a mut Vec<(Namespace, String, String)>,
+}
+
+impl UnaliasDataMemberFields<'_> {
+    fn unalias(&self, ty: &mut Type) -> bool {
+        struct Unalias<'b>(&'b HashMap<String, Type>, bool);
+        impl VisitMut for Unalias<'_> {
+            fn visit_type_mut(&mut self, ty: &mut Type) {
+                for _ in 0..64 {
+                    let Type::Path(typ) = &*ty else { break };
+                    let key = typ
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .join("::");
+                    match self.0.get(&key) {
+                        Some(target) => {
+                            *ty = target.clone();
+                            self.1 = true;
+                        }
+                        None => break,
+                    }
+                }
+                visit_mut::visit_type_mut(self, ty);
+            }
+        }
+        let mut unalias = Unalias(self.typedefs, false);
+        unalias.visit_type_mut(ty);
+        unalias.1
+    }
+
+    fn ns(&self) -> Namespace {
+        self.mods
+            .iter()
+            .skip_while(|m| *m != "root")
+            .skip(1)
+            .fold(Namespace::new(), |ns, m| ns.push(m.clone()))
+    }
+
+    fn note(&mut self, class: &syn::Ident, field: &mut syn::Field) {
+        field.attrs.push(parse_quote! {
+            #[doc = "A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret."]
+        });
+        if let Some(ident) = &field.ident {
+            let ns = self.ns();
+            self.fields.push((ns, class.to_string(), ident.to_string()));
+        }
+    }
+}
+
+impl VisitMut for UnaliasDataMemberFields<'_> {
+    fn visit_item_mod_mut(&mut self, m: &mut ItemMod) {
+        self.mods.push(m.ident.to_string());
+        visit_mut::visit_item_mod_mut(self, m);
+        self.mods.pop();
+    }
+
+    fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
+        if self.typedefs.is_empty() {
+            return;
+        }
+        for field in s.fields.iter_mut() {
+            if self.unalias(&mut field.ty) {
+                self.note(&s.ident, field);
+            }
+        }
+    }
+
+    fn visit_item_union_mut(&mut self, u: &mut syn::ItemUnion) {
+        if self.typedefs.is_empty() {
+            return;
+        }
+        for field in u.fields.named.iter_mut() {
+            if self.unalias(&mut field.ty) {
+                self.note(&u.ident, field);
+            }
+        }
+    }
+}
+
+/// Storage - a field, or a typedef - keeps exactly what bindgen wrote for a
+/// pointer to data member, so that every struct is laid out as it was.
+struct DataMembersInStorage(bool);
+
+impl VisitMut for DataMembersInStorage {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        if let Some(inner) = data_member_pointer_blob(ty) {
+            self.0 = true;
+            *ty = inner.clone();
+        }
+        visit_mut::visit_type_mut(self, ty);
+    }
+}
+
 impl VisitMut for Strip {
     fn visit_type_mut(&mut self, ty: &mut Type) {
+        // Outside storage the marker stays, as the newtype the refusals look
+        // for, without the spelling only the marker's reader wanted.
+        if let Some(inner) = data_member_pointer_blob(ty) {
+            let mut inner = inner.clone();
+            self.visit_type_mut(&mut inner);
+            *ty = parse_quote! { __bindgen_marker_DataMemberPointer<#inner> };
+            return;
+        }
         if let Some(parts) = marker_parts(ty) {
             let position = self
                 .position
@@ -830,12 +1477,10 @@ impl VisitMut for Strip {
             self.found.push(FoundSignature {
                 ns: self.ns(),
                 position,
-                signature: FunctionSignature {
-                    template: parts.template,
-                    canonical: parts.canonical,
-                    shape: shape_of(&parts.qualifiers, &parts.function),
-                },
+                signature: parts.signature(),
             });
+            self.functions
+                .push((parts.qualifiers.clone(), parts.function.clone()));
             *ty = parts.inner;
             // Whatever is inside is somewhere other than the position this
             // marker was at.
@@ -877,7 +1522,29 @@ impl VisitMut for Strip {
         }
     }
 
+    fn visit_foreign_item_static_mut(&mut self, s: &mut syn::ForeignItemStatic) {
+        let position = if passing_of(&s.ty) == Passing::Value {
+            SignaturePosition::Static {
+                name: s.ident.to_string(),
+                mutable: matches!(s.mutability, syn::StaticMutability::Mut(_)),
+            }
+        } else {
+            SignaturePosition::Other
+        };
+        self.with_position(position, |st| st.visit_type_mut(&mut s.ty));
+    }
+
     fn visit_item_type_mut(&mut self, t: &mut syn::ItemType) {
+        if self.visit_storage(&mut t.ty) {
+            let path = self
+                .mods
+                .iter()
+                .skip_while(|m| *m != "root")
+                .cloned()
+                .chain(std::iter::once(t.ident.to_string()))
+                .join("::");
+            self.data_member_typedefs.insert(path, (*t.ty).clone());
+        }
         let position = if passing_of(&t.ty) == Passing::Value {
             SignaturePosition::Typedef {
                 name: t.ident.to_string(),
@@ -886,11 +1553,58 @@ impl VisitMut for Strip {
             SignaturePosition::Other
         };
         self.with_position(position, |s| s.visit_type_mut(&mut t.ty));
+        if t.generics.params.is_empty() {
+            let path = self
+                .mods
+                .iter()
+                .skip_while(|m| *m != "root")
+                .cloned()
+                .chain(std::iter::once(t.ident.to_string()))
+                .join("::");
+            self.aliases.insert(path, (*t.ty).clone());
+        }
+    }
+
+    // bindgen renames an enum with a `use` rather than a `type`.
+    fn visit_item_use_mut(&mut self, u: &mut syn::ItemUse) {
+        let mut segments = Vec::new();
+        let mut tree = &u.tree;
+        let rename = loop {
+            match tree {
+                syn::UseTree::Path(path) => {
+                    segments.push(path.ident.to_string());
+                    tree = &path.tree;
+                }
+                syn::UseTree::Rename(rename) => {
+                    segments.push(rename.ident.to_string());
+                    break Some(rename.rename.to_string());
+                }
+                _ => break None,
+            }
+        };
+        let (Some(rename), Some(root)) = (rename, segments.iter().position(|s| s == "root")) else {
+            return;
+        };
+        let target = segments[root..].join("::");
+        let Ok(target) = syn::parse_str::<Type>(&target) else {
+            return;
+        };
+        let path = self
+            .mods
+            .iter()
+            .skip_while(|m| *m != "root")
+            .cloned()
+            .chain(std::iter::once(rename))
+            .join("::");
+        self.aliases.insert(path, target);
     }
 
     fn visit_item_struct_mut(&mut self, s: &mut syn::ItemStruct) {
         let class = s.ident.to_string();
         for field in s.fields.iter_mut() {
+            if self.visit_storage(&mut field.ty) {
+                self.note_data_member_field(&class, field);
+            }
             let position = match &field.ident {
                 Some(ident) if passing_of(&field.ty) == Passing::Value => {
                     SignaturePosition::Field {
@@ -904,13 +1618,26 @@ impl VisitMut for Strip {
         }
     }
 
+    fn visit_item_union_mut(&mut self, u: &mut syn::ItemUnion) {
+        let class = u.ident.to_string();
+        for field in u.fields.named.iter_mut() {
+            if self.visit_storage(&mut field.ty) {
+                self.note_data_member_field(&class, field);
+            }
+            self.with_position(SignaturePosition::Other, |st| {
+                st.visit_type_mut(&mut field.ty)
+            });
+        }
+    }
+
     // Any other item puts what it holds at some other position.
     fn visit_item_mut(&mut self, item: &mut syn::Item) {
         match item {
             syn::Item::Mod(_)
             | syn::Item::ForeignMod(_)
             | syn::Item::Type(_)
-            | syn::Item::Struct(_) => visit_mut::visit_item_mut(self, item),
+            | syn::Item::Struct(_)
+            | syn::Item::Union(_) => visit_mut::visit_item_mut(self, item),
             _ => self.with_position(SignaturePosition::Other, |s| {
                 visit_mut::visit_item_mut(s, item)
             }),
@@ -925,7 +1652,7 @@ mod tests {
 
     fn read(module: ItemMod) -> (ItemMod, Vec<FoundSignature>) {
         let mut module = module;
-        let found = read_and_strip_function_signatures(&mut module);
+        let found = read_and_strip_function_signatures(&mut module, true);
         (module, found.0)
     }
 
@@ -1020,7 +1747,7 @@ mod tests {
     }
 
     fn shape(qualifiers: &str, function: Type) -> SignatureShape {
-        shape_of(qualifiers, &function)
+        shape_of(qualifiers, &function, false)
     }
 
     /// The kinds of a supported signature's parameters and return type.
@@ -1146,6 +1873,380 @@ mod tests {
             ),
             RValueReferenceParameter(0)
         );
+    }
+
+    #[test]
+    fn function_pointer_marker_is_read_and_written_back() {
+        let (module, found) = read(parse_quote! {
+            mod bindgen { pub mod root { pub mod fp {
+                extern "C" {
+                    pub fn f(cb: __bindgen_marker_FunctionPointer<
+                        root::fp::Transform, "pointer", "noexcept", "int (int) noexcept",
+                        unsafe extern "C" fn(arg1: ::std::os::raw::c_int) -> ::std::os::raw::c_int,
+                        "Transform", "int", "int"
+                    >);
+                }
+            } } }
+        });
+        let text = module.to_token_stream().to_string();
+        assert!(!text.contains(POINTER_MARKER), "{text}");
+        assert!(text.contains("cb : root :: fp :: Transform"), "{text}");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].position,
+            SignaturePosition::Parameter {
+                function: "f".into(),
+                index: 0,
+                passing: Passing::Value
+            }
+        );
+        let signature = &found[0].signature;
+        assert!(signature.is_function_pointer() && !signature.is_closure_target());
+        let pointer = signature.pointer.as_ref().unwrap();
+        assert!(pointer.noexcept);
+        assert_eq!(pointer.canonical, "int (int) noexcept");
+        assert_eq!(pointer.cpp_type().unwrap(), "int (*)(int) noexcept");
+        assert!(matches!(signature.shape, SignatureShape::Supported { .. }));
+    }
+
+    #[test]
+    fn function_pointer_kinds_and_unspellable_parts() {
+        let facts = |kind: &str, part: &str| {
+            let ty: Type = syn::parse_str(&format!(
+                "__bindgen_marker_FunctionPointer<T, \"{kind}\", \"\", \"void ({part})\", \
+                 unsafe extern \"C\" fn(arg1: *mut root::X), \"w\", \"void\", \"{part}\">"
+            ))
+            .unwrap();
+            marker_parts(&ty).unwrap().pointer.unwrap()
+        };
+        assert_eq!(
+            facts("reference", "X *").kind,
+            FunctionPointerKind::Reference
+        );
+        assert_eq!(
+            facts("member pointer", "X *").kind,
+            FunctionPointerKind::MemberPointer
+        );
+        assert_eq!(facts("pointer", "X *").cpp_type().unwrap(), "void (*)(X *)");
+        assert!(facts("pointer", "(anonymous namespace)::X *")
+            .cpp_type()
+            .is_none());
+    }
+
+    /// bindgen gives a function type a method returns the method's
+    /// receiver; the marker's own parameter count says it was misread.
+    #[test]
+    fn misread_function_pointer_parameters_are_refused() {
+        let ty: Type = parse_quote! {
+            __bindgen_marker_FunctionPointer<
+                T, "pointer", "", "int (int)",
+                unsafe extern "C" fn(this: *mut root::S, arg1: i32) -> i32,
+                "int (*)(int)", "int", "int"
+            >
+        };
+        assert!(matches!(
+            marker_parts(&ty).unwrap().signature().shape,
+            SignatureShape::Unsupported(UnsupportedSignature::MisreadParameters)
+        ));
+    }
+
+    #[test]
+    fn function_pointer_shapes() {
+        use UnsupportedSignature::*;
+        let pointer_reason =
+            |qualifiers: &str, function: Type| match shape_of(qualifiers, &function, true) {
+                SignatureShape::Unsupported(reason) => reason,
+                other => panic!("{other:?}"),
+            };
+        assert!(matches!(
+            shape_of(
+                "noexcept",
+                &parse_quote!(unsafe extern "C" fn(a: i32) -> i32),
+                true
+            ),
+            SignatureShape::Supported { .. }
+        ));
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: ::std::os::raw::c_char))
+            ),
+            CharByValueParameter(0)
+        );
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(unsafe extern "C" fn() -> ::core::ffi::c_char)
+            ),
+            CharByValueReturn
+        );
+        assert!(matches!(
+            shape_of(
+                "",
+                &parse_quote!(unsafe extern "C" fn(a: *const ::std::os::raw::c_char)),
+                true
+            ),
+            SignatureShape::Supported { .. }
+        ));
+        assert_eq!(
+            pointer_reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
+            CallingConvention("stdcall".into())
+        );
+        assert!(matches!(
+            shape_of(
+                "",
+                &parse_quote!(
+                    unsafe extern "C" fn(
+                        a: __bindgen_marker_Reference<*const i32>,
+                        b: __bindgen_marker_Reference<*mut root::Item>,
+                    )
+                ),
+                true
+            ),
+            SignatureShape::Supported { .. }
+        ));
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(unsafe extern "C" fn(a: __bindgen_marker_RValueReference<*mut i32>))
+            ),
+            RValueReferenceParameter(0)
+        );
+        assert_eq!(
+            pointer_reason(
+                "",
+                parse_quote!(
+                    unsafe extern "C" fn(
+                        a: *mut __bindgen_marker_FunctionPointer<
+                            root::F,
+                            "pointer",
+                            "",
+                            "void ()",
+                            unsafe extern "C" fn(),
+                            "F",
+                            "void",
+                        >,
+                    )
+                )
+            ),
+            NestedFunction
+        );
+        // The same calling convention rule holds for a `std::function`.
+        assert_eq!(
+            reason("", parse_quote!(unsafe extern "stdcall" fn(a: i32))),
+            CallingConvention("stdcall".into())
+        );
+    }
+
+    #[test]
+    fn aliases_and_top_level_const_are_seen_through() {
+        let (_, found) = read(parse_quote! {
+            mod bindgen { pub mod root {
+                pub type Word = ::std::os::raw::c_ulong;
+                pub type Count = root::Word;
+                pub use self::super::root::Level as Grade;
+                extern "C" {
+                    pub fn f(cb: __bindgen_marker_Const<__bindgen_marker_FunctionPointer<
+                        ::std::option::Option<unsafe extern "C" fn(arg1: root::Count)>,
+                        "pointer", "", "void (unsigned long)",
+                        unsafe extern "C" fn(arg1: root::Count, arg2: *mut root::Word, arg3: root::Grade),
+                        "Callback", "void", "unsigned long", "unsigned long *", "Level"
+                    >>);
+                }
+            } }
+        });
+        assert_eq!(
+            found[0].position,
+            SignaturePosition::Parameter {
+                function: "f".into(),
+                index: 0,
+                passing: Passing::Value
+            }
+        );
+        let SignatureShape::Supported { params, .. } = &found[0].signature.shape else {
+            panic!("{:?}", found[0].signature.shape)
+        };
+        assert_eq!(
+            params.iter().map(|p| p.kind).collect::<Vec<_>>(),
+            [
+                SignatureTypeKind::Scalar,
+                SignatureTypeKind::Pointer,
+                SignatureTypeKind::Named
+            ]
+        );
+        assert_eq!(params[2].ty.to_token_stream().to_string(), "root :: Level");
+    }
+
+    #[test]
+    fn computed_noexcept_is_settled_where_it_can_be() {
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept(x)", true),
+            "noexcept(false)"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept(false)", false),
+            "noexcept(false)"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "void (*)() noexcept( true )", false),
+            "noexcept"
+        );
+        assert_eq!(
+            settle_noexcept("noexcept(computed)", "Callback", false),
+            "noexcept(computed)"
+        );
+        assert_eq!(settle_noexcept("noexcept", "Callback", false), "noexcept");
+    }
+
+    #[test]
+    fn computed_noexcept_is_refused() {
+        assert_eq!(
+            reason("noexcept(computed)", parse_quote!(unsafe extern "C" fn())),
+            UnsupportedSignature::ComputedNoexcept
+        );
+    }
+
+    /// Storage - every field, of a struct or a union, in an array or not, and
+    /// every typedef - is exactly what bindgen wrote without the marker once
+    /// the marker is read, on Itanium and on MSVC, where a pointer to member
+    /// of an incomplete or virtually inheriting class is wider than one of
+    /// any other class; a field naming a typedef of one names its target.
+    /// On MSVC a pointer to data member is no pointer but an integer whose
+    /// width the class sets, which bindgen writes as an opaque blob under the
+    /// option autocxx gives it, in a field, an array or a typedef. Without the
+    /// marker is the storage autocxx had before reading it: the marker is the
+    /// only thing that option changes, and once read it leaves the same.
+    #[test]
+    fn msvc_data_member_pointer_fields_keep_their_storage() {
+        const FIELDS: &str = "
+            typedef int int32_t;
+            namespace dm {
+            struct S { int32_t v; };
+            using Offset = int32_t S::*;
+            struct Plain { int32_t before; Offset m; int32_t after; };
+            struct Direct { int32_t before; int32_t S::*m; int32_t after; };
+            struct Several { int32_t S::*members[2]; int32_t after; };
+            inline Plain make_plain() { return Plain{1, &S::v, 2}; }
+            }
+        ";
+        let generate = |marker: bool| {
+            let rs = crate::vendored_bindgen::builder()
+                .header_contents("test.hpp", FIELDS)
+                .clang_args([
+                    "-x",
+                    "c++",
+                    "-std=c++17",
+                    "-fvisibility=default",
+                    "-DBINDGEN",
+                    "--target=x86_64-pc-windows-msvc",
+                ])
+                .enable_cxx_namespaces()
+                .use_opaque_newtype_wrapper(true)
+                .allowlist_type("dm::Plain")
+                .allowlist_type("dm::Direct")
+                .allowlist_type("dm::Several")
+                .allowlist_function("dm::make_plain")
+                .formatter(crate::vendored_bindgen::Formatter::None)
+                .use_function_pointer_marker(marker)
+                .generate()
+                .expect("bindgen cannot parse the test header")
+                .to_string();
+            let mut module: syn::ItemMod =
+                syn::parse_str(&format!("mod bindgen {{ {rs} }}")).unwrap();
+            read_and_strip_function_signatures(&mut module, true);
+            let mut text = quote::ToTokens::to_token_stream(&module).to_string();
+            let note = "# [doc = \"A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret.\"]";
+            text = text.replace(note, "");
+            text.split_whitespace().join(" ")
+        };
+        let blob = "__bindgen_marker_Opaque < u32 >";
+        let without = generate(false);
+        assert!(
+            without.contains(&format!("pub type Offset = {blob} ;")),
+            "{without}"
+        );
+        assert!(without.contains(&format!("pub m : {blob} ,")), "{without}");
+        assert!(
+            without.contains(
+                "pub members : __bindgen_marker_Opaque < root :: __BindgenOpaqueArray < [u32 ; 2usize] > > ,"
+            ),
+            "{without}"
+        );
+        // A field naming the typedef names what the typedef is.
+        let without = without.replace(
+            "pub m : root :: dm :: Offset ,",
+            &format!("pub m : {blob} ,"),
+        );
+        assert_eq!(without, generate(true));
+    }
+
+    /// Storage - every field, of a struct or a union, in an array or not, and
+    /// every typedef - is exactly what bindgen wrote without the marker once
+    /// the marker is read, on Itanium and on MSVC, where a pointer to member
+    /// of an incomplete or virtually inheriting class is wider than one of
+    /// any other class; a field naming a typedef of one names its target.
+    /// On MSVC a pointer to data member is narrower than a pointer, and
+    /// bindgen writes a field of one as an integer and an array of them as
+    /// an opaque blob, with the marker or without it. Without it is the
+    /// storage autocxx had before reading the marker: the marker is the only
+    /// thing the option changes.
+    /// On MSVC a pointer to data member is narrower than a pointer, and
+    /// bindgen writes a field of one as an integer and an array of them as
+    /// an opaque blob, with the marker or without it. Without it is the
+    /// storage autocxx had before reading the marker: the marker is the only
+    /// thing the option changes.
+    #[test]
+    fn data_member_pointer_storage_is_unchanged() {
+        const STORAGE: &str = "
+            struct S { int v; };
+            class Incomplete;
+            struct VB { int x; };
+            struct VI : virtual VB { int y; };
+            using M = int S::*;
+            struct H1 { int S::*m; int after; };
+            struct H2 { int S::*members[2]; };
+            struct H3 { int S::*grid[2][3]; };
+            union U { int S::*m; long long other; };
+            struct H4 { int Incomplete::*m; int after; };
+            struct H5 { int VI::*m; int after; };
+            struct H6 { M m; };
+        ";
+        for target in [None, Some("x86_64-pc-windows-msvc")] {
+            let generate = |marker: bool| {
+                let mut args = vec!["-x", "c++", "-std=c++17"];
+                if let Some(target) = target {
+                    args.extend(["-target", target]);
+                }
+                let rs = crate::vendored_bindgen::builder()
+                    .header_contents("test.hpp", STORAGE)
+                    .clang_args(args)
+                    .enable_cxx_namespaces()
+                    .formatter(crate::vendored_bindgen::Formatter::None)
+                    .use_function_pointer_marker(marker)
+                    .generate()
+                    .expect("bindgen cannot parse the test header")
+                    .to_string();
+                let mut module: syn::ItemMod =
+                    syn::parse_str(&format!("mod bindgen {{ {rs} }}")).unwrap();
+                read_and_strip_function_signatures(&mut module, true);
+                // The note the engine adds is the one difference.
+                let mut text = quote::ToTokens::to_token_stream(&module).to_string();
+                let note = "# [doc = \"A C++ pointer to data member: an offset into an object, held as bindgen wrote it, which Rust must not dereference or otherwise interpret.\"]";
+                text = text.replace(note, "");
+                text.split_whitespace().join(" ")
+            };
+            // A field naming the typedef names what the typedef is: the same
+            // type, which the typedef is not bound as.
+            let without = generate(false);
+            let alias = without
+                .split("pub type M = ")
+                .nth(1)
+                .and_then(|rest| rest.split(" ;").next())
+                .unwrap()
+                .to_string();
+            let without = without.replace("pub m : root :: M ,", &format!("pub m : {alias} ,"));
+            assert_eq!(without, generate(true), "{target:?}");
+        }
     }
 
     #[test]

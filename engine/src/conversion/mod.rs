@@ -33,7 +33,7 @@ mod utilities;
 pub(crate) use super::parse_callbacks::CppOriginalName;
 use crate::vendored_bindgen::callbacks::ClassKey;
 use crate::vendored_bindgen::callbacks::Visibility as CppVisibility;
-use analysis::fun::FnAnalyzer;
+use analysis::fun::{CallbackFacts, FnAnalyzer};
 pub(crate) use api::ConversionTarget;
 use autocxx_parser::{
     name_matches_directive, IncludeCppConfig, UnmatchedDirective, MOVABLE, RETURNS_BORROW_FROM,
@@ -71,7 +71,7 @@ use self::{
         refuse_items_in_ambiguous_namespaces,
         remove_ignored::filter_apis_by_ignored_dependents,
         replace_hopeless_typedef_targets,
-        statics::expose_statics,
+        statics::{expose_statics, function_pointer_variables},
         tdef::convert_typedef_targets,
     },
     api::{AnalysisPhase, Api, HolderSurface, NestedCppNames, NullPhase},
@@ -183,7 +183,12 @@ impl<'a> BridgeConverter<'a> {
     ) -> Result<CodegenResults, ConvertError> {
         // Read off and stripped before anything else sees the bindgen mod:
         // see `parse::function_signatures`.
-        let function_signatures = parse::read_and_strip_function_signatures(&mut bindgen_mod);
+        let function_signatures = parse::read_and_strip_function_signatures(
+            &mut bindgen_mod,
+            crate::cpp_standard::exception_specifications_are_part_of_the_type(
+                self.parse_cplusplus,
+            ),
+        );
         let iterable_requests: Vec<&str> = self.config.iterable_requests().collect();
         let iterable_probe_names = iterable_probe::ProbeNames::new(self.config);
         let raw_iterable_items =
@@ -250,6 +255,8 @@ impl<'a> BridgeConverter<'a> {
                     &concrete_names,
                 )?;
                 let apis = function_signatures.annotate(apis);
+                let apis = function_pointer_variables(apis, &function_signatures);
+                let apis = function_signatures.refuse_data_member_pointer_typedefs(apis);
                 Self::dump_apis("parsing", &apis);
                 // Note which names bindgen defined more than once, while the
                 // parse phase still records why each item was discarded. Later
@@ -315,8 +322,12 @@ impl<'a> BridgeConverter<'a> {
                     &raw_iterable_items,
                 );
                 let analyzed_apis = add_casts(analyzed_apis);
-                let analyzed_apis =
-                    add_field_accessors(analyzed_apis, self.config, &parse_callback_results);
+                let analyzed_apis = add_field_accessors(
+                    analyzed_apis,
+                    self.config,
+                    &parse_callback_results,
+                    &function_signatures,
+                );
                 let analyzed_apis = create_alloc_and_frees(analyzed_apis, self.config);
                 // Next, figure out how we materialize different functions.
                 // Some will be simple entries in the cxx::bridge module; others will
@@ -331,6 +342,10 @@ impl<'a> BridgeConverter<'a> {
                     analyzed_apis,
                     concrete_probes.function_types(&function_signatures),
                 );
+                let pod_function_pointer_fields = function_signatures
+                    .function_pointer_fields()
+                    .map(|(class, field, signature)| (class, field.to_string(), signature.clone()))
+                    .collect();
                 let analyzed_apis = FnAnalyzer::analyze_functions(
                     analyzed_apis,
                     &unsafe_policy,
@@ -338,13 +353,19 @@ impl<'a> BridgeConverter<'a> {
                     &parse_callback_results,
                     &concrete_names,
                     codegen_options.force_wrapper_gen,
-                    named_function_types,
+                    CallbackFacts {
+                        named_function_types,
+                        pod_function_pointer_fields,
+                    },
                 );
                 // A pure virtual method a Rust subclass cannot be given an
                 // override for leaves no subclass to generate, so that is
                 // settled before anything is made of what was analyzed.
                 confirm_no_borrow_source_on_subclassed_pure_virtual(&analyzed_apis)
                     .map_err(ConvertError::Cpp)?;
+                // Taken before refused functions are discarded, so that a
+                // `callback!` naming one can say why it was refused.
+                let callback_outcomes = callback_outcomes(&analyzed_apis);
                 // If any of those functions turned out to be pure virtual, don't attempt
                 // to generate UniquePtr implementations for the type, since it can't
                 // be instantiated.
@@ -364,6 +385,7 @@ impl<'a> BridgeConverter<'a> {
                 // we may want to retain to avoid garbage collecting them later.
                 let analyzed_apis = decorate_types_with_constructor_deps(analyzed_apis);
                 Self::dump_apis("adding constructor deps", &analyzed_apis);
+                let mut callback_late_refusals = late_refusals(&analyzed_apis);
                 let analyzed_apis = discard_ignored_functions(analyzed_apis);
                 Self::dump_apis("ignoring ignorable fns", &analyzed_apis);
                 // Remove any APIs whose names are not compatible with cxx, and
@@ -397,6 +419,7 @@ impl<'a> BridgeConverter<'a> {
                 // iterator stands.
                 let pending_iterables =
                     iterables::settle_native(iterable_discoveries, &analyzed_apis, &unsafe_policy);
+                callback_late_refusals.extend(late_refusals(&analyzed_apis));
                 // We now garbage collect the ones we don't need...
                 let mut analyzed_apis = filter_apis_by_following_edges_from_allowlist(
                     analyzed_apis,
@@ -411,6 +434,16 @@ impl<'a> BridgeConverter<'a> {
                 concrete_probes
                     .confirm_companions_free(&analyzed_apis, &pending_iterables.ranges())
                     .map_err(ConvertError::Cpp)?;
+                // `callback!`'s promise is about the binding it changes, which
+                // has to have been made. Before `generate!` is confirmed, whose
+                // complaint about the same function says less.
+                confirm_callback_directives_obeyed(
+                    self.config,
+                    &callback_outcomes,
+                    &callback_late_refusals,
+                    &analyzed_apis,
+                )
+                .map_err(ConvertError::Cpp)?;
                 // The parse phase confirmed that each explicitly requested item
                 // was present in the bindgen output, but the analysis phases above
                 // may since have discarded some of them (usually turning them into
@@ -925,6 +958,121 @@ fn confirm_name_matching_directives_matched(
         }
         None => Ok(()),
     }
+}
+
+/// A function a `callback!` directive named, as function analysis left it.
+struct CallbackOutcome {
+    request: usize,
+    /// The declaration's own name, which a later pass refusing it keeps.
+    declaration: QualifiedName,
+    function: String,
+    refusal: Option<ConvertErrorFromCpp>,
+}
+
+fn callback_outcomes<P: api::AnalysisPhase<FunAnalysis = analysis::fun::FnAnalysis>>(
+    apis: &ApiVec<P>,
+) -> Vec<CallbackOutcome> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::Function { name, analysis, .. } => Some((name, analysis)),
+            _ => None,
+        })
+        .flat_map(|(name, analysis)| {
+            analysis
+                .callback_requests
+                .iter()
+                .map(|(request, function)| CallbackOutcome {
+                    request: *request,
+                    declaration: name.name.clone(),
+                    function: function.clone(),
+                    refusal: analysis.ignore_reason.clone().err().map(|err| err.0),
+                })
+        })
+        .collect()
+}
+
+/// Why each item a pass after function analysis refused was refused, by its
+/// name: asked before refused functions are discarded and again before
+/// garbage collection, which drops the reasons too.
+fn late_refusals<P: api::AnalysisPhase<FunAnalysis = analysis::fun::FnAnalysis>>(
+    apis: &ApiVec<P>,
+) -> HashMap<QualifiedName, ConvertErrorFromCpp> {
+    apis.iter()
+        .filter_map(|api| match api {
+            Api::IgnoredItem { name, err, .. } => Some((name.name.clone(), err.clone())),
+            Api::Function { name, analysis, .. } => analysis
+                .ignore_reason
+                .clone()
+                .err()
+                .map(|err| (name.name.clone(), err.0)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Refuse the build where a `callback!` directive did not get the bindings it
+/// asks for: it named nothing, named more than one function, or named a
+/// declaration autocxx refused, at once or in a later pass, or one nothing
+/// generates. Every declaration it named is asked about, since the directive
+/// applies to each of them. Asked once nothing more is discarded, so that
+/// what it promises is about bindings which exist.
+fn confirm_callback_directives_obeyed(
+    config: &IncludeCppConfig,
+    outcomes: &[CallbackOutcome],
+    late_refusals: &HashMap<QualifiedName, ConvertErrorFromCpp>,
+    apis: &ApiVec<FnPhase>,
+) -> Result<(), ConvertErrorFromCpp> {
+    let generated: HashSet<&QualifiedName> = apis
+        .iter()
+        .filter_map(|api| match api {
+            Api::Function { name, analysis, .. } if analysis.ignore_reason.is_ok() => {
+                Some(&name.name)
+            }
+            _ => None,
+        })
+        .collect();
+    for (index, (request, _)) in config.callback_requests().iter().enumerate() {
+        let reached: Vec<&CallbackOutcome> = outcomes
+            .iter()
+            .filter(|outcome| outcome.request == index)
+            .collect();
+        if reached.is_empty() {
+            return Err(ConvertErrorFromCpp::CallbackDirectiveMatchedNothing(
+                request.to_string(),
+            ));
+        }
+        let functions: Vec<&str> = reached
+            .iter()
+            .map(|outcome| outcome.function.as_str())
+            .unique()
+            .collect();
+        if functions.len() > 1 {
+            return Err(ConvertErrorFromCpp::CallbackDirectiveAmbiguous {
+                request: request.to_string(),
+                functions: functions.join(", "),
+            });
+        }
+        for outcome in &reached {
+            let refusal = outcome
+                .refusal
+                .as_ref()
+                .or_else(|| late_refusals.get(&outcome.declaration));
+            if let Some(refusal) = refusal {
+                return Err(ConvertErrorFromCpp::CallbackDirectiveRefused {
+                    request: request.to_string(),
+                    function: outcome.function.clone(),
+                    reason: Box::new(refusal.clone()),
+                });
+            }
+            if !generated.contains(&outcome.declaration) {
+                return Err(ConvertErrorFromCpp::CallbackDirectiveNotGenerated {
+                    request: request.to_string(),
+                    function: outcome.function.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Refuse the build where a `returns_borrow_from!` directive covers a pure

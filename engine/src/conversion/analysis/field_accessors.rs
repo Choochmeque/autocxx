@@ -22,6 +22,7 @@ use crate::{
         apivec::ApiVec,
         convert_error::{ErrorContext, UnrepresentableMember},
         parse::CppRefQualifier,
+        parse::FunctionSignatures,
         type_helpers::{
             find_in_paths, is_pointer_like, nullptr_target, strip_const_markers,
             strip_layout_markers,
@@ -102,6 +103,7 @@ pub(crate) fn add_field_accessors(
     apis: ApiVec<PodPhase>,
     config: &IncludeCppConfig,
     parse_callback_results: &ParseCallbackResults,
+    function_signatures: &FunctionSignatures,
 ) -> ApiVec<PodPhase> {
     let nested_cpp_names = NestedCppNames::new(config, apis.iter().map(|api| api.name_info()));
     let types = TypeFacts {
@@ -148,6 +150,7 @@ pub(crate) fn add_field_accessors(
                 member,
                 &types,
                 &mut names_taken,
+                function_signatures,
             ) {
                 accessors.push(accessor);
             }
@@ -172,6 +175,7 @@ fn accessor_for(
     member: &DataMember,
     types: &TypeFacts,
     names_taken: &mut HashSet<QualifiedName>,
+    function_signatures: &FunctionSignatures,
 ) -> Option<Api<PodPhase>> {
     if !member.is_public || member.is_bitfield {
         return None;
@@ -213,13 +217,36 @@ fn accessor_for(
     };
     let api_name = first_free_name(self_ty, name, names_taken);
     names_taken.insert(api_name.clone());
+    if function_signatures.is_data_member_pointer_field(
+        self_ty.get_namespace(),
+        self_ty.get_final_item(),
+        name,
+    ) {
+        return Some(Api::IgnoredItem {
+            name: ApiName::new_from_qualified_name(api_name),
+            err: ConvertErrorFromCpp::DataMemberPointer,
+            ctx: Some(ErrorContext::new_for_method(
+                self_ty.get_final_ident(),
+                make_ident(name),
+            )),
+        });
+    }
     Some(match member_shape(field, field_info, types) {
         Ok(shape) => Api::Function {
             name: ApiName::new_from_qualified_name_and_cpp_name(
                 api_name.clone(),
                 Some(CppOriginalName::from_data_member_name(cpp_name)),
             ),
-            fun: Box::new(getter(self_ty, &api_name, field, cpp_name, shape, types)),
+            fun: Box::new(FuncToConvert {
+                // A function pointer member is returned as a function pointer
+                // return is.
+                function_type_return: function_signatures.at_field(
+                    self_ty.get_namespace(),
+                    self_ty.get_final_item(),
+                    name,
+                ),
+                ..getter(self_ty, &api_name, field, cpp_name, shape, types)
+            }),
             analysis: (),
         },
         // Refused where the accessor is built rather than left to the
@@ -333,6 +360,7 @@ fn getter(
         is_call_operator: false,
         default_calling_convention: true,
         defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
         function_type_params: Vec::new(),
         function_type_return: None,
     }

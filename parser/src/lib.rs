@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod borrow_source;
+mod callback_request;
 mod config;
 mod cpp_names;
 mod derives;
@@ -22,13 +23,14 @@ mod stable_hash;
 mod subclass_attrs;
 
 pub use borrow_source::BorrowSource;
+pub use callback_request::{CallbackRequest, CallbackScope};
 pub use config::{
-    name_matches_directive, AllowlistEntry, BorrowSourceMatch, ConfigHash, DirectiveList,
-    ExternCppType, IncludeCppConfig, RustFun, Subclass, ThrowsDesignation, UnmatchedDirective,
-    UnsafePolicy,
+    name_matches_directive, AllowlistEntry, BorrowSourceMatch, CallbackList, CallbackMatch,
+    ConfigHash, DirectiveList, ExternCppType, IncludeCppConfig, RustFun, Subclass,
+    ThrowsDesignation, UnmatchedDirective, UnsafePolicy,
 };
 pub use derives::DeriveMap;
-pub use directives::{EXCEPTION, ITERABLE, MOVABLE, RETURNS_BORROW_FROM};
+pub use directives::{CALLBACK, EXCEPTION, ITERABLE, MOVABLE, RETURNS_BORROW_FROM};
 pub use enum_style::EnumStyle;
 pub use exception_request::{ExceptionRequest, ThrownText};
 use file_locations::FileLocationStrategy;

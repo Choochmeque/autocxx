@@ -15,8 +15,9 @@ use crate::conversion::{
     convert_error::ConvertErrorWithContext,
     convert_error::ErrorContext,
     type_helpers::{
-        is_volatile_qualified, mentions_float128, mentions_long_double, mentions_nullptr,
-        ptr_is_mut, strip_const_markers, unwrap_reference,
+        find_in_paths, is_volatile_qualified, mentions_data_member_pointer, mentions_float128,
+        mentions_long_double, mentions_nullptr, ptr_is_mut, strip_const_markers,
+        unwrap_function_pointer, unwrap_reference,
     },
 };
 use crate::known_types::known_types;
@@ -130,6 +131,7 @@ impl<'a> ParseForeignMod<'a> {
                     is_call_operator: self.parse_callback_results.is_call_operator(&qn),
                     default_calling_convention: self.default_calling_convention,
                     defaulted_parameters: self.parse_callback_results.defaulted_parameters(&qn),
+                    cpp_param_names: self.parse_callback_results.parameter_names(&qn),
                     function_type_params: Vec::new(),
                     function_type_return: None,
                 });
@@ -256,6 +258,9 @@ fn analyze_static(
     if mentions_float128(ty) {
         return Err(ConvertErrorFromCpp::Float128);
     }
+    if mentions_data_member_pointer(ty) {
+        return Err(ConvertErrorFromCpp::DataMemberPointer);
+    }
     if mentions_nullptr(ty) {
         return Err(ConvertErrorFromCpp::NullPtr);
     }
@@ -266,6 +271,17 @@ fn analyze_static(
     // declaration, so a refusal here is what stops autocxx re-exporting it.
     if is_volatile_qualified(ty) {
         return Err(ConvertErrorFromCpp::VolatileVariable(ident.to_string()));
+    }
+    // A function pointer variable whose signature names a type in an
+    // anonymous namespace has internal linkage for that reason, which is the
+    // one worth saying.
+    if matches!(strip_const_markers(ty), Type::Path(typ) if unwrap_function_pointer(typ).is_some())
+    {
+        if let Some(anonymous) = find_in_paths(ty, &mut |path| {
+            Some(QualifiedName::from_type_path(path)).filter(|qn| qn.is_in_anonymous_namespace())
+        }) {
+            return Err(ConvertErrorFromCpp::TypeInAnonymousNamespace(anonymous));
+        }
     }
     if matches!(
         linkage,
@@ -280,6 +296,9 @@ fn analyze_static(
     // the same type to us as `Fred` - and would hide the `root::` prefix the
     // check below looks for.
     match strip_const_markers(ty) {
+        // Read and written through accessors made for it: see
+        // `analysis::statics::function_pointer_variables`.
+        Type::Path(typ) if unwrap_function_pointer(typ).is_some() => Ok(None),
         Type::Path(typ)
             if unwrap_reference(typ, false)
                 .or_else(|| unwrap_reference(typ, true))

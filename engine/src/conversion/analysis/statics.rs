@@ -15,13 +15,14 @@ use crate::{
     conversion::{
         api::{
             Api, ApiName, ConcreteProvenance, CppVisibility, FuncToConvert, HolderSurface,
-            Provenance, TypeKind,
+            NullPhase, Provenance, TypeKind,
         },
         apivec::ApiVec,
         codegen_cpp::type_to_cpp::CppNameMap,
         error_reporter::convert_item_apis,
         parse::CppRefQualifier,
-        ConvertErrorFromCpp,
+        parse::{FunctionSignatures, ParamSignature, Passing},
+        ConvertErrorFromCpp, CppOriginalName,
     },
     known_types::known_types,
     minisyn::{Attribute, Type},
@@ -281,7 +282,10 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             synthesized_this_type: None,
             add_to_trait: None,
             synthetic_cpp: Some((
-                CppFunctionBody::VariableRead(variable),
+                CppFunctionBody::VariableRead {
+                    name: variable,
+                    unsynchronized: false,
+                },
                 CppFunctionKind::Function,
             )),
             is_deleted: None,
@@ -294,10 +298,167 @@ fn getter(name: ApiName, holder: &QualifiedName) -> Api<PodPhase> {
             is_call_operator: false,
             default_calling_convention: true,
             defaulted_parameters: 0,
+            cpp_param_names: Vec::new(),
             function_type_params: Vec::new(),
             function_type_return: None,
         }),
         name,
         analysis: (),
+    }
+}
+
+/// Each variable of function pointer type becomes a getter under the
+/// variable's own name, returning the `Option<unsafe extern "C" fn(..)>` a
+/// returned function pointer is, and, where C++ may write to the variable, an
+/// `unsafe` setter `set_<name>` taking one as a parameter's `_fn` entry point
+/// does. Reading a variable C++ may write is `unsafe` too, as reading any
+/// other pointer variable is: nothing orders it against a write on another
+/// thread.
+pub(crate) fn function_pointer_variables(
+    apis: ApiVec<NullPhase>,
+    signatures: &FunctionSignatures,
+) -> ApiVec<NullPhase> {
+    let mut results = ApiVec::new();
+    for api in apis.into_iter() {
+        let Api::Static {
+            name,
+            cpp_ty,
+            name_is_cpp_name,
+        } = api
+        else {
+            results.push(api);
+            continue;
+        };
+        let ns = name.name.get_namespace().clone();
+        let Some((signature, mutable)) = signatures.at_static(&ns, name.name.get_final_item())
+        else {
+            results.push(Api::Static {
+                name,
+                cpp_ty,
+                name_is_cpp_name,
+            });
+            continue;
+        };
+        if !name_is_cpp_name {
+            let err = ConvertErrorFromCpp::StaticDataWithUnknownCppName(name.name.clone());
+            let ctx = Some(
+                crate::conversion::convert_error::ErrorContext::new_for_item(
+                    name.name.get_final_ident(),
+                ),
+            );
+            results.push(Api::IgnoredItem { name, err, ctx });
+            continue;
+        }
+        let variable = name.name.clone();
+        let function_type = ParamSignature {
+            signature: signature.clone(),
+            passing: Passing::Value,
+            function_value: false,
+            non_null: false,
+        };
+        let read = format!(
+            "Reads the C++ variable `{}`, a function pointer.",
+            variable.to_cpp_name()
+        );
+        results.push(Api::Function {
+            fun: Box::new(variable_accessor(
+                variable.get_final_ident(),
+                &read,
+                parse_quote! {},
+                parse_quote! { -> *mut ::std::os::raw::c_void },
+                CppFunctionBody::VariableRead {
+                    name: variable.clone(),
+                    unsynchronized: mutable,
+                },
+                Vec::new(),
+                Some(function_type.clone()),
+            )),
+            name,
+            analysis: (),
+        });
+        if mutable {
+            let setter = make_ident(format!("set_{}", variable.get_final_item()));
+            let write = format!(
+                "Writes the C++ variable `{}`, a function pointer.",
+                variable.to_cpp_name()
+            );
+            results.push(Api::Function {
+                name: ApiName::new(&ns, setter.clone()),
+                fun: Box::new(
+                    variable_accessor(
+                        setter,
+                        &write,
+                        parse_quote! { value: *mut ::std::os::raw::c_void },
+                        parse_quote! {},
+                        CppFunctionBody::VariableWrite(variable.clone()),
+                        vec![Some(ParamSignature {
+                            function_value: true,
+                            ..function_type
+                        })],
+                        None,
+                    )
+                    .answering_to(&variable),
+                ),
+                analysis: (),
+            });
+        }
+    }
+    results
+}
+
+trait AnswersTo {
+    /// This accessor, kept by a directive naming `variable`.
+    fn answering_to(self, variable: &QualifiedName) -> Self;
+}
+
+impl AnswersTo for FuncToConvert {
+    fn answering_to(mut self, variable: &QualifiedName) -> Self {
+        self.original_name = Some(CppOriginalName::from_data_member_name(
+            variable.get_final_item(),
+        ));
+        self
+    }
+}
+
+fn variable_accessor(
+    ident: crate::minisyn::Ident,
+    doc: &str,
+    inputs: syn::punctuated::Punctuated<syn::FnArg, syn::token::Comma>,
+    output: syn::ReturnType,
+    body: CppFunctionBody,
+    function_type_params: Vec<Option<ParamSignature>>,
+    function_type_return: Option<ParamSignature>,
+) -> FuncToConvert {
+    let doc: syn::Attribute = parse_quote! { #[doc = #doc] };
+    FuncToConvert {
+        provenance: Provenance::SynthesizedOther,
+        ident,
+        doc_attrs: vec![doc.into()],
+        inputs: crate::minisyn::minisynize_punctuated(inputs),
+        variadic: false,
+        output: output.into(),
+        vis: parse_quote! { pub },
+        virtualness: None,
+        cpp_vis: CppVisibility::Public,
+        special_member: None,
+        method_kind: None,
+        original_name: None,
+        self_ty: None,
+        synthesized_this_type: None,
+        add_to_trait: None,
+        synthetic_cpp: Some((body, CppFunctionKind::Function)),
+        is_deleted: None,
+        deprecation: None,
+        ref_qualifier: CppRefQualifier::None,
+        exception_specification: ExceptionSpecification::None,
+        explicit_object: false,
+        is_volatile: false,
+        conversion_target: None,
+        is_call_operator: false,
+        default_calling_convention: true,
+        defaulted_parameters: 0,
+        cpp_param_names: Vec::new(),
+        function_type_params,
+        function_type_return,
     }
 }

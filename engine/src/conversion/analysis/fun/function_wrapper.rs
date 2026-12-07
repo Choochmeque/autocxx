@@ -284,6 +284,16 @@ pub(crate) enum WholeCppConversion {
     /// [`ClosureGlue::callable`]. Pairs with
     /// [`WholeRustConversion::FromClosure`].
     FromBoxToCallable(Box<ClosureGlue>),
+    /// `reinterpret_cast` the `void*` the bridge carries to the function
+    /// pointer type a parameter declares, spelled exactly: see
+    /// [`crate::conversion::parse::FunctionSignature::pointer`]. Pairs with
+    /// [`WholeRustConversion::FromFunctionPointer`] and
+    /// [`WholeRustConversion::FromStatelessClosure`].
+    FromVoidPtrToFunctionPointer(String),
+    /// `reinterpret_cast` a returned function pointer, of the type spelled
+    /// here, to the `void*` the bridge carries. Pairs with
+    /// [`WholeRustConversion::ToFunctionPointer`].
+    FromFunctionPointerToVoidPtr(String),
 }
 
 /// What one `std::function` signature needs in one bridge, shared by every
@@ -303,6 +313,25 @@ pub(crate) struct ClosureGlue {
 }
 
 impl ClosureGlue {
+    /// The generic function which takes a closure capturing nothing and
+    /// returns the address of [`Self::stateless_trampoline`] for its type.
+    pub(crate) fn stateless_erase(&self) -> String {
+        crate::conversion::generated_names::companion(&self.holder, "stateless")
+    }
+
+    /// The generic `extern "C"` function C++ calls through a function
+    /// pointer, which calls the closure of its type parameter.
+    pub(crate) fn stateless_trampoline(&self) -> String {
+        crate::conversion::generated_names::companion(&self.holder, "stateless_call")
+    }
+
+    /// Whether the closure returns a raw pointer, which C++ goes on to use:
+    /// that makes passing the closure `unsafe`, as passing C++ a raw
+    /// pointer is.
+    pub(crate) fn returns_pointer(&self) -> bool {
+        matches!(&self.ret, Some(crate::minisyn::Type(Type::Ptr(_))))
+    }
+
     /// The `extern "Rust"` function calling the closure.
     pub(crate) fn trampoline(&self) -> String {
         crate::conversion::generated_names::companion(&self.holder, "call")
@@ -319,6 +348,81 @@ impl ClosureGlue {
         self.params
             .iter()
             .any(|ty| matches!(ty, crate::minisyn::Type(Type::Ptr(_))))
+    }
+}
+
+/// A function pointer parameter and the `void*` C++ hands back to it, which
+/// a `callback!` directive pairs: Rust passes one closure for the two. The
+/// closure is reached through the context, so it may capture state; the
+/// trampoline C++ calls takes the context in its own parameter `slot`.
+///
+/// Named after the holder of [`ClosureGlue`] for the callback's whole
+/// signature, the context included, and the slot: two callbacks of one Rust
+/// signature with their context in different places need different
+/// trampolines.
+#[derive(Clone, Debug)]
+pub(crate) struct ContextGlue {
+    /// The callback's whole signature, the context included.
+    pub(crate) glue: ClosureGlue,
+    /// Which of the callback's parameters the context arrives in.
+    pub(crate) slot: usize,
+    pub(crate) scope: autocxx_parser::CallbackScope,
+    /// What the destroy function of a `scope = notified` directive takes:
+    /// the context, `void*` or `const void*`.
+    pub(crate) destroy: Option<crate::minisyn::Type>,
+}
+
+impl ContextGlue {
+    /// The parameters the closure takes: the callback's, less the context.
+    pub(crate) fn visible_params(&self) -> Vec<crate::minisyn::Type> {
+        self.glue
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != self.slot)
+            .map(|(_, ty)| ty.clone())
+            .collect()
+    }
+
+    fn role(&self, what: &str) -> String {
+        crate::conversion::generated_names::companion(
+            &self.glue.holder,
+            &format!("context{}_{}{what}", self.slot, self.scope),
+        )
+    }
+
+    /// The generic `extern "C"` function C++ calls as the callback, which
+    /// finds the closure through the context.
+    pub(crate) fn trampoline(&self) -> String {
+        self.role("")
+    }
+
+    /// The generic function which makes the trampoline's address and the
+    /// context for one closure, and the destroy function's address where
+    /// there is one.
+    pub(crate) fn pass(&self) -> String {
+        self.role(&format!("_pass{}", self.destroy_suffix()))
+    }
+
+    /// The generic `extern "C"` function C++ calls as the destroy function.
+    pub(crate) fn destroy(&self) -> String {
+        self.role(&format!("_destroy{}", self.destroy_suffix()))
+    }
+
+    fn destroy_suffix(&self) -> &'static str {
+        match &self.destroy {
+            Some(crate::minisyn::Type(Type::Ptr(ptr)))
+                if !matches!(ptr.mutability, syn::PointerMutability::Mut(_)) =>
+            {
+                "_const"
+            }
+            _ => "",
+        }
+    }
+
+    /// Whether the closure returns a raw pointer, which C++ goes on to use.
+    pub(crate) fn returns_pointer(&self) -> bool {
+        self.glue.returns_pointer()
     }
 }
 
@@ -367,6 +471,12 @@ impl WholeCppConversion {
             // override, which would have to become a Rust value; nothing
             // makes one yet.
             Self::FromBoxToCallable(_) => return Option::None,
+            // Likewise a function pointer handed to an override, which would
+            // reach Rust as a raw pointer to a callback Rust has no signature
+            // check on.
+            Self::FromVoidPtrToFunctionPointer(_) | Self::FromFunctionPointerToVoidPtr(_) => {
+                return Option::None
+            }
         })
     }
 }
@@ -387,6 +497,35 @@ pub(crate) enum WholeRustConversion {
     /// holder of [`ClosureGlue::holder`]. Pairs with
     /// [`WholeCppConversion::FromBoxToCallable`].
     FromClosure(Box<ClosureGlue>),
+    /// Take the `Option<unsafe extern "C" fn(..)>` this holds and pass its
+    /// address, or null for `None`. Pairs with
+    /// [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    FromFunctionPointer(Box<crate::minisyn::Type>),
+    /// Take a closure which captures nothing and pass the address of the
+    /// `extern "C"` trampoline calling it: see
+    /// [`ClosureGlue::stateless_erase`]. Pairs with
+    /// [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    FromStatelessClosure(Box<ClosureGlue>),
+    /// Take the non-null `unsafe extern "C" fn(..)` this holds and pass its
+    /// address. Pairs with
+    /// [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    FromNonNullFunctionPointer(Box<crate::minisyn::Type>),
+    /// Make the `Option<unsafe extern "C" fn(..)>` this holds, the second
+    /// type, of the returned address: `None` for null. Pairs with
+    /// [`WholeCppConversion::FromFunctionPointerToVoidPtr`].
+    ToFunctionPointer(Box<(crate::minisyn::Type, crate::minisyn::Type)>),
+    /// Take a closure, which may capture state, for a callback a `callback!`
+    /// directive pairs with a context: pass the trampoline's address, and
+    /// make the context the parameter of [`Self::CallbackContext`] passes.
+    /// Pairs with [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    FromContextClosure(Box<ContextGlue>),
+    /// Pass the context [`Self::FromContextClosure`] made for the function's
+    /// callback parameter. The caller writes no argument for it.
+    CallbackContext,
+    /// Pass the destroy function [`Self::FromContextClosure`] made for the
+    /// function's callback parameter. The caller writes no argument for it.
+    /// Pairs with [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    CallbackDestroy,
 }
 
 /// The pointer standing for a C++ reference which a function returns, out of
@@ -549,6 +688,132 @@ impl TypeConversionPolicy {
             parse_quote! { Box<output::#holder> },
             WholeCppConversion::FromBoxToCallable(Box::new(glue.clone())),
             WholeRustConversion::FromClosure(Box::new(glue)),
+        )
+    }
+
+    /// A function pointer parameter passed a Rust function or a closure
+    /// capturing nothing: the bridge carries the `void*` `carrier`, which
+    /// C++ casts to `cpp`.
+    pub(crate) fn stateless_closure(carrier: Type, glue: ClosureGlue, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::FromStatelessClosure(Box::new(glue)),
+        )
+    }
+
+    /// A function pointer parameter passed `raw`, the
+    /// `Option<unsafe extern "C" fn(..)>` C++'s type is in Rust.
+    pub(crate) fn raw_function_pointer(carrier: Type, raw: Type, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::FromFunctionPointer(Box::new(raw.into())),
+        )
+    }
+
+    /// A function pointer returned: the bridge carries the `void*`
+    /// `carrier`, which Rust makes into `raw`, the
+    /// `Option<unsafe extern "C" fn(..)>` of the function type `function`.
+    pub(crate) fn function_pointer_return(
+        carrier: Type,
+        raw: Type,
+        function: Type,
+        cpp: String,
+    ) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromFunctionPointerToVoidPtr(cpp),
+            WholeRustConversion::ToFunctionPointer(Box::new((raw.into(), function.into()))),
+        )
+    }
+
+    /// A function pointer parameter passed `function`, a non-null
+    /// `unsafe extern "C" fn(..)`.
+    pub(crate) fn non_null_function_pointer(carrier: Type, function: Type, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::FromNonNullFunctionPointer(Box::new(function.into())),
+        )
+    }
+
+    /// The glue this parameter needs, if it is a function pointer passed a
+    /// closure capturing nothing.
+    pub(crate) fn stateless_closure_glue(&self) -> Option<&ClosureGlue> {
+        match self {
+            Self::Whole {
+                rust: WholeRustConversion::FromStatelessClosure(glue),
+                ..
+            } => Some(glue),
+            _ => None,
+        }
+    }
+
+    /// A function pointer parameter passed a closure reaching its state
+    /// through a context: the bridge carries the `void*` `carrier`, which
+    /// C++ casts to `cpp`.
+    pub(crate) fn context_closure(carrier: Type, glue: ContextGlue, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::FromContextClosure(Box::new(glue)),
+        )
+    }
+
+    /// The `void*` parameter carrying the context of the function's callback
+    /// parameter, which the bridge carries as `carrier`.
+    pub(crate) fn callback_context(carrier: Type) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::None,
+            WholeRustConversion::CallbackContext,
+        )
+    }
+
+    /// The function pointer type this parameter is cast to, spelled exactly.
+    pub(crate) fn function_pointer_cpp(&self) -> Option<&str> {
+        match self {
+            Self::Whole {
+                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+                ..
+            } => Some(cpp),
+            _ => None,
+        }
+    }
+
+    /// The destroy function parameter of a `scope = notified` callback,
+    /// which the bridge carries as `carrier` and C++ casts to `cpp`.
+    pub(crate) fn callback_destroy(carrier: Type, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::CallbackDestroy,
+        )
+    }
+
+    /// The glue this parameter needs, if it is a callback passed a closure
+    /// through a context.
+    pub(crate) fn context_closure_glue(&self) -> Option<&ContextGlue> {
+        match self {
+            Self::Whole {
+                rust: WholeRustConversion::FromContextClosure(glue),
+                ..
+            } => Some(glue),
+            _ => None,
+        }
+    }
+
+    /// Whether this parameter is a function pointer, by either entry point,
+    /// or this return one.
+    pub(crate) fn is_function_pointer(&self) -> bool {
+        matches!(
+            self,
+            Self::Whole {
+                cpp: WholeCppConversion::FromVoidPtrToFunctionPointer(_)
+                    | WholeCppConversion::FromFunctionPointerToVoidPtr(_),
+                ..
+            }
         )
     }
 
@@ -805,6 +1070,9 @@ fn unique_ptr_of(innerty: &crate::minisyn::Type) -> Type {
 #[derive(Clone, Debug)]
 pub(crate) enum DeclaredCppType {
     Plain(crate::minisyn::Type),
+    /// Spelled by analysis already, every name qualified from the global
+    /// namespace: a function pointer, whose C++ type comes from bindgen.
+    Spelled(String),
     /// `T&&`, which converts to the pointer a `T&` does.
     RValueReference {
         pointee: crate::minisyn::Type,
@@ -954,7 +1222,19 @@ pub(crate) enum CppFunctionBody {
     /// Read a C++ variable with static storage duration. This is the whole
     /// body of the getter synthesized for one whose type Rust cannot be shown
     /// as bindgen declared it; see `analysis::statics`.
-    VariableRead(QualifiedName),
+    VariableRead {
+        name: QualifiedName,
+        /// Whether C++ may write the variable, so that nothing orders the
+        /// read against a write on another thread and it is `unsafe`.
+        unsynchronized: bool,
+    },
+    /// The body of the setter synthesized for a variable of function pointer
+    /// type which C++ may write; see `analysis::statics`.
+    VariableWrite(QualifiedName),
+    /// A function value type's `from_function_pointer`, whose argument, cast
+    /// to the function pointer type, is what the `std::function` is built
+    /// from.
+    FunctionValueFromPointer,
     StaticMethodCall(Namespace, Ident, CppEffectiveName),
     PlacementNew(Namespace, Ident),
     /// [`Self::PlacementNew`], asserting with the message that C++ can build

@@ -121,6 +121,10 @@ pub(crate) struct PodAnalysis {
     pub(crate) bitfields: Vec<DataMember>,
     pub(crate) num_generics: usize,
     pub(crate) in_anonymous_namespace: bool,
+    /// The function pointer fields of a POD class whose signature autocxx
+    /// does not bind, each with why: they keep their place and size as an
+    /// `autocxx::UnboundFunctionPointer`. Filled in by function analysis.
+    pub(crate) unbound_function_pointer_fields: Vec<(String, String)>,
 }
 
 #[derive(std::fmt::Debug)]
@@ -340,6 +344,7 @@ fn analyze_struct(
             bitfields,
             num_generics,
             in_anonymous_namespace,
+            unbound_function_pointer_fields: Vec::new(),
         },
     })))
 }

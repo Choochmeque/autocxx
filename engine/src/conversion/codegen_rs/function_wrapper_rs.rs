@@ -9,9 +9,12 @@
 use proc_macro2::TokenStream;
 use syn::{Expr, Ident, Path, Type};
 
+use autocxx_parser::CallbackScope;
+
 use crate::{
     conversion::analysis::fun::function_wrapper::{
-        BridgePointer, PointerRustConversion, TypeConversionPolicy, WholeRustConversion,
+        BridgePointer, ContextGlue, PointerRustConversion, TypeConversionPolicy,
+        WholeRustConversion,
     },
     types::make_ident,
 };
@@ -31,6 +34,71 @@ pub(super) enum RustParamConversion {
     ReturnValue {
         ty: Type,
     },
+    /// A parameter the caller writes no argument for, passed `conversion`.
+    Hidden {
+        conversion: TokenStream,
+    },
+}
+
+/// The locals a wrapper's parameter conversions make.
+pub(super) struct WrapperLocals {
+    /// Numbers the stack space of by-value parameters.
+    counter: usize,
+    /// Where a wrapper keeps what [`ContextGlue::pass`] made for its callback
+    /// parameter: the trampoline's address, the context and any destroy
+    /// function. Named so as to be no parameter's name: a parameter it
+    /// shadowed would pass the local in its place.
+    pub(super) callback_parts: Ident,
+    /// Where a wrapper returning a `scope = manual` callback's handle keeps
+    /// what the call returned, named likewise.
+    pub(super) callback_result: Ident,
+}
+
+impl WrapperLocals {
+    pub(super) fn new(parameters: &[String]) -> Self {
+        let free = |stem: &str| {
+            (0..)
+                .map(|n| match n {
+                    0 => stem.to_string(),
+                    n => format!("{stem}{n}"),
+                })
+                .find(|name| !parameters.contains(name))
+                .expect("some name is free")
+        };
+        Self {
+            counter: 0,
+            callback_parts: make_ident(free("autocxx_callback_parts")).into(),
+            callback_result: make_ident(free("autocxx_callback_result")).into(),
+        }
+    }
+}
+
+/// What a closure passed for a callback with a context has to be, by the
+/// scope a `callback!` directive gives it.
+///
+/// `call`: every call happens before the function returns, on the calling
+/// thread, so the closure is borrowed for the call and may borrow in turn;
+/// nothing needs it to be `Send`, `Sync` or `'static`. `notified`, `forever`
+/// and `manual`: C++ keeps it after the call and may call it from any thread,
+/// as for a `std::function`: see [`closure_bound`]. `Fn` because C++ may call
+/// it again from inside a call. `once`: C++ calls it at most once, so it may
+/// consume what it captured and need not be `Sync`; any thread may call it
+/// at any time, so it is `Send + 'static`.
+pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
+    let params = glue.visible_params();
+    match glue.scope {
+        CallbackScope::Call => {
+            let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
+            parse_quote! { impl Fn(#(#params),*) #ret }
+        }
+        CallbackScope::Notified | CallbackScope::Forever | CallbackScope::Manual => {
+            closure_bound(&params, glue.glue.ret.as_ref())
+        }
+        CallbackScope::Once => {
+            let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
+            parse_quote! { impl FnOnce(#(#params),*) #ret + Send + 'static }
+        }
+    }
 }
 
 /// `impl Fn(params) -> ret + Send + Sync + 'static`: what a closure passed as
@@ -143,7 +211,11 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(super) fn rust_conversion(&self, var: Expr, counter: &mut usize) -> RustParamConversion {
+    pub(super) fn rust_conversion(
+        &self,
+        var: Expr,
+        locals: &mut WrapperLocals,
+    ) -> RustParamConversion {
         match self {
             Self::Pointer {
                 rust: PointerRustConversion::None,
@@ -208,6 +280,132 @@ impl TypeConversionPolicy {
                     conversion_requires_unsafe: false,
                 }
             }
+            // The address of a trampoline calling the closure, which C++
+            // keeps and calls as a plain function pointer: see
+            // `RsCodeGenerator::generate_stateless_closure`.
+            Self::Whole {
+                rust: WholeRustConversion::FromStatelessClosure(glue),
+                ..
+            } => {
+                let erase = make_ident(glue.stateless_erase());
+                RustParamConversion::Param {
+                    ty: closure_bound(&glue.params, glue.ret.as_ref()),
+                    local_variables: Vec::new(),
+                    conversion: quote! {
+                        output::#erase(#var).cast_mut().cast()
+                    },
+                    conversion_requires_unsafe: false,
+                }
+            }
+            // The trampoline's address and the context, which
+            // `RsCodeGenerator::generate_context_closure`'s `pass` makes of a
+            // borrow of the closure; the borrow lasts as long as the wrapper,
+            // and so the call.
+            Self::Whole {
+                rust: WholeRustConversion::FromContextClosure(glue),
+                ..
+            } => {
+                let pass = make_ident(glue.pass());
+                let parts = &locals.callback_parts;
+                // Borrowed for `call`; moved to C++ otherwise, which keeps
+                // it whether or not the call goes on to succeed.
+                let closure = match glue.scope {
+                    CallbackScope::Call => quote! { &#var },
+                    CallbackScope::Notified
+                    | CallbackScope::Forever
+                    | CallbackScope::Manual
+                    | CallbackScope::Once => {
+                        quote! { #var }
+                    }
+                };
+                RustParamConversion::Param {
+                    ty: context_closure_bound(glue),
+                    local_variables: vec![MaybeUnsafeStmt::new(quote! {
+                        let #parts = output::#pass(#closure);
+                    })],
+                    conversion: quote! { #parts.0.cast_mut().cast() },
+                    conversion_requires_unsafe: false,
+                }
+            }
+            Self::Whole {
+                ty,
+                rust: WholeRustConversion::CallbackContext,
+                ..
+            } => {
+                let parts = &locals.callback_parts;
+                let conversion = match &ty.0 {
+                    Type::Ptr(ptr) if matches!(ptr.mutability, syn::PointerMutability::Mut(_)) => {
+                        quote! { #parts.1.cast_mut().cast() }
+                    }
+                    _ => quote! { #parts.1.cast() },
+                };
+                RustParamConversion::Hidden { conversion }
+            }
+            Self::Whole {
+                rust: WholeRustConversion::CallbackDestroy,
+                ..
+            } => {
+                let parts = &locals.callback_parts;
+                RustParamConversion::Hidden {
+                    conversion: quote! { #parts.2.cast_mut().cast() },
+                }
+            }
+            // `None` for null; only a non-null address becomes a function
+            // pointer, by the same size equality the bridge relies on.
+            Self::Whole {
+                rust: WholeRustConversion::ToFunctionPointer(types),
+                ..
+            } => {
+                let (raw, function) = types.as_ref();
+                RustParamConversion::Param {
+                    ty: raw.clone().into(),
+                    local_variables: Vec::new(),
+                    conversion: quote! {
+                        {
+                            let address = #var;
+                            if address.is_null() {
+                                ::core::option::Option::None
+                            } else {
+                                // SAFETY: a non-null function pointer C++
+                                // returned, of this function type, cast to a
+                                // pointer of the same size.
+                                ::core::option::Option::Some(unsafe {
+                                    ::core::mem::transmute::<*const (), #function>(
+                                        address.cast_const().cast(),
+                                    )
+                                })
+                            }
+                        }
+                    },
+                    conversion_requires_unsafe: false,
+                }
+            }
+            Self::Whole {
+                rust: WholeRustConversion::FromNonNullFunctionPointer(function),
+                ..
+            } => RustParamConversion::Param {
+                ty: function.as_ref().clone().into(),
+                local_variables: Vec::new(),
+                conversion: quote! {
+                    (#var as *const ()).cast_mut().cast()
+                },
+                conversion_requires_unsafe: false,
+            },
+            // Null for `None`; the `Option` is never transmuted whole.
+            Self::Whole {
+                rust: WholeRustConversion::FromFunctionPointer(raw),
+                ..
+            } => RustParamConversion::Param {
+                ty: raw.as_ref().clone().into(),
+                local_variables: Vec::new(),
+                conversion: quote! {
+                    match #var {
+                        ::core::option::Option::None => ::core::ptr::null_mut(),
+                        ::core::option::Option::Some(f) => (f as *const ()).cast_mut().cast(),
+                    }
+                },
+                conversion_requires_unsafe: false,
+            },
             Self::Pointer {
                 pointer,
                 rust: PointerRustConversion::FromPinMaybeUninitToPtr,
@@ -265,11 +463,16 @@ impl TypeConversionPolicy {
             Self::Whole {
                 rust: WholeRustConversion::FromValueParamToPtr,
                 ..
-            } => self.param_handler(var, counter, "ValueParamHandler", "ValueParam"),
+            } => self.param_handler(var, &mut locals.counter, "ValueParamHandler", "ValueParam"),
             Self::Whole {
                 rust: WholeRustConversion::FromRValueParamToPtr,
                 ..
-            } => self.param_handler(var, counter, "RValueParamHandler", "RValueParam"),
+            } => self.param_handler(
+                var,
+                &mut locals.counter,
+                "RValueParamHandler",
+                "RValueParam",
+            ),
             // This type of conversion means that this function parameter appears in the cxx::bridge
             // but not in the arguments for the wrapper function, because instead we return an
             // impl New which uses the cxx::bridge function's pointer parameter.

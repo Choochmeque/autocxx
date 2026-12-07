@@ -326,14 +326,23 @@ reference or through a pointer, nor one returned by non-`const` reference,
 nor one whose signature is beyond what a closure can take. Only those members
 are lost; the rest of the enclosing class is generated as usual.
 
-A shim which takes a plain C function pointer does not help either: `cxx` has
-no function pointer type, so `autocxx` has nothing to declare to it, and a
-function with one in its signature is refused saying so. A *struct field* of
-function pointer type is a different matter and does work: a field is data
-whose layout `autocxx` copies rather than a type crossing the language
-boundary, so a struct holding one can even be POD, and Rust can put one of its
-own `extern "C"` functions there for C++ to call. It is passing or returning
-one that has nowhere to go.
+A plain function pointer parameter is passed a Rust function or a closure
+which captures nothing, and one returned arrives as an
+`Option<unsafe extern "C" fn(..)>`: see
+[function pointers](rust_calls.md#function-pointers).
+A *struct field* of function pointer type is data whose layout `autocxx`
+copies, so a struct holding one can be POD, and Rust can put one of its own
+`extern "C"` functions there for C++ to call; see
+[function pointers](rust_calls.md#function-pointers) for the few signatures
+which make it an `autocxx::UnboundFunctionPointer` instead.
+
+A pointer to data member, `int S::*`, is an offset into an object rather than
+an address, and on some targets not the size of a pointer, so a signature, a
+variable or a typedef naming one is refused. A struct field of such a type is
+stored exactly as before, as the object pointer or the blob of bytes the
+bindings generator writes for it, documented as a pointer to member Rust must
+not dereference or interpret, so the struct itself, POD or not, is still
+generated; an opaque class gets no accessor for it.
 
 For anything a closure cannot cover, either subclass a C++ observer class from
 Rust or hand C++ a named Rust function; both are described under

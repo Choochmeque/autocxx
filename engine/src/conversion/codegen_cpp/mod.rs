@@ -8,6 +8,7 @@
 
 mod construct_if_prelude;
 mod destroy_prelude;
+mod function_pointer_prelude;
 mod function_wrapper_cpp;
 mod move_or_copy_prelude;
 mod new_and_delete_prelude;
@@ -34,7 +35,7 @@ use std::borrow::Cow;
 use type_to_cpp::CppNameMap;
 
 use crate::conversion::analysis::fun::conversion_names::globally_qualified;
-use crate::conversion::analysis::fun::function_wrapper::MemberSignature;
+use crate::conversion::analysis::fun::function_wrapper::{DeclaredCppType, MemberSignature};
 use crate::conversion::analysis::fun::ReceiverMutability;
 use crate::conversion::array_witness::{array_element_witnesses, witness_name};
 use crate::conversion::layout_assertions::layout_assertions;
@@ -217,6 +218,13 @@ fn signature_traits_definition(name: &str) -> String {
     )
 }
 
+/// Whether `signature` returns a function pointer, whose type a typed
+/// pointer's declarator can only take as a trailing return type: written in
+/// front it would be a declarator of its own.
+fn returns_function_pointer(signature: &MemberSignature) -> bool {
+    matches!(signature.ret, Some(DeclaredCppType::Spelled(_)))
+}
+
 /// Adds `header` to `headers` unless it is there already.
 fn add_header(headers: &mut Vec<Header>, header: Header) {
     if !headers.contains(&header) {
@@ -234,6 +242,7 @@ enum Header {
     ConstructIfPrelude,
     DestroyPrelude,
     StringViewPrelude,
+    FunctionPointerPrelude,
 }
 
 impl Header {
@@ -261,6 +270,9 @@ impl Header {
             Header::ConstructIfPrelude => construct_if_prelude::construct_if_prelude(),
             Header::DestroyPrelude => destroy_prelude::destroy_prelude(),
             Header::StringViewPrelude => string_view_prelude::STRING_VIEW_PRELUDE.to_string(),
+            Header::FunctionPointerPrelude => {
+                function_pointer_prelude::FUNCTION_POINTER_PRELUDE.to_string()
+            }
         }
     }
 
@@ -1941,6 +1953,7 @@ impl<'a> CppCodeGenerator<'a> {
                 "".to_string(),
                 false,
             ),
+            CppFunctionBody::FunctionValueFromPointer => (arg_list.clone(), "".to_string(), false),
             CppFunctionBody::FunctionValueCopy => (
                 receiver
                     .expect("a copy of a std::function with no receiver")
@@ -2189,9 +2202,14 @@ impl<'a> CppCodeGenerator<'a> {
             // The variable itself. The return conversion wraps this in
             // whatever gets it to Rust - for a non-POD type, construction of
             // the holder which refers to it.
-            CppFunctionBody::VariableRead(name) => {
+            CppFunctionBody::VariableRead { name, .. } => {
                 (self.namespaced_name(name), "".to_string(), false)
             }
+            CppFunctionBody::VariableWrite(name) => (
+                format!("{} = {arg_list}", self.namespaced_name(name)),
+                "".to_string(),
+                false,
+            ),
             CppFunctionBody::StaticMethodCall(ns, ty_id, fn_id) => {
                 // The bindgen name flattens nesting - a `struct B` inside
                 // `struct A` is `A_B` - so joining the namespace to it would
@@ -2403,6 +2421,14 @@ impl<'a> CppCodeGenerator<'a> {
             headers.push(Header::System("cstdint"));
             headers.push(Header::StringViewPrelude);
         }
+        if details
+            .argument_conversion
+            .iter()
+            .chain(details.return_conversion.iter())
+            .any(|conv| conv.uses_function_pointer_prelude())
+        {
+            headers.push(Header::FunctionPointerPrelude);
+        }
         Ok(ExtraCpp {
             declaration,
             definition,
@@ -2429,10 +2455,16 @@ impl<'a> CppCodeGenerator<'a> {
         } else {
             ""
         };
-        Ok(format!(
-            "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{}; ",
-            method.to_string_for_cpp_generation()
-        ))
+        let method = method.to_string_for_cpp_generation();
+        Ok(if returns_function_pointer(signature) {
+            format!(
+                "auto (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} -> {ret} = &::{class}::{method}; "
+            )
+        } else {
+            format!(
+                "{ret} (::{class}::*{TYPED_CALLEE})({params}){constness}{ref_qualifier} = &::{class}::{method}; "
+            )
+        })
     }
 
     /// As [`Self::typed_member_pointer`], a pointer to the function `target`.
@@ -2443,7 +2475,11 @@ impl<'a> CppCodeGenerator<'a> {
         inexact: fn(String) -> ConvertErrorFromCpp,
     ) -> Result<String, ConvertErrorFromCpp> {
         let (ret, params) = self.exact_signature_types(signature, inexact)?;
-        Ok(format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; "))
+        Ok(if returns_function_pointer(signature) {
+            format!("auto (*{TYPED_CALLEE})({params}) -> {ret} = &::{target}; ")
+        } else {
+            format!("{ret} (*{TYPED_CALLEE})({params}) = &::{target}; ")
+        })
     }
 
     /// The return type and the parameter list of `signature`, every name
@@ -2455,6 +2491,9 @@ impl<'a> CppCodeGenerator<'a> {
     ) -> Result<(String, String), ConvertErrorFromCpp> {
         let spell = |ty| {
             let spelled = self.original_name_map.declared_type_to_cpp(ty)?;
+            if matches!(ty, DeclaredCppType::Spelled(_)) {
+                return Ok(spelled);
+            }
             globally_qualified(&spelled)
                 .ok_or_else(|| inexact(format!("autocxx cannot write `{spelled}` exactly")))
         };
@@ -3084,8 +3123,16 @@ impl<'a> CppCodeGenerator<'a> {
 
     fn generate_typedef(&mut self, tn: &QualifiedName, definition: &str) {
         let our_name = tn.get_final_item();
+        // A function value type autocxx made for a function pointer's
+        // signature may be the only `std::function` the headers never name.
+        let headers = if definition.starts_with("std::function<") {
+            vec![Header::System("functional")]
+        } else {
+            Vec::new()
+        };
         self.additional_functions.push(ExtraCpp {
             type_definition: Some(format!("typedef {definition} {our_name};")),
+            headers,
             ..Default::default()
         })
     }

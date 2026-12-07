@@ -155,6 +155,17 @@ pub(crate) fn unwrap_volatile(ty: &TypePath) -> Option<&syn::Type> {
 /// for it - which is the right size and nothing else. See
 /// [`crate::conversion::ConvertErrorFromCpp::LongDouble`] for why that is not
 /// enough to put in a signature.
+/// If `ty` is a C++ pointer to data member, the integer blob of its size
+/// bindgen put in its place.
+pub(crate) fn unwrap_data_member_pointer(ty: &TypePath) -> Option<&syn::Type> {
+    unwrap_bindgen_marker(ty, "__bindgen_marker_DataMemberPointer")
+}
+
+/// Whether a pointer to data member appears anywhere in `ty`.
+pub(crate) fn mentions_data_member_pointer(ty: &Type) -> bool {
+    mentions_marker(ty, "__bindgen_marker_DataMemberPointer")
+}
+
 pub(crate) fn unwrap_long_double(ty: &TypePath) -> Option<&syn::Type> {
     unwrap_bindgen_marker(ty, "__bindgen_marker_LongDouble")
 }
