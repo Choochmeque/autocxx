@@ -91033,10 +91033,17 @@ const CALLBACK_KEPT_HDR: &str = indoc! {"
         subscribe(cb, user, destroy);
         throw std::runtime_error(\"after saving\");
     }
+    // Sees the context, then fails before keeping the callback. Where the
+    // pointer goes is all that stays reachable of the closure, which Rust has
+    // left to C++.
+    inline void*& seen_before_throwing() {
+        static void* seen = nullptr;
+        return seen;
+    }
     inline void throw_first(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
         (void)cb;
-        (void)user;
         (void)destroy;
+        seen_before_throwing() = user;
         throw std::runtime_error(\"before keeping\");
     }
     inline void destroy_then_throw(void (*cb)(int32_t, void*), void* user, void (*destroy)(void*)) {
