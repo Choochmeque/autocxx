@@ -1313,7 +1313,8 @@ macro_rules! returns_borrow_from {
 ///
 /// A scope which hands the closure to C++ hands it over before the call, and
 /// Rust never takes it back, even where the call throws: C++ may have kept it
-/// before throwing. Such a closure is leaked unless C++ frees it.
+/// before throwing. Such a closure is leaked unless C++ frees it; a leak
+/// detector reports it unless C++ still holds its context at exit.
 ///
 /// Every scope also promises that C++ hands the context back unchanged and
 /// only to this callback, and that no C++ exception and no `longjmp` passes
