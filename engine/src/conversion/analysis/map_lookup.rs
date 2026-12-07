@@ -42,7 +42,7 @@ use super::fun::{FnPhase, PodAndDepAnalysis};
 
 /// A key or mapped type `get` and `iter` are generated over, before
 /// conversion.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct LookupArgument {
     /// What to convert for the bridge.
     pub(crate) ty: Type,
