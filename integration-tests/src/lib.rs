@@ -204,6 +204,7 @@ fn warnings_are_errors_flag(target: &str) -> &'static str {
 /// separate runs, leaving `/WX` to make each fixture's own declared warning
 /// fatal. Deciding from the target instead keeps the scope and the `/WX` it
 /// answers to in step; no probe could be made to agree with `/WX` at all.
+#[must_use]
 pub fn make_msvc_warning_scope(warnings: &[u32]) -> Option<BuilderModifier> {
     Some(Box::new(MsvcWarningScope(msvc_warning_scope_flags(
         warnings,
@@ -1260,6 +1261,7 @@ impl std::fmt::Debug for TestError {
     }
 }
 
+#[must_use]
 pub fn directives_from_lists(
     generate: &[&str],
     generate_pods: &[&str],

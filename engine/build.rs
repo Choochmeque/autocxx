@@ -237,6 +237,7 @@ fn vendor_bindgen(manifest: &Path, out: &Path, target: &str) {
 ///
 /// Panics if neither the submodule nor the vendored copy holds bindgen's
 /// sources.
+#[must_use]
 pub fn bindgen_sources(manifest: &Path) -> PathBuf {
     let submodule = manifest.join(SUBMODULE_LIB);
     if submodule.join("lib.rs").is_file() {
@@ -350,6 +351,7 @@ fn collect(root: &Path, dir: &Path, files: &mut BTreeMap<String, String>) {
 /// # Panics
 ///
 /// Panics if the directory or one of its entries cannot be read.
+#[must_use]
 pub fn patch_series(dir: &Path) -> Vec<PathBuf> {
     let mut patches: Vec<_> = fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
@@ -371,6 +373,7 @@ pub fn patch_series(dir: &Path) -> Vec<PathBuf> {
 /// which stops applying because an earlier patch in the series already made its
 /// edit conflicts with nothing git can see - the two are separate files - and
 /// waiting for a build to report it costs minutes.
+#[must_use]
 pub fn apply_series(source: &Path, patches: &Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     collect(source, source, &mut files);
