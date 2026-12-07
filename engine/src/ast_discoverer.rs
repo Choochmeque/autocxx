@@ -342,7 +342,7 @@ impl PerModDiscoveries<'_> {
                     // We have a method which we want to put into the cxx::bridge's
                     // "extern Rust" block.
                     let sig = add_receiver(&itm.sig, receiver.get_final_ident())?;
-                    assert!(receiver.len() == 1);
+                    assert_eq!(receiver.len(), 1);
                     self.discoveries.extern_rust_funs.push(RustFun {
                         path: self.deeper_path(&itm.sig.ident),
                         sig,
@@ -581,7 +581,7 @@ mod tests {
 
     fn assert_cpp_found(discoveries: &Discoveries) {
         assert!(!discoveries.cpp_list.is_empty());
-        assert!(discoveries.cpp_list.iter().next().unwrap() == "xxx");
+        assert_eq!(discoveries.cpp_list.iter().next().unwrap(), "xxx");
     }
 
     #[test]
@@ -632,7 +632,7 @@ mod tests {
         };
         discoveries.search_item(&itm, None).unwrap();
         assert!(!discoveries.cpp_list.is_empty());
-        assert!(discoveries.cpp_list.iter().next().unwrap() == "a::b::xxx");
+        assert_eq!(discoveries.cpp_list.iter().next().unwrap(), "a::b::xxx");
     }
 
     #[test]
@@ -690,7 +690,10 @@ mod tests {
             }
         };
         discoveries.search_item(&itm, None).unwrap();
-        assert!(discoveries.extern_rust_funs.first().unwrap().sig.ident == "bar");
+        assert_eq!(
+            discoveries.extern_rust_funs.first().unwrap().sig.ident,
+            "bar"
+        );
     }
 
     #[test]
@@ -704,7 +707,10 @@ mod tests {
             }
         };
         discoveries.search_item(&itm, None).unwrap();
-        assert!(discoveries.extern_rust_funs.first().unwrap().sig.ident == "bar");
+        assert_eq!(
+            discoveries.extern_rust_funs.first().unwrap().sig.ident,
+            "bar"
+        );
     }
 
     #[test]
@@ -717,13 +723,13 @@ mod tests {
             }
         };
         discoveries.search_item(&itm, None).unwrap();
-        assert!(
+        assert_eq!(
             discoveries
                 .extern_rust_types
                 .first()
                 .unwrap()
-                .get_final_ident()
-                == "Bar"
+                .get_final_ident(),
+            "Bar"
         );
     }
 

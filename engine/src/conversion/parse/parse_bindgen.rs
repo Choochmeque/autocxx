@@ -287,7 +287,7 @@ impl<'a> ParseBindgen<'a> {
                 // With namespaces enabled, bindgen always puts everything
                 // in a mod called 'root'. We don't want to pass that
                 // onto cxx, so jump right into it.
-                assert!(root_mod.ident == "root");
+                assert_eq!(root_mod.ident, "root");
                 if let Some((_, items)) = &root_mod.content {
                     return Ok(Some(items));
                 }
