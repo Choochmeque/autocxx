@@ -141,7 +141,7 @@ macro_rules! include_cpp {
 }
 
 /// Include a C++ header. A directive to be included inside
-/// [include_cpp] - see [include_cpp] for details
+/// [`include_cpp`] - see [`include_cpp`] for details
 #[macro_export]
 macro_rules! include {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -149,8 +149,8 @@ macro_rules! include {
 
 /// Generate Rust bindings for the given C++ type or function.
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
-/// See also [generate_pod].
+/// [`include_cpp`] - see [`include_cpp`] for general information.
+/// See also [`generate_pod`].
 #[macro_export]
 macro_rules! generate {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -162,9 +162,9 @@ macro_rules! generate {
 /// for C++ types which have trivial move constructors and no
 /// destructor - you'll encounter a compile error otherwise.
 /// If your type doesn't match that description, use [generate]
-/// instead, and own the type using [UniquePtr][cxx::UniquePtr].
+/// instead, and own the type using [`UniquePtr`][cxx::UniquePtr].
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! generate_pod {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -173,7 +173,7 @@ macro_rules! generate_pod {
 /// Generate Rust bindings for all C++ types and functions
 /// in a given namespace.
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 /// See also [generate].
 #[macro_export]
 macro_rules! generate_ns {
@@ -183,14 +183,14 @@ macro_rules! generate_ns {
 /// Generate Rust bindings for all C++ types and functions
 /// found. Highly experimental and not recommended.
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 /// See also [generate].
 #[macro_export]
 macro_rules! generate_all {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Generate as "plain old data". For use with [generate_all]
+/// Generate as "plain old data". For use with [`generate_all`]
 /// and similarly experimental.
 #[macro_export]
 macro_rules! pod {
@@ -200,7 +200,7 @@ macro_rules! pod {
 /// Skip the normal generation of a `make_string` function
 /// and other utilities which we might generate normally.
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! exclude_utilities {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -212,7 +212,7 @@ macro_rules! exclude_utilities {
 /// the file `AUTOCXX_RS_FILE` names, or diff it between two runs.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! pretty {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -232,7 +232,7 @@ macro_rules! pretty {
 /// withheld nothing.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! block {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -261,7 +261,7 @@ macro_rules! block {
 /// have). Use with caution and only when really needed.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! opaque {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -276,7 +276,7 @@ macro_rules! opaque {
 /// withheld nothing.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! block_constructors {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -318,7 +318,7 @@ macro_rules! block_constructors {
 /// it withheld nothing.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! block_functions {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -328,7 +328,7 @@ macro_rules! block_functions {
 /// The default is `ffi`.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! name {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -344,7 +344,7 @@ macro_rules! name {
 /// [maps chapter](https://autocxx.dev/maps.html).
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! concrete {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -414,7 +414,7 @@ macro_rules! safety {
 /// shouldn't be used in normal operation.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! exclude_impls {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -468,7 +468,7 @@ macro_rules! exclude_impls {
 ///   violating those rules.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! extern_cpp_type {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -493,7 +493,7 @@ macro_rules! extern_cpp_type {
 /// compatibly: that is asserted, not checked.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! extern_cpp_opaque_type {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -589,7 +589,7 @@ macro_rules! subclass {
 /// build error, since it permitted nothing.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! instantiable {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -681,7 +681,7 @@ macro_rules! instantiable {
 /// template's other member functions are not bound to it.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! smart_pointer {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -801,7 +801,7 @@ macro_rules! smart_pointer {
 /// do about a subclass whose superclass constructor throws.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! throws {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -950,7 +950,7 @@ macro_rules! throws {
 /// reach freed memory or race, with no `unsafe` block anywhere near the call.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! exception {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -1054,7 +1054,7 @@ macro_rules! exception {
 /// iteration once.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! iterable {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -1109,7 +1109,7 @@ macro_rules! iterable {
 /// containers, is a build error, since it permitted nothing.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! movable {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -1226,7 +1226,7 @@ macro_rules! movable {
 /// override, is a build error.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! returns_borrow_from {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -1371,7 +1371,7 @@ macro_rules! returns_borrow_from {
 /// unaffected.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! callback {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -1438,7 +1438,7 @@ macro_rules! callback {
 /// newtype's constructor holds that name in Rust.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! enum_style {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -1477,7 +1477,7 @@ macro_rules! enum_style {
 /// [`enum_style`]) derives `Default` already, as the zero of its integer.
 ///
 /// A directive to be included inside
-/// [include_cpp] - see [include_cpp] for general information.
+/// [`include_cpp`] - see [`include_cpp`] for general information.
 #[macro_export]
 macro_rules! derive {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -2252,7 +2252,7 @@ pub mod extern_rust {
     ///   #[extern_rust_type]
     ///   struct Bar;
     ///   ```
-    /// * as a directive within the [include_cpp] macro, in which case
+    /// * as a directive within the [`include_cpp`] macro, in which case
     ///   provide the type path in brackets:
     ///   ```
     ///   # use autocxx_macro::include_cpp_impl as include_cpp;
@@ -2470,7 +2470,7 @@ pub use moveit;
 
 /// Re-export cxx such that clients can use the same version as
 /// us. This doesn't enable clients to avoid depending on the cxx
-/// crate too, unfortunately, since generated cxx::bridge code
-/// refers explicitly to ::cxx. See
+/// crate too, unfortunately, since generated `cxx::bridge` code
+/// refers explicitly to `::cxx`. See
 /// <https://github.com/google/autocxx/issues/36>
 pub use cxx;
