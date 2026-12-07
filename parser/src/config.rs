@@ -52,14 +52,14 @@ pub enum UnsafePolicy {
 impl Parse for UnsafePolicy {
     fn parse(input: ParseStream) -> ParseResult<Self> {
         if input.parse::<Option<Token![unsafe]>>()?.is_some() {
-            return Ok(UnsafePolicy::AllFunctionsSafe);
+            return Ok(Self::AllFunctionsSafe);
         }
         let r = match input.parse::<Option<syn::Ident>>()? {
             Some(id) => {
                 if id == "unsafe_ffi" {
-                    Ok(UnsafePolicy::AllFunctionsSafe)
+                    Ok(Self::AllFunctionsSafe)
                 } else if id == "unsafe_references_wrapped" {
-                    Ok(UnsafePolicy::ReferencesWrappedAllFunctionsSafe)
+                    Ok(Self::ReferencesWrappedAllFunctionsSafe)
                 } else {
                     Err(syn::Error::new(
                         id.span(),
@@ -67,7 +67,7 @@ impl Parse for UnsafePolicy {
                     ))
                 }
             }
-            None => Ok(UnsafePolicy::AllFunctionsUnsafe),
+            None => Ok(Self::AllFunctionsUnsafe),
         };
         if !input.is_empty() {
             return Err(syn::Error::new(
@@ -81,9 +81,9 @@ impl Parse for UnsafePolicy {
 
 impl ToTokens for UnsafePolicy {
     fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
-        if *self == UnsafePolicy::AllFunctionsSafe {
+        if *self == Self::AllFunctionsSafe {
             tokens.extend(quote! { unsafe });
-        } else if *self == UnsafePolicy::ReferencesWrappedAllFunctionsSafe {
+        } else if *self == Self::ReferencesWrappedAllFunctionsSafe {
             tokens.extend(quote! { unsafe_references_wrapped });
         }
     }
@@ -111,8 +111,8 @@ impl AllowlistEntry {
     /// [`bindgen_spellings`].
     fn to_bindgen_items(&self) -> Box<dyn Iterator<Item = String>> {
         match self {
-            AllowlistEntry::Item(i) => Box::new(bindgen_spellings(i.clone())),
-            AllowlistEntry::Namespace(ns) => Box::new(std::iter::once(format!("{ns}::.*"))),
+            Self::Item(i) => Box::new(bindgen_spellings(i.clone())),
+            Self::Namespace(ns) => Box::new(std::iter::once(format!("{ns}::.*"))),
         }
     }
 }
@@ -653,26 +653,26 @@ pub enum AllowlistErr {
 impl Allowlist {
     pub fn push(&mut self, item: AllowlistEntry) -> Result<(), AllowlistErr> {
         match self {
-            Allowlist::Unspecified(ref mut uncommitted_list) => {
+            Self::Unspecified(ref mut uncommitted_list) => {
                 let new_list = uncommitted_list
                     .drain(..)
                     .chain(std::iter::once(item))
                     .collect();
-                *self = Allowlist::Specific(new_list);
+                *self = Self::Specific(new_list);
             }
-            Allowlist::All => {
+            Self::All => {
                 return Err(AllowlistErr::ConflictingGenerateAndGenerateAll);
             }
-            Allowlist::Specific(list) => list.push(item),
+            Self::Specific(list) => list.push(item),
         };
         Ok(())
     }
 
     pub(crate) fn set_all(&mut self) -> Result<(), AllowlistErr> {
-        if matches!(self, Allowlist::Specific(..)) {
+        if matches!(self, Self::Specific(..)) {
             return Err(AllowlistErr::ConflictingGenerateAndGenerateAll);
         }
-        *self = Allowlist::All;
+        *self = Self::All;
         Ok(())
     }
 }
@@ -680,7 +680,7 @@ impl Allowlist {
 #[allow(clippy::derivable_impls)] // nightly-only
 impl Default for Allowlist {
     fn default() -> Self {
-        Allowlist::Unspecified(Vec::new())
+        Self::Unspecified(Vec::new())
     }
 }
 
@@ -802,7 +802,7 @@ pub struct IncludeCppConfig {
 
 impl Parse for IncludeCppConfig {
     fn parse(input: ParseStream) -> ParseResult<Self> {
-        let mut config = IncludeCppConfig::default();
+        let mut config = Self::default();
 
         while !input.is_empty() {
             let has_hexathorpe = input.parse::<Option<syn::token::Pound>>()?.is_some();
@@ -1251,7 +1251,7 @@ impl IncludeCppConfig {
     /// among them `throws!`, whose silence costs a `std::terminate` rather
     /// than a missing binding.
     fn name_matching_directives(&self) -> [(&'static str, &DirectiveList); 7] {
-        let IncludeCppConfig {
+        let Self {
             // Confirmed here, each against the query the conversion itself
             // asked. Three of these remove what they match, so this is the only
             // place the evidence still exists.

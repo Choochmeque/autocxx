@@ -48,20 +48,20 @@ impl EnumStyle {
     /// [`ToTokens`].
     pub fn as_str(&self) -> &'static str {
         match self {
-            EnumStyle::BitfieldEnum => "BitfieldEnum",
-            EnumStyle::NewtypeEnum => "NewtypeEnum",
-            EnumStyle::RustifiedEnum => "RustifiedEnum",
-            EnumStyle::RustifiedNonExhaustiveEnum => "RustifiedNonExhaustiveEnum",
+            Self::BitfieldEnum => "BitfieldEnum",
+            Self::NewtypeEnum => "NewtypeEnum",
+            Self::RustifiedEnum => "RustifiedEnum",
+            Self::RustifiedNonExhaustiveEnum => "RustifiedNonExhaustiveEnum",
         }
     }
 
     /// Every style a user may write, for diagnostics.
-    pub fn all() -> [EnumStyle; 4] {
+    pub fn all() -> [Self; 4] {
         [
-            EnumStyle::BitfieldEnum,
-            EnumStyle::NewtypeEnum,
-            EnumStyle::RustifiedEnum,
-            EnumStyle::RustifiedNonExhaustiveEnum,
+            Self::BitfieldEnum,
+            Self::NewtypeEnum,
+            Self::RustifiedEnum,
+            Self::RustifiedNonExhaustiveEnum,
         ]
     }
 
@@ -74,8 +74,8 @@ impl EnumStyle {
     /// `enum_style!` documentation.
     pub fn is_newtype(&self) -> bool {
         match self {
-            EnumStyle::BitfieldEnum | EnumStyle::NewtypeEnum => true,
-            EnumStyle::RustifiedEnum | EnumStyle::RustifiedNonExhaustiveEnum => false,
+            Self::BitfieldEnum | Self::NewtypeEnum => true,
+            Self::RustifiedEnum | Self::RustifiedNonExhaustiveEnum => false,
         }
     }
 
@@ -83,17 +83,15 @@ impl EnumStyle {
     /// `std::str::FromStr`: the caller wants the span-carrying `syn::Error`
     /// built in [`Parse`], not a stringly-typed one.
     fn from_name(name: &str) -> Option<Self> {
-        EnumStyle::all()
-            .into_iter()
-            .find(|style| style.as_str() == name)
+        Self::all().into_iter().find(|style| style.as_str() == name)
     }
 }
 
 impl Parse for EnumStyle {
     fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
         let style_ident: Ident = input.parse()?;
-        EnumStyle::from_name(&style_ident.to_string()).ok_or_else(|| {
-            let known = EnumStyle::all()
+        Self::from_name(&style_ident.to_string()).ok_or_else(|| {
+            let known = Self::all()
                 .iter()
                 .map(|style| style.as_str())
                 .collect::<Vec<_>>()

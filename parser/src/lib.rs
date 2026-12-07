@@ -77,7 +77,7 @@ impl Parse for IncludeCpp {
 
 impl IncludeCpp {
     pub fn new_from_syn(mac: Macro) -> ParseResult<Self> {
-        mac.parse_body::<IncludeCpp>()
+        mac.parse_body::<Self>()
     }
 
     /// Generate the Rust bindings.
