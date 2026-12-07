@@ -28295,7 +28295,7 @@ fn test_two_type_constructors() {
 // member's type is a concrete type autocxx synthesized, which
 // `implicit_constructors` does not understand (`DependenciesNotUnderstood`), so
 // `Origin::new` is never generated.
-#[ignore]
+#[ignore = "Origin's implicit constructors are withheld for a member of a synthesized concrete type"]
 #[test]
 fn test_associated_type_templated_typedef_in_struct() {
     let hdr = indoc! {"
