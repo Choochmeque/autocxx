@@ -35771,7 +35771,17 @@ fn test_anonymous_namespace_types_requested_by_directive_fail_readably() {
     "};
     let expected = anonymous_namespace_refusal("(anonymous namespace)::A");
     run_test_expect_fail_with_error("", hdr, quote! {}, &["take_ref"], &[], &expected);
-    run_test_expect_fail_with_error("", hdr, quote! {}, &[], &["HoldsA"], &expected);
+    run_test_expect_fail_with_errors(
+        "",
+        hdr,
+        quote! {},
+        &[],
+        &["HoldsA"],
+        &[
+            "Type HoldsA could not be POD because its dependent type (anonymous namespace)::A isn't safe to be POD.",
+            &expected,
+        ],
+    );
     run_test_expect_fail_with_error(
         "",
         hdr,
