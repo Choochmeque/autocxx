@@ -72,13 +72,20 @@ impl WrapperLocals {
 ///
 /// `call`: every call happens before the function returns, on the calling
 /// thread, so the closure is borrowed for the call and may borrow in turn;
-/// nothing needs it to be `Send`, `Sync` or `'static`. `Fn` because C++ may
-/// call it again from inside a call.
+/// nothing needs it to be `Send`, `Sync` or `'static`. `notified` and
+/// `forever`: C++ keeps it after the call and may call it from any thread,
+/// as for a `std::function`: see [`closure_bound`]. `Fn` because C++ may call
+/// it again from inside a call.
 pub(super) fn context_closure_bound(glue: &ContextGlue) -> Type {
     let params = glue.visible_params();
-    let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
     match glue.scope {
-        CallbackScope::Call => parse_quote! { impl Fn(#(#params),*) #ret },
+        CallbackScope::Call => {
+            let ret = glue.glue.ret.as_ref().map(|ret| quote! { -> #ret });
+            parse_quote! { impl Fn(#(#params),*) #ret }
+        }
+        CallbackScope::Notified | CallbackScope::Forever => {
+            closure_bound(&params, glue.glue.ret.as_ref())
+        }
     }
 }
 
@@ -288,10 +295,16 @@ impl TypeConversionPolicy {
             } => {
                 let pass = make_ident(glue.pass());
                 let parts = &locals.callback_parts;
+                // Borrowed for `call`; moved to C++ otherwise, which keeps
+                // it whether or not the call goes on to succeed.
+                let closure = match glue.scope {
+                    CallbackScope::Call => quote! { &#var },
+                    CallbackScope::Notified | CallbackScope::Forever => quote! { #var },
+                };
                 RustParamConversion::Param {
                     ty: context_closure_bound(glue),
                     local_variables: vec![MaybeUnsafeStmt::new(quote! {
-                        let #parts = output::#pass(&#var);
+                        let #parts = output::#pass(#closure);
                     })],
                     conversion: quote! { #parts.0.cast_mut().cast() },
                     conversion_requires_unsafe: false,
@@ -310,6 +323,15 @@ impl TypeConversionPolicy {
                     _ => quote! { #parts.1.cast() },
                 };
                 RustParamConversion::Hidden { conversion }
+            }
+            Self::Whole {
+                rust: WholeRustConversion::CallbackDestroy,
+                ..
+            } => {
+                let parts = &locals.callback_parts;
+                RustParamConversion::Hidden {
+                    conversion: quote! { #parts.2.cast_mut().cast() },
+                }
             }
             // `None` for null; only a non-null address becomes a function
             // pointer, by the same size equality the bridge relies on.

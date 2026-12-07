@@ -28,6 +28,8 @@ struct CallbackPairing {
     callback: usize,
     context: usize,
     slot: usize,
+    /// The destroy function a `scope = notified` directive names.
+    destroy: Option<usize>,
 }
 
 /// Whether `ty` is a pointer straight to `c_void`, `const` or not: a C++
@@ -217,6 +219,13 @@ fn pair_callback(
     param_details: &[ArgumentAnalysis],
 ) -> Result<CallbackPairing, ConvertErrorFromCpp> {
     let params: Vec<&FnArg> = params.iter().collect();
+    let destroy = request
+        .destroy
+        .as_ref()
+        .map(|destroy| find_destroy(destroy, function, cpp_names, &params, param_details))
+        .transpose()?;
+    // The destroy function is no callback, and takes the context too.
+    let candidates = || declared(param_details).filter(move |index| Some(*index) != destroy);
     // The bridge carries a function pointer as a `void*` too.
     let is_context = |index: usize| {
         param_type(params[index]).is_some_and(is_void_pointer)
@@ -251,10 +260,10 @@ fn pair_callback(
                 function: function.to_string(),
                 reason,
             };
-            let callbacks: Vec<usize> = declared(param_details)
+            let callbacks: Vec<usize> = candidates()
                 .filter(|index| !context_slots(&param_details[*index]).is_empty())
                 .collect();
-            let contexts: Vec<usize> = declared(param_details).filter(|i| is_context(*i)).collect();
+            let contexts: Vec<usize> = candidates().filter(|i| is_context(*i)).collect();
             let [callback] = callbacks[..] else {
                 return Err(short_form(format!(
                     "this one has {} function pointer parameters taking a void*",
@@ -306,7 +315,7 @@ fn pair_callback(
             }
         },
     };
-    if let Some(other) = declared(param_details)
+    if let Some(other) = candidates()
         .find(|index| *index != callback && !context_slots(&param_details[*index]).is_empty())
     {
         return Err(ConvertErrorFromCpp::CallbackSharedContext {
@@ -319,11 +328,53 @@ fn pair_callback(
             ),
         });
     }
+    if destroy == Some(callback) {
+        return Err(ConvertErrorFromCpp::CallbackDestroyShape {
+            function: function.to_string(),
+            parameter: request
+                .destroy
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            reason: "it is the callback itself".to_string(),
+        });
+    }
     Ok(CallbackPairing {
         callback,
         context,
         slot,
+        destroy,
     })
+}
+
+/// The destroy function's parameter, which has to be a function pointer
+/// taking one `void*` or `const void*` and returning nothing: C++ hands it
+/// the context and nothing else.
+fn find_destroy(
+    destroy: &BorrowSource,
+    function: &str,
+    cpp_names: &[Option<String>],
+    params: &[&FnArg],
+    param_details: &[ArgumentAnalysis],
+) -> Result<usize, ConvertErrorFromCpp> {
+    let index = find_parameter(destroy, function, cpp_names, param_details)?;
+    let shape = |reason: &str| ConvertErrorFromCpp::CallbackDestroyShape {
+        function: function.to_string(),
+        parameter: destroy.to_string(),
+        reason: reason.to_string(),
+    };
+    let Some(glue) = param_details[index].conversion.stateless_closure_glue() else {
+        return Err(shape(&format!(
+            "autocxx passes it as {}, not as a function pointer",
+            parameter_type_description(params[index])
+        )));
+    };
+    match (&glue.params[..], &glue.ret) {
+        ([context], None) if is_void_pointer(&context.0) => Ok(index),
+        _ => Err(shape(
+            "it has to take the context, a void* or const void*, alone and return nothing",
+        )),
+    }
 }
 
 fn apply_pairing(
@@ -332,21 +383,30 @@ fn apply_pairing(
     params: &Punctuated<FnArg, Comma>,
     param_details: &mut [ArgumentAnalysis],
 ) {
-    let callback = &mut param_details[pairing.callback];
-    let glue = callback
+    let glue = param_details[pairing.callback]
         .conversion
         .stateless_closure_glue()
         .expect("the callback was checked to be passed a closure")
         .clone();
-    let cpp = callback
+    let cpp = param_details[pairing.callback]
         .conversion
         .function_pointer_cpp()
         .expect("a function pointer parameter is cast to its exact type")
         .to_string();
+    let destroy_param = pairing.destroy.map(|destroy| {
+        param_details[destroy]
+            .conversion
+            .stateless_closure_glue()
+            .expect("the destroy function was checked to be passed a closure")
+            .params[0]
+            .clone()
+    });
+    let callback = &mut param_details[pairing.callback];
     let glue = ContextGlue {
         glue,
         slot: pairing.slot,
         scope: request.scope,
+        destroy: destroy_param,
     };
     // A value the closure returns is treated as an argument would be: a raw
     // pointer makes the call `unsafe`.
@@ -364,4 +424,15 @@ fn apply_pairing(
     context.conversion = TypeConversionPolicy::callback_context(carrier);
     // Only the bridge declaration takes the pointer; the caller passes none.
     context.requires_unsafe = UnsafetyNeeded::JustBridge;
+    if let Some(destroy) = pairing.destroy {
+        let destroy = &mut param_details[destroy];
+        let cpp = destroy
+            .conversion
+            .function_pointer_cpp()
+            .expect("a function pointer parameter is cast to its exact type")
+            .to_string();
+        destroy.conversion =
+            TypeConversionPolicy::callback_destroy(destroy.conversion.cxxbridge_type(), cpp);
+        destroy.requires_unsafe = UnsafetyNeeded::JustBridge;
+    }
 }

@@ -117,6 +117,12 @@ pub enum ConvertErrorFromCpp {
     },
     #[error("The 'callback' directive for {function} cannot tell where the callback receives its context: {reason}.")]
     CallbackContextSlot { function: String, reason: String },
+    #[error("The 'callback' directive for {function} names '{parameter}' as the destroy function, and {reason}.")]
+    CallbackDestroyShape {
+        function: String,
+        parameter: String,
+        reason: String,
+    },
     #[error("The 'callback' directive for {function} pairs one callback with the context, and the function pointer parameter '{other}' takes a void* too, which may be the same context: several callbacks sharing one context are not supported. The function's _fn entry point takes every function pointer and pointer raw.")]
     CallbackSharedContext { function: String, other: String },
     #[error("Two 'callback' directives reach {function} and say different things: callback!(\"{first}\", ...) and callback!(\"{second}\", ...). A name a directive is written with claims every function answering to it, so one of these reaches further than it was meant to.")]

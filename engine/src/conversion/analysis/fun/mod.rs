@@ -7831,7 +7831,7 @@ pub(crate) fn function_pointer_glue(apis: &ApiVec<FnPhase>) -> (Vec<ClosureGlue>
 }
 
 /// The glue of each callback a `callback!` directive pairs with a context,
-/// once per signature, context slot and scope.
+/// once per signature, context slot, scope and kind of destroy function.
 pub(crate) fn context_closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ContextGlue> {
     let mut seen = HashSet::new();
     apis.iter()
@@ -7843,7 +7843,7 @@ pub(crate) fn context_closure_glue(apis: &ApiVec<FnPhase>) -> Vec<ContextGlue> {
         })
         .flatten()
         .filter_map(|param| param.conversion.context_closure_glue())
-        .filter(|glue| seen.insert(glue.trampoline()))
+        .filter(|glue| seen.insert(glue.pass()))
         .cloned()
         .collect()
 }

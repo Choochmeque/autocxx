@@ -513,8 +513,14 @@ impl<'a> RsCodeGenerator<'a> {
         for glue in &stateless_closures {
             all_items.extend(Self::generate_stateless_closure(glue));
         }
+        let mut context_items = HashSet::new();
         for glue in &context_closures {
-            all_items.extend(Self::generate_context_closure(glue));
+            all_items.extend(
+                Self::generate_context_closure(glue)
+                    .into_iter()
+                    .filter(|(name, _)| context_items.insert(name.clone()))
+                    .map(|(_, item)| item),
+            );
         }
         if uses_function_pointers {
             // The bridge carries a function pointer as a `*mut c_void`.
@@ -2540,22 +2546,32 @@ impl<'a> RsCodeGenerator<'a> {
     }
 
     /// The Rust half of a callback a `callback!` directive pairs with a
-    /// context: a generic `extern "C"` trampoline per signature and context
-    /// slot, which C++ calls as the callback and which finds the closure
-    /// through the context, and the generic function which makes the
-    /// trampoline's address and the context for one closure. A panic in the
-    /// closure aborts the process: it may not unwind out of an `extern "C"`
-    /// function.
+    /// context: a generic `extern "C"` trampoline per signature, context
+    /// slot and scope, which C++ calls as the callback and which finds the
+    /// closure through the context, a destroy function where the scope has
+    /// one, and the generic function which makes their addresses and the
+    /// context for one closure. Each comes with its name, since the
+    /// trampoline of one scope is shared by both kinds of destroy function.
+    /// A panic in the closure, or in dropping it, aborts the process: it may
+    /// not unwind out of an `extern "C"` function.
     ///
     /// The arguments are valid values of their Rust types whatever C++
     /// passes, by the same argument as [`Self::generate_closure`]'s, and
     /// have the ABI of the C++ types, as [`Self::generate_stateless_closure`]
     /// says.
     ///
-    /// `call` scope: the context is the address of the closure, borrowed by
-    /// the wrapper for the whole call, which the directive promises every
-    /// call of the callback falls within, on the calling thread.
-    fn generate_context_closure(glue: &ContextGlue) -> Vec<Item> {
+    /// * `call`: the context is the address of the closure, borrowed by the
+    ///   wrapper for the whole call, which the directive promises every call
+    ///   of the callback falls within, on the calling thread.
+    /// * `notified`: the context is an `autocxx::callback::SharedClosure`,
+    ///   whose reference C++ holds until it calls the destroy function. Each
+    ///   call takes a reference of its own first, so a closure which makes
+    ///   C++ destroy the context keeps its captures until it returns.
+    ///   `Send + Sync + 'static`: C++ calls it from any thread, at any time
+    ///   before the destroy function, and frees it on any thread.
+    /// * `forever`: the context is the closure, leaked, which C++ calls from
+    ///   any thread at any time.
+    fn generate_context_closure(glue: &ContextGlue) -> Vec<(String, Item)> {
         let pass = make_ident(glue.pass());
         let trampoline = make_ident(glue.trampoline());
         let all_params = &glue.glue.params;
@@ -2565,34 +2581,127 @@ impl<'a> RsCodeGenerator<'a> {
             .map(|i| make_ident(format!("arg{i}")))
             .collect();
         let context = &args[glue.slot];
-        let visible_args = args
+        let visible_args: Vec<_> = args
             .iter()
             .enumerate()
             .filter(|(index, _)| *index != glue.slot)
-            .map(|(_, arg)| arg);
+            .map(|(_, arg)| arg)
+            .collect();
+        let callable = quote! { Fn(#(#visible),*) #ret };
         let bound = match glue.scope {
-            CallbackScope::Call => quote! { Fn(#(#visible),*) #ret },
+            CallbackScope::Call => callable,
+            CallbackScope::Notified | CallbackScope::Forever => {
+                quote! { #callable + Send + Sync + 'static }
+            }
         };
-        vec![
-            parse_quote! {
-                #[doc(hidden)]
-                pub fn #pass<F: #bound>(f: &F) -> (*const (), *const ()) {
-                    let trampoline: unsafe extern "C" fn(#(#all_params),*) #ret = #trampoline::<F>;
-                    (trampoline as *const (), (f as *const F).cast())
-                }
-            },
-            parse_quote! {
-                #[doc(hidden)]
-                unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
-                    // SAFETY: the context is the `&F` `pass` made, which C++
-                    // hands back unchanged, and only to this callback, during
-                    // the call the wrapper borrows the closure for: the
-                    // `callback!` directive's promise for this scope.
-                    let f: &F = unsafe { &*#context.cast::<F>() };
-                    f(#(#visible_args),*)
-                }
-            },
-        ]
+        let trampoline_type = quote! { unsafe extern "C" fn(#(#all_params),*) #ret };
+        let mut items = Vec::new();
+        match glue.scope {
+            CallbackScope::Call => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: &F) -> (*const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        (trampoline as *const (), (f as *const F).cast())
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the `&F` `pass` made, which C++
+                        // hands back unchanged, and only to this callback, during
+                        // the call the wrapper borrows the closure for: the
+                        // `callback!` directive's promise for this scope.
+                        let f: &F = unsafe { &*#context.cast::<F>() };
+                        f(#(#visible_args),*)
+                    }
+                });
+            }
+            CallbackScope::Notified => {
+                let destroy = make_ident(glue.destroy());
+                let destroy_param = glue
+                    .destroy
+                    .as_ref()
+                    .expect("scope = notified names a destroy function");
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        let destroy: unsafe extern "C" fn(#destroy_param) = #destroy::<F>;
+                        (
+                            trampoline as *const (),
+                            autocxx::callback::SharedClosure::into_context(f).cast_const().cast(),
+                            destroy as *const (),
+                        )
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the `SharedClosure<F>` `pass`
+                        // made, which C++ hands back unchanged, and only to this
+                        // callback, holding its reference until it calls the
+                        // destroy function, which it does not do while a call
+                        // is entering: the `callback!` directive's promise for
+                        // this scope.
+                        let call = unsafe {
+                            autocxx::callback::SharedClosure::<F>::enter(
+                                #context.cast::<::core::ffi::c_void>(),
+                            )
+                        };
+                        (call.closure())(#(#visible_args),*)
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #destroy<F: #bound>(context: #destroy_param) {
+                        // SAFETY: the context is the `SharedClosure<F>` `pass`
+                        // made, which C++ hands back unchanged and destroys
+                        // once: the `callback!` directive's promise for this
+                        // scope.
+                        unsafe {
+                            autocxx::callback::SharedClosure::<F>::release(
+                                context.cast::<::core::ffi::c_void>(),
+                            )
+                        }
+                    }
+                });
+            }
+            CallbackScope::Forever => {
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    pub fn #pass<F: #bound>(f: F) -> (*const (), *const ()) {
+                        let trampoline: #trampoline_type = #trampoline::<F>;
+                        (
+                            trampoline as *const (),
+                            autocxx::callback::leak_closure(f).cast_const().cast(),
+                        )
+                    }
+                });
+                items.push(parse_quote! {
+                    #[doc(hidden)]
+                    unsafe extern "C" fn #trampoline<F: #bound>(#(#args: #all_params),*) #ret {
+                        // SAFETY: the context is the closure `pass` leaked, which
+                        // lives for the rest of the program and which C++ hands
+                        // back unchanged, and only to this callback: the
+                        // `callback!` directive's promise. `F: Sync` lets any
+                        // thread call it.
+                        let f: &F = unsafe { &*#context.cast::<F>() };
+                        f(#(#visible_args),*)
+                    }
+                });
+            }
+        }
+        items
+            .into_iter()
+            .map(|item: Item| {
+                let name = match &item {
+                    Item::Fn(f) => f.sig.ident.to_string(),
+                    _ => unreachable!("only functions are made here"),
+                };
+                (name, item)
+            })
+            .collect()
     }
 
     fn args_from_sig(params: &Punctuated<FnArg, Comma>) -> impl Iterator<Item = Expr> + '_ {

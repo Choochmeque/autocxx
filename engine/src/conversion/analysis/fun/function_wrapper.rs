@@ -367,6 +367,9 @@ pub(crate) struct ContextGlue {
     /// Which of the callback's parameters the context arrives in.
     pub(crate) slot: usize,
     pub(crate) scope: autocxx_parser::CallbackScope,
+    /// What the destroy function of a `scope = notified` directive takes:
+    /// the context, `void*` or `const void*`.
+    pub(crate) destroy: Option<crate::minisyn::Type>,
 }
 
 impl ContextGlue {
@@ -395,9 +398,26 @@ impl ContextGlue {
     }
 
     /// The generic function which makes the trampoline's address and the
-    /// context for one closure.
+    /// context for one closure, and the destroy function's address where
+    /// there is one.
     pub(crate) fn pass(&self) -> String {
-        self.role("_pass")
+        self.role(&format!("_pass{}", self.destroy_suffix()))
+    }
+
+    /// The generic `extern "C"` function C++ calls as the destroy function.
+    pub(crate) fn destroy(&self) -> String {
+        self.role(&format!("_destroy{}", self.destroy_suffix()))
+    }
+
+    fn destroy_suffix(&self) -> &'static str {
+        match &self.destroy {
+            Some(crate::minisyn::Type(Type::Ptr(ptr)))
+                if !matches!(ptr.mutability, syn::PointerMutability::Mut(_)) =>
+            {
+                "_const"
+            }
+            _ => "",
+        }
     }
 
     /// Whether the closure returns a raw pointer, which C++ goes on to use.
@@ -502,6 +522,10 @@ pub(crate) enum WholeRustConversion {
     /// Pass the context [`Self::FromContextClosure`] made for the function's
     /// callback parameter. The caller writes no argument for it.
     CallbackContext,
+    /// Pass the destroy function [`Self::FromContextClosure`] made for the
+    /// function's callback parameter. The caller writes no argument for it.
+    /// Pairs with [`WholeCppConversion::FromVoidPtrToFunctionPointer`].
+    CallbackDestroy,
 }
 
 /// The pointer standing for a C++ reference which a function returns, out of
@@ -756,6 +780,16 @@ impl TypeConversionPolicy {
             } => Some(cpp),
             _ => None,
         }
+    }
+
+    /// The destroy function parameter of a `scope = notified` callback,
+    /// which the bridge carries as `carrier` and C++ casts to `cpp`.
+    pub(crate) fn callback_destroy(carrier: Type, cpp: String) -> Self {
+        Self::whole(
+            carrier,
+            WholeCppConversion::FromVoidPtrToFunctionPointer(cpp),
+            WholeRustConversion::CallbackDestroy,
+        )
     }
 
     /// The glue this parameter needs, if it is a callback passed a closure
