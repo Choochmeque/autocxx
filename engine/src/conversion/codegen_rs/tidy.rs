@@ -428,3 +428,107 @@ fn shorten_receiver(receiver: &mut syn::Receiver) {
     };
     receiver.kind = short;
 }
+
+/// Drops the names a private `use` imports which nothing else in its module
+/// names, with the `#[allow(unused_imports)]` the generator put on it: the
+/// imports injected into every module are needed only where that module's
+/// code names them. A `pub use` re-export stays as it is, since whether it is
+/// used depends on the code calling the bindings.
+pub(super) fn prune_unused_imports(items: &mut Vec<Item>) {
+    // Children first: a module's import can exist only to be imported again
+    // by a child, through `super`, and is needed only if the child keeps it.
+    for item in items.iter_mut() {
+        if let Item::Mod(m) = item {
+            if !is_cxx_bridge(m) {
+                if let Some((_, content)) = &mut m.content {
+                    prune_unused_imports(content);
+                }
+            }
+        }
+    }
+    let named = idents_outside_private_uses(items);
+    items.retain_mut(|item| match item {
+        Item::Use(u) if is_private_allowed_use(u) => {
+            if prune_tree(&mut u.tree, &named) {
+                u.attrs.retain(|attr| !is_allow_unused_imports(attr));
+                true
+            } else {
+                false
+            }
+        }
+        _ => true,
+    });
+}
+
+fn is_private_allowed_use(u: &syn::ItemUse) -> bool {
+    matches!(u.vis, syn::Visibility::Inherited) && u.attrs.iter().any(is_allow_unused_imports)
+}
+
+fn is_allow_unused_imports(attr: &syn::Attribute) -> bool {
+    attr.path().is_ident("allow")
+        && attr.meta.to_token_stream().to_string() == "allow (unused_imports)"
+}
+
+/// Every identifier in `items` apart from the private imports being pruned
+/// and the modules nested in them, which import for themselves, plus the
+/// names those modules import from here.
+fn idents_outside_private_uses(items: &[Item]) -> std::collections::HashSet<String> {
+    // A name after `::` is reached through its path, not through an import.
+    fn collect(tokens: TokenStream, into: &mut std::collections::HashSet<String>) {
+        let mut colons = 0;
+        for tree in tokens {
+            match tree {
+                proc_macro2::TokenTree::Ident(ident) => {
+                    if colons < 2 {
+                        into.insert(ident.to_string());
+                    }
+                    colons = 0;
+                }
+                proc_macro2::TokenTree::Punct(punct) if punct.as_char() == ':' => colons += 1,
+                proc_macro2::TokenTree::Group(group) => {
+                    collect(group.stream(), into);
+                    colons = 0;
+                }
+                _ => colons = 0,
+            }
+        }
+    }
+    let mut named = std::collections::HashSet::new();
+    for item in items {
+        match item {
+            Item::Use(u) if is_private_allowed_use(u) => {}
+            Item::Mod(m) => {
+                // What a child imports from here through `super`.
+                for child in m.content.iter().flat_map(|(_, content)| content) {
+                    if let Item::Use(u) = child {
+                        if matches!(&u.tree, syn::UseTree::Path(path) if path.ident == "super") {
+                            collect(u.tree.to_token_stream(), &mut named);
+                        }
+                    }
+                }
+            }
+            other => collect(other.to_token_stream(), &mut named),
+        }
+    }
+    named
+}
+
+/// Keeps the parts of `tree` which bind a name in `named`; whether anything
+/// is left.
+fn prune_tree(tree: &mut syn::UseTree, named: &std::collections::HashSet<String>) -> bool {
+    match tree {
+        syn::UseTree::Path(path) => prune_tree(&mut path.tree, named),
+        syn::UseTree::Name(name) => named.contains(&name.ident.to_string()),
+        syn::UseTree::Rename(rename) => named.contains(&rename.rename.to_string()),
+        syn::UseTree::Glob(_) => true,
+        syn::UseTree::Group(group) => {
+            let kept: syn::punctuated::Punctuated<syn::UseTree, syn::Token![,]> =
+                std::mem::take(&mut group.items)
+                    .into_iter()
+                    .filter_map(|mut tree| prune_tree(&mut tree, named).then_some(tree))
+                    .collect();
+            group.items = kept;
+            !group.items.is_empty()
+        }
+    }
+}

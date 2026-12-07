@@ -592,6 +592,7 @@ impl<'a> RsCodeGenerator<'a> {
         tidy::end_unit_tails(&mut all_items);
         tidy::elide_single_lifetimes(&mut all_items);
         tidy::self_in_impls(&mut all_items);
+        tidy::prune_unused_imports(&mut all_items);
         all_items
     }
 
