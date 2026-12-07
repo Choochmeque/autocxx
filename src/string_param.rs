@@ -10,8 +10,10 @@ use cxx::{CxxString, SharedPtr, UniquePtr};
 use std::pin::Pin;
 
 /// A `std::string` argument of a bound C++ map's method, given as a C++ or a
-/// Rust string: a key where the key type is `std::string`, and the value
-/// `try_insert` and `insert_or_assign` take where the mapped type is.
+/// Rust string.
+///
+/// It is a key where the key type is `std::string`, and the value `try_insert` and
+/// `insert_or_assign` take where the mapped type is.
 ///
 /// Implemented for references to a [`CxxString`] (`&CxxString`, `&s` where
 /// `s` came from [`cxx::let_cxx_string!`], `&UniquePtr<CxxString>`,

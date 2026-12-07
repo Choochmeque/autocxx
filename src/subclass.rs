@@ -204,13 +204,15 @@ where
 }
 
 /// A trait to be implemented by a subclass which knows how to construct its C++
-/// peer object. Specifically, the implementation here will arrange to call one
-/// or other of the `new` methods to be found on the peer type. If the C++
-/// superclass has a single trivial constructor, then this is implemented
-/// automatically for you. If there are multiple constructors, or a single
-/// constructor which takes parameters, or the peer's constructor is named by a
-/// `throws!` directive, you'll need to implement this trait for your subclass in
-/// order to call the correct constructor.
+/// peer object.
+///
+/// Specifically, the implementation here will arrange to call one or other of
+/// the `new` methods to be found on the peer type. If the C++ superclass has a
+/// single trivial constructor, then this is implemented automatically for you.
+/// If there are multiple constructors, or a single constructor which takes
+/// parameters, or the peer's constructor is named by a `throws!` directive,
+/// you'll need to implement this trait for your subclass in order to call the
+/// correct constructor.
 pub trait CppPeerConstructor<CppPeer: CppSubclassCppPeer>: Sized {
     /// Create the C++ peer. This method will be automatically generated
     /// for you *except* in cases where the superclass has multiple constructors,

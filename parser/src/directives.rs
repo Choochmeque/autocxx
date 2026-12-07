@@ -44,9 +44,10 @@ pub struct DirectivesMap {
 pub const BLOCK_FUNCTIONS: &str = "block_functions";
 
 /// The name of the `returns_borrow_from!` directive, written down in the same
-/// two places as `BLOCK_FUNCTIONS` above and a constant for the same reason. Also
-/// read by the engine, which reports a `returns_borrow_from!` nothing answered
-/// to in its own words rather than the shared ones.
+/// two places as `BLOCK_FUNCTIONS` above and a constant for the same reason.
+///
+/// Also read by the engine, which reports a `returns_borrow_from!` nothing
+/// answered to in its own words rather than the shared ones.
 pub const RETURNS_BORROW_FROM: &str = "returns_borrow_from";
 
 /// The name of the `movable!` directive, written down in the same two places

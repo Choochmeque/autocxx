@@ -81,8 +81,9 @@ pub fn doctest(cxx_code: &str, header_code: &str, rust_code: TokenStream) -> Res
 
 /// As [`doctest`], for an example which needs a C++ standard other than the
 /// C++14 the rest of the book is built at - `Some("c++17")` for one which
-/// mentions `std::string_view`, say. Both halves of the build are told, since
-/// nothing else makes them agree.
+/// mentions `std::string_view`, say.
+///
+/// Both halves of the build are told, since nothing else makes them agree.
 pub fn doctest_with_std(
     cxx_code: &str,
     header_code: &str,
@@ -370,8 +371,10 @@ mod flag_tests {
 }
 
 /// Environment variables telling generated code where to find its bindings, as
-/// name/value pairs. Applied to the process that builds the code, on top of a
-/// cleared set of `RS_FIND_KEYS` (the `AUTOCXX_RS*` variables).
+/// name/value pairs.
+///
+/// Applied to the process that builds the code, on top of a cleared set of
+/// `RS_FIND_KEYS` (the `AUTOCXX_RS*` variables).
 pub type RsFindEnv = Vec<(String, OsString)>;
 
 /// Works out the [`RsFindEnv`] for a build, given the temporary directory the
@@ -1051,7 +1054,9 @@ pub fn run_test_expect_fail_with_error(
 }
 
 /// As [`run_test_expect_fail_with_error`], but insists on several things at
-/// once, for a diagnostic which no single substring pins down - a C++
+/// once.
+///
+/// This is for a diagnostic which no single substring pins down - a C++
 /// compiler's, say, where each compiler words the complaint differently and
 /// only the type and verb they have in common can be relied upon.
 pub fn run_test_expect_fail_with_errors(

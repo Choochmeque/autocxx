@@ -217,9 +217,11 @@ impl<T: ?Sized> CppLtRef<'_, T> {
     }
 }
 
-/// A C++ non-const reference. These are different from Rust's `&mut T` in that
-/// several C++ references can exist to the same underlying data ("aliasing")
-/// and that's not permitted for regular Rust references.
+/// A C++ non-const reference.
+///
+/// These are different from Rust's `&mut T` in that several C++ references can
+/// exist to the same underlying data ("aliasing") and that's not permitted for
+/// regular Rust references.
 ///
 /// See [`CppRef`] for details on safety, usage models and implementation.
 ///
@@ -514,9 +516,10 @@ impl<T: ?Sized> DerefMut for CppPin<T> {
     }
 }
 
-/// Any newtype wrapper which causes the contained [`UniquePtr`] target to obey C++ reference
-/// semantics rather than Rust reference semantics. That is, multiple aliasing
-/// mutable C++ references may exist to the contents.
+/// Any newtype wrapper which causes the contained [`UniquePtr`] target to obey
+/// C++ reference semantics rather than Rust reference semantics.
+///
+/// That is, multiple aliasing mutable C++ references may exist to the contents.
 ///
 /// C++ references are permitted to alias one another, and commonly do.
 /// Rust references must alias according only to the narrow rules of the

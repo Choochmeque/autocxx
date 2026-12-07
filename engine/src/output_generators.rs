@@ -38,10 +38,11 @@ impl RsOutput<'_> {
     }
 }
 
-/// Creates an on-disk archive (actually a JSON file) of the Rust side of the bindings
-/// for multiple `include_cpp` macros. If you use this, you will want to tell
-/// `autocxx_macro` how to find this file using the `AUTOCXX_RS_JSON_ARCHIVE`
-/// environment variable.
+/// Creates an on-disk archive (actually a JSON file) of the Rust side of the
+/// bindings for multiple `include_cpp` macros.
+///
+/// If you use this, you will want to tell `autocxx_macro` how to find this file
+/// using the `AUTOCXX_RS_JSON_ARCHIVE` environment variable.
 ///
 /// Fails where two blocks would claim one entry with different bindings; see
 /// [`MultiBindings::insert`].

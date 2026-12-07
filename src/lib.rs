@@ -157,14 +157,14 @@ macro_rules! generate {
 }
 
 /// Generate as "plain old data" and add to allowlist.
-/// Generate Rust bindings for the given C++ type such that
-/// it can be passed and owned by value in Rust. This only works
-/// for C++ types which have trivial move constructors and no
-/// destructor - you'll encounter a compile error otherwise.
-/// If your type doesn't match that description, use [generate]
-/// instead, and own the type using [`UniquePtr`][cxx::UniquePtr].
-/// A directive to be included inside
-/// [`include_cpp`] - see [`include_cpp`] for general information.
+///
+/// Generate Rust bindings for the given C++ type such that it can be passed and
+/// owned by value in Rust. This only works for C++ types which have trivial
+/// move constructors and no destructor - you'll encounter a compile error
+/// otherwise. If your type doesn't match that description, use [generate]
+/// instead, and own the type using [`UniquePtr`][cxx::UniquePtr]. A directive
+/// to be included inside [`include_cpp`] - see [`include_cpp`] for general
+/// information.
 #[macro_export]
 macro_rules! generate_pod {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -180,11 +180,11 @@ macro_rules! generate_ns {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Generate Rust bindings for all C++ types and functions
-/// found. Highly experimental and not recommended.
-/// A directive to be included inside
-/// [`include_cpp`] - see [`include_cpp`] for general information.
-/// See also [generate].
+/// Generate Rust bindings for all C++ types and functions found.
+///
+/// Highly experimental and not recommended. A directive to be included inside
+/// [`include_cpp`] - see [`include_cpp`] for general information. See also
+/// [generate].
 #[macro_export]
 macro_rules! generate_all {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
@@ -206,10 +206,12 @@ macro_rules! exclude_utilities {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Pretty-print the generated Rust instead of emitting it as one
-/// enormous line of tokens. This costs a little build time and changes
-/// nothing about what the bindings do; it is for when you want to read
-/// the file `AUTOCXX_RS_FILE` names, or diff it between two runs.
+/// Pretty-print the generated Rust instead of emitting it as one enormous line
+/// of tokens.
+///
+/// This costs a little build time and changes nothing about what the bindings
+/// do; it is for when you want to read the file `AUTOCXX_RS_FILE` names, or
+/// diff it between two runs.
 ///
 /// A directive to be included inside
 /// [`include_cpp`] - see [`include_cpp`] for general information.
@@ -218,13 +220,12 @@ macro_rules! pretty {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Entirely block some type from appearing in the generated
-/// code. This can be useful if there is a type which is not
-/// understood by bindgen or autocxx, and incorrect code is
-/// otherwise generated.
-/// This is 'greedy' in the sense that any functions/methods
-/// which take or return such a type will _also_ be blocked.
-/// See also [`opaque`].
+/// Entirely block some type from appearing in the generated code.
+///
+/// This can be useful if there is a type which is not understood by bindgen or
+/// autocxx, and incorrect code is otherwise generated. This is 'greedy' in the
+/// sense that any functions/methods which take or return such a type will
+/// _also_ be blocked. See also [`opaque`].
 ///
 /// Name the type with its namespaces, and with any enclosing class flattened
 /// into it the way `bindgen` writes it - `Outer_Inner`, not `Outer::Inner`.
@@ -238,12 +239,13 @@ macro_rules! block {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Instruct `bindgen` to generate a type as an opaque type -
-/// that is, without fields inside it. This should be used
-/// only when there's a need to workaround some `bindgen`
-/// issue where it's incorrectly generating the type.
-/// See the [bindgen documentation](https://rust-lang.github.io/rust-bindgen/opaque.html)
-/// for what exactly this means.
+/// Instruct `bindgen` to generate a type as an opaque type - that is, without
+/// fields inside it.
+///
+/// This should be used only when there's a need to workaround some `bindgen`
+/// issue where it's incorrectly generating the type. See the [bindgen
+/// documentation](https://rust-lang.github.io/rust-bindgen/opaque.html) for
+/// what exactly this means.
 ///
 /// At first glance, this might seem to have no effect for
 /// types which are marked non-POD. However, it prevents
@@ -283,11 +285,12 @@ macro_rules! block_constructors {
 }
 
 /// Generate no binding for a named C++ function or member function, while
-/// binding everything else about the class it belongs to. What autocxx knows
-/// it cannot bind it already skips on its own; this is for the method it
-/// would bind wrongly - generating something which won't compile - or one you
-/// want withheld. Either used to cost you the whole class: `block!` names a
-/// type, and there was no way to name less than that.
+/// binding everything else about the class it belongs to.
+///
+/// What autocxx knows it cannot bind it already skips on its own; this is for
+/// the method it would bind wrongly - generating something which won't
+/// compile - or one you want withheld. Either used to cost you the whole class:
+/// `block!` names a type, and there was no way to name less than that.
 ///
 /// Name the function as C++ names it: a member function with the class which
 /// declares it in front - `block_functions!("ns::Engine::set_mode")` -
@@ -350,11 +353,11 @@ macro_rules! concrete {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Specifies a global safety policy for functions generated
-/// from these headers. By default (without such a `safety!`
-/// directive) all such functions are marked as `unsafe` and
-/// therefore can only be called within an `unsafe {}` block
-/// or some `unsafe` function which you create.
+/// Specifies a global safety policy for functions generated from these headers.
+///
+/// By default (without such a `safety!` directive) all such functions are
+/// marked as `unsafe` and therefore can only be called within an `unsafe {}`
+/// block or some `unsafe` function which you create.
 ///
 /// Alternatively, by specifying a `safety!` block you can
 /// declare that most generated functions are in fact safe.
@@ -475,9 +478,10 @@ macro_rules! extern_cpp_type {
 }
 
 /// Indicates that a C++ type is not to be generated by autocxx in this case,
-/// but instead should refer to some pre-existing Rust type. Unlike
-/// `extern_cpp_type!`, there's no need for the size and alignment of this
-/// type to be correct.
+/// but instead should refer to some pre-existing Rust type.
+///
+/// Unlike `extern_cpp_type!`, there's no need for the size and alignment of
+/// this type to be correct.
 ///
 /// The syntax is:
 /// `extern_cpp_opaque_type!("CppNameGoesHere", path::to::rust::type)`
@@ -687,10 +691,11 @@ macro_rules! smart_pointer {
     ($($tt:tt)*) => { $crate::usage!{$($tt)*} };
 }
 
-/// Indicates that a C++ function may throw exceptions. When a function
-/// is marked with this directive, its Rust binding will return
-/// `Result<T, autocxx::Exception>` instead of `T`, allowing the caller
-/// to handle C++ exceptions that propagate across the FFI boundary. See
+/// Indicates that a C++ function may throw exceptions.
+///
+/// When a function is marked with this directive, its Rust binding will return
+/// `Result<T, autocxx::Exception>` instead of `T`, allowing the caller to
+/// handle C++ exceptions that propagate across the FFI boundary. See
 /// [`Exception`] for what the error offers and how it converts to and from
 /// [`cxx::Exception`]. See [`exception!`] for keeping a copy of a class C++
 /// throws.
@@ -1062,11 +1067,12 @@ macro_rules! iterable {
 
 /// States that a C++ class is nothrow move-constructible and nothrow
 /// move-assignable, so that a bound `std::map` or `std::unordered_map` whose
-/// mapped type it is gets `try_insert` and `insert_or_assign`. A
-/// `std::list`, `std::deque` or `std::forward_list` holding it gets
-/// `push_back` and `push_front` where it has that end, and a `std::multimap`
-/// or `std::unordered_multimap` mapping it gets `insert`, each taking the
-/// class from a [`cxx::UniquePtr`]. These only move-construct it.
+/// mapped type it is gets `try_insert` and `insert_or_assign`.
+///
+/// A `std::list`, `std::deque` or `std::forward_list` holding it gets
+/// `push_back` and `push_front` where it has that end, and a `std::multimap` or
+/// `std::unordered_multimap` mapping it gets `insert`, each taking the class
+/// from a [`cxx::UniquePtr`]. These only move-construct it.
 ///
 /// The syntax is:
 /// `movable!("ns::Widget")`
@@ -1505,12 +1511,14 @@ pub use autocxx_macro::include_cpp_impl;
 #[doc(hidden)]
 pub use autocxx_macro::cpp_semantics;
 
-/// A function pointer a plain-data struct holds whose signature Rust would
-/// call wrongly: the field keeps its place, size and alignment, and its
-/// documentation says why it is not a callable `Option<unsafe extern "C" fn(..)>`.
-/// Rust can see whether it is null and what address it holds, copy it, and
-/// compare, order and hash it as the `Option` it replaces can be; all of those
-/// go by the address alone, null first. It cannot be called.
+/// A function pointer a plain-data struct holds whose signature Rust would call
+/// wrongly.
+///
+/// The field keeps its place, size and alignment, and its documentation says
+/// why it is not a callable `Option<unsafe extern "C" fn(..)>`. Rust can see
+/// whether it is null and what address it holds, copy it, and compare, order
+/// and hash it as the `Option` it replaces can be; all of those go by the
+/// address alone, null first. It cannot be called.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UnboundFunctionPointer(Option<unsafe extern "C" fn()>);
@@ -2001,10 +2009,11 @@ pub type wchar_t = u32;
 #[allow(non_camel_case_types)]
 pub type wchar_t = i32;
 
-/// A C++ `wchar_t`. Like the other C type wrappers here, this is a
-/// transparent newtype over the Rust integer of the same width, so a value
-/// crosses between the two with `.0` or [`From`]. That integer is
-/// [`wchar_t`], which is chosen per target.
+/// A C++ `wchar_t`.
+///
+/// Like the other C type wrappers here, this is a transparent newtype over the
+/// Rust integer of the same width, so a value crosses between the two with `.0`
+/// or [`From`]. That integer is [`wchar_t`], which is chosen per target.
 #[derive(Debug, Default, Eq, Copy, Clone, PartialEq, Hash)]
 #[allow(non_camel_case_types)]
 #[repr(transparent)]
@@ -2234,8 +2243,9 @@ mod ctype_tests {
 }
 
 /// autocxx couldn't generate these bindings.
-/// If you come across a method, type or function which refers to this type,
-/// it indicates that autocxx couldn't generate that binding. A documentation
+///
+/// If you come across a method, type or function which refers to this type, it
+/// indicates that autocxx couldn't generate that binding. A documentation
 /// comment should be attached indicating the reason.
 #[allow(dead_code)]
 pub struct BindingGenerationFailure {

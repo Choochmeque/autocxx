@@ -277,10 +277,12 @@ fn parse_file_contents(
     Ok(ParsedFile(results))
 }
 
-/// A Rust file parsed by autocxx. May contain zero or more autocxx 'engines',
-/// i.e. the `IncludeCpp` class, corresponding to zero or more `include_cpp`
-/// macros within this file. Also contains `syn::Item` structures for all
-/// the rest of the Rust code, such that it can be reconstituted if necessary.
+/// A Rust file parsed by autocxx.
+///
+/// May contain zero or more autocxx 'engines', i.e. the `IncludeCpp` class,
+/// corresponding to zero or more `include_cpp` macros within this file. Also
+/// contains `syn::Item` structures for all the rest of the Rust code, such that
+/// it can be reconstituted if necessary.
 pub struct ParsedFile(Vec<Segment>);
 
 #[allow(clippy::large_enum_variant)]

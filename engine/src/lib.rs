@@ -332,10 +332,11 @@ const AUTOCXX_CLANG_ARGS: &[&str; 8] = &[
     "-DBINDGEN",
 ];
 
-/// Implement to learn of the files this build process reads - the Rust
-/// source containing `include_cpp!` and every header the preprocessor
-/// opened while parsing it - such that your build system can choose to
-/// rerun the build process if any of them changes in future.
+/// Implement to learn of the files this build process reads, so that your
+/// build system can choose to rerun it if any of them changes in future.
+///
+/// The files are the Rust source containing `include_cpp!` and every header
+/// the preprocessor opened while parsing it.
 pub trait RebuildDependencyRecorder: std::fmt::Debug {
     /// Records that this autocxx build read the given file, so that a
     /// change to it invalidates what this build produced. Headers arrive
