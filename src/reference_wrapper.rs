@@ -102,7 +102,7 @@ pub struct CppRef<T: ?Sized>(*const T);
 
 impl<T: ?Sized> CppRef<T> {
     /// Retrieve the underlying C++ pointer.
-    pub fn as_ptr(&self) -> *const T {
+    pub const fn as_ptr(&self) -> *const T {
         self.0
     }
 
@@ -117,13 +117,13 @@ impl<T: ?Sized> CppRef<T> {
     ///
     /// Callers must also be sure that the C++ reference is properly
     /// aligned, not null, pointing to valid data, etc.
-    pub unsafe fn as_ref(&self) -> &T {
+    pub const unsafe fn as_ref(&self) -> &T {
         // Safety: rests on the caller's promises above.
         unsafe { &*self.as_ptr() }
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *const T) -> Self {
+    pub const fn from_ptr(ptr: *const T) -> Self {
         Self(ptr)
     }
 
@@ -138,7 +138,7 @@ impl<T: ?Sized> CppRef<T> {
     /// Because we never dereference a `CppRef` in Rust, this cannot create
     /// undefined behavior _within Rust_ and is therefore not unsafe. It is
     /// however generally unwise, just as it is in C++. Use sparingly.
-    pub fn const_cast(&self) -> CppMutRef<T> {
+    pub const fn const_cast(&self) -> CppMutRef<T> {
         CppMutRef(self.0.cast_mut())
     }
 }
@@ -204,12 +204,12 @@ impl<T: ?Sized> CppLtRef<'_, T> {
     /// Because `CppRef`s are never dereferenced in Rust, misuse of this API
     /// cannot lead to undefined behavior _in Rust_ and is therefore not
     /// unsafe. Nevertheless this can lead to UB in C++, so use carefully.
-    pub fn lifetime_cast(&self) -> CppRef<T> {
+    pub const fn lifetime_cast(&self) -> CppRef<T> {
         CppRef(self.ptr.as_ptr())
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *const T) -> Self {
+    pub const fn from_ptr(ptr: *const T) -> Self {
         Self {
             ptr: CppRef::from_ptr(ptr),
             phantom: PhantomData,
@@ -231,7 +231,7 @@ pub struct CppMutRef<T: ?Sized>(*mut T);
 
 impl<T: ?Sized> CppMutRef<T> {
     /// Retrieve the underlying C++ pointer.
-    pub fn as_mut_ptr(&self) -> *mut T {
+    pub const fn as_mut_ptr(&self) -> *mut T {
         self.0
     }
 
@@ -252,7 +252,7 @@ impl<T: ?Sized> CppMutRef<T> {
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *mut T) -> Self {
+    pub const fn from_ptr(ptr: *mut T) -> Self {
         Self(ptr)
     }
 }
@@ -292,12 +292,12 @@ pub struct CppMutLtRef<'a, T: ?Sized> {
 impl<T: ?Sized> CppMutLtRef<'_, T> {
     /// Extend the lifetime of the returned reference beyond normal Rust
     /// borrow checker rules. See [`CppLtRef::lifetime_cast`].
-    pub fn lifetime_cast(&mut self) -> CppMutRef<T> {
+    pub const fn lifetime_cast(&mut self) -> CppMutRef<T> {
         CppMutRef(self.ptr.as_mut_ptr())
     }
 
     /// Create a C++ reference from a raw pointer.
-    pub fn from_ptr(ptr: *mut T) -> Self {
+    pub const fn from_ptr(ptr: *mut T) -> Self {
         Self {
             ptr: CppMutRef::from_ptr(ptr),
             phantom: PhantomData,

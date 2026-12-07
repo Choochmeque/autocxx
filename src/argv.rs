@@ -166,7 +166,7 @@ impl ArgvHolder {
     /// This is `std::os::raw::c_int`, the plain integer a C declaration wants,
     /// not autocxx's [`crate::c_int`] newtype. A generated autocxx signature
     /// asking for the latter takes `autocxx::c_int(holder.argc())`.
-    pub fn argc(&self) -> c_int {
+    pub const fn argc(&self) -> c_int {
         // The count was checked to fit in `new`, and nothing adds to it after.
         (self.argv.len() - 1) as c_int
     }
@@ -176,7 +176,7 @@ impl ArgvHolder {
     ///
     /// Taking `&mut self` because C is free to write through this - to the
     /// array, as `getopt` does, or to the strings it addresses.
-    pub fn argv(&mut self) -> *mut *mut c_char {
+    pub const fn argv(&mut self) -> *mut *mut c_char {
         self.argv.as_mut_ptr()
     }
 }

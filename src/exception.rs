@@ -481,7 +481,7 @@ pub struct ExceptionSlot {
 
 impl ExceptionSlot {
     #[doc(hidden)]
-    pub fn new(classes: &'static ExceptionClasses) -> Self {
+    pub const fn new(classes: &'static ExceptionClasses) -> Self {
         Self {
             entries: ptr::null_mut(),
             classes,
@@ -491,7 +491,7 @@ impl ExceptionSlot {
     /// Where the wrapper writes the holder, typed as the bridge declares the
     /// parameter. Valid while `self` stays where it is.
     #[doc(hidden)]
-    pub fn as_mut_ptr<H>(&mut self) -> *mut *mut H {
+    pub const fn as_mut_ptr<H>(&mut self) -> *mut *mut H {
         ptr::addr_of_mut!(self.entries).cast()
     }
 

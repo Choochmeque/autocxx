@@ -75,7 +75,7 @@ impl<T: Copy> VolatilePtr<T> {
     /// This is how a register block whose address is known to Rust rather than
     /// to C++ - `0x4000_0000 as *mut u32` - enters the same API as one C++
     /// returned.
-    pub fn new(ptr: *mut T) -> Self {
+    pub const fn new(ptr: *mut T) -> Self {
         Self { ptr }
     }
 
@@ -83,13 +83,13 @@ impl<T: Copy> VolatilePtr<T> {
     ///
     /// Reading through the result is an ordinary load and drops the promise
     /// this type exists to keep.
-    pub fn as_raw(self) -> *mut T {
+    pub const fn as_raw(self) -> *mut T {
         self.ptr
     }
 
     /// Whether the address is null. C++ can return a null `volatile T*`; a
     /// `volatile T&` position never yields one.
-    pub fn is_null(self) -> bool {
+    pub const fn is_null(self) -> bool {
         self.ptr.is_null()
     }
 
@@ -170,7 +170,7 @@ pub struct VolatileConstPtr<T: Copy> {
 impl<T: Copy> VolatileConstPtr<T> {
     /// Wraps an address. Nothing is read, so nothing is required of the
     /// address until [`read`](Self::read) is called.
-    pub fn new(ptr: *const T) -> Self {
+    pub const fn new(ptr: *const T) -> Self {
         Self { ptr }
     }
 
@@ -178,12 +178,12 @@ impl<T: Copy> VolatileConstPtr<T> {
     ///
     /// Reading through the result is an ordinary load and drops the promise
     /// this type exists to keep.
-    pub fn as_raw(self) -> *const T {
+    pub const fn as_raw(self) -> *const T {
         self.ptr
     }
 
     /// Whether the address is null.
-    pub fn is_null(self) -> bool {
+    pub const fn is_null(self) -> bool {
         self.ptr.is_null()
     }
 

@@ -79,7 +79,7 @@ impl<F: Send + Sync + 'static> SharedClosure<F> {
 
 impl<F> SharedClosureCall<F> {
     /// The closure, for as long as this call holds its reference.
-    pub fn closure(&self) -> &F {
+    pub const fn closure(&self) -> &F {
         // SAFETY: this call's reference keeps the allocation live for as long
         // as `self`, and nothing but the last release takes `&mut` to it.
         unsafe { &(*self.shared).closure }
@@ -181,7 +181,7 @@ impl CallbackHandle {
 
     /// Leave the closure alive for the rest of the program, as dropping the
     /// handle does, saying so.
-    pub fn leak(self) {}
+    pub const fn leak(self) {}
 }
 
 impl std::fmt::Debug for CallbackHandle {
