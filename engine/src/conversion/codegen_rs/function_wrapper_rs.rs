@@ -40,9 +40,32 @@ pub(super) enum RustParamConversion {
     },
 }
 
-/// The local in which a wrapper keeps what [`ContextGlue::pass`] made for its
-/// callback parameter: the trampoline's address and the context.
-const CALLBACK_PARTS: &str = "autocxx_callback_parts";
+/// The locals a wrapper's parameter conversions make.
+pub(super) struct WrapperLocals {
+    /// Numbers the stack space of by-value parameters.
+    counter: usize,
+    /// Where a wrapper keeps what [`ContextGlue::pass`] made for its callback
+    /// parameter: the trampoline's address, the context and any destroy
+    /// function. Named so as to be no parameter's name: a parameter it
+    /// shadowed would pass the local in its place.
+    callback_parts: Ident,
+}
+
+impl WrapperLocals {
+    pub(super) fn new(parameters: &[String]) -> Self {
+        let callback_parts = (0..)
+            .map(|n| match n {
+                0 => "autocxx_callback_parts".to_string(),
+                n => format!("autocxx_callback_parts{n}"),
+            })
+            .find(|name| !parameters.contains(name))
+            .expect("some name is free");
+        Self {
+            counter: 0,
+            callback_parts: make_ident(callback_parts).into(),
+        }
+    }
+}
 
 /// What a closure passed for a callback with a context has to be, by the
 /// scope a `callback!` directive gives it.
@@ -169,7 +192,11 @@ impl TypeConversionPolicy {
         }
     }
 
-    pub(super) fn rust_conversion(&self, var: Expr, counter: &mut usize) -> RustParamConversion {
+    pub(super) fn rust_conversion(
+        &self,
+        var: Expr,
+        locals: &mut WrapperLocals,
+    ) -> RustParamConversion {
         match self {
             Self::Pointer {
                 rust: PointerRustConversion::None,
@@ -260,7 +287,7 @@ impl TypeConversionPolicy {
                 ..
             } => {
                 let pass = make_ident(glue.pass());
-                let parts = make_ident(CALLBACK_PARTS);
+                let parts = &locals.callback_parts;
                 RustParamConversion::Param {
                     ty: context_closure_bound(glue),
                     local_variables: vec![MaybeUnsafeStmt::new(quote! {
@@ -275,7 +302,7 @@ impl TypeConversionPolicy {
                 rust: WholeRustConversion::CallbackContext,
                 ..
             } => {
-                let parts = make_ident(CALLBACK_PARTS);
+                let parts = &locals.callback_parts;
                 let conversion = match &ty.0 {
                     Type::Ptr(ptr) if matches!(ptr.mutability, syn::PointerMutability::Mut(_)) => {
                         quote! { #parts.1.cast_mut().cast() }
@@ -397,11 +424,16 @@ impl TypeConversionPolicy {
             Self::Whole {
                 rust: WholeRustConversion::FromValueParamToPtr,
                 ..
-            } => self.param_handler(var, counter, "ValueParamHandler", "ValueParam"),
+            } => self.param_handler(var, &mut locals.counter, "ValueParamHandler", "ValueParam"),
             Self::Whole {
                 rust: WholeRustConversion::FromRValueParamToPtr,
                 ..
-            } => self.param_handler(var, counter, "RValueParamHandler", "RValueParam"),
+            } => self.param_handler(
+                var,
+                &mut locals.counter,
+                "RValueParamHandler",
+                "RValueParam",
+            ),
             // This type of conversion means that this function parameter appears in the cxx::bridge
             // but not in the arguments for the wrapper function, because instead we return an
             // impl New which uses the cxx::bridge function's pointer parameter.

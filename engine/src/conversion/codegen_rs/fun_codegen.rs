@@ -20,7 +20,7 @@ use syn::{
 };
 
 use super::{
-    function_wrapper_rs::RustParamConversion,
+    function_wrapper_rs::{RustParamConversion, WrapperLocals},
     maybe_unsafes_to_tokens,
     unqualify::{unqualify_params_minisyn, unqualify_ret_type},
     utils::generate_cxx_use_stmt,
@@ -409,7 +409,12 @@ impl<'a> FnGenerator<'a> {
             .map(Cow::Owned)
             .unwrap_or_else(|| Cow::Borrowed(self.ret_type));
         let mut any_conversion_requires_unsafe = false;
-        let mut variable_counter = 0usize;
+        let parameter_names: Vec<String> = self
+            .param_details
+            .iter()
+            .map(|pd| pd.name.to_token_stream().to_string())
+            .collect();
+        let mut locals = WrapperLocals::new(&parameter_names);
         for pd in self.param_details {
             let wrapper_arg_name: syn::Pat = if pd.self_type.is_some() && !avoid_self {
                 parse_quote!(self)
@@ -418,7 +423,7 @@ impl<'a> FnGenerator<'a> {
             };
             let rust_for_param = pd
                 .conversion
-                .rust_conversion(parse_quote! { #wrapper_arg_name }, &mut variable_counter);
+                .rust_conversion(parse_quote! { #wrapper_arg_name }, &mut locals);
             match rust_for_param {
                 RustParamConversion::Param {
                     ty,
@@ -530,8 +535,7 @@ impl<'a> FnGenerator<'a> {
                 //   do_return_conversion(temp_ret_val)
                 // by returning a vector of MaybeUnsafes within call_body.
                 let expr = maybe_unsafes_to_tokens(vec![call_body], context_is_unsafe);
-                let conv =
-                    ret_conversion.rust_conversion(parse_quote! { #expr }, &mut variable_counter);
+                let conv = ret_conversion.rust_conversion(parse_quote! { #expr }, &mut locals);
                 let (conversion, requires_unsafe, ty) = match conv {
                     RustParamConversion::Param {
                         local_variables, ..
